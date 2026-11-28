@@ -26,7 +26,8 @@ func restoreFixture(t *testing.T) (f *siteFixture, alex, bob *store.User, hold f
 	f = newSiteFixture(t)
 	// The repository holds a snapshot of the web root: a restore looks its
 	// snapshot up before it is queued.
-	f.agent.ToolOutput["restic"] = `[{"id":"1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b","short_id":"1a2b3c4d","time":"2026-11-27T03:00:00Z","paths":["/var/www"],"tags":["monopanel","scope=server"]}]` + "\n"
+	f.agent.ToolOutput["restic"] = `[{"id":"1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b","short_id":"1a2b3c4d","time":"2026-11-27T03:00:00Z","hostname":"` + testHost + `","paths":["/var/www"],"tags":["monopanel","scope=server"]}]` + "\n"
+	f.ownHost()
 	f.call(http.MethodPost, "/backups/targets", map[string]any{"name": "local", "type": "local", "repository": "/srv/backup"}, http.StatusCreated, nil)
 	bob = f.userWithPassword("bob", "bob-password", 1501)
 	f.createSite(map[string]any{"domain": "a.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})

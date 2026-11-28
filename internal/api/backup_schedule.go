@@ -142,7 +142,7 @@ func (s *Server) scheduledBackups(ctx context.Context) {
 		// left such targets as they were — has its schedule turned off
 		// rather than queued: each run would fail on it, and an account
 		// made under the login later would be backed up unasked.
-		if t.ScheduleScope != "" && t.ScheduleScope != "server" {
+		if t.Schedule != "" && t.ScheduleScope != "" && t.ScheduleScope != "server" {
 			if err := s.validateScope(ctx, t.ScheduleScope); errors.Is(err, store.ErrNotFound) {
 				s.retireBackupScopes(ctx, err.Error(), func(format string, args ...any) { s.log.Info(fmt.Sprintf(format, args...)) }, t.ScheduleScope)
 				continue
@@ -179,10 +179,13 @@ func (s *Server) scheduledBackups(ctx context.Context) {
 // of scopes — an account, a site or a database that is gone (why says how):
 // its scheduled runs would fail on it from then on, and an account, a site or
 // a database made later under the same name would be backed up into the
-// target without anybody asking for it. The target stays, by hand, for the
-// whole server as a run takes it without a scope; the change goes into the
-// audit log and, through logf, into the log of the job that removed what it
-// named.
+// target without anybody asking for it. The target stays, by hand, and keeps
+// the scope: it says what the target backed up, and a schedule is not turned
+// on again for it until the scope is changed (backup-targets-update) — reset
+// to the server, a schedule set again without a scope would back up the
+// whole server into a repository meant for one account. The change goes into
+// the audit log and, through logf, into the log of the job that removed what
+// it named.
 func (s *Server) retireBackupScopes(ctx context.Context, why string, logf func(format string, args ...any), scopes ...string) {
 	targets, err := s.db.ListBackupTargets(ctx)
 	if err != nil {
@@ -190,21 +193,17 @@ func (s *Server) retireBackupScopes(ctx context.Context, why string, logf func(f
 		return
 	}
 	for _, t := range targets {
-		if !slices.Contains(scopes, t.ScheduleScope) {
+		if t.Schedule == "" || !slices.Contains(scopes, t.ScheduleScope) {
 			continue
 		}
-		was, scope := t.Schedule, t.ScheduleScope
-		t.Schedule, t.ScheduleScope = "", "server"
-		if err := s.db.UpdateBackupTargetSettings(ctx, t, was != ""); err != nil {
-			logf("warning: backup target %s still backs up %s on its schedule: %v", t.Name, scope, err)
+		was := t.Schedule
+		t.Schedule = ""
+		if err := s.db.UpdateBackupTargetSettings(ctx, t, true); err != nil {
+			logf("warning: backup target %s still backs up %s on its schedule: %v", t.Name, t.ScheduleScope, err)
 			continue
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: "system", Action: "backup.target.update", Target: t.Name, Details: map[string]any{"schedule": "", "scope": "server", "was": strings.TrimSpace(was + " " + scope), "reason": why}})
-		if was == "" {
-			logf("backup target %s: its scope %s is gone: the scope is the server now", t.Name, scope)
-			continue
-		}
-		logf("backup target %s: its schedule (%s) backed up %s, which is gone: by hand now (mp backup target set %s --schedule … --scope …)", t.Name, was, scope, t.Name)
+		s.db.Audit(ctx, store.AuditEntry{Actor: "system", Action: "backup.target.update", Target: t.Name, Details: map[string]any{"schedule": "", "scope": t.ScheduleScope, "was": was, "reason": why}})
+		logf("backup target %s: its schedule (%s) backed up %s, which is gone: by hand now (mp backup target set %s --schedule … --scope …)", t.Name, was, t.ScheduleScope, t.Name)
 	}
 }
 

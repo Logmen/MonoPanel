@@ -39,7 +39,7 @@ func (s *Server) listSnapshots(ctx context.Context, t *store.BackupTarget) ([]ap
 	if err != nil {
 		return nil, huma.Error422UnprocessableEntity(err.Error())
 	}
-	res, err := s.restic(ctx, env, 120, "snapshots", "--json", "--tag", "monopanel")
+	res, err := s.resticReading(ctx, env, 120, "snapshots", "--json", "--tag", "monopanel")
 	if err != nil {
 		return nil, huma.Error502BadGateway(err.Error())
 	}
@@ -52,11 +52,35 @@ func (s *Server) listSnapshots(ctx context.Context, t *store.BackupTarget) ([]ap
 			if !made {
 				return []apitypes.Snapshot{}, nil
 			}
-			return nil, huma.Error502BadGateway("no restic repository at " + t.Repository + " any more, though runs of " + t.Name + " made snapshots there: " + lastLinesJoin(res.Output, 3))
+			return nil, huma.Error502BadGateway(repositoryGone(t, res))
 		}
 		return nil, huma.Error502BadGateway("restic: " + strings.TrimSpace(res.Output))
 	}
 	return parseSnapshots(res.Output), nil
+}
+
+// repositoryGone says that restic finds no repository where runs of a target
+// made snapshots.
+func repositoryGone(t *store.BackupTarget, res *agent.ToolResponse) string {
+	return "no restic repository at " + t.Repository + " any more, though runs of " + t.Name + " made snapshots there: " + lastLinesJoin(res.Output, 3)
+}
+
+// resticReading runs restic for a request that reads a repository — its
+// snapshots, a directory of one —, installing restic first where it is not
+// installed yet. A backup run installs it (jobBackupRun), so a server no run
+// went on yet has none: a new one, say, registering the repository of the
+// server it replaces to restore from it, where "tool not installed" would
+// have been all it learnt of its snapshots.
+func (s *Server) resticReading(ctx context.Context, env []string, timeout int, args ...string) (*agent.ToolResponse, error) {
+	res, err := s.restic(ctx, env, timeout, args...)
+	var ae *agent.Error
+	if !errors.As(err, &ae) || ae.Message != "tool not installed: restic" {
+		return res, err
+	}
+	if err := s.ensurePackages(ctx, nil, "restic"); err != nil {
+		return nil, fmt.Errorf("restic is not installed, and installing it failed: %w", err)
+	}
+	return s.restic(ctx, env, timeout, args...)
 }
 
 // noRepository tells restic's answer where the repository is not there:
@@ -73,22 +97,60 @@ func noSnapshot(res *agent.ToolResponse) bool {
 
 // snapshotOf finds a snapshot of a target the way restic reads its name: by
 // its id or the start of it (8 characters at least, as the snapshots' list
-// shows), or latest — the newest of the panel's snapshots in the repository.
+// shows), or latest — the newest of the panel's snapshots this server made
+// in the repository (ownSnapshots).
 func (s *Server) snapshotOf(ctx context.Context, t *store.BackupTarget, id string) (*apitypes.Snapshot, error) {
 	list, err := s.listSnapshots(ctx, t)
 	if err != nil {
 		return nil, err
 	}
-	return pickSnapshot(list, t.Name, id)
+	return pickSnapshot(list, t.Name, id, s.snapshotHost(t))
 }
 
-// pickSnapshot is snapshotOf in a list of snapshots.
-func pickSnapshot(list []apitypes.Snapshot, target, id string) (*apitypes.Snapshot, error) {
-	if id == "latest" {
-		if len(list) == 0 {
-			return nil, huma.Error404NotFound("no snapshot in " + target + " yet")
+// snapshotHost is the host name this server's runs give their snapshots:
+// restic's own, the machine's (os.Hostname), unless the target's variables
+// name another (RESTIC_HOST, restic 0.17 on). "" when it cannot be told.
+func (s *Server) snapshotHost(t *store.BackupTarget) string {
+	if env, err := s.resticEnv(t); err == nil {
+		for _, e := range env {
+			if v, ok := strings.CutPrefix(e, "RESTIC_HOST="); ok && v != "" {
+				return v
+			}
 		}
-		newest := newestFirst(list)
+	}
+	host, err := s.machineName()
+	if err != nil {
+		return ""
+	}
+	return host
+}
+
+// ownSnapshots are the snapshots of a list that host made — all of them when
+// the host cannot be told. Retention keeps each host's snapshots apart in a
+// repository servers share (forgetArgs), and latest takes this server's
+// alone: another server's newest would bring its files, or its database of
+// the same name, over this one's.
+func ownSnapshots(list []apitypes.Snapshot, host string) []apitypes.Snapshot {
+	if host == "" {
+		return list
+	}
+	var own []apitypes.Snapshot
+	for _, snap := range list {
+		if snap.Hostname == host {
+			own = append(own, snap)
+		}
+	}
+	return own
+}
+
+// pickSnapshot is snapshotOf in a list of snapshots, host this server's.
+func pickSnapshot(list []apitypes.Snapshot, target, id, host string) (*apitypes.Snapshot, error) {
+	if id == "latest" {
+		own := ownSnapshots(list, host)
+		if len(own) == 0 {
+			return nil, noOwnSnapshot(list, target, host)
+		}
+		newest := newestFirst(own)
 		return &newest[0], nil
 	}
 	var found *apitypes.Snapshot
@@ -104,6 +166,17 @@ func pickSnapshot(list []apitypes.Snapshot, target, id string) (*apitypes.Snapsh
 		return nil, huma.Error404NotFound("no snapshot " + id + " in " + target)
 	}
 	return found, nil
+}
+
+// noOwnSnapshot is the 404 of latest where this server made no snapshot in
+// the repository: none there at all, or only other servers' — whose newest
+// it names, to be taken by its id.
+func noOwnSnapshot(list []apitypes.Snapshot, target, host string) error {
+	if len(list) == 0 {
+		return huma.Error404NotFound("no snapshot in " + target + " yet")
+	}
+	newest := newestFirst(list)[0]
+	return huma.Error404NotFound(fmt.Sprintf("no snapshot of this server (%s) in %s: latest is this server's newest; the newest there, %s, is %s's — give its id to take it", host, target, shortID(&newest), newest.Hostname))
 }
 
 // newestFirst sorts a copy of the snapshots by time, the newest first.
@@ -129,8 +202,9 @@ func shortID(snap *apitypes.Snapshot) string {
 }
 
 // restoreSnapshot finds the snapshot a restore by scope takes and what it
-// restores from it (restorePlan). latest is the newest snapshot that holds
-// what the scope restores — the newest of all may be another scope's.
+// restores from it (restorePlan). latest is the newest snapshot of this
+// server's that holds what the scope restores — the newest of all may be
+// another scope's, or another server's.
 func (s *Server) restoreSnapshot(ctx context.Context, t *store.BackupTarget, id, scope string) (*apitypes.Snapshot, []string, map[string]string, error) {
 	if err := s.restoreScopeErr(ctx, scope); err != nil {
 		return nil, nil, nil, err
@@ -139,16 +213,21 @@ func (s *Server) restoreSnapshot(ctx context.Context, t *store.BackupTarget, id,
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	host := s.snapshotHost(t)
 	if id != "latest" {
-		snap, err := pickSnapshot(list, t.Name, id)
+		snap, err := pickSnapshot(list, t.Name, id, host)
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		include, dumps, err := s.restorePlan(ctx, snap, scope)
 		return snap, include, dumps, err
 	}
+	own := ownSnapshots(list, host)
+	if len(own) == 0 {
+		return nil, nil, nil, noOwnSnapshot(list, t.Name, host)
+	}
 	var newestErr error
-	for _, snap := range newestFirst(list) {
+	for _, snap := range newestFirst(own) {
 		include, dumps, err := s.restorePlan(ctx, &snap, scope)
 		if err == nil {
 			return &snap, include, dumps, nil
@@ -157,10 +236,7 @@ func (s *Server) restoreSnapshot(ctx context.Context, t *store.BackupTarget, id,
 			newestErr = err
 		}
 	}
-	if newestErr == nil {
-		return nil, nil, nil, huma.Error404NotFound("no snapshot in " + t.Name + " yet")
-	}
-	return nil, nil, nil, huma.Error422UnprocessableEntity(fmt.Sprintf("no snapshot in %s holds what %s restores; the newest: %s", t.Name, scope, newestErr.Error()))
+	return nil, nil, nil, huma.Error422UnprocessableEntity(fmt.Sprintf("no snapshot of this server in %s holds what %s restores; the newest: %s", t.Name, scope, newestErr.Error()))
 }
 
 // includedDumps finds the dumps an in-place restore by paths brings back, by
@@ -447,7 +523,8 @@ func (s *Server) registerSnapshotBrowse() {
 		}
 		// latest is what the panel's snapshots say it is (snapshotOf), as
 		// at the top and for a restore: restic's own latest would be the
-		// newest snapshot of the repository, the panel's or not. An id goes
+		// newest snapshot of the repository, the panel's or not, this
+		// server's or not. An id goes
 		// to restic as it is — the listing a click — and one restic finds
 		// no snapshot by is the same 404 as at the top.
 		id := in.Snapshot
@@ -462,7 +539,7 @@ func (s *Server) registerSnapshotBrowse() {
 		if err != nil {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
-		res, err := s.restic(ctx, env, 300, "ls", "--json", id, p)
+		res, err := s.resticReading(ctx, env, 300, "ls", "--json", id, p)
 		if err != nil {
 			return nil, huma.Error502BadGateway(err.Error())
 		}

@@ -173,6 +173,10 @@ type Agent struct {
 	RestartFails map[string]string
 	// ToolHook, when set, may answer a tool call itself (nil = default).
 	ToolHook func(req agent.ToolRequest) *agent.ToolResponse
+	// MissingTools are not installed: a tool call answers as the agent does
+	// ("tool not installed: <name>", 400) until a package of the tool's
+	// name is installed.
+	MissingTools map[string]bool
 	// Sandbox is what ping says of restic's sandbox (nil: nothing, as an
 	// agent before it did).
 	Sandbox *agent.SandboxInfo
@@ -831,6 +835,11 @@ func (a *Agent) respond(path string, body []byte) any {
 				}
 			}
 		}
+		if req.Action == "install" {
+			for _, p := range req.Packages {
+				delete(a.MissingTools, p)
+			}
+		}
 		out, ok := a.PkgOutput[req.Action]
 		if req.Action == "available" {
 			if !ok {
@@ -946,6 +955,9 @@ func (a *Agent) respond(path string, body []byte) any {
 		var req agent.ToolRequest
 		json.Unmarshal(body, &req) //nolint:errcheck // test double
 		a.tools = append(a.tools, req)
+		if a.MissingTools[req.Name] {
+			return &agent.Error{Status: http.StatusBadRequest, Message: "tool not installed: " + req.Name}
+		}
 		if a.ToolHook != nil {
 			if res := a.ToolHook(req); res != nil {
 				return *res

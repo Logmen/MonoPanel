@@ -240,6 +240,9 @@ func start(ctx context.Context, o Options, cfg config.Config, ag *Agent) (*runni
 	srv.SetHostIPv6s(func() []string { return nil })
 	srv.SetLookup(lookup)
 	srv.SetPortProbe(ag.probe)
+	// The pretend repository's snapshots are the pretend server's (latest
+	// takes this server's own).
+	srv.SetMachineName(func() (string, error) { return Hostname, nil })
 	if err := kernelOf(srv, cfg.DataDir); err != nil {
 		cancel()
 		_ = db.Close()

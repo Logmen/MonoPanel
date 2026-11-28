@@ -528,7 +528,7 @@ type BackupRunRequest struct {
 // RestoreRequest restores a snapshot.
 type RestoreRequest struct {
 	Target   string   `json:"target" minLength:"1"`
-	Snapshot string   `json:"snapshot" pattern:"^([0-9a-f]{8,64}|latest)$" doc:"a snapshot's id, 8 of its characters at least, or latest: the newest snapshot of the panel in the repository (with a scope, the newest that holds it)"`
+	Snapshot string   `json:"snapshot" pattern:"^([0-9a-f]{8,64}|latest)$" doc:"a snapshot's id, 8 of its characters at least, or latest: the newest snapshot this server's panel made in the repository (with a scope, the newest that holds it)"`
 	Include  []string `json:"include,omitempty" doc:"paths to restore (all when empty)"`
 	InPlace  bool     `json:"in_place,omitempty" doc:"restore to / (requires include or a scope; the web root and the panel's configuration only); otherwise to /var/lib/monopanel-agent/restore/<snapshot>"`
 	// Scope restores a part of the snapshot by what it is rather than by

@@ -254,12 +254,26 @@ func (s *Server) registerBackups() {
 			changed = schedule != t.Schedule
 			t.Schedule = schedule
 		}
-		if b.ScheduleScope != nil {
+		// The scope a target has is taken back as it is, gone or not: a
+		// schedule turned off for a scope that went keeps it (it says what
+		// the target backed up), and the web UI's edit form sends it back.
+		if b.ScheduleScope != nil && *b.ScheduleScope != t.ScheduleScope {
 			scope, err := s.scheduleScope(ctx, *b.ScheduleScope)
 			if err != nil {
 				return nil, err
 			}
 			t.ScheduleScope = scope
+		}
+		// A schedule backs up only what the panel has: one turned on again
+		// for a scope that went — turned off as it went, the scope kept
+		// (retireBackupScopes) — is refused until the scope is changed, as
+		// each of its runs would fail on it.
+		if t.Schedule != "" && t.ScheduleScope != "" && t.ScheduleScope != "server" {
+			if err := s.validateScope(ctx, t.ScheduleScope); errors.Is(err, store.ErrNotFound) {
+				return nil, huma.Error422UnprocessableEntity("schedule scope " + t.ScheduleScope + ": " + err.Error() + "; give the schedule a scope the panel has")
+			} else if err != nil {
+				return nil, err
+			}
 		}
 		for _, k := range []struct {
 			v   *int
@@ -416,14 +430,17 @@ func (s *Server) registerBackups() {
 				payload.Databases = dumps
 			}
 		}
+		details := map[string]any{"in_place": b.InPlace, "include": payload.Include, "scope": b.Scope}
 		if b.Snapshot == "latest" {
 			payload.Snapshot = shortID(snap)
+			details["asked"] = "latest"
 		}
 		job, err := s.enqueueRestore(ctx, t, payload, p.Login)
 		if err != nil {
 			return nil, err
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "backup.restore", Target: t.Name + " " + b.Snapshot, IP: requestInfo(ctx).IP, Details: map[string]any{"in_place": b.InPlace, "include": payload.Include, "scope": b.Scope}})
+		// The snapshot the job restores, latest as it was resolved.
+		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "backup.restore", Target: t.Name + " " + payload.Snapshot, IP: requestInfo(ctx).IP, Details: details})
 		return &jobRefOutput{Status: http.StatusAccepted, Body: apitypes.JobRef{JobID: job.ID}}, nil
 	})
 }
@@ -578,6 +595,22 @@ func (s *Server) jobBackupRun(ctx context.Context, jc *jobs.Context) error {
 	if res, err := s.restic(ctx, env, 300, "cat", "config"); err != nil {
 		return fail(err)
 	} else if res.ExitCode != 0 {
+		// Only a target no run made a snapshot of yet gets its repository
+		// made here. One that runs did make snapshots in and that restic
+		// finds nothing at now is not made anew: a backup disk not mounted
+		// after a reboot would get a new repository on the root file system
+		// in its place, and the runs would go on into it, the old snapshots
+		// out of sight.
+		made, err := s.db.BackupTargetMadeSnapshots(ctx, t.ID)
+		if err != nil {
+			return fail(err)
+		}
+		if made {
+			if noRepository(res) {
+				return fail(errors.New(repositoryGone(t, res) + "; bring it back (mount it), or remove the target and add it again to start a new repository there"))
+			}
+			return fail(fmt.Errorf("restic cat config (exit %d): %s", res.ExitCode, lastLinesJoin(res.Output, 3)))
+		}
 		jc.Logf("initialising repository %s", t.Repository)
 		init, err := s.restic(ctx, env, 300, "init")
 		if err != nil {

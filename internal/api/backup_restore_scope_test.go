@@ -208,9 +208,10 @@ func TestSnapshotLsEndpoint(t *testing.T) {
 	dump := "/var/lib/monopanel/backups/tmp/run-5/alex_shop.sql"
 	full := "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
 	snap, _ := json.Marshal([]map[string]any{
-		{"id": full, "short_id": "abcdef01", "time": "2026-11-27T03:00:00+05:00", "paths": []string{"/var/www", dump}, "tags": []string{"monopanel"}},
-		{"id": "0123456789abcdef", "short_id": "01234567", "time": "2026-11-26T23:00:00Z", "paths": []string{"/var/www/alex"}, "tags": []string{"monopanel"}},
+		{"id": full, "short_id": "abcdef01", "time": "2026-11-27T03:00:00+05:00", "hostname": testHost, "paths": []string{"/var/www", dump}, "tags": []string{"monopanel"}},
+		{"id": "0123456789abcdef", "short_id": "01234567", "time": "2026-11-26T23:00:00Z", "hostname": testHost, "paths": []string{"/var/www/alex"}, "tags": []string{"monopanel"}},
 	})
+	f.ownHost()
 	var asked []string
 	var mu sync.Mutex
 	f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {

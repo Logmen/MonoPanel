@@ -312,7 +312,8 @@ account, a site or a database as a run by hand does; the
 pencil button changes it and the retention on an existing repository) or manual runs and
 retention by days, weeks and months — after each run, for each scope (server, account, site,
 database) on its own; once the account, site or database a repository's schedule backs up is
-deleted, the schedule is turned off (by hand, the whole server), and the audit log says so; the repository password is generated and shown once, and the S3, B2 and REST
+deleted, the schedule is turned off (by hand; the scope stays, and a schedule is turned on again only with a scope the
+panel has), and the audit log says so; the repository password is generated and shown once, and the S3, B2 and REST
 credentials are stored encrypted. A backup can be run for the whole server, an account, a
 site or a database; a snapshot is restored alongside, into `/var/lib/monopanel-agent/restore/<snapshot>`
 (root's alone), or in place after an explicit confirmation. What to restore is chosen as

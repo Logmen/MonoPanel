@@ -231,15 +231,25 @@ func backupCmd() *cobra.Command {
 			if len(when) > 19 {
 				when = when[:19]
 			}
-			rows = append(rows, []string{s.ShortID, when, strings.Join(s.Tags, ","), strings.Join(s.Paths, " ")})
+			rows = append(rows, []string{s.ShortID, when, s.Hostname, strings.Join(s.Tags, ","), strings.Join(s.Paths, " ")})
 		}
-		table([]string{"ID", "TIME", "TAGS", "PATHS"}, rows)
+		// The host: a repository servers share holds each one's, and
+		// latest is this server's newest.
+		table([]string{"ID", "TIME", "HOST", "TAGS", "PATHS"}, rows)
 		return nil
 	}}
 	snaps.Flags().StringVar(&snapTarget, "target", "", T("имя репозитория", "repository name"))
 	snaps.MarkFlagRequired("target")
 	var rreq apitypes.RestoreRequest
 	restore := &cobra.Command{Use: "restore <snapshot>", Short: T("восстановить снимок (по умолчанию в /var/lib/monopanel-agent/restore/<snapshot>)", "restore a snapshot (into /var/lib/monopanel-agent/restore/<snapshot> by default)"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		// One path a flag since 0.9.14. A list in one, as --include took it
+		// before, would be a single path now, which restic finds nothing
+		// at: the restore would do nothing and say so nowhere.
+		for _, inc := range rreq.Include {
+			if strings.Contains(inc, ",/") {
+				return &exitError{code: 2, msg: fmt.Sprintf(T("--include — один путь на флаг: повторите --include для каждого пути (%s)", "--include takes one path a flag: repeat --include for each path (%s)"), inc)}
+			}
+		}
 		cl, err := newClient()
 		if err != nil {
 			return err
@@ -253,7 +263,7 @@ func backupCmd() *cobra.Command {
 	}}
 	restore.Flags().StringVar(&rreq.Target, "target", "", T("имя репозитория", "repository name"))
 	// One path a flag: a file name may hold a comma.
-	restore.Flags().StringArrayVar(&rreq.Include, "include", nil, T("восстановить только этот путь (флаг повторяется)", "restore only this path (repeat the flag for more)"))
+	restore.Flags().StringArrayVar(&rreq.Include, "include", nil, T("восстановить только этот путь (флаг повторяется, по пути на флаг)", "restore only this path (repeat the flag for more, one path a flag)"))
 	restore.Flags().BoolVar(&rreq.InPlace, "in-place", false, T("восстановить поверх текущих файлов (нужен --include или --scope); база при этом заливается обратно", "restore over the current files (needs --include or --scope); a database is loaded back then"))
 	restore.Flags().StringVar(&rreq.Scope, "scope", "", T("что восстановить: user:<логин> (домашний каталог и базы аккаунта), site:<домен> (файлы сайта), db:<имя> (база); без --include", "what to restore: user:<login> (the home and the account's databases), site:<domain> (the site's files), db:<name> (the database); not with --include"))
 	restore.MarkFlagRequired("target")

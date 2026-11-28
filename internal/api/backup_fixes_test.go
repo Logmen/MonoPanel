@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -306,9 +307,10 @@ func TestRestoreFindsItsSnapshotFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	snaps, _ := json.Marshal([]map[string]any{
-		{"id": "1111111111111111", "short_id": "11111111", "time": "2026-11-26T03:00:00Z", "paths": []string{dump}, "tags": []string{"monopanel", "scope=db:alex_shop"}},
-		{"id": "2222222222222222", "short_id": "22222222", "time": "2026-11-27T03:00:00Z", "paths": []string{"/var/www/alex"}, "tags": []string{"monopanel", "scope=user:alex"}},
+		{"id": "1111111111111111", "short_id": "11111111", "time": "2026-11-26T03:00:00Z", "hostname": testHost, "paths": []string{dump}, "tags": []string{"monopanel", "scope=db:alex_shop"}},
+		{"id": "2222222222222222", "short_id": "22222222", "time": "2026-11-27T03:00:00Z", "hostname": testHost, "paths": []string{"/var/www/alex"}, "tags": []string{"monopanel", "scope=user:alex"}},
 	})
+	f.ownHost()
 	r := &resticCalls{snapshots: string(snaps)}
 	f.agent.ToolHook = r.hook
 	f.call(http.MethodPost, "/backups/targets", map[string]any{"name": "local", "type": "local", "repository": "/var/backups/local"}, http.StatusCreated, nil)
@@ -490,8 +492,12 @@ func TestDeletionRetiresBackupSchedulesOfIt(t *testing.T) {
 	if err := f.db.CreateDatabase(f.ctx, &store.Database{UserID: alex.ID, Name: "alex_shop"}); err != nil {
 		t.Fatal(err)
 	}
-	for name, scope := range map[string]string{"t-user": "user:bob", "t-site": "site:b.example.com", "t-asite": "site:a.example.com", "t-db": "db:alex_shop", "t-keep": "user:alex"} {
-		f.call(http.MethodPost, "/backups/targets", map[string]any{"name": name, "type": "local", "repository": "/var/backups/" + name, "schedule": "weekly sat 04:00", "schedule_scope": scope}, http.StatusCreated, nil)
+	for name, scope := range map[string]string{"t-user": "user:bob", "t-site": "site:b.example.com", "t-asite": "site:a.example.com", "t-db": "db:alex_shop", "t-keep": "user:alex", "t-hand": "user:bob"} {
+		schedule := "weekly sat 04:00"
+		if name == "t-hand" {
+			schedule = "none"
+		}
+		f.call(http.MethodPost, "/backups/targets", map[string]any{"name": name, "type": "local", "repository": "/var/backups/" + name, "schedule": schedule, "schedule_scope": scope}, http.StatusCreated, nil)
 	}
 	target := func(name string) *store.BackupTarget {
 		t.Helper()
@@ -501,9 +507,11 @@ func TestDeletionRetiresBackupSchedulesOfIt(t *testing.T) {
 		}
 		return tg
 	}
+	scopes := map[string]string{"t-user": "user:bob", "t-site": "site:b.example.com", "t-asite": "site:a.example.com", "t-db": "db:alex_shop", "t-keep": "user:alex"}
+	// Turned off, the target keeps its scope: it says what it backed up.
 	retired := func(name string) bool {
 		tg := target(name)
-		return tg.Schedule == "" && tg.ScheduleScope == "server"
+		return tg.Schedule == "" && tg.ScheduleScope == scopes[name]
 	}
 	var ref apitypes.JobRef
 	f.call(http.MethodDelete, "/users/bob?purge=true", nil, http.StatusAccepted, &ref)
@@ -527,7 +535,12 @@ func TestDeletionRetiresBackupSchedulesOfIt(t *testing.T) {
 	if retired("t-keep") {
 		t.Error("the schedule of an account that is there was turned off")
 	}
+	// A target by hand had no schedule to turn off: it is left as it was.
+	if tg := target("t-hand"); tg.Schedule != "" || tg.ScheduleScope != "user:bob" {
+		t.Errorf("a target by hand: %+v", tg)
+	}
 	// What an older panel left: a schedule of an account gone.
+	scopes["t-keep"] = "user:vanished"
 	if _, err := f.db.SQL().ExecContext(f.ctx, `UPDATE backup_targets SET schedule_scope='user:vanished', schedule_at=? WHERE name='t-keep'`, time.Now().Add(-30*24*time.Hour).UTC().Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
@@ -535,11 +548,30 @@ func TestDeletionRetiresBackupSchedulesOfIt(t *testing.T) {
 	if !retired("t-keep") {
 		t.Errorf("the scheduler left a schedule of an account gone: %+v", target("t-keep"))
 	}
+	// Turned off once: the next ticks find nothing to turn off.
+	f.s.scheduledBackups(f.ctx)
 	jobs, _ := f.db.ListJobs(f.ctx, 100, "")
 	for _, j := range jobs {
 		if j.Type == "backup.run" {
 			t.Errorf("a backup of what is gone was queued: %+v", j)
 		}
+	}
+	// A schedule is not turned on again for the scope that went — nor, with
+	// the scope left out, for the whole server —, until the scope changes;
+	// the rest of the target changes as before, its scope sent back as it is
+	// (the web UI's edit form does).
+	for _, body := range []map[string]any{{"schedule": "daily 03:00"}, {"schedule": "daily 03:00", "schedule_scope": "user:bob"}} {
+		if status, raw := f.do(http.MethodPatch, "/backups/targets/t-user", body); status != http.StatusUnprocessableEntity || !strings.Contains(string(raw), "user:bob") {
+			t.Errorf("%v: %d %s", body, status, raw)
+		}
+	}
+	f.call(http.MethodPatch, "/backups/targets/t-user", map[string]any{"schedule": "none", "schedule_scope": "user:bob", "keep_daily": 3}, http.StatusOK, nil)
+	if tg := target("t-user"); tg.KeepDaily != 3 || tg.Schedule != "" || tg.ScheduleScope != "user:bob" {
+		t.Errorf("a change of the retention: %+v", tg)
+	}
+	f.call(http.MethodPatch, "/backups/targets/t-user", map[string]any{"schedule": "daily 03:00", "schedule_scope": "user:alex"}, http.StatusOK, nil)
+	if tg := target("t-user"); tg.Schedule != "daily 03:00" || tg.ScheduleScope != "user:alex" {
+		t.Errorf("a schedule with a scope of the panel's: %+v", tg)
 	}
 	entries, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Limit: 100})
 	n := 0
@@ -573,5 +605,180 @@ func TestClearBackupStagingAtTheStart(t *testing.T) {
 	entries, _ := os.ReadDir(tmp)
 	if len(entries) != 1 || entries[0].Name() != "note" {
 		t.Errorf("left %v", entries)
+	}
+}
+
+// testHost is the name the tests' server goes by (machineName), and so its
+// snapshots' host.
+const testHost = "web-01"
+
+// ownHost makes the fixture's server testHost.
+func (f *siteFixture) ownHost() {
+	f.s.machineName = func() (string, error) { return testHost, nil }
+}
+
+// latest is this server's newest snapshot: in a repository servers share —
+// retention keeps each one's apart — another server's newer one, with a
+// dump of a database of the same name, is neither listed nor restored as
+// latest, with a scope or without; an id takes it. Where this server made
+// none, latest is a 404 that names the newest there. A target whose
+// variables give restic another host name (RESTIC_HOST) takes that one's.
+func TestLatestIsThisServersNewest(t *testing.T) {
+	f := newSiteFixture(t)
+	f.ownHost()
+	alex, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.CreateDatabase(f.ctx, &store.Database{UserID: alex.ID, Name: "alex_shop"}); err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(f.s.cfg.DataDir, "backups", "tmp")
+	ours, theirs := filepath.Join(tmp, "run-3", "alex_shop.sql"), filepath.Join(tmp, "run-7", "alex_shop.sql")
+	snaps, _ := json.Marshal([]map[string]any{
+		{"id": "1111111111111111", "short_id": "11111111", "time": "2026-11-26T03:00:00Z", "hostname": testHost, "paths": []string{"/var/www", ours}, "tags": []string{"monopanel", "scope=server"}},
+		{"id": "2222222222222222", "short_id": "22222222", "time": "2026-11-28T03:00:00Z", "hostname": "web-02", "paths": []string{"/var/www", theirs}, "tags": []string{"monopanel", "scope=server"}},
+	})
+	r := &resticCalls{snapshots: string(snaps)}
+	f.agent.ToolHook = r.hook
+	f.call(http.MethodPost, "/backups/targets", map[string]any{"name": "shared", "type": "local", "repository": "/var/backups/shared"}, http.StatusCreated, nil)
+	var top apitypes.SnapshotListing
+	f.call(http.MethodGet, "/backups/targets/shared/snapshots/latest/ls", nil, http.StatusOK, &top)
+	if len(top.Entries) != 2 || top.Entries[1].Path != ours {
+		t.Errorf("latest at the top: %+v", top.Entries)
+	}
+	restored := func(body map[string]any) []string {
+		t.Helper()
+		r.reset()
+		var ref apitypes.JobRef
+		f.call(http.MethodPost, "/backups/restore", body, http.StatusAccepted, &ref)
+		if j := f.waitJob(ref.JobID); j.Status != store.JobDone {
+			t.Fatalf("%v: %s %s", body, j.Status, j.Error)
+		}
+		var out []string
+		for _, c := range r.list() {
+			if strings.Contains(c, " restore ") {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	if got := restored(map[string]any{"target": "shared", "snapshot": "latest", "scope": "db:alex_shop"}); len(got) != 1 || !strings.Contains(got[0], "restore 11111111 ") || !strings.HasSuffix(got[0], "--include "+ours) {
+		t.Errorf("latest db:alex_shop restored %q, want this server's 11111111 and its dump", got)
+	}
+	if got := restored(map[string]any{"target": "shared", "snapshot": "latest"}); len(got) != 1 || !strings.Contains(got[0], "restore 11111111 ") {
+		t.Errorf("latest restored %q, want this server's 11111111", got)
+	}
+	// The audit log names the snapshot restored, latest as it was resolved.
+	entries, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Limit: 1})
+	if len(entries) != 1 || entries[0].Action != "backup.restore" || entries[0].Target != "shared 11111111" || !strings.Contains(fmt.Sprint(entries[0].Details), "latest") {
+		t.Errorf("audit: %+v", entries)
+	}
+	// By its id, the other server's snapshot is restored as any other.
+	if got := restored(map[string]any{"target": "shared", "snapshot": "22222222", "scope": "db:alex_shop"}); len(got) != 1 || !strings.HasSuffix(got[0], "--include "+theirs) {
+		t.Errorf("22222222 db:alex_shop restored %q", got)
+	}
+	// A server that made none there.
+	f.s.machineName = func() (string, error) { return "web-03", nil }
+	for _, req := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, "/backups/targets/shared/snapshots/latest/ls", nil},
+		{http.MethodGet, "/backups/targets/shared/snapshots/latest/ls?path=/var/www", nil},
+		{http.MethodPost, "/backups/restore", map[string]any{"target": "shared", "snapshot": "latest"}},
+		{http.MethodPost, "/backups/restore", map[string]any{"target": "shared", "snapshot": "latest", "scope": "db:alex_shop"}},
+	} {
+		if status, raw := f.do(req.method, req.path, req.body); status != http.StatusNotFound || !strings.Contains(string(raw), "22222222") || !strings.Contains(string(raw), "web-02") {
+			t.Errorf("%s %s %v on a server that made none: %d %s", req.method, req.path, req.body, status, raw)
+		}
+	}
+	// restic names the snapshots by RESTIC_HOST where a target's variables
+	// give it.
+	f.call(http.MethodPost, "/backups/targets", map[string]any{"name": "named", "type": "local", "repository": "/var/backups/shared", "env": map[string]string{"RESTIC_HOST": "web-02"}}, http.StatusCreated, nil)
+	f.call(http.MethodGet, "/backups/targets/named/snapshots/latest/ls", nil, http.StatusOK, &top)
+	if len(top.Entries) != 2 || top.Entries[1].Path != theirs {
+		t.Errorf("latest of RESTIC_HOST web-02 at the top: %+v", top.Entries)
+	}
+}
+
+// Listing a repository installs restic where no run did yet — a new server
+// that is to restore from the repository of the one it replaces —, and a
+// failed install says so.
+func TestSnapshotsInstallResticFirst(t *testing.T) {
+	f := newSiteFixture(t)
+	f.ownHost()
+	snaps, _ := json.Marshal([]map[string]any{
+		{"id": "1111111111111111", "short_id": "11111111", "time": "2026-11-26T03:00:00Z", "hostname": testHost, "paths": []string{"/var/www"}, "tags": []string{"monopanel", "scope=server"}},
+	})
+	r := &resticCalls{snapshots: string(snaps)}
+	f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
+		if req.Name == "restic" && len(req.Args) > 0 && req.Args[0] == "ls" {
+			return &agent.ToolResponse{Output: `{"time":"2026-11-26T03:00:00Z","struct_type":"snapshot"}` + "\n" + `{"name":"www","type":"dir","path":"/var/www","struct_type":"node"}` + "\n" + `{"name":"alex","type":"dir","path":"/var/www/alex","struct_type":"node"}` + "\n"}
+		}
+		return r.hook(req)
+	}
+	f.call(http.MethodPost, "/backups/targets", map[string]any{"name": "old", "type": "local", "repository": "/var/backups/old"}, http.StatusCreated, nil)
+	installs := func() int {
+		n := 0
+		for _, c := range f.agent.Calls() {
+			if c.Path == "/v1/pkg" && strings.Contains(string(c.Body), `"install"`) && strings.Contains(string(c.Body), `"restic"`) {
+				n++
+			}
+		}
+		return n
+	}
+	f.agent.MissingPackages = map[string]bool{"restic": true}
+	f.agent.MissingTools = map[string]bool{"restic": true}
+	var list []apitypes.Snapshot
+	f.call(http.MethodGet, "/backups/targets/old/snapshots", nil, http.StatusOK, &list)
+	if len(list) != 1 || list[0].ShortID != "11111111" || installs() != 1 {
+		t.Errorf("snapshots without restic: %+v, %d installs", list, installs())
+	}
+	f.agent.MissingTools = map[string]bool{"restic": true}
+	var dir apitypes.SnapshotListing
+	f.call(http.MethodGet, "/backups/targets/old/snapshots/11111111/ls?path=/var/www", nil, http.StatusOK, &dir)
+	if len(dir.Entries) != 1 || installs() != 2 {
+		t.Errorf("ls without restic: %+v, %d installs", dir.Entries, installs())
+	}
+	f.agent.MissingTools = map[string]bool{"restic": true}
+	f.agent.InstallFails = map[string]string{"restic": "No match for argument: restic"}
+	if status, raw := f.do(http.MethodGet, "/backups/targets/old/snapshots", nil); status != http.StatusBadGateway || !strings.Contains(string(raw), "installing it failed") {
+		t.Errorf("an install that fails: %d %s", status, raw)
+	}
+}
+
+// A run makes the repository of a target no run made a snapshot in yet;
+// one that runs did make snapshots in and that restic finds nothing at now
+// — a backup disk not mounted — fails the run rather than getting a new
+// repository in its place.
+func TestBackupRunKeepsToTheRepositoryItMadeSnapshotsIn(t *testing.T) {
+	f := newSiteFixture(t)
+	r := &resticCalls{config: "Fatal: unable to open config file: stat /var/backups/disk/config: no such file or directory\nIs there a repository at the following location?\n/var/backups/disk", configExit: 1}
+	f.agent.ToolHook = r.hook
+	f.call(http.MethodPost, "/backups/targets", map[string]any{"name": "disk", "type": "local", "repository": "/var/backups/disk"}, http.StatusCreated, nil)
+	if j := f.runBackup("disk", "user:alex"); j.Status != store.JobDone {
+		t.Fatalf("the first run: %s %s", j.Status, j.Error)
+	}
+	if !slices.ContainsFunc(r.list(), func(c string) bool { return strings.HasSuffix(c, " init") }) {
+		t.Errorf("the first run made no repository: %q", r.list())
+	}
+	for _, c := range []struct{ out, want string }{
+		{r.config, "any more"},
+		{"Fatal: wrong password or no key found", "restic cat config"},
+	} {
+		r.reset()
+		r.mu.Lock()
+		r.config = c.out
+		r.mu.Unlock()
+		j := f.runBackup("disk", "user:alex")
+		if j.Status != store.JobFailed || !strings.Contains(j.Error, c.want) {
+			t.Errorf("%q: %s %s, want failed with %q", c.out, j.Status, j.Error, c.want)
+		}
+		for _, call := range r.list() {
+			if strings.HasSuffix(call, " init") || strings.Contains(call, " backup ") {
+				t.Errorf("%q: %s", c.out, call)
+			}
+		}
 	}
 }
