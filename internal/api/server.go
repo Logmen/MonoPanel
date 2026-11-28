@@ -128,6 +128,9 @@ type Server struct {
 	// change. Taken before webmailMu, never under it nor under a site's
 	// lock; a render takes seconds (the agent's checks and reloads).
 	mailRenderMu sync.Mutex
+	// mailSizes keeps the measurings of the Maildirs for the lists of
+	// mailboxes (refreshMailboxSizes).
+	mailSizes mailboxSizes
 	// restoreMu keeps an in-place restore and the removal of the home or
 	// the tree it writes into from both going ahead: the removal of an
 	// account or a site holds it from its look for such restores to its
@@ -288,6 +291,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	}
 	s.poolSocketWait, s.nginxWait, s.apacheWait = 10*time.Second, 15*time.Second, apacheWaitDefault
 	s.mailPolicyWait, s.mailPolicyUpdateStep = 200*time.Millisecond, 5*time.Second
+	s.mailSizes.fresh, s.mailSizes.wait = mailboxSizeFresh, mailboxSizeWait
 	s.apacheDial = (&net.Dialer{Timeout: time.Second}).DialContext
 	s.apacheLegacy = path.Join(profile.Web().ApacheConfDir, "monopanel")
 	s.agentWaitStep, s.jobsAgentWait = agentWaitStepFirst, jobsAgentWaitDefault

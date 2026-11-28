@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"monopanel/internal/store"
 )
@@ -212,6 +214,15 @@ func TestAliasRecipients(t *testing.T) {
 			t.Errorf("aliasRecipients(%q) = %q, %q, %v", c.in, got, bad, err)
 		}
 	}
+	// What a migration takes from a source of 0.9.13: a bare domain too, as
+	// it is, once, and listed.
+	got, bare, bad, err := recipientsOf([]string{"@Example.org.", "a@example.com", "@example.org", "@two.example.org"}, true)
+	if err != nil || bad != "" || !slices.Equal(got, []string{"@example.org", "a@example.com", "@two.example.org"}) || !slices.Equal(bare, []string{"@example.org", "@two.example.org"}) {
+		t.Errorf("recipientsOf with bare domains: %q %q %q %v", got, bare, bad, err)
+	}
+	if _, _, bad, err := recipientsOf([]string{"@example.org", "root"}, true); err == nil || bad != "root" {
+		t.Errorf("recipientsOf took %q (%v)", bad, err)
+	}
 }
 
 // Every command takes a domain the way mp mail domain add does (5.4): in any
@@ -262,7 +273,10 @@ func TestMailDomainNameInAnySpelling(t *testing.T) {
 
 // size_bytes is what a mailbox takes on disk (5.3): measured when the
 // mailboxes are listed, saved, and kept as measured last when a measurement
-// does not come; a Maildir that does not exist yet is empty.
+// does not come; a Maildir that does not exist yet is empty. A size measured
+// within a minute stands — the web page lists the mailboxes after each of its
+// actions — and a Maildir slower than the listing is measured all the same,
+// for the next one.
 func TestMailboxSizeIsMeasured(t *testing.T) {
 	f := newMailFixture(t)
 	f.call(http.MethodPost, "/mail/domains", map[string]any{"name": "example.com", "user": "alex"}, http.StatusCreated, nil)
@@ -272,14 +286,28 @@ func TestMailboxSizeIsMeasured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sizes := map[string]string{mailBase + "/example.com/box": "18659", mailBase + "/example.com/box2": "25715"}
+	box, box2 := mailBase+"/example.com/box", mailBase+"/example.com/box2"
+	var mu sync.Mutex
+	sizes := map[string]string{box: "18659", box2: "25715"}
+	setSize := func(dir, n string) { mu.Lock(); sizes[dir] = n; mu.Unlock() }
 	f.agent.ToolHook = func(req agentReq) *agentRes {
 		if req.Name != "du" || len(req.Args) != 2 || req.Args[0] != "-sb" {
 			return nil
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		// What du says when dovecot moved a message from new/ to cur/
 		// under it: a complaint, the total, exit status 1.
 		return &agentRes{ExitCode: 1, Output: fmt.Sprintf("du: cannot access 'new/1.eml': No such file or directory\n%s\t/proc/self/fd/3\n", sizes[req.Args[1]])}
+	}
+	dus := func() int {
+		n := 0
+		for _, c := range f.agent.Calls() {
+			if c.Path == "/v1/tool" && strings.Contains(string(c.Body), `"du"`) {
+				n++
+			}
+		}
+		return n
 	}
 	list := func() map[string]int64 {
 		t.Helper()
@@ -291,6 +319,19 @@ func TestMailboxSizeIsMeasured(t *testing.T) {
 		}
 		return out
 	}
+	idle := func() {
+		t.Helper()
+		for range 200 {
+			f.s.mailSizes.mu.Lock()
+			n := len(f.s.mailSizes.running)
+			f.s.mailSizes.mu.Unlock()
+			if n == 0 {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("the measurings do not end")
+	}
 	if got := list(); got["box@example.com"] != 18659 || got["box2@example.com"] != 25715 {
 		t.Fatalf("sizes listed: %v", got)
 	}
@@ -301,6 +342,17 @@ func TestMailboxSizeIsMeasured(t *testing.T) {
 	if saved.SizeBytes != 18659 || saved.UpdatedAt != before.UpdatedAt {
 		t.Fatalf("saved: %d bytes, updated %v (was %v)", saved.SizeBytes, saved.UpdatedAt, before.UpdatedAt)
 	}
+	// Listed again within the minute: the sizes as saved, no du.
+	setSize(box, "1")
+	if n := dus(); list()["box@example.com"] != 18659 || dus() != n {
+		t.Fatalf("a fresh size measured again: %d du calls after %d", dus(), n)
+	}
+
+	// From here on each listing measures.
+	f.s.mailSizes.mu.Lock()
+	f.s.mailSizes.fresh = 0
+	f.s.mailSizes.mu.Unlock()
+	setSize(box, "18659")
 	// The agent does not answer: the size measured last stays.
 	f.agent.Fail["/v1/tool"] = "agent busy"
 	if got := list(); got["box@example.com"] != 18659 {
@@ -312,6 +364,32 @@ func TestMailboxSizeIsMeasured(t *testing.T) {
 		t.Fatalf("a mailbox without a Maildir: %v", got)
 	}
 	delete(f.agent.Fail, "/v1/tool")
+	delete(f.agent.FailStatus, "/v1/tool")
+
+	// A Maildir slower than the listing waits: the listing shows the size
+	// measured last, and the measuring goes on and saves the new one.
+	f.s.mailSizes.mu.Lock()
+	f.s.mailSizes.wait = 50 * time.Millisecond
+	f.s.mailSizes.mu.Unlock()
+	f.agent.SetBefore(func(path string, body []byte) {
+		if path == "/v1/tool" && strings.Contains(string(body), box2) {
+			time.Sleep(400 * time.Millisecond)
+		}
+	})
+	defer f.agent.SetBefore(nil)
+	setSize(box, "20000")
+	setSize(box2, "30000")
+	if got := list(); got["box@example.com"] != 20000 || got["box2@example.com"] != 0 {
+		t.Fatalf("a slow Maildir held the listing up: %v", got)
+	}
+	idle()
+	if b, err := f.db.GetMailbox(f.ctx, "box2@example.com"); err != nil || b.SizeBytes != 30000 {
+		t.Fatalf("the slow Maildir's size is not saved: %+v %v", b, err)
+	}
+	if got := list(); got["box2@example.com"] != 30000 {
+		t.Fatalf("the next listing: %v", got)
+	}
+	idle()
 }
 
 // A host upgraded from 0.9.13 gets the maps of this version at the API's

@@ -68,6 +68,18 @@
   };
   // Адреса пересылки вводят через запятую или столбиком — пробелов в адресе не бывает.
   const addressList = (s: string) => s.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+  // An alias's recipients, each once: a row saved before 0.9.14 may repeat
+  // one, in another case too (the API folds them since, and so do the CLI
+  // and the TUI).
+  const recipientList = (s: string) => {
+    const seen = new Set<string>();
+    return addressList(s).filter((x) => {
+      const k = x.toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  };
 
   // Всё разом: статус опрашивает почтовые порты, и ждать его, чтобы потом
   // сходить ещё три раза подряд, — это лишняя секунда на пустом месте.
@@ -481,9 +493,9 @@
           {#each aliases as a, i}
             <tr class="rise" style="--i:{i}">
               <td data-label={t('mail.address')} class="font-mono font-medium">{a.address}</td>
-              <td data-label={t('mail.colDest')} class="font-mono text-xs break-all">{addressList(a.destination).join(', ')}</td>
+              <td data-label={t('mail.colDest')} class="font-mono text-xs break-all">{recipientList(a.destination).join(', ')}</td>
               <td data-label=""><div class="row-actions">
-                <button class="btn btn-sm" onclick={() => (aliasEdit = { address: a.address, destinations: addressList(a.destination).join('\n') })} title={t('mail.editAlias')}><Icon name="pencil" size={13} /></button>
+                <button class="btn btn-sm" onclick={() => (aliasEdit = { address: a.address, destinations: recipientList(a.destination).join('\n') })} title={t('mail.editAlias')}><Icon name="pencil" size={13} /></button>
                 <button class="btn btn-danger btn-sm" onclick={() => (del = { kind: 'alias', name: a.address, note: t('mail.delAliasNote') })} title={t('common.delete')}><Icon name="trash" size={13} /></button>
               </div></td>
             </tr>

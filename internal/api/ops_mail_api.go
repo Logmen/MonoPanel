@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -423,12 +424,8 @@ func (s *Server) registerMail() {
 		}
 		// The old key file goes once opendkim signs with the new one: removed
 		// before, it left the KeyTable naming a file that was not there, and
-		// a failed apply the domain without a key. A selector that is no file
-		// name (see mapToken) names no key the panel wrote: nothing is
-		// removed for it.
-		if old != "" && old != d.DKIMSelector && mapToken(old) && mapToken(d.Name) {
-			s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: []string{fmt.Sprintf("%s/keys/%s/%s.private", dkimDir, d.Name, old)}}) //nolint:errcheck // старый ключ уже не нужен
-		}
+		// a failed apply the domain without a key.
+		s.removeOldDKIMKeys(ctx, d, old)
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.domain.dkim", Target: d.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"selector": d.DKIMSelector, "previous": old}})
 		return &mailDomainOutput{Status: http.StatusOK, Body: d}, nil
 	})
@@ -738,20 +735,114 @@ func (s *Server) mailboxFor(ctx context.Context, address string) (*store.Mailbox
 	return b, err
 }
 
-// refreshMailboxSizes measures the Maildirs of the mailboxes listed and saves
-// what changed, as the list of databases refreshes their sizes: size_bytes is
-// what the mailbox takes on disk, measured when it is listed. The measuring
-// has a few seconds in all, four Maildirs at a time; a mailbox not measured in
-// time shows the size measured last.
-func (s *Server) refreshMailboxSizes(ctx context.Context, list []*store.Mailbox) {
-	if len(list) == 0 {
+// removeOldDKIMKeys removes the key files of a mail domain but its current
+// selector's, once opendkim signs with that one: the key the rotation
+// replaced, and any key an earlier rotation left behind when its apply
+// failed — the domain had moved on to the new selector by then, so the next
+// rotation replaced that one, not the key before it. The directory is listed
+// through the agent; where it cannot be, the key replaced alone goes. A
+// selector that is no file name (see mapToken) names no key the panel wrote:
+// nothing is removed for it.
+func (s *Server) removeOldDKIMKeys(ctx context.Context, d *store.MailDomain, old string) {
+	if !mapToken(d.Name) || !mapToken(d.DKIMSelector) {
 		return
 	}
-	actx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	sizes := make([]int64, len(list))
-	measured := make([]bool, len(list))
-	sem := make(chan struct{}, 4)
+	dir := fmt.Sprintf("%s/keys/%s", dkimDir, d.Name)
+	var paths []string
+	stale := func(selector string) {
+		if p := dir + "/" + selector + ".private"; selector != d.DKIMSelector && mapToken(selector) && !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	if old != "" {
+		stale(old)
+	}
+	if list, err := s.agent.ListDir(ctx, dir); err == nil {
+		for _, e := range list.Entries {
+			if selector, ok := strings.CutSuffix(e.Name, ".private"); ok && !e.IsDir {
+				stale(selector)
+			}
+		}
+	}
+	if len(paths) > 0 {
+		s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: paths}) //nolint:errcheck // старые ключи уже не нужны
+	}
+}
+
+// mailboxSizeFresh is how long a mailbox's measured size stands before a
+// listing measures it again: the web page lists the mailboxes after each of
+// its actions, and a du of every Maildir for each would make every click wait.
+// mailboxSizeWait is how long a listing waits for the measurings it started,
+// mailboxSizeTimeout how long one may take in all: one not done in time goes
+// on and is saved, and the next listing shows it.
+const (
+	mailboxSizeFresh   = time.Minute
+	mailboxSizeWait    = 2 * time.Second
+	mailboxSizeTimeout = 2 * time.Minute
+)
+
+// mailboxSizes keeps track of the measurings of the Maildirs
+// (refreshMailboxSizes): when each mailbox was last measured, which ones are
+// being measured now, and the four at a time they share across the requests.
+type mailboxSizes struct {
+	mu      sync.Mutex
+	fresh   time.Duration // mailboxSizeFresh; tests shorten them
+	wait    time.Duration // mailboxSizeWait
+	at      map[int64]time.Time
+	running map[int64]bool
+	slots   chan struct{}
+}
+
+// claim reports whether the mailbox is due a measuring — not measured within
+// fresh, nor being measured now — and marks it as being measured if it is.
+// It hands out the slots the measurings share.
+func (m *mailboxSizes) claim(id int64, now time.Time) (chan struct{}, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.slots == nil {
+		m.at, m.running, m.slots = map[int64]time.Time{}, map[int64]bool{}, make(chan struct{}, 4)
+	}
+	if m.running[id] || (!m.at[id].IsZero() && now.Sub(m.at[id]) < m.fresh) {
+		return nil, false
+	}
+	m.running[id] = true
+	return m.slots, true
+}
+
+// waiting is how long a listing waits for its measurings.
+func (m *mailboxSizes) waiting() time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.wait <= 0 {
+		return mailboxSizeWait
+	}
+	return m.wait
+}
+
+// done ends a measuring; one that failed leaves the mailbox due another.
+func (m *mailboxSizes) done(id int64, measured bool, now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.running, id)
+	if measured {
+		m.at[id] = now
+	}
+}
+
+// refreshMailboxSizes measures the Maildirs of the mailboxes listed and saves
+// what changed, as the list of databases refreshes their sizes: size_bytes is
+// what the mailbox takes on disk. A mailbox measured within mailboxSizeFresh
+// shows that size as saved; the others are measured, four Maildirs at a time,
+// and the listing waits mailboxSizeWait for them. A measuring not done by
+// then goes on by itself and saves its result for the next listing; until
+// then the mailbox shows the size measured last.
+func (s *Server) refreshMailboxSizes(ctx context.Context, list []*store.Mailbox) {
+	type size struct {
+		i int
+		n int64
+	}
+	got := make(chan size, len(list))
+	bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), mailboxSizeTimeout)
 	var wg sync.WaitGroup
 	for i, b := range list {
 		// The Maildir is the domain and the local part as path components:
@@ -759,23 +850,48 @@ func (s *Server) refreshMailboxSizes(ctx context.Context, list []*store.Mailbox)
 		if !mapToken(b.Domain) || !mapToken(b.LocalPart) || b.Address != b.LocalPart+"@"+b.Domain {
 			continue
 		}
+		slots, due := s.mailSizes.claim(b.ID, time.Now())
+		if !due {
+			continue
+		}
 		wg.Add(1)
-		go func(i int, dir string) {
+		go func(i int, id, last int64, dir string) {
 			defer wg.Done()
+			n, measured := int64(0), false
+			defer func() { s.mailSizes.done(id, measured, time.Now()) }()
 			select {
-			case sem <- struct{}{}:
-			case <-actx.Done():
+			case slots <- struct{}{}:
+			case <-bg.Done():
 				return
 			}
-			defer func() { <-sem }()
-			sizes[i], measured[i] = s.maildirBytes(actx, dir)
-		}(i, mailBase+"/"+b.Domain+"/"+b.LocalPart)
+			n, measured = s.maildirBytes(bg, dir)
+			<-slots
+			if !measured {
+				return
+			}
+			if n != last {
+				s.db.SetMailboxSize(bg, id, n) //nolint:errcheck // size refresh is informational
+			}
+			got <- size{i, n}
+		}(i, b.ID, b.SizeBytes, mailBase+"/"+b.Domain+"/"+b.LocalPart)
 	}
-	wg.Wait()
-	for i, b := range list {
-		if measured[i] && sizes[i] != b.SizeBytes {
-			b.SizeBytes = sizes[i]
-			s.db.SetMailboxSize(ctx, b.ID, sizes[i]) //nolint:errcheck // size refresh is informational
+	all := make(chan struct{})
+	go func() {
+		wg.Wait()
+		cancel()
+		close(all)
+	}()
+	select {
+	case <-all:
+	case <-time.After(s.mailSizes.waiting()):
+	case <-ctx.Done():
+	}
+	for {
+		select {
+		case r := <-got:
+			list[r.i].SizeBytes = r.n
+		default:
+			return
 		}
 	}
 }

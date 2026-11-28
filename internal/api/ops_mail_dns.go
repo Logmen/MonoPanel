@@ -22,24 +22,28 @@ import (
 // selector of the key replaced, "" for a domain's first.
 func newDKIMSelector(old string, now time.Time) string {
 	base := "mp" + now.UTC().Format("20060102")
-	next := base
-	if suffix, same := strings.CutPrefix(old, base); same {
-		switch {
-		case suffix == "":
-			next = base + "b"
-		case len(suffix) == 1 && suffix[0] >= 'b' && suffix[0] < 'z':
-			next = base + string(suffix[0]+1)
-		default:
-			// Past z, or a selector of this day the panel did not make (a
-			// migration keeps the source's): the time of day, which no
-			// rotation of the day has taken.
-			next = base + "t" + now.UTC().Format("150405")
-		}
+	suffix, same := strings.CutPrefix(old, base)
+	switch {
+	case !same:
+		return base
+	case suffix == "":
+		return base + "b"
+	case len(suffix) == 1 && suffix[0] >= 'b' && suffix[0] < 'z':
+		return base + string(suffix[0]+1)
 	}
-	if next == old {
-		next += "b"
+	// Past z, or a selector of this day the panel did not make (a migration
+	// keeps the source's): the time of day, which no rotation of the day has
+	// taken. Another one in the same second counts on from the selector it
+	// replaces (…t153045b, …c, past z …zb), never back to one of before.
+	stamp := base + "t" + now.UTC().Format("150405")
+	rest, again := strings.CutPrefix(old, stamp)
+	if !again {
+		return stamp
 	}
-	return next
+	if n := len(rest); n > 0 && rest[n-1] >= 'b' && rest[n-1] < 'z' {
+		return stamp + rest[:n-1] + string(rest[n-1]+1)
+	}
+	return stamp + rest + "b"
 }
 
 // mailLookup resolves a record for the DNS check of a mail domain: in public
@@ -278,7 +282,9 @@ func (s *Server) mailAddressHere(ctx context.Context, d *store.MailDomain, local
 // reportsRefused lists the rua= and ruf= addresses of a DMARC record that are
 // at a mail domain of the same account here and that this server does not
 // take. An address elsewhere is not this server's to judge, and another
-// account's domain is none of this one's business.
+// account's domain is none of this one's business. Nor is a send-only
+// domain's: its mail, the reports' mailbox too, is received by its mail
+// provider, and the panel keeps no mailbox or alias of it to look at.
 func (s *Server) reportsRefused(ctx context.Context, d *store.MailDomain, record string) []string {
 	var out []string
 	for _, tag := range strings.Split(record, ";") {
@@ -304,6 +310,9 @@ func (s *Server) reportsRefused(ctx context.Context, d *store.MailDomain, record
 					continue
 				}
 				owner = other
+			}
+			if owner.SendOnly {
+				continue
 			}
 			if !s.mailAddressHere(ctx, owner, local) && !slices.Contains(out, local+"@"+domain) {
 				out = append(out, local+"@"+domain)

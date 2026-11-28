@@ -996,6 +996,16 @@ func splitAddress(addr string) (local, domain string, err error) {
 // example.com", which nothing in the panel says. bad is the recipient
 // refused, as given.
 func aliasRecipients(in []string) (dests []string, bad string, err error) {
+	dests, _, bad, err = recipientsOf(in, false)
+	return dests, bad, err
+}
+
+// recipientsOf is aliasRecipients that, with bare, keeps a bare
+// "@example.com" as well — in lower case, once — and lists those it kept.
+// A migration takes them so from a source of 0.9.13 or older, which accepted
+// them: the maps carry them as they carry such a row of an upgraded server,
+// and the alias delivers as it did there.
+func recipientsOf(in []string, bare bool) (dests, domains []string, bad string, err error) {
 	dests = []string{}
 	seen := map[string]bool{}
 	for _, raw := range in {
@@ -1005,19 +1015,25 @@ func aliasRecipients(in []string) (dests []string, bad string, err error) {
 		}
 		local, domain, err := splitAddress(to)
 		if err != nil {
-			return nil, to, err
-		}
-		if local == "@" {
-			return nil, to, errors.New("a recipient must be a full address like user@example.com; for the same name at another domain, write that name out")
+			return nil, nil, to, err
 		}
 		addr := local + "@" + domain
+		if local == "@" {
+			if !bare {
+				return nil, nil, to, errors.New("a recipient must be a full address like user@example.com; for the same name at another domain, write that name out")
+			}
+			addr = "@" + domain
+			if !seen[addr] {
+				domains = append(domains, addr)
+			}
+		}
 		if seen[addr] {
 			continue
 		}
 		seen[addr] = true
 		dests = append(dests, addr)
 	}
-	return dests, "", nil
+	return dests, domains, "", nil
 }
 
 // mailDomainFor resolves a domain and checks that the caller owns it. The

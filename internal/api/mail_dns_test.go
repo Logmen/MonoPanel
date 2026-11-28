@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/miekg/dns"
 
+	"monopanel/internal/agent"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/store"
 )
@@ -143,6 +145,17 @@ func TestMailDNSDMARCReports(t *testing.T) {
 	if r := dmarc("shop.example.net"); strings.Contains(r.Value, "rua=") || r.Warning != "" || !strings.Contains(r.Note, "your mail provider") {
 		t.Fatalf("a send-only domain: %+v", r)
 	}
+	// And so are the addresses of its published record — the usual setup of
+	// a domain whose mail is at Google or Microsoft — and the reports another
+	// domain of the account sends there.
+	records["TXT _dmarc.shop.example.net"] = []string{"v=DMARC1; p=none; rua=mailto:dmarc@shop.example.net; ruf=mailto:postmaster@shop.example.net"}
+	if r := dmarc("shop.example.net"); r.Status != "ok" || r.Warning != "" {
+		t.Fatalf("a send-only domain's published record with reports to itself: %+v", r)
+	}
+	records["TXT _dmarc.example.com"] = []string{"v=DMARC1; p=none; rua=mailto:dmarc@shop.example.net,mailto:nobody@example.com"}
+	if r := dmarc("example.com"); r.Status != "ok" || strings.Contains(r.Warning, "shop.example.net") || !strings.Contains(r.Warning, "nobody@example.com") {
+		t.Fatalf("reports to a send-only domain of the account: %+v", r)
+	}
 }
 
 // Every DKIM key has a selector of its own (5.2): a rotation on the day the
@@ -184,6 +197,42 @@ func TestMailDKIMRotationGetsANewSelector(t *testing.T) {
 			t.Fatalf("new key written at call %d, old one removed at %d", wrote, removed)
 		}
 	}
+
+	// A rotation whose apply fails leaves the domain on its new selector and
+	// the key before it on disk; the next rotation that goes through
+	// removes that one as well, not only the key it replaces.
+	kept := d.DKIMSelector
+	f.agent.Fail["/v1/config/apply"] = "no space left on device"
+	f.call(http.MethodPost, "/mail/domains/example.com/dkim", nil, http.StatusBadGateway, nil)
+	delete(f.agent.Fail, "/v1/config/apply")
+	failed, err := f.db.GetMailDomain(f.ctx, "example.com")
+	if err != nil || failed.DKIMSelector == kept {
+		t.Fatalf("after the failed rotation: %+v %v", failed, err)
+	}
+	keys := dkimDir + "/keys/example.com"
+	f.agent.DirEntries[keys] = []string{kept + ".private", "notes.txt"}
+	from := len(f.agent.Calls())
+	f.call(http.MethodPost, "/mail/domains/example.com/dkim", nil, http.StatusOK, &d)
+	var removed []string
+	for _, c := range f.agent.Calls()[from:] {
+		if c.Path == "/v1/paths/remove" {
+			var req agent.RemovePathsRequest
+			if err := json.Unmarshal(c.Body, &req); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range req.Paths {
+				if strings.HasPrefix(p, keys+"/") {
+					removed = append(removed, p)
+				}
+			}
+		}
+	}
+	slices.Sort(removed)
+	want := []string{keys + "/" + failed.DKIMSelector + ".private", keys + "/" + kept + ".private"}
+	slices.Sort(want)
+	if !slices.Equal(removed, want) {
+		t.Fatalf("removed %q, want %q (current %s)", removed, want, d.DKIMSelector)
+	}
 }
 
 func TestNewDKIMSelector(t *testing.T) {
@@ -196,6 +245,9 @@ func TestNewDKIMSelector(t *testing.T) {
 		{"mp20261128y", "mp20261128z"},
 		{"mp20261128z", "mp20261128t153045"},
 		{"mp20261128t153045", "mp20261128t153045b"},
+		{"mp20261128t153045b", "mp20261128t153045c"},
+		{"mp20261128t153045z", "mp20261128t153045zb"},
+		{"mp20261128t153044c", "mp20261128t153045"},
 		{"mp20261128-source", "mp20261128t153045"},
 		{"default", "mp20261128"},
 	} {
@@ -203,6 +255,17 @@ func TestNewDKIMSelector(t *testing.T) {
 		if got != c.want || got == c.old || !dkimSelectorRe.MatchString(got) {
 			t.Errorf("newDKIMSelector(%q) = %q, want %q", c.old, got, c.want)
 		}
+	}
+	// Rotations one after another, many in the same second: none of the day
+	// gets a selector an earlier one had (past z, the second's own stamp
+	// came back before).
+	seen := map[string]bool{}
+	for sel, i := "", 0; i < 80; i++ {
+		sel = newDKIMSelector(sel, at)
+		if seen[sel] || !dkimSelectorRe.MatchString(sel) {
+			t.Fatalf("rotation %d: selector %q again or not a DNS label (seen %d)", i, sel, len(seen))
+		}
+		seen[sel] = true
 	}
 	// The day is UTC's, whatever the host's zone.
 	if got := newDKIMSelector("", time.Date(2026, 11, 29, 1, 0, 0, 0, time.FixedZone("+05", 5*3600))); got != "mp20261128" {

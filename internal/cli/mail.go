@@ -283,12 +283,30 @@ func mailDomainCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		// Whether the domain had a key: a first one (a domain added with
+		// --no-dkim) has no previous selector to speak of. Unknown, it is
+		// taken for a rotation.
+		rotation := true
+		if !g.json {
+			if list, err := cl.MailDomains(cmd.Context()); err == nil {
+				for _, d := range list {
+					if d.Name == mailName(args[0]) {
+						rotation = d.DKIMSelector != ""
+					}
+				}
+			}
+		}
 		d, err := cl.MailDKIM(cmd.Context(), args[0])
 		if err != nil {
 			return err
 		}
 		if g.json {
 			return printJSON(d)
+		}
+		if !rotation {
+			fmt.Printf(T("ключ выпущен, селектор %s: опубликуйте TXT-запись %s._domainkey.%s (mp mail domain dns %s), иначе подпись писем не будет сходиться\n",
+				"key issued, selector %s: publish the TXT record %s._domainkey.%s (mp mail domain dns %s), or the signatures will not verify\n"), d.DKIMSelector, d.DKIMSelector, d.Name, d.Name)
+			return nil
 		}
 		// Every key has a selector of its own: the record of the previous one
 		// stays valid for the mail signed before the rotation.
