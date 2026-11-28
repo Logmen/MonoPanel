@@ -343,8 +343,8 @@ func (s *Server) removeApp(ctx context.Context, a *store.App) error {
 // systemd specifier, and with an env file its ${VAR} expanded with the
 // file's variables, as before 0.9.0, instead of coming out empty
 // (render.AppUnit.ExecCommand); a stored command that wrote a % as %% for
-// systemd is first written with a single % (unescapeAppPercents). A unit
-// already as the template writes it is left alone. The services keep
+// systemd was written with a single % before the API served (MoveAppCommands).
+// A unit already as the template writes it is left alone. The services keep
 // running; the next start uses the new unit.
 func (s *Server) refreshAppUnits(ctx context.Context) {
 	apps, err := s.db.ListApps(ctx, 0)
@@ -352,7 +352,6 @@ func (s *Server) refreshAppUnits(ctx context.Context) {
 		s.log.Warn("apps: cannot list them to refresh their units", "err", err)
 		return
 	}
-	s.unescapeAppPercents(ctx, apps)
 	reload := false
 	for _, a := range apps {
 		changed, err := s.writeApp(ctx, a)
@@ -366,46 +365,6 @@ func (s *Server) refreshAppUnits(ctx context.Context) {
 		if _, err := s.agent.Service(ctx, "", "daemon-reload"); err != nil {
 			s.log.Warn("apps: daemon-reload after refreshing their units", "err", err)
 		}
-	}
-}
-
-// settingAppPercents is "yes" once the stored app commands were moved to
-// 0.9.14's reading of a % (unescapeAppPercents), on a new install too, with
-// no app to move.
-const settingAppPercents = "apps.command_percent"
-
-// unescapeAppPercents moves, once, the stored commands of 0.9.13 and older to
-// how a command reads now. They went into ExecStart= as typed, and systemd
-// read every % there as a specifier: %% was the only way to write a % (date
-// +%%F). Since 0.9.14 a command runs as typed (render.AppUnit.ExecCommand
-// writes each % as %%), so such a %% would reach the program as %%, and
-// date print "%F": each %% is written as the % it gave, read left to right
-// as systemd read it. Every command changed is logged and in the audit log;
-// a specifier (%h, %n …) was expanded by systemd and no longer is.
-func (s *Server) unescapeAppPercents(ctx context.Context, apps []*store.App) {
-	if v, err := s.db.GetSetting(ctx, settingAppPercents); v == "yes" || err != nil && !errors.Is(err, store.ErrNotFound) {
-		return
-	}
-	// Recorded first: this runs at most once — a second pass would halve
-	// what the first one gave (%%%% is %% now), and a %% typed since is the
-	// user's.
-	if err := s.db.SetSetting(ctx, settingAppPercents, "yes"); err != nil {
-		s.log.Warn("apps: cannot record the move of the commands to a single %, left for the next start", "err", err)
-		return
-	}
-	for _, a := range apps {
-		if !strings.Contains(a.Command, "%%") {
-			continue
-		}
-		was := a.Command
-		a.Command = strings.ReplaceAll(was, "%%", "%")
-		if err := s.db.UpdateApp(ctx, a); err != nil {
-			a.Command = was
-			s.log.Error("apps: cannot write the command with a single % for each %% (0.9.13's way of writing a %): it reaches the program with %% now; mp app set --command", "unit", a.Unit(), "err", err)
-			continue
-		}
-		s.log.Warn("apps: the command wrote a % as %%, as systemd needed up to 0.9.13; it runs as typed now, so it is stored with a single %", "unit", a.Unit(), "was", was, "command", a.Command)
-		s.db.Audit(ctx, store.AuditEntry{Actor: "system", Action: "app.update", Target: a.Login + "/" + a.Name, Details: map[string]any{"command": a.Command, "was": was, "reason": "a % is written as itself since 0.9.14, not as systemd's %%"}})
 	}
 }
 

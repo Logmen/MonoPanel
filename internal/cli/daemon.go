@@ -125,6 +125,9 @@ func apiCmd() *cobra.Command {
 		defer cancel()
 		// Before the workers: no job writes the dumps' directories yet.
 		srv.ClearBackupStaging()
+		// Before the workers and the servers: the commands stored by 0.9.13
+		// move once, and none typed or imported since is taken for one.
+		srv.MoveAppCommands(ctx)
 		runner.Start(rctx)
 		err = srv.Serve(rctx, ln)
 		if err != nil && ctx.Err() == nil {

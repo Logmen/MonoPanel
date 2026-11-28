@@ -268,6 +268,13 @@ func (s *Server) migrationPlan(ctx context.Context, req apitypes.MigrationSource
 	if len(b.Apps) > 0 {
 		warn("user", plan.Login, fmt.Sprintf("app services: %d; they will arrive switched off", len(b.Apps)), "check their environment and ports, then mp app start")
 	}
+	if bundleAppsForSystemd(b) {
+		for _, a := range b.Apps {
+			if w := appCommandPlanWarning(a); w != "" && v.why(a) == "" {
+				warn("app", shown(a.Name), w, "")
+			}
+		}
+	}
 	if len(b.Valkey) > 0 && s.valkeyLayout(ctx) == nil {
 		warn("user", plan.Login, fmt.Sprintf("Valkey instances: %d, but Valkey is not installed here, so they will not be created", len(b.Valkey)), "mp stack install valkey before the migration")
 	}
@@ -570,7 +577,8 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 			jc.Logf("cron jobs moved: %d", cron)
 		}
 	}
-	apps := 0
+	apps, units := 0, 0
+	forSystemd := bundleAppsForSystemd(b)
 	for _, a := range b.Apps {
 		if v.why(a) != "" {
 			continue
@@ -582,12 +590,34 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 			failed++
 			continue
 		}
+		// A command of 0.9.13 or older read the way a command reads here,
+		// as the first start of 0.9.14 read the ones stored on a server.
+		var move appCommandMove
+		moved := false
+		if forSystemd {
+			move, moved = s.importAppCommand(&app, u, jc.Logf)
+		}
 		if err := s.db.CreateApp(ctx, &app); err != nil {
 			jc.Logf("app %s: %v", a.Name, err)
 			failed++
 			continue
 		}
+		if moved {
+			move.audit(ctx, s.db, &app)
+		}
 		apps++
+		// Its unit, switched off: without it mp app start found no unit
+		// until the API's next start wrote it (refreshAppUnits).
+		if _, err := s.writeApp(ctx, &app); err != nil {
+			jc.Logf("app %s: its unit: %v; mp app set %s --user %s writes it again", app.Name, err, app.Name, app.Login)
+			continue
+		}
+		units++
+	}
+	if units > 0 {
+		if _, err := s.agent.Service(ctx, "", "daemon-reload"); err != nil {
+			jc.Logf("app services: daemon-reload: %v", err)
+		}
 	}
 	if apps > 0 {
 		jc.Logf("app services moved: %d, switched off; check their environment and start them", apps)
