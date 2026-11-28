@@ -294,20 +294,26 @@ func (m *restoreMerge) merge(stagingFd int, staging string, includes []string) {
 			unix.Close(sp) //nolint:errcheck // a directory opened for reading
 			continue
 		}
-		// Missing directories on the way are made as restic makes them,
-		// root's and 0700; in the configuration directory as setup makes
-		// them, root's and the service group's; in the data directory the
-		// service user's.
-		mode, uid, gid := uint32(0o700), -1, -1
+		// Missing directories on the way are made in a home as the snapshot
+		// has them — restic restored them into the staging with their
+		// owner, mode and ACLs: made root's and 0700, the parent of a file
+		// restored alone would keep the account and the web server out of
+		// it —; in the configuration directory as setup makes them, root's
+		// and the service group's; in the data directory the service
+		// user's.
+		var dp int
 		switch root.kind {
+		case inPlaceHomes:
+			dp, err = m.openLiveParent(stagingFd, staging, root.dir, filepath.Dir(inc))
 		case inPlaceConfig:
+			mode, gid := uint32(0o700), -1
 			if m.svcGID >= 0 {
 				mode, gid = 0o750, m.svcGID
 			}
-		case inPlaceData:
-			uid, gid = m.svcUID, m.svcGID
+			dp, err = openDirBelowOwned(root.dir, filepath.Dir(inc), true, mode, -1, gid)
+		default:
+			dp, err = openDirBelowOwned(root.dir, filepath.Dir(inc), true, 0o700, m.svcUID, m.svcGID)
 		}
-		dp, err := openDirBelowOwned(root.dir, filepath.Dir(inc), true, mode, uid, gid)
 		if err != nil {
 			unix.Close(sp) //nolint:errcheck // a directory opened for reading
 			m.fail(inc, err)
@@ -317,6 +323,84 @@ func (m *restoreMerge) merge(stagingFd int, staging string, includes []string) {
 		unix.Close(sp) //nolint:errcheck // a directory opened for reading
 		unix.Close(dp) //nolint:errcheck // a directory opened for reading
 	}
+}
+
+// openLiveParent opens dir, the live directory an include of a home goes
+// into, below the tree root (the web root) without following a symlink
+// (openDirBelow), and makes each directory missing on the way as the
+// staging has it: restic restored the include's parents there with the
+// snapshot's owner, mode and ACLs, sanitize made them safe, and the merge
+// moves only the include itself. The staged parents exist — the include's
+// own staged directory was opened on the same way — and are directories
+// (walked without following a symlink); a way that keeps its own owner and
+// mode (keepsOwnMeta) gets a directory of root's as before.
+func (m *restoreMerge) openLiveParent(stagingFd int, staging, root, dir string) (int, error) {
+	if !cleanAbs(dir) || !atOrBelow(dir, root) {
+		return -1, fmt.Errorf("%s is not below %s", dir, root)
+	}
+	cur, err := openDirTrusted(root)
+	if err != nil {
+		return -1, err
+	}
+	scur, err := openDirAt(stagingFd, staging, strings.TrimPrefix(root, "/"), false, 0)
+	if err != nil {
+		unix.Close(cur) //nolint:errcheck // a directory opened for reading
+		return -1, err
+	}
+	defer func() { unix.Close(scur) }() //nolint:errcheck // a directory opened for reading
+	rel := strings.TrimPrefix(strings.TrimPrefix(dir, root), "/")
+	p := root
+	for _, name := range strings.Split(rel, "/") {
+		if name == "" {
+			continue
+		}
+		if name == "." || name == ".." {
+			unix.Close(cur) //nolint:errcheck // a directory opened for reading
+			return -1, fmt.Errorf("invalid path component %q in %s", name, dir)
+		}
+		p = filepath.Join(p, name)
+		snext, serr := unix.Openat(scur, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if serr != nil {
+			unix.Close(cur) //nolint:errcheck // a directory opened for reading
+			return -1, &os.PathError{Op: "open", Path: filepath.Join(staging, p), Err: serr}
+		}
+		unix.Close(scur) //nolint:errcheck // a directory opened for reading
+		scur = snext
+		next, err := unix.Openat(cur, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		made := false
+		if errors.Is(err, unix.ENOENT) {
+			if err = unix.Mkdirat(cur, name, 0o700); err != nil && !errors.Is(err, unix.EEXIST) {
+				unix.Close(cur) //nolint:errcheck // a directory opened for reading
+				return -1, &os.PathError{Op: "mkdir", Path: p, Err: err}
+			}
+			made = err == nil
+			next, err = unix.Openat(cur, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		}
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+			unix.Close(cur) //nolint:errcheck // a directory opened for reading
+			return -1, fmt.Errorf("%w: refusing %s", errSymlinkComponent, p)
+		}
+		if err != nil {
+			unix.Close(cur) //nolint:errcheck // a directory opened for reading
+			return -1, &os.PathError{Op: "open", Path: p, Err: err}
+		}
+		if made && !m.keepsOwnMeta(p) {
+			var sst unix.Stat_t
+			err := unix.Fstat(scur, &sst)
+			if err == nil {
+				err = setMeta(next, cur, name, &sst)
+			}
+			if err != nil {
+				unix.Close(cur)  //nolint:errcheck // a directory opened for reading
+				unix.Close(next) //nolint:errcheck // a directory opened for reading
+				return -1, &os.PathError{Op: "restore the metadata of", Path: p, Err: err}
+			}
+			copyXattrs(scur, next)
+		}
+		unix.Close(cur) //nolint:errcheck // a directory opened for reading
+		cur = next
+	}
+	return cur, nil
 }
 
 // root merges the staged copy of a tree itself — the web root, the

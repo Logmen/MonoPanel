@@ -123,6 +123,8 @@ func apiCmd() *cobra.Command {
 		// leave them running while nothing serves the panel.
 		rctx, cancel := context.WithCancel(ctx)
 		defer cancel()
+		// Before the workers: no job writes the dumps' directories yet.
+		srv.ClearBackupStaging()
 		runner.Start(rctx)
 		err = srv.Serve(rctx, ln)
 		if err != nil && ctx.Err() == nil {

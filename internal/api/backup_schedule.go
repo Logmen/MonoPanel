@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,6 +137,17 @@ func (s *Server) scheduledBackups(ctx context.Context) {
 		s.backupsQueued.due = map[int64]time.Time{}
 	}
 	for _, t := range targets {
+		// A target whose schedule backs up what the panel no longer has —
+		// removed by a way that did not retire it, or before 0.9.14, which
+		// left such targets as they were — has its schedule turned off
+		// rather than queued: each run would fail on it, and an account
+		// made under the login later would be backed up unasked.
+		if t.ScheduleScope != "" && t.ScheduleScope != "server" {
+			if err := s.validateScope(ctx, t.ScheduleScope); errors.Is(err, store.ErrNotFound) {
+				s.retireBackupScopes(ctx, err.Error(), func(format string, args ...any) { s.log.Info(fmt.Sprintf(format, args...)) }, t.ScheduleScope)
+				continue
+			}
+		}
 		b, ok := parseBackupSchedule(t.Schedule)
 		if !t.Enabled || !ok {
 			continue
@@ -159,6 +172,39 @@ func (s *Server) scheduledBackups(ctx context.Context) {
 		if job.CreatedAt.Std().After(now.Add(-time.Minute)) {
 			s.log.Info("scheduled backup", "target", t.Name, "schedule", t.Schedule, "scope", scope, "job", job.ID)
 		}
+	}
+}
+
+// retireBackupScopes turns off the schedule of each target that backs up one
+// of scopes — an account, a site or a database that is gone (why says how):
+// its scheduled runs would fail on it from then on, and an account, a site or
+// a database made later under the same name would be backed up into the
+// target without anybody asking for it. The target stays, by hand, for the
+// whole server as a run takes it without a scope; the change goes into the
+// audit log and, through logf, into the log of the job that removed what it
+// named.
+func (s *Server) retireBackupScopes(ctx context.Context, why string, logf func(format string, args ...any), scopes ...string) {
+	targets, err := s.db.ListBackupTargets(ctx)
+	if err != nil {
+		logf("warning: the backup targets were not checked for %s: %v", strings.Join(scopes, ", "), err)
+		return
+	}
+	for _, t := range targets {
+		if !slices.Contains(scopes, t.ScheduleScope) {
+			continue
+		}
+		was, scope := t.Schedule, t.ScheduleScope
+		t.Schedule, t.ScheduleScope = "", "server"
+		if err := s.db.UpdateBackupTargetSettings(ctx, t, was != ""); err != nil {
+			logf("warning: backup target %s still backs up %s on its schedule: %v", t.Name, scope, err)
+			continue
+		}
+		s.db.Audit(ctx, store.AuditEntry{Actor: "system", Action: "backup.target.update", Target: t.Name, Details: map[string]any{"schedule": "", "scope": "server", "was": strings.TrimSpace(was + " " + scope), "reason": why}})
+		if was == "" {
+			logf("backup target %s: its scope %s is gone: the scope is the server now", t.Name, scope)
+			continue
+		}
+		logf("backup target %s: its schedule (%s) backed up %s, which is gone: by hand now (mp backup target set %s --schedule … --scope …)", t.Name, was, scope, t.Name)
 	}
 }
 

@@ -154,6 +154,14 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 			return fail(err)
 		}
 	}
+	// Backup targets whose schedule backed up one of the sites stop doing so.
+	var siteScopes []string
+	for _, site := range sites {
+		siteScopes = append(siteScopes, "site:"+site.Domain)
+	}
+	if len(siteScopes) > 0 {
+		s.retireBackupScopes(ctx, "the site was deleted with the account "+u.Login, jc.Logf, siteScopes...)
+	}
 	// A site gone may have been the one for the clients without SNI of its
 	// address: the default server stops naming its certificate's files
 	// before they go.
@@ -197,6 +205,7 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 		}
 		s.pmaDropDatabases(ctx, db.Name)
 		jc.Logf("database %s dropped", db.Name)
+		s.retireBackupScopes(ctx, "the database was deleted with the account "+u.Login, jc.Logf, "db:"+db.Name)
 	}
 
 	jc.Progress(50, "mail")
@@ -298,6 +307,7 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 	if err := s.db.DeleteUser(context.WithoutCancel(ctx), u.ID); err != nil {
 		return fail(err)
 	}
+	s.retireBackupScopes(context.WithoutCancel(ctx), "the account was deleted", jc.Logf, "user:"+u.Login)
 	// Its Apache's backend secret, should retiring it have kept the secret
 	// (retireApacheInstance): a later account must not find it by its id.
 	if err := s.db.DeleteSetting(context.WithoutCancel(ctx), apacheBackendSetting(u)); err != nil {

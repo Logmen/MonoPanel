@@ -318,7 +318,9 @@ type SiteACLResponse struct {
 }
 
 // RemovePathsRequest deletes files or trees. Trees are only removed below
-// WWWRoot; single files must be inside the allow-list.
+// WWWRoot, and the cache of one repository in restic's cache
+// (ResticCacheDir/<repository id>); single files must be inside the
+// allow-list.
 type RemovePathsRequest struct {
 	Paths     []string `json:"paths"`
 	Recursive bool     `json:"recursive,omitempty"`

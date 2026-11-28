@@ -310,7 +310,9 @@ Backups go to restic repositories — a local directory, SFTP, S3, B2 or a REST 
 with a schedule (daily or weekly at a set time of the server's clock, backing up the whole server, an
 account, a site or a database as a run by hand does; the
 pencil button changes it and the retention on an existing repository) or manual runs and
-retention by days, weeks and months; the repository password is generated and shown once, and the S3, B2 and REST
+retention by days, weeks and months — after each run, for each scope (server, account, site,
+database) on its own; once the account, site or database a repository's schedule backs up is
+deleted, the schedule is turned off (by hand, the whole server), and the audit log says so; the repository password is generated and shown once, and the S3, B2 and REST
 credentials are stored encrypted. A backup can be run for the whole server, an account, a
 site or a database; a snapshot is restored alongside, into `/var/lib/monopanel-agent/restore/<snapshot>`
 (root's alone), or in place after an explicit confirmation. What to restore is chosen as
@@ -318,7 +320,9 @@ for a backup: an account (its home and its databases), a site, a database (in pl
 dump is loaded back as the database's own account) — the panel finds the paths and dumps
 in the snapshot — or "pick from the snapshot": the snapshot opens a directory at a time,
 and the directories or single files needed are ticked (in place: in the web root, the
-panel's configuration, certificates, the ACME account and dumps); what the snapshot was taken of is preselected. Before an in-place restore the agent checks that the file system the files
+panel's configuration, certificates, the ACME account and dumps); what the snapshot was taken of is preselected. A database dump ticked for an in-place
+restore is loaded into its database and removed, as a restore of the database is; the copy
+of the panel's database (`panel.db`) is restored aside only. Before an in-place restore the agent checks that the file system the files
 go back to has room: the snapshot is first staged next to them, in a directory of the
 agent's on that file system. When there is not enough, the job fails at once, saying how
 much it takes and how much is free. A restore aside is checked for room too — in
@@ -329,9 +333,10 @@ aside: the job fails at once, naming the first such file — choose the paths wi
 While an in-place restore runs, no shared folder is bound or unbound: a change of a
 folder waits up to 30 seconds, then is refused — try it again once the restore is done.
 Below is the history of runs, for all repositories or one, with their size and number of
-files. A repository can be forgotten: the panel stops writing to it and forgets its
-password, and the snapshots in it stay — they can be read again by adding the repository
-back with the same password.
+files. A repository no run has gone to yet has no snapshots: its first run creates it. A
+repository can be forgotten: the panel stops writing to it, forgets its password and
+removes its own local restic cache of it, and the snapshots in it stay — they can be read
+again by adding the repository back with the same password.
 
 restic runs in a sandbox ([01 §7](01-architecture.md#7-security)). A run in which restic
 could not read some files (exit code 3: a file vanished during the backup or the sandbox
@@ -344,7 +349,8 @@ a private CA for a REST server goes into the system store (`update-ca-certificat
 `update-ca-trust`): root's own files such as `~/.aws/credentials`, or a `RESTIC_CACERT`
 outside the system directories, are out of the sandbox's reach. A local repository is a
 directory of restic's own (such as `/var/backups/monopanel`): the agent refuses one that
-holds other files too. When `mp doctor` says a backup follows the symlinks in the trees
+holds other files too, and the panel registers none with a space in its path, in the
+system's directories (`/run`, `/etc`, `/root` …), in the web root or the web root itself. When `mp doctor` says a backup follows the symlinks in the trees
 it saves, or that restic reads `resolv.conf` by inode, the agent is not allowed to mount
 (usually a container's profile): a server backup is then guarded by Landlock alone, and a
 remote repository loses DNS if the host replaces `resolv.conf` during a backup. On Oracle

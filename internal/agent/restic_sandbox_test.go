@@ -394,7 +394,7 @@ func TestResticRulesPerPlan(t *testing.T) {
 			t.Errorf("%s: a remote repository is no local one: %q", c.name, acc.repo)
 		}
 		if c.sftp {
-			if r := acc.sftp; r.user != "backup" || r.host != "backup.example.com" || r.port != "2222" {
+			if r := acc.sftp; r.User != "backup" || r.Host != "backup.example.com" || r.Port != "2222" {
 				t.Errorf("%s: the server %+v", c.name, *r)
 			}
 			if ssh, err := filepath.EvalSymlinks(sshBinaries[0]); err == nil && !slices.Contains(acc.rx, ssh) {

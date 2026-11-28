@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -115,9 +116,26 @@ func (d *DB) UpdateBackupTargetSettings(ctx context.Context, t *BackupTarget, sc
 	return nil
 }
 
-// GetBackupTarget returns a target by id or name.
+// GetBackupTarget returns a target by name or, when no target has that
+// name, by id. A name wins: a target named "5" of an older panel, which took
+// names of digits alone, is the one "5" names, and the target with the id 5
+// is found by its own name. Asked by name or id in one query, the target of
+// the lower id came first, whichever of the two the reference named.
 func (d *DB) GetBackupTarget(ctx context.Context, ref string) (*BackupTarget, error) {
-	return scanTarget(d.sql.QueryRowContext(ctx, `SELECT `+targetCols+` FROM backup_targets WHERE name=? OR CAST(id AS TEXT)=?`, ref, ref))
+	t, err := scanTarget(d.sql.QueryRowContext(ctx, `SELECT `+targetCols+` FROM backup_targets WHERE name=?`, ref))
+	if !errors.Is(err, ErrNotFound) {
+		return t, err
+	}
+	if id, perr := strconv.ParseInt(ref, 10, 64); perr == nil && id > 0 && strconv.FormatInt(id, 10) == ref {
+		return d.GetBackupTargetByID(ctx, id)
+	}
+	return nil, ErrNotFound
+}
+
+// GetBackupTargetByID returns a target by its id alone: what a queued job
+// names its target by.
+func (d *DB) GetBackupTargetByID(ctx context.Context, id int64) (*BackupTarget, error) {
+	return scanTarget(d.sql.QueryRowContext(ctx, `SELECT `+targetCols+` FROM backup_targets WHERE id=?`, id))
 }
 
 // ListBackupTargets returns all targets.
@@ -154,6 +172,14 @@ func (d *DB) DeleteBackupTarget(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// BackupTargetMadeSnapshots says whether a run of the target made a
+// snapshot: its repository was there then.
+func (d *DB) BackupTargetMadeSnapshots(ctx context.Context, id int64) (bool, error) {
+	var made bool
+	err := d.sql.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM backups WHERE target_id=? AND snapshot_id != '')`, id).Scan(&made)
+	return made, err
 }
 
 // CreateBackup starts a run record.

@@ -274,7 +274,7 @@
           <input type="checkbox" checked={includes.includes(e.path)} onchange={() => togglePath(e.path)} aria-label={e.path} />
           <Icon name={e.type === 'dir' ? 'archive' : 'file'} size={12} />
           {#if e.type === 'dir'}<button type="button" class="font-mono text-left break-all hover:text-accent" onclick={() => browseTo(e.path)}>{e.name}/</button>{:else}<span class="font-mono break-all">{e.name}{e.type === 'symlink' ? ' →' : ''}</span>{/if}
-          <span class="ml-auto text-muted tabular-nums whitespace-nowrap">{e.type === 'file' ? bytes(e.size) : ''}{#if e.mtime} · {when(e.mtime)}{/if}</span>
+          <span class="ml-auto text-muted tabular-nums whitespace-nowrap">{e.type === 'file' && (e.mtime || e.size) ? bytes(e.size) : ''}{#if e.mtime} · {when(e.mtime)}{/if}</span>
         </div>{:else}{#if !browse.busy && !browse.error}<p class="text-muted p-2">{t('backups.browseEmpty')}</p>{/if}{/each}
         {#if browse.truncated}<p class="text-warn p-2">{t('backups.browseTruncated')}</p>{/if}
       </div>

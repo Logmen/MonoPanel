@@ -155,7 +155,8 @@ type agenttestStream struct{ args, head string }
 // A directory of a snapshot as restic ls --json prints it (struct_type of
 // restic 0.16, message_type of 0.17): the directory itself left out, its own
 // entries only, directories first; a file asked for is its one entry; output
-// the agent cut at its start says so.
+// the agent cut at its start says so. A path the snapshot does not hold —
+// restic prints its line alone — is not found; an empty directory is.
 func TestParseSnapshotLs(t *testing.T) {
 	out := `{"time":"2026-11-27T03:00:00Z","paths":["/var/www"],"struct_type":"snapshot"}
 {"name":"alex","type":"dir","path":"/var/www/alex","mtime":"2026-11-01T00:00:00Z","struct_type":"node"}
@@ -164,33 +165,52 @@ func TestParseSnapshotLs(t *testing.T) {
 {"name":"a.php","type":"file","path":"/var/www/alex/a.php","size":5,"message_type":"node"}
 {"name":"deep","type":"file","path":"/var/www/alex/data/deep","size":1,"message_type":"node"}
 `
-	l := parseSnapshotLs("/var/www/alex", out)
+	l, found := parseSnapshotLs("/var/www/alex", out)
 	var got []string
 	for _, e := range l.Entries {
 		got = append(got, e.Type+":"+e.Name)
 	}
-	if strings.Join(got, " ") != "dir:data file:a.php file:z.txt" || l.Truncated {
-		t.Errorf("entries %v, truncated %v", got, l.Truncated)
+	if strings.Join(got, " ") != "dir:data file:a.php file:z.txt" || l.Truncated || !found {
+		t.Errorf("entries %v, truncated %v, found %v", got, l.Truncated, found)
 	}
 	if l.Entries[2].Size != 12 || l.Entries[2].MTime == "" {
 		t.Errorf("z.txt: %+v", l.Entries[2])
 	}
-	f := parseSnapshotLs("/var/www/alex/z.txt", `{"name":"z.txt","type":"file","path":"/var/www/alex/z.txt","size":12,"struct_type":"node"}`)
-	if len(f.Entries) != 1 || f.Entries[0].Path != "/var/www/alex/z.txt" {
-		t.Errorf("a file: %+v", f.Entries)
+	f, found := parseSnapshotLs("/var/www/alex/z.txt", `{"name":"z.txt","type":"file","path":"/var/www/alex/z.txt","size":12,"struct_type":"node"}`)
+	if len(f.Entries) != 1 || f.Entries[0].Path != "/var/www/alex/z.txt" || !found {
+		t.Errorf("a file: %+v %v", f.Entries, found)
 	}
-	cut := parseSnapshotLs("/var/www", "[...truncated...]\n"+`ame":"x","type":"dir","path":"/var/www/x"}`+"\n"+`{"name":"y","type":"dir","path":"/var/www/y","struct_type":"node"}`)
-	if !cut.Truncated || len(cut.Entries) != 1 || cut.Entries[0].Name != "y" {
-		t.Errorf("cut: %+v", cut)
+	cut, found := parseSnapshotLs("/var/www", "[...truncated...]\n"+`ame":"x","type":"dir","path":"/var/www/x"}`+"\n"+`{"name":"y","type":"dir","path":"/var/www/y","struct_type":"node"}`)
+	if !cut.Truncated || len(cut.Entries) != 1 || cut.Entries[0].Name != "y" || !found {
+		t.Errorf("cut: %+v %v", cut, found)
+	}
+	snapLine := `{"time":"2026-11-27T03:00:00Z","paths":["/var/www/alex"],"id":"ab","struct_type":"snapshot"}` + "\n"
+	if l, found := parseSnapshotLs("/var/www/alex/missing.txt", snapLine); found || len(l.Entries) != 0 {
+		t.Errorf("a path the snapshot does not hold: %+v %v", l, found)
+	}
+	if l, found := parseSnapshotLs("/var/www/alex/.ssh", snapLine+`{"name":".ssh","type":"dir","path":"/var/www/alex/.ssh","struct_type":"node"}`); !found || len(l.Entries) != 0 {
+		t.Errorf("an empty directory: %+v %v", l, found)
+	}
+	if _, found := parseSnapshotLs("/", snapLine+`{"name":"var","type":"dir","path":"/var","struct_type":"node"}`); !found {
+		t.Error("/ holds the rest")
 	}
 }
 
 // The listing asks restic for one directory, and at the top shows the
-// snapshot's own paths; a path that is not clean is refused.
+// snapshot's own paths — a dump with its size and time, from the listing of
+// its run's directory, not as "0 B"; a path that is not clean is refused; a
+// path the snapshot does not hold, and a snapshot the repository does not,
+// are a 404 with a directory or without; latest is the newest snapshot of
+// the panel's, at the top and below it.
 func TestSnapshotLsEndpoint(t *testing.T) {
 	f := newSiteFixture(t)
 	f.call(http.MethodPost, "/backups/targets", map[string]any{"name": "local", "type": "local", "repository": "/srv/backup"}, http.StatusCreated, nil)
-	snap, _ := json.Marshal([]map[string]any{{"id": "abcdef0123456789", "short_id": "abcdef01", "paths": []string{"/var/www", "/var/lib/monopanel/backups/tmp/run-5/alex_shop.sql"}, "tags": []string{"monopanel"}}})
+	dump := "/var/lib/monopanel/backups/tmp/run-5/alex_shop.sql"
+	full := "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	snap, _ := json.Marshal([]map[string]any{
+		{"id": full, "short_id": "abcdef01", "time": "2026-11-27T03:00:00+05:00", "paths": []string{"/var/www", dump}, "tags": []string{"monopanel"}},
+		{"id": "0123456789abcdef", "short_id": "01234567", "time": "2026-11-26T23:00:00Z", "paths": []string{"/var/www/alex"}, "tags": []string{"monopanel"}},
+	})
 	var asked []string
 	var mu sync.Mutex
 	f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
@@ -204,13 +224,22 @@ func TestSnapshotLsEndpoint(t *testing.T) {
 		case "snapshots":
 			return &agent.ToolResponse{Output: string(snap) + "\n"}
 		case "ls":
-			return &agent.ToolResponse{Output: `{"name":"alex","type":"dir","path":"/var/www/alex","struct_type":"node"}` + "\n" + `{"name":"index.php","type":"file","path":"/var/www/alex/index.php","size":7,"struct_type":"node"}` + "\n"}
+			head := `{"time":"2026-11-27T03:00:00Z","paths":["/var/www"],"struct_type":"snapshot"}` + "\n"
+			switch {
+			case !slices.Contains([]string{full, "abcdef01", "0123456789abcdef"}, req.Args[2]):
+				return &agent.ToolResponse{ExitCode: 1, Output: `Fatal: no matching ID found for prefix "` + req.Args[2] + `"`}
+			case req.Args[3] == filepath.Dir(dump):
+				return &agent.ToolResponse{Output: head + `{"name":"run-5","type":"dir","path":"/var/lib/monopanel/backups/tmp/run-5","struct_type":"node"}` + "\n" + `{"name":"alex_shop.sql","type":"file","path":"` + dump + `","size":3210,"mtime":"2026-11-27T03:00:05Z","struct_type":"node"}` + "\n"}
+			case req.Args[3] == "/var/www/alex":
+				return &agent.ToolResponse{Output: head + `{"name":"alex","type":"dir","path":"/var/www/alex","struct_type":"node"}` + "\n" + `{"name":"index.php","type":"file","path":"/var/www/alex/index.php","size":7,"struct_type":"node"}` + "\n"}
+			}
+			return &agent.ToolResponse{Output: head}
 		}
 		return nil
 	}
 	var top apitypes.SnapshotListing
 	f.call(http.MethodGet, "/backups/targets/local/snapshots/abcdef01/ls", nil, http.StatusOK, &top)
-	if len(top.Entries) != 2 || top.Entries[0].Type != "dir" || top.Entries[1].Type != "file" {
+	if len(top.Entries) != 2 || top.Entries[0].Type != "dir" || top.Entries[1].Type != "file" || top.Entries[1].Size != 3210 || top.Entries[1].MTime == "" {
 		t.Errorf("top: %+v", top.Entries)
 	}
 	var dir apitypes.SnapshotListing
@@ -219,10 +248,33 @@ func TestSnapshotLsEndpoint(t *testing.T) {
 		t.Errorf("dir: %+v", dir.Entries)
 	}
 	mu.Lock()
-	if !slices.Contains(asked, "ls --json abcdef01 /var/www/alex") {
+	if !slices.Contains(asked, "ls --json abcdef01 /var/www/alex") || !slices.Contains(asked, "ls --json "+full+" "+filepath.Dir(dump)) {
 		t.Errorf("asked %q", asked)
 	}
+	asked = nil
 	mu.Unlock()
+	// latest is the newest by the time itself, not by its text: 03:00+05:00
+	// on the 27th is 22:00 UTC on the 26th, an hour before the other one.
+	f.call(http.MethodGet, "/backups/targets/local/snapshots/latest/ls", nil, http.StatusOK, &top)
+	if len(top.Entries) != 1 || top.Entries[0].Path != "/var/www/alex" {
+		t.Errorf("latest at the top: %+v", top.Entries)
+	}
+	f.call(http.MethodGet, "/backups/targets/local/snapshots/latest/ls?path=/var/www/alex", nil, http.StatusOK, &dir)
+	mu.Lock()
+	if !slices.Contains(asked, "ls --json 0123456789abcdef /var/www/alex") {
+		t.Errorf("latest below the top: asked %q", asked)
+	}
+	mu.Unlock()
+	for _, path := range []string{
+		"/backups/targets/local/snapshots/abcdef01/ls?path=/var/www/alex/missing.txt",
+		"/backups/targets/local/snapshots/abcdef01/ls?path=/etc",
+		"/backups/targets/local/snapshots/deadbeef/ls",
+		"/backups/targets/local/snapshots/deadbeef/ls?path=/var/www",
+	} {
+		if status, raw := f.do(http.MethodGet, path, nil); status != http.StatusNotFound {
+			t.Errorf("%s: %d %s, want 404", path, status, raw)
+		}
+	}
 	f.call(http.MethodGet, "/backups/targets/local/snapshots/abcdef01/ls?path=/var/www/../etc", nil, http.StatusUnprocessableEntity, nil)
 	f.call(http.MethodGet, "/backups/targets/local/snapshots/abcdef01/ls?path=var/www", nil, http.StatusUnprocessableEntity, nil)
 	f.call(http.MethodGet, "/backups/targets/local/snapshots/abc:def/ls?path=/var/www", nil, http.StatusUnprocessableEntity, nil)
