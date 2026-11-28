@@ -318,7 +318,7 @@ func (s *Server) ownsDatabase(ctx context.Context, owner *store.User, name strin
 
 // jobSiteCMS does the install: the preset (when it changed), an empty
 // docroot, the database, the files, the installer, the record.
-func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) error {
+func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) (err error) {
 	var p cmsPayload
 	if err := json.Unmarshal(jc.Payload, &p); err != nil {
 		return err
@@ -331,6 +331,19 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) error {
 	if err != nil {
 		return err
 	}
+	// The request gave the site the CMS's preset. Until the CMS's files are
+	// in the docroot nothing is installed, and an install that ends before
+	// — the docroot holds files now, the preset's apply, the database or
+	// the download failed — gives the site back the preset it had, applied
+	// by a site.apply after this job. This runs after the site's lock below
+	// is let go (deferred before it), which that apply takes. A site gone
+	// or being removed by then (site nil) gets nothing back.
+	delivered := false
+	defer func() {
+		if err != nil && !delivered && site != nil {
+			s.cmsPresetBack(ctx, jc, p, site)
+		}
+	}()
 	def := cmsByID(p.CMS)
 	if def == nil {
 		return errors.New("unknown CMS " + p.CMS)
@@ -375,13 +388,7 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) error {
 	// unpacked over the CMS), and the rare move of its address or its
 	// Apache; the site's own jobs wait for the install anyway, under its job
 	// lock. The preset's apply above takes the lock itself.
-	unlock := s.lockSite(p.SiteID)
-	locked := true
-	defer func() {
-		if locked {
-			unlock()
-		}
-	}()
+	defer s.lockSite(p.SiteID)()
 	if site, owner, err = s.cmsSiteStays(ctx, p.SiteID, p.Domain); err != nil {
 		return err
 	}
@@ -399,12 +406,7 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) error {
 		// docroot for a CMS, no force (which would also drop the database) needed.
 		placeholder = !p.Force && placeholder
 		if !p.Force && !placeholder {
-			// Files came in since the request looked: the preset goes back,
-			// applied by a site.apply after this job (the site's lock, which
-			// that apply takes, is let go first).
-			unlock()
-			locked = false
-			s.cmsPresetBack(ctx, jc, p, site)
+			// Files came in since the request looked: the preset goes back.
 			return cmsDocrootFull(l, len(entries))
 		}
 		args := []string{"rm"}
@@ -459,6 +461,9 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) error {
 	if err != nil {
 		return err
 	}
+	// The CMS's files are the site's now: its preset stays, whatever the
+	// installer does.
+	delivered = true
 
 	jc.Progress(60, "running the "+def.Name+" installer")
 	siteURL := s.siteURL(ctx, site)

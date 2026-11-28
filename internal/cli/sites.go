@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -82,16 +83,38 @@ func phpCmd() *cobra.Command {
 	return c
 }
 
-func parseIni(pairs []string) (map[string]string, error) {
+func parseIni(args []string) (map[string]string, error) {
 	out := map[string]string{}
-	for _, p := range pairs {
-		k, v, ok := strings.Cut(p, "=")
-		if !ok {
-			return nil, &exitError{code: 2, msg: T("--ini ожидает key=value: ", "--ini expects key=value: ") + p}
+	for _, arg := range args {
+		for _, p := range iniPairs(arg) {
+			k, v, ok := strings.Cut(p, "=")
+			if !ok {
+				return nil, &exitError{code: 2, msg: T("--ini ожидает key=value: ", "--ini expects key=value: ") + p}
+			}
+			out[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
-		out[strings.TrimSpace(k)] = strings.TrimSpace(v)
 	}
 	return out, nil
+}
+
+// iniPairStart is the start of a key=value pair.
+var iniPairStart = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*=`)
+
+// iniPairs splits one --ini value at each comma that starts another
+// key=value: 0.9.13 read --ini memory_limit=192M,upload_max_filesize=64M as
+// two pairs, and so it still does. A comma inside a value stays (none of
+// the values the API takes has one, it judges them), so a repeated --ini
+// and the comma list give the same.
+func iniPairs(arg string) []string {
+	var out []string
+	start := 0
+	for i := 0; i < len(arg); i++ {
+		if arg[i] == ',' && iniPairStart.MatchString(arg[i+1:]) {
+			out = append(out, arg[start:i])
+			start = i + 1
+		}
+	}
+	return append(out, arg[start:])
 }
 
 func siteCmd() *cobra.Command {
@@ -173,7 +196,7 @@ func siteCmd() *cobra.Command {
 	add.Flags().StringVar(&req.ClientMaxBody, "max-body", "", T("client_max_body_size, например 128m", "client_max_body_size, for example 128m"))
 	// An array, not a slice: a value may hold commas (disable_functions,
 	// error_reporting lists), and a slice flag would cut it there.
-	add.Flags().StringArrayVar(&ini, "ini", nil, T("php_value key=value (можно несколько раз)", "php_value key=value (repeatable)"))
+	add.Flags().StringArrayVar(&ini, "ini", nil, T("php_value key=value (можно несколько раз или через запятую: a=1,b=2)", "php_value key=value (repeatable, or a comma list: a=1,b=2)"))
 	add.Flags().Bool("http2", true, "HTTP/2")
 	add.Flags().Bool("static-by-nginx", true, T("в режиме apache отдавать статику через nginx", "in apache mode, serve static files through nginx"))
 	add.Flags().BoolVar(&http3, "http3", false, T("включить HTTP/3 (после выпуска сертификата)", "enable HTTP/3 (once the certificate is issued)"))
@@ -328,7 +351,7 @@ func siteCmd() *cobra.Command {
 	set.Flags().StringVar(&upd.FPMPM, "pm", "", T("ondemand, dynamic или static", "ondemand, dynamic or static"))
 	set.Flags().IntVar(&upd.FPMMaxChildren, "max-children", 0, "pm.max_children")
 	set.Flags().StringVar(&upd.ClientMaxBody, "max-body", "", T("client_max_body_size, например 128m", "client_max_body_size, for example 128m"))
-	set.Flags().StringArrayVar(&updIni, "ini", nil, T("php_value key=value (можно несколько раз; пустое значение удаляет)", "php_value key=value (repeatable; an empty value removes the key)"))
+	set.Flags().StringArrayVar(&updIni, "ini", nil, T("php_value key=value (можно несколько раз или через запятую: a=1,b=2; пустое значение удаляет)", "php_value key=value (repeatable, or a comma list: a=1,b=2; an empty value removes the key)"))
 	set.Flags().Bool("http2", true, "HTTP/2")
 	set.Flags().Bool("http3", false, "HTTP/3")
 	set.Flags().Bool("default-tls", false, T("клиенты TLS без SNI на адресе сайта (обратный прокси, который ходит по IP) получают его сертификат, а сайт выбирает их Host; один сайт на адрес (администратор)", "TLS clients without SNI on the site's address (a reverse proxy that connects by IP) get its certificate, and their Host picks the site; one site per address (administrators)"))

@@ -135,6 +135,132 @@ func fpmSyslog(conf string) (out string, changed bool) {
 	return strings.Join(lines, "\n"), changed
 }
 
+// A reload of php-fpm (systemctl reload, SIGUSR2) has the master stop every
+// worker of the branch and start anew; process_control_timeout is how long
+// it lets the workers finish the requests they run before it kills them.
+// The distributions leave it at php-fpm's default, 0: every reload — each
+// site's apply reloads its branch, mp php ini set every PHP site's — cut the
+// running requests of every site on the branch with a 502 (the 1C-Bitrix
+// imports of new.qaj.kz, which run for minutes, among them). 30 s is PHP's
+// own default max_execution_time: a request within it finishes. A longer
+// one is cut as before, and the wait is short enough not to hold up the
+// branch's other sites for long: their new requests wait in the sockets'
+// backlog while the old workers finish, and are served by the new ones.
+// The panel adds the setting to php-fpm.conf once per branch (when it
+// installs the branch, or at the first start of this version for a branch
+// an older panel installed), only where the file sets none: a value of the
+// administrator's stays, and so does a removal of the panel's line. php-fpm
+// reads it when its master starts: the first reload after it is written
+// still cuts, the following ones do not.
+
+// fpmControlTimeout is the process_control_timeout the panel gives a branch.
+const fpmControlTimeout = "30s"
+
+// settingFPMControl is "yes" once the branch's php-fpm.conf has its
+// process_control_timeout: the panel's, or one that was there.
+func settingFPMControl(version string) string { return "php.fpm_control_timeout." + version }
+
+// fpmControl is php-fpm.conf conf with the panel's process_control_timeout
+// when no line outside the pools sets one: after [global], or first in the
+// file without that section. Everything else stays byte for byte; changed
+// is false when the file sets one already.
+func fpmControl(conf string) (out string, changed bool) {
+	lines := strings.Split(conf, "\n")
+	section, global := "", -1
+	for i, raw := range lines {
+		s := strings.Trim(raw, " \t")
+		if s == "" || s[0] == ';' || s[0] == '#' {
+			continue
+		}
+		if s[0] == '[' {
+			if end := strings.IndexByte(s, ']'); end > 0 {
+				section = strings.ToLower(strings.Trim(s[1:end], " \t"))
+				if section == "global" && global < 0 {
+					global = i
+				}
+			}
+			continue
+		}
+		if section != "" && section != "global" {
+			continue
+		}
+		if key, _, ok := strings.Cut(s, "="); ok && strings.EqualFold(strings.Trim(key, " \t"), "process_control_timeout") {
+			return conf, false
+		}
+	}
+	add := []string{
+		"; MonoPanel: a reload lets the requests that run finish, for up to " + fpmControlTimeout + " (php-fpm's default 0 cuts them).",
+		"process_control_timeout = " + fpmControlTimeout,
+	}
+	return strings.Join(slices.Insert(lines, global+1, add...), "\n"), true
+}
+
+// fpmControlConf is the branch's php-fpm.conf with the panel's
+// process_control_timeout (fpmControl), nil when it sets one already. base
+// is the file as another change of the same set writes it (fpmSyslogConf),
+// nil to read it.
+func (s *Server) fpmControlConf(ctx context.Context, l *osprofile.PHPLayout, base *agent.FileSpec) (*agent.FileSpec, error) {
+	if base == nil {
+		cur, err := s.agent.ReadFile(ctx, l.FPMConf, fpmConfMax)
+		switch {
+		case err != nil:
+			return nil, err
+		case cur.Truncated:
+			return nil, fmt.Errorf("%s is larger than %d bytes", l.FPMConf, fpmConfMax)
+		case cur.Content == "":
+			return nil, fmt.Errorf("%s is missing or empty", l.FPMConf)
+		}
+		base = &agent.FileSpec{Path: l.FPMConf, Content: cur.Content, Mode: 0o644}
+	}
+	conf, changed := fpmControl(base.Content)
+	if !changed {
+		return nil, nil
+	}
+	return &agent.FileSpec{Path: l.FPMConf, Content: conf, Mode: 0o644}, nil
+}
+
+// refreshFPMControl gives every installed branch the panel's
+// process_control_timeout once (fpmControl), without a reload: the branch's
+// next one — the start's re-apply of the sites (refreshSiteConfigs), a
+// site's apply — takes it up.
+func (s *Server) refreshFPMControl(ctx context.Context) {
+	versions, err := s.db.ListPHPVersions(ctx)
+	if err != nil {
+		return
+	}
+	for _, v := range versions {
+		l := phpLayout(s, v.Version)
+		if v.Status != store.PHPInstalled || l == nil {
+			continue
+		}
+		if done, _ := s.db.GetSetting(ctx, settingFPMControl(v.Version)); done == "yes" {
+			continue
+		}
+		conf, err := s.fpmControlConf(ctx, l, nil)
+		if err != nil {
+			s.log.Warn("php: process_control_timeout is not set; the next start tries again", "version", v.Version, "err", err)
+			continue
+		}
+		if conf != nil {
+			if _, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{*conf}, Validate: [][]string{l.FPMCheckArgv}, Origin: "php:" + v.Version}); err != nil {
+				s.log.Warn("php: process_control_timeout is not set; the next start tries again", "version", v.Version, "err", err)
+				continue
+			}
+			s.log.Info("php: a reload of php-fpm lets the requests that run finish from the branch's next reload on", "version", v.Version, "process_control_timeout", fpmControlTimeout, "conf", l.FPMConf)
+			s.fpmPending.Store(v.Version, true)
+		}
+		s.markFPMControl(ctx, v.Version)
+	}
+}
+
+// markFPMControl remembers that the branch's php-fpm.conf has its
+// process_control_timeout: from then on the line is the administrator's.
+func (s *Server) markFPMControl(ctx context.Context, version string) {
+	if err := s.db.SetSetting(context.WithoutCancel(ctx), settingFPMControl(version), "yes"); err != nil {
+		s.log.Warn("php: process_control_timeout is not remembered; the next start checks it again", "version", version, "err", err)
+	}
+}
+
 // fpmValue is an ini value without its comment, blanks and quotes.
 func fpmValue(v string) string {
 	v = strings.Trim(v, " \t")

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"monopanel/internal/store"
@@ -68,14 +69,41 @@ var (
 	}
 )
 
+// iniRanges bound the whole numbers of the keys the panel derives more
+// from than PHP does: max_execution_time gives the pool's
+// request_terminate_timeout and nginx's timeouts (requestTimeout), which
+// php-fpm -t and nginx -t refuse beyond some 24 days — every site's apply
+// failed after mp php ini set max_execution_time=999999999999999 —, and a
+// negative one is no limit to PHP, where the panel counted its default. A
+// day at most; 0 stays no limit. max_input_time takes PHP's default -1 (the
+// input counts against max_execution_time).
+var iniRanges = map[string][2]int64{"max_execution_time": {0, 86400}, "max_input_time": {-1, 86400}}
+
 // iniValueError says why PHP cannot read v for k, nil when it can. An empty
 // value is no value: it removes the key (mp site set --ini key=).
 func iniValueError(k, v string) error {
-	if v == "" {
-		return nil
+	if err := iniCharsError(k, v); err != nil {
+		return err
 	}
+	return iniKindError(k, v)
+}
+
+// iniCharsError refuses what no php_value line takes: a character outside
+// the set every key's values keep to, a line break among them. Older
+// versions held every value to it, so a stored value that fails it was
+// never the panel's.
+func iniCharsError(k, v string) error {
 	if !iniValueRe.MatchString(v) {
 		return fmt.Errorf("php_ini: invalid value for %q", k)
+	}
+	return nil
+}
+
+// iniKindError says why v is not the kind of value PHP reads for k (a size,
+// a whole number in its range, a flag, a zone…), nil when it is one.
+func iniKindError(k, v string) error {
+	if v == "" {
+		return nil
 	}
 	var ok bool
 	want := ""
@@ -84,6 +112,11 @@ func iniValueError(k, v string) error {
 		ok, want = iniSizeRe.MatchString(v), "a size like 256M, 64K or 1G (-1: no limit)"
 	case iniInt:
 		ok, want = iniIntRe.MatchString(v), "a whole number"
+		if r, bounded := iniRanges[k]; ok && bounded {
+			if n, err := strconv.ParseInt(v, 10, 64); err != nil || n < r[0] || n > r[1] {
+				return fmt.Errorf("php_ini: %s=%s is out of the range the panel takes for %s: a whole number from %d to %d expected", k, v, k, r[0], r[1])
+			}
+		}
 	case iniBool:
 		ok, want = iniBoolRe.MatchString(v), "On or Off (1/0, yes/no, true/false)"
 	case iniBoolOrInt:

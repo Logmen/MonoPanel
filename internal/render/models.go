@@ -49,8 +49,8 @@ type Site struct {
 	ApacheBackend     string
 	ApacheBackendConf string // the header nginx proves itself to the owner's Apache with: monopanel/apache/<login>.conf, root's
 	FPMSocket         string
-	ProxyTimeout      int // Apache's ProxyTimeout to the pool, in seconds
-	RequestTimeout    int // how long nginx waits for PHP (FastCGI, or the account's Apache), in seconds: the pool's request_terminate_timeout
+	ProxyTimeout      int // Apache's ProxyTimeout to the pool, in seconds: a little over the pool's request_terminate_timeout
+	RequestTimeout    int // how long nginx waits for PHP (FastCGI, or the account's Apache), in seconds: a little over ProxyTimeout
 	Backend           string
 	AllowFrom         []string // IPs/CIDRs allowed to open the site; empty = everyone
 	HSTS              bool     // send Strict-Transport-Security (TLS + forced HTTPS)

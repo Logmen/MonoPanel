@@ -81,6 +81,14 @@ type Server struct {
 	// is what tests with a fake agent want.
 	poolSocketWait time.Duration
 	nginxWait      time.Duration
+	// poolListens tells whether a php-fpm master listens on a pool's socket
+	// (unixListening); tests have no php-fpm.
+	poolListens func(path string) bool
+	// fpmPending holds the PHP branches (version → true) whose php-fpm.conf
+	// got the panel's process_control_timeout at this start
+	// (refreshFPMControl): their master still runs with php-fpm's default 0,
+	// and its next reload cuts the requests that run.
+	fpmPending sync.Map
 	// apacheWait is how long an account's Apache that has just started may
 	// take to answer on its address before nginx is sent there; apacheDial
 	// connects to it (tests answer elsewhere).
@@ -313,7 +321,11 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	if cfg.Log.AuditFile != "" {
 		db.SetAuditSink(s.auditFile(cfg.Log.AuditFile))
 	}
-	s.poolSocketWait, s.nginxWait, s.apacheWait = 10*time.Second, 15*time.Second, apacheWaitDefault
+	// A reload of php-fpm lets the requests that run finish first, for
+	// process_control_timeout (30 s, php_pools.go): only then do the new
+	// pools listen and the removed ones stop.
+	s.poolSocketWait, s.nginxWait, s.apacheWait = 40*time.Second, 15*time.Second, apacheWaitDefault
+	s.poolListens = unixListening
 	s.mailPolicyWait, s.mailPolicyUpdateStep = 200*time.Millisecond, 5*time.Second
 	s.mailSizes.fresh, s.mailSizes.wait = mailboxSizeFresh, mailboxSizeWait
 	s.apacheDial = (&net.Dialer{Timeout: time.Second}).DialContext
@@ -437,6 +449,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	s.jobs.Register("site.cms", s.jobSiteCMS)
 	s.jobs.Register("site.delete", s.withMailPolicy(s.jobSiteDelete))
 	s.jobs.Register("sites.move-ip", s.jobSitesMoveIP)
+	s.jobs.Register("sites.refresh", s.withMailPolicy(s.jobSitesRefresh))
 	s.jobs.Register("backup.run", s.jobBackupRun)
 	s.jobs.Register("backup.restore", s.jobBackupRestore)
 	s.jobs.Register("panel.update", s.jobPanelUpdate)

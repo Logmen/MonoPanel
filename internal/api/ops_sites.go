@@ -96,6 +96,9 @@ type sitePayload struct {
 	// mail.apply writes the webmail's server block on its port, which
 	// passes PHP to that socket.
 	MailAfter bool `json:"mail_after,omitempty"`
+	// reloads, when set, takes the servers' reloads of this apply to do
+	// them once with other sites' (jobSitesRefresh); never in a payload.
+	reloads *siteReloads
 }
 
 // siteGone tells whether the site a job was queued for is gone: no row by
@@ -209,11 +212,22 @@ func validateIni(ini map[string]string) error {
 // wildcard is no site name — nginx would take *.example.com, but a site
 // answers its own names, and the certificate store and the default server's
 // list go by them — whatever the site's SSL; acme.ValidateName's word on it
-// is for certificates, whose --dns the site commands do not have.
-func validateSiteName(name, domain string) error {
+// is for certificates, whose --dns the site commands do not have. create
+// tells a site that is not there yet (sites-create, a migration), whose
+// names the hint gives to mp site add — with the base name for a domain
+// that is the wildcard itself — from one that is (mp site set).
+func validateSiteName(name, domain string, create bool) error {
 	if strings.Contains(name, "*") {
 		base := strings.TrimPrefix(strings.TrimPrefix(name, "*."), "*")
-		return fmt.Errorf("a site cannot have a wildcard name: add the names it serves as aliases (mp site set %s --alias shop.%s); a wildcard certificate that covers them is issued with mp ssl issue %s '*.%s' --dns <provider>", domain, base, base, base)
+		hint := fmt.Sprintf("mp site set %s --alias shop.%s", domain, base)
+		if create {
+			site := domain
+			if strings.Contains(site, "*") {
+				site = strings.TrimPrefix(strings.TrimPrefix(site, "*."), "*")
+			}
+			hint = fmt.Sprintf("mp site add %s --alias shop.%s", site, base)
+		}
+		return fmt.Errorf("a site cannot have a wildcard name: add the names it serves as aliases (%s); a wildcard certificate that covers them is issued with mp ssl issue %s '*.%s' --dns <provider>", hint, base, base)
 	}
 	return acme.ValidateName(name)
 }
@@ -243,7 +257,8 @@ func proxyNoPHP(given []string) error {
 // changes; ownerID: the account the site belongs to, 0 for one not created
 // yet) and returns the aliases in canonical form.
 func (s *Server) validateNames(ctx context.Context, domain string, aliases []string, selfID, ownerID int64) ([]string, error) {
-	if err := validateSiteName(domain, domain); err != nil {
+	create := selfID == 0
+	if err := validateSiteName(domain, domain, create); err != nil {
 		return nil, err
 	}
 	seen := map[string]bool{domain: true}
@@ -253,7 +268,7 @@ func (s *Server) validateNames(ctx context.Context, domain string, aliases []str
 		if a == "" || seen[a] {
 			continue
 		}
-		if err := validateSiteName(a, domain); err != nil {
+		if err := validateSiteName(a, domain, create); err != nil {
 			return nil, fmt.Errorf("alias %s: %w", a, err)
 		}
 		seen[a] = true
@@ -1336,7 +1351,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		jc.Logf("preset: %s (nginx locations + PHP defaults)", presetTitle(site.Preset))
 	}
 	if !proxy && !suspended {
-		jc.Logf("request timeout: %ds (php-fpm request_terminate_timeout and nginx), from max_execution_time %s", conf.timeout, conf.maxExecution)
+		jc.Logf("request timeout: %ds (php-fpm request_terminate_timeout; nginx waits %ds), from max_execution_time %s", conf.timeout, conf.site.RequestTimeout, conf.maxExecution)
 	}
 	files := []agent.FileSpec{
 		{Path: l.nginxConf, Content: conf.nginx, Mode: 0o644},
@@ -1354,13 +1369,13 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		validate = append(validate, l.php.FPMCheckArgv)
 		reload = append(reload, l.php.FPMService)
 	}
-	// poolGone: this apply took the site's own pool off its branch (the site
-	// is suspended, or serves a backend now). The branch's master keeps a
+	// poolReload: the branches this apply takes the site's own pool off (the
+	// site is suspended, or serves a backend now). A branch's master keeps a
 	// pool it loaded until it is reloaded — its workers running PHP as the
 	// account and its socket listening —, so it is reloaded after nginx,
 	// which stops sending the site there in the same set; the branch keeps
 	// its idle pool, which php-fpm needs to start (php_pools.go).
-	poolGone := false
+	var poolReload []string
 	if !apacheMode {
 		// The site's virtual host of the shared Apache of 0.8.19: nginx sends
 		// the site elsewhere (the account's own Apache keeps a site in Apache
@@ -1384,17 +1399,14 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		if err != nil {
 			return s.siteFail(ctx, site, err)
 		}
-		// The pool file gone now, or gone before while its socket still
-		// listens: a suspension under 0.9.13 removed the file and reloaded
-		// nginx alone, and the master kept the pool.
+		// The pool file gone now, or gone before while a master still
+		// listens on its socket: a suspension under 0.9.13 removed the file
+		// and reloaded nginx alone, and the master kept the pool.
 		if (suspended || proxy) && l.poolConf != "" {
-			_, live := os.Stat(l.socket)
-			if slices.Contains(probe.Removed, l.poolConf) || live == nil {
-				if pv, err := s.db.GetPHPVersion(ctx, site.PHPVersion); err == nil && pv.Status == store.PHPInstalled {
-					poolGone = true
-					validate = append(validate, l.php.FPMCheckArgv)
-					reload = append(reload, l.php.FPMService)
-				}
+			for _, h := range s.poolHolders(ctx, site, l, slices.Contains(probe.Removed, l.poolConf)) {
+				poolReload = append(poolReload, h.FPMService)
+				validate = append(validate, h.FPMCheckArgv)
+				reload = append(reload, h.FPMService)
 			}
 		}
 		if len(probe.Removed) > 0 {
@@ -1443,11 +1455,22 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		}
 		files = append(files, nginxBackendFile(login, apache.secret))
 	}
-	apply, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Files: files, Validate: validate, Reload: reload, Force: true, Origin: "site:" + site.Domain})
+	// Applied with other sites' (p.reloads), the set is written and checked
+	// as here, and the servers reload once for all of them afterwards.
+	set := &agent.ApplyConfigSetRequest{Files: files, Validate: validate, Reload: reload, Force: true, Origin: "site:" + site.Domain}
+	if p.reloads != nil {
+		set.Reload, set.Force = nil, false
+	}
+	apply, err := s.agent.ApplyConfigSet(ctx, set)
 	if err != nil {
 		return s.siteFail(ctx, site, err)
 	}
-	jc.Logf("configuration: %d written, %d unchanged; reloaded %s", len(apply.Written), len(apply.Unchanged), strings.Join(apply.Reloaded, ", "))
+	if p.reloads != nil {
+		p.reloads.add(validate, reload)
+		jc.Logf("configuration: %d written, %d unchanged; %s reload once with the other sites", len(apply.Written), len(apply.Unchanged), strings.Join(reload, ", "))
+	} else {
+		jc.Logf("configuration: %d written, %d unchanged; reloaded %s", len(apply.Written), len(apply.Unchanged), strings.Join(apply.Reloaded, ", "))
+	}
 	s.syncHTTP3(ctx, jc.Logf)
 	if !apacheMode {
 		// nginx no longer sends the site to its account's Apache (it left
@@ -1477,46 +1500,49 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	if s.siteMoved(ctx, site.ID, s.siteLogsRoot()) {
 		jc.Logf("the servers write the logs into %s from now on, not into %s: root opens them, and that directory is the account's; the old files stay there as the account's own, nothing writes or rotates them any more", s.siteLogDir(login), path.Join(l.data, "logs"))
 	}
-	if !suspended && !proxy && s.poolSocketWait > 0 {
-		// systemd's reload returns once the signal is sent; give php-fpm a moment to open the pool socket.
-		deadline := time.Now().Add(s.poolSocketWait)
-		for {
-			if _, err := os.Stat(l.socket); err == nil {
-				break
+	settle := func() {
+		if !suspended && !proxy && s.poolSocketWait > 0 {
+			// systemd's reload returns once the signal is sent; give php-fpm a
+			// moment to open the pool socket (a reload waits for the requests
+			// that run, process_control_timeout, before the new pools listen).
+			deadline := time.Now().Add(s.poolSocketWait)
+			for !s.poolListens(l.socket) {
+				if time.Now().After(deadline) {
+					jc.Logf("warning: pool socket %s did not appear within %s", l.socket, s.poolSocketWait)
+					break
+				}
+				time.Sleep(200 * time.Millisecond)
 			}
-			if time.Now().After(deadline) {
-				jc.Logf("warning: pool socket %s did not appear within %s", l.socket, s.poolSocketWait)
-				break
+		}
+		if len(poolReload) > 0 && s.poolSocketWait > 0 {
+			// The reload of php-fpm returns once the signal is sent too: the
+			// master re-reads its pools a moment later — once the requests
+			// running finish —, stops the site's workers and its socket.
+			deadline := time.Now().Add(s.poolSocketWait)
+			for s.poolListens(l.socket) {
+				if time.Now().After(deadline) {
+					jc.Logf("warning: pool socket %s still listens after %s", l.socket, s.poolSocketWait)
+					break
+				}
+				time.Sleep(200 * time.Millisecond)
 			}
-			time.Sleep(200 * time.Millisecond)
+		}
+		if len(poolReload) > 0 {
+			jc.Logf("%s: the pool of %s is stopped", strings.Join(poolReload, ", "), site.Domain)
+		}
+		// nginx reload is graceful: old workers keep answering (with the old server
+		// set) until they drain. Wait until a request for this host gets an HTTP
+		// answer instead of the default server's connection close.
+		if !suspended && site.IP != "" && s.nginxWait > 0 {
+			if err := waitNginxHost(ctx, site.IP, site.Domain, s.nginxWait); err != nil {
+				jc.Logf("warning: %v", err)
+			}
 		}
 	}
-	if poolGone && s.poolSocketWait > 0 {
-		// The reload of php-fpm returns once the signal is sent too: the
-		// master re-reads its pools a moment later, stops the site's
-		// workers and removes its socket.
-		deadline := time.Now().Add(s.poolSocketWait)
-		for {
-			if _, err := os.Stat(l.socket); errors.Is(err, os.ErrNotExist) {
-				break
-			}
-			if time.Now().After(deadline) {
-				jc.Logf("warning: pool socket %s is still there after %s", l.socket, s.poolSocketWait)
-				break
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
-	}
-	if poolGone {
-		jc.Logf("%s: the pool of %s is stopped", l.php.FPMService, site.Domain)
-	}
-	// nginx reload is graceful: old workers keep answering (with the old server
-	// set) until they drain. Wait until a request for this host gets an HTTP
-	// answer instead of the default server's connection close.
-	if !suspended && site.IP != "" && s.nginxWait > 0 {
-		if err := waitNginxHost(ctx, site.IP, site.Domain, s.nginxWait); err != nil {
-			jc.Logf("warning: %v", err)
-		}
+	if p.reloads != nil {
+		p.reloads.after = append(p.reloads.after, settle)
+	} else {
+		settle()
 	}
 
 	jc.Progress(90, "saving")
@@ -1616,8 +1642,9 @@ type siteConfig struct {
 	// pool is "" for a proxy site, which has none.
 	pool string
 	// timeout is how long a request may run, in seconds: php-fpm's
-	// request_terminate_timeout and nginx's FastCGI (or proxy) timeouts;
-	// maxExecution is the max_execution_time it came from.
+	// request_terminate_timeout, which the servers in front wait a little
+	// longer for (upstreamMargin); maxExecution is the max_execution_time
+	// it came from.
 	timeout      int
 	maxExecution string
 }
@@ -1662,7 +1689,7 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 		Domain: site.Domain, Aliases: site.Aliases, Mode: site.Mode, IP: site.IP, TLS: tls, HTTP2: site.HTTP2, HTTP3: site.HTTP3 && tls,
 		RedirectHTTPS: site.RedirectHTTPS, RedirectWWW: site.RedirectWWW, Docroot: l.docroot, LogDir: s.siteLogDir(login),
 		IncludeDir: "monopanel/sites/" + site.Domain + ".d", ClientMaxBodySize: strings.ToLower(site.ClientMaxBody), StaticByNginx: site.StaticByNginx,
-		FPMSocket: l.socket, ProxyTimeout: out.timeout, RequestTimeout: out.timeout, Backend: site.Backend, AllowFrom: site.AllowFrom,
+		FPMSocket: l.socket, ProxyTimeout: out.timeout + upstreamMargin, RequestTimeout: out.timeout + 2*upstreamMargin, Backend: site.Backend, AllowFrom: site.AllowFrom,
 		HSTS: tls && site.RedirectHTTPS, Preset: site.Preset, IPv6: site.IPv6, SecurityHeaders: site.SecurityHeaders, RateLimit: site.RateLimit,
 		NoPHPPaths: s.siteNoPHPPaths(ctx, site.ID),
 	}
@@ -1687,20 +1714,32 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 // Request timeouts follow the site's max_execution_time, the value its pool
 // gets from all four layers (panel, global, preset, site): php-fpm ends a
 // request 30 s after it (request_terminate_timeout, wall-clock, where
-// max_execution_time counts the script's own CPU time on Linux), and nginx
-// waits as long for the answer. Up to 0.9.13 only the site's own layer
-// counted: every 1C-Bitrix site (600 by its preset) was cut at 150 s, and
-// nginx waited a fixed 300 s for every site.
+// max_execution_time counts the script's own CPU time on Linux). The
+// servers in front wait a little longer (upstreamMargin), so that what the
+// client gets is php-fpm's end of the request, not a timeout of their own
+// that races it. Before 0.9.14 only the site's own layer counted: every
+// 1C-Bitrix site (600 by its preset) was cut at 150 s, and nginx waited a
+// fixed 300 s for every site.
 const (
 	defaultMaxExecution = 120
 	// unlimitedRequestTimeout stands for max_execution_time 0 (no limit
 	// in PHP): an hour, not nothing — nginx has no "no limit", and a
 	// request stuck for good would hold a worker for good.
 	unlimitedRequestTimeout = 3600
+	// maxExecutionLimit is the most max_execution_time a layer may set
+	// (iniRanges): a day.
+	maxExecutionLimit = 86400
+	// upstreamMargin is how much longer than the pool's
+	// request_terminate_timeout the server in front waits for PHP: an
+	// account's Apache (ProxyTimeout) the margin, nginx twice the margin —
+	// in apache mode it waits for the Apache, which waits for the pool.
+	upstreamMargin = 5
 )
 
 // requestTimeout is the request timeout of a pool with these values and the
-// max_execution_time it came from.
+// max_execution_time it came from. A negative max_execution_time is no limit
+// to PHP, as 0 is, and one above a day counts as a day: the layers refuse
+// both now (iniRanges), and a value stored before is left out of the pool.
 func requestTimeout(values []render.KV) (int, string) {
 	met := strconv.Itoa(defaultMaxExecution)
 	n := defaultMaxExecution
@@ -1708,8 +1747,8 @@ func requestTimeout(values []render.KV) (int, string) {
 		if v.Key != "max_execution_time" {
 			continue
 		}
-		if i, err := strconv.Atoi(strings.TrimSpace(v.Value)); err == nil && i >= 0 {
-			met, n = v.Value, i
+		if i, err := strconv.Atoi(strings.TrimSpace(v.Value)); err == nil {
+			met, n = v.Value, min(max(i, 0), maxExecutionLimit)
 		}
 	}
 	if n == 0 {

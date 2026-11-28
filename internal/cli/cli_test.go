@@ -1932,6 +1932,24 @@ func TestFirewallExceptedLines(t *testing.T) {
 // --ini takes a value with commas whole (a slice flag cut it there), a
 // proxy site is created without "PHP ,", lists without a PHP version, and a
 // log nothing wrote is not shown as 0 bytes.
+// 0.9.13 read --ini memory_limit=192M,upload_max_filesize=64M as two pairs
+// (a comma list), and so does mp now: a comma that starts another key=value
+// splits, one inside a value stays for the API to judge.
+func TestIniCommaList(t *testing.T) {
+	t.Setenv("MP_LANG", "en")
+	f := newFakeAPI(t, map[string]fakeResp{"PATCH /sites/example.com": {status: 202, body: map[string]any{"site": map[string]any{"domain": "example.com"}, "job_id": 0}}})
+	if _, err := mp(t, "", "--no-wait", "site", "set", "example.com", "--ini", "memory_limit=192M,upload_max_filesize=64M", "--ini", "precision=14,5,display_errors=Off"); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.call(t, "PATCH", "/sites/example.com"), map[string]any{"php_ini": map[string]any{"memory_limit": "192M", "upload_max_filesize": "64M", "precision": "14,5", "display_errors": "Off"}})
+	if _, err := parseIni([]string{"memory_limit=1G,oops"}); err != nil {
+		t.Fatalf("a comma without a key behind it is the value's: %v", err)
+	}
+	if _, err := parseIni([]string{"oops,memory_limit=1G"}); err == nil {
+		t.Fatal("a pair without = is refused")
+	}
+}
+
 func TestSitePHPFlagsAndProxy(t *testing.T) {
 	t.Setenv("MP_LANG", "en")
 	proxySite := map[string]any{"id": 7, "domain": "px.example.com", "login": "alex", "mode": "proxy", "backend": "http://127.0.0.1:38123", "php_version": "8.4", "status": "active"}
@@ -1946,6 +1964,7 @@ func TestSitePHPFlagsAndProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantBody(t, f.call(t, "PATCH", "/sites/example.com"), map[string]any{"php_ini": map[string]any{"session.cookie_samesite": "Lax", "precision": "14,5"}})
+
 	out, err := mp(t, "", "--no-wait", "site", "add", "px.example.com", "--user", "alex", "--mode", "proxy", "--backend", "http://127.0.0.1:38123")
 	if err != nil || !strings.Contains(out, "site px.example.com (user alex, proxy → http://127.0.0.1:38123) created") || strings.Contains(out, "PHP") {
 		t.Fatalf("add: %v %q", err, out)

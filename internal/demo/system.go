@@ -231,6 +231,11 @@ func (a *Agent) installPackage(p, version string) {
 		for _, dir := range []string{"mods-available", "fpm/conf.d", "cli/conf.d", "fpm/pool.d"} {
 			a.mkdirs("/etc/php/" + ver + "/" + dir)
 		}
+		// The master's configuration, as the package ships it: the panel
+		// gives it process_control_timeout.
+		if conf := "/etc/php/" + ver + "/fpm/php-fpm.conf"; m[2] == "fpm" && a.st.Files[conf] == nil {
+			a.put(conf, fmt.Sprintf("[global]\npid = /run/php/php%[1]s-fpm.pid\nerror_log = /var/log/php%[1]s-fpm.log\n;process_control_timeout = 0\ninclude=/etc/php/%[1]s/fpm/pool.d/*.conf\n", ver), 0o644)
+		}
 		for _, mod := range modulesOf(m[2]) {
 			a.phpModule(ver, mod, true, true)
 		}

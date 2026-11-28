@@ -309,6 +309,9 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	s.refreshLiteralGrants(ctx)
 	s.refreshPHPCLIInis(ctx)
 	s.refreshIdlePHPPools(ctx)
+	// Before the sites' re-apply below, whose reload of each branch takes
+	// it up.
+	s.refreshFPMControl(ctx)
 	s.refreshSiteLogrotate(ctx)
 	// The label rule for the site log tree before anything is made in it,
 	// then the sites switch to it, before the jails list its files.

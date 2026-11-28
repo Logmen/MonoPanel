@@ -1255,3 +1255,43 @@ func TestMigrationDatabaseWithoutAccountsGetsOne(t *testing.T) {
 		t.Errorf("password reset: %+v\n%s", out, all)
 	}
 }
+
+// A php_ini value 0.9.13 stored and the check of its kind refuses now —
+// memory_limit=abc, display_errors=maybe — leaves the site behind no more:
+// the value stays behind, with a warning in the plan, and the site comes
+// with the rest of its values. A key a site may not set, or characters no
+// version took, still refuse it (ini.example.org above).
+func TestMigrationDropsIniValuesOfTheWrongKind(t *testing.T) {
+	f := newMigrationTarget(t)
+	src := newFakeMonoPanel(t)
+	lax := func(b *apitypes.MigrationBundle) *apitypes.MigrationBundle {
+		b.Sites[0].PHPIni = map[string]string{"memory_limit": "abc", "display_errors": "maybe", "upload_max_filesize": "64M"}
+		return b
+	}
+	src.plan = lax(evilBundle(t, false, false))
+	var plan apitypes.MigrationPlan
+	f.call(http.MethodPost, "/migrate/plan", src.request(), http.StatusOK, &plan)
+	for _, c := range plan.Conflicts {
+		if c.Target == "good.example.org" && strings.Contains(c.Text, "php_ini") {
+			t.Fatalf("the site is refused for its php_ini: %+v", c)
+		}
+	}
+	for _, text := range []string{"memory_limit=abc is not a value PHP takes", "display_errors=maybe is not a value PHP takes"} {
+		if !issueWith(plan.Warnings, "site", "good.example.org", text) {
+			t.Errorf("no warning %q: %+v", text, plan.Warnings)
+		}
+	}
+
+	src.plan, src.state = lax(evilBundle(t, false, false)), lax(evilBundle(t, false, true))
+	var ref struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodPost, "/migrate/run", src.request(), http.StatusAccepted, &ref)
+	if job := f.waitJob(ref.JobID); job.Status != store.JobDone {
+		t.Fatalf("job: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	site, err := f.db.GetSiteByDomain(f.ctx, "good.example.org")
+	if err != nil || len(site.PHPIni) != 1 || site.PHPIni["upload_max_filesize"] != "64M" {
+		t.Fatalf("the site's php_ini: %+v %v", site, err)
+	}
+}

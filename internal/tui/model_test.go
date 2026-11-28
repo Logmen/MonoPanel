@@ -748,3 +748,43 @@ func TestEditFileFetchesIt(t *testing.T) {
 	}
 	os.RemoveAll(filepath.Dir(local)) //nolint:errcheck // the editor never ran in the test
 }
+
+// A proxy site runs no PHP: the list and its page show no branch (it keeps
+// the one it had, for a switch back to fpm), and its page offers neither
+// PHP values nor the PHP log, as mp site list and the web UI do.
+func TestProxySiteShowsNoPHP(t *testing.T) {
+	routes := apiRoutes()
+	proxy := map[string]any{"domain": "px.example.com", "login": "bob", "php_version": "8.4", "mode": "proxy", "backend": "http://127.0.0.1:38123", "ssl": "none", "status": "active"}
+	routes["/api/v1/sites"] = []map[string]any{testSites[0], proxy}
+	routes["/api/v1/sites/px.example.com"] = proxy
+	m, _ := newTestModel(t, "admin", routes)
+	openArea(t, m, "Sites")
+	s := m.top().(*listScreen)
+	if got := s.visible()[1].cells[2]; got != "—" {
+		t.Errorf("the PHP column of a proxy site: %q", got)
+	}
+	if got := s.visible()[0].cells[2]; got != "8.4" {
+		t.Errorf("the PHP column of an fpm site: %q", got)
+	}
+	php := func(domain string) (ini, log bool, info string) {
+		t.Helper()
+		h := sitePage(m, domain).(*hubScreen)
+		drive(m, m.push(h))
+		for _, e := range h.items(m) {
+			if e.act == nil {
+				continue
+			}
+			ini = ini || (e.act.path == "site set" && e.key == "i")
+			log = log || (e.act.path == "site logs" && e.act.flags["type"] == "=php")
+		}
+		info = viewText(m)
+		m.pop()
+		return ini, log, info
+	}
+	if ini, log, info := php("px.example.com"); ini || log || strings.Contains(info, "PHP 8.4") || !strings.Contains(info, "PHP —") {
+		t.Errorf("the page of a proxy site: ini %v, PHP log %v\n%s", ini, log, info)
+	}
+	if ini, log, info := php("example.com"); !ini || !log || !strings.Contains(info, "PHP 8.4") {
+		t.Errorf("the page of an fpm site: ini %v, PHP log %v\n%s", ini, log, info)
+	}
+}

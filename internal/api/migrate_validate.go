@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -589,9 +590,13 @@ func (s *Server) vetSites(ctx context.Context, v *migrateVet, b *apitypes.Migrat
 	own := s.panelNames(ctx)
 	for _, site := range b.Sites {
 		target := shown(site.Domain)
-		if err := s.vetSite(site); err != nil {
+		dropped, err := s.vetSite(site)
+		if err != nil {
 			v.refuse(site, "site", target, err.Error())
 			continue
+		}
+		for _, d := range dropped {
+			v.warn("site", target, d+"; the site comes without it, and the panel's value applies", "set it here after the migration: mp site set "+site.Domain+" --ini <key>=<value>")
 		}
 		mine := ""
 		for _, name := range append([]string{site.Domain}, site.Aliases...) {
@@ -643,16 +648,21 @@ func (s *Server) vetSites(ctx context.Context, v *migrateVet, b *apitypes.Migrat
 
 // vetSite holds one site to the sites-create rules and puts this host's
 // addresses in place of the source's: the old server's IPs mean nothing here,
-// and nginx would not start with them.
-func (s *Server) vetSite(site *store.Site) error {
+// and nginx would not start with them. A php_ini value that is not the kind
+// its key takes — 0.9.13 stored memory_limit=abc, and its apply still
+// writes the pool without it (validIniLayer) — is dropped from the site
+// rather than refusing it whole; dropped says which, for the plan's
+// warnings. A key a site may not set, or a value with characters no
+// version took, refuses the site.
+func (s *Server) vetSite(site *store.Site) (dropped []string, err error) {
 	if site.Domain != acme.NormalizeName(site.Domain) {
-		return fmt.Errorf("domain %q is not in the form the panel keeps names in (lower case, no trailing dot)", shown(site.Domain))
+		return nil, fmt.Errorf("domain %q is not in the form the panel keeps names in (lower case, no trailing dot)", shown(site.Domain))
 	}
-	if err := acme.ValidateName(site.Domain); err != nil {
-		return fmt.Errorf("domain: %w", err)
+	if err := validateSiteName(site.Domain, site.Domain, true); err != nil {
+		return nil, fmt.Errorf("domain: %w", err)
 	}
 	if site.PHPVersion != "" && !slices.Contains(osprofileVersions(), site.PHPVersion) {
-		return fmt.Errorf("php_version %q is not a PHP branch the panel knows", shown(site.PHPVersion))
+		return nil, fmt.Errorf("php_version %q is not a PHP branch the panel knows", shown(site.PHPVersion))
 	}
 	if site.Mode == store.ModeProxy {
 		site.PHPVersion = ""
@@ -660,24 +670,37 @@ func (s *Server) vetSite(site *store.Site) error {
 	// sites-create checks the backend in the proxy mode only, but a backend
 	// kept with another mode is rendered the moment the mode changes.
 	if (site.Mode == store.ModeProxy || site.Backend != "") && !backendRe.MatchString(site.Backend) {
-		return fmt.Errorf("backend %q: the proxy mode needs a local backend like http://127.0.0.1:3000 or http://unix:/run/app.sock:", shown(site.Backend))
+		return nil, fmt.Errorf("backend %q: the proxy mode needs a local backend like http://127.0.0.1:3000 or http://unix:/run/app.sock:", shown(site.Backend))
 	}
 	site.Docroot = strings.Trim(site.Docroot, "/")
 	if site.Docroot != "" && (!docrootRe.MatchString(site.Docroot) || strings.Contains(site.Docroot, "..")) {
-		return fmt.Errorf("docroot %q: invalid docroot", shown(site.Docroot))
+		return nil, fmt.Errorf("docroot %q: invalid docroot", shown(site.Docroot))
 	}
-	if err := validateIni(site.PHPIni); err != nil {
-		return err
+	keys := make([]string, 0, len(site.PHPIni))
+	for k := range site.PHPIni {
+		keys = append(keys, k)
 	}
-	var err error
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !iniKeyRe.MatchString(k) || !allowedIniKeys[k] {
+			return nil, fmt.Errorf("php_ini: key %q is not allowed", k)
+		}
+		if err := iniCharsError(k, site.PHPIni[k]); err != nil {
+			return nil, err
+		}
+		if err := iniKindError(k, site.PHPIni[k]); err != nil {
+			dropped = append(dropped, strings.TrimPrefix(err.Error(), "php_ini: "))
+			delete(site.PHPIni, k)
+		}
+	}
 	if site.AllowFrom, err = normalizeAllowFrom(site.AllowFrom); err != nil {
-		return err
+		return nil, err
 	}
 	if site.Preset, err = normalizePreset(site.Preset); err != nil {
-		return err
+		return nil, err
 	}
 	if site.SessionStore != "" && site.SessionStore != store.SessionStoreValkey {
-		return fmt.Errorf("session_store %q: files or valkey", shown(site.SessionStore))
+		return nil, fmt.Errorf("session_store %q: files or valkey", shown(site.SessionStore))
 	}
 	rate := site.RateLimit
 	if err := joinProblems(s.requestProblems(apitypes.SiteRequest{
@@ -685,11 +708,11 @@ func (s *Server) vetSite(site *store.Site) error {
 		SSL: site.SSL, RedirectWWW: site.RedirectWWW, FPMPM: site.FPMPM, FPMMaxChildren: site.FPMMaxChildren, PHPIni: site.PHPIni,
 		ClientMaxBody: site.ClientMaxBody, RateLimit: &rate, AllowFrom: site.AllowFrom, Preset: site.Preset,
 	})); err != nil {
-		return err
+		return nil, err
 	}
 	for _, f := range [][2]string{{"cms", site.CMS}, {"cms_version", site.CMSVersion}, {"cms_at", site.CMSAt}, {"cms_database", site.CMSDatabase}} {
 		if err := unitValue(f[0], f[1]); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	// IPv4 is chosen when the site is applied; IPv6 like sites-create does
@@ -701,7 +724,7 @@ func (s *Server) vetSite(site *store.Site) error {
 			site.IPv6 = v6[0]
 		}
 	}
-	return nil
+	return dropped, nil
 }
 
 // migratedNginxName is where the custom nginx directives of a site from a

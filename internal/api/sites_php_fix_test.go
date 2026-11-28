@@ -1,6 +1,9 @@
 package api
 
 import (
+	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,10 +36,14 @@ func (f *siteFixture) lastSiteSet(domain string) agent.ApplyConfigSetRequest {
 // in the same checked set (the master kept the pool, its workers running
 // PHP as the account, until something else reloaded the branch — 0.9.13 on
 // toolkit and vyazma.kz). A suspended site whose pool is gone already
-// reloads nothing; one whose socket still listens (suspended under 0.9.13)
-// does.
+// reloads nothing, nor does one whose socket file a dead php-fpm left with
+// nobody listening; one whose socket a master still listens on (suspended
+// under 0.9.13) reloads its branch and every other one that runs, as after
+// a switch of the PHP version the pool may be another branch's.
 func TestSuspendAndProxyStopThePool(t *testing.T) {
 	f := newSiteFixture(t)
+	listening := map[string]bool{}
+	f.s.poolListens = func(p string) bool { return listening[p] }
 	fpm := "php8.4-fpm.service"
 	for _, c := range []struct {
 		name, domain string
@@ -72,7 +79,8 @@ func TestSuspendAndProxyStopThePool(t *testing.T) {
 	if sets := f.agent.ConfigSets(); len(sets) == before || slices.Contains(f.lastSiteSet("a.example.com").Reload, fpm) {
 		t.Fatalf("a suspended site without a pool reloads php-fpm: %v", f.lastSiteSet("a.example.com").Reload)
 	}
-	// Suspended under 0.9.13: the file is gone, the socket still listens.
+	// A socket file php-fpm left when it died: nobody listens, and a
+	// reload would not take it away.
 	sock := filepath.Join(f.s.cfg.RunDir, "php", "a.example.com.sock")
 	if err := os.MkdirAll(filepath.Dir(sock), 0o755); err != nil {
 		t.Fatal(err)
@@ -81,15 +89,56 @@ func TestSuspendAndProxyStopThePool(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.siteJob(http.MethodPost, "/sites/a.example.com/apply", nil)
-	if !slices.Contains(f.lastSiteSet("a.example.com").Reload, fpm) {
-		t.Fatalf("a pool still listening must be stopped: %v", f.lastSiteSet("a.example.com").Reload)
+	if slices.Contains(f.lastSiteSet("a.example.com").Reload, fpm) {
+		t.Fatalf("a socket nobody listens on reloads php-fpm: %v", f.lastSiteSet("a.example.com").Reload)
 	}
+	// Suspended under 0.9.13: the file is gone, a master still listens —
+	// this branch's, or 8.3's if the site ran there before. 8.2 does not
+	// run, and is not started for it.
+	for _, v := range []string{"8.3", "8.2"} {
+		if err := f.db.UpsertPHPVersion(f.ctx, &store.PHPVersion{Version: v, Source: "sury", Status: store.PHPInstalled}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.agent.ActiveState = map[string]string{"php8.2-fpm.service": "inactive"}
+	listening[sock] = true
+	f.siteJob(http.MethodPost, "/sites/a.example.com/apply", nil)
+	set := f.lastSiteSet("a.example.com")
+	if !slices.Equal(set.Reload, []string{"nginx.service", fpm, "php8.3-fpm.service"}) || len(set.Validate) != 3 {
+		t.Fatalf("a pool still listening must be stopped, on whichever branch runs it: reload %v, validate %v", set.Reload, set.Validate)
+	}
+	if d, err := f.s.siteDrift(f.ctx, mustSite(t, f, "a.example.com"), mustUser(t, f, "alex")); err != nil || d.stalePool != sock {
+		t.Fatalf("the doctor's drift of a pool still running: %+v %v", d, err)
+	}
+	listening[sock] = false
+	if d, _ := f.s.siteDrift(f.ctx, mustSite(t, f, "a.example.com"), mustUser(t, f, "alex")); d.any() {
+		t.Fatalf("drift of a suspended site whose pool is gone: %+v", d)
+	}
+}
+
+func mustSite(t *testing.T, f *siteFixture, domain string) *store.Site {
+	t.Helper()
+	site, err := f.db.GetSiteByDomain(f.ctx, domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return site
+}
+
+func mustUser(t *testing.T, f *siteFixture, login string) *store.User {
+	t.Helper()
+	u, err := f.db.GetUserByLogin(f.ctx, login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
 }
 
 // The request timeouts follow max_execution_time from all four layers: the
 // preset's (1C-Bitrix 600 → 630 s, where 0.9.13 wrote 150 s), the
 // server-wide one, the site's; 0 is no limit in PHP, an hour here. nginx
-// waits as long in every PHP location.
+// waits 10 s longer in every PHP location, so that the client gets
+// php-fpm's end of the request, not nginx's timeout racing it.
 func TestRequestTimeoutFollowsTheLayers(t *testing.T) {
 	f := newSiteFixture(t)
 	conf := func(domain string) (pool, nginx string) {
@@ -98,24 +147,24 @@ func TestRequestTimeoutFollowsTheLayers(t *testing.T) {
 		nginx, _ = f.agent.File("/etc/nginx/monopanel/sites/" + domain + ".conf")
 		return pool, nginx
 	}
-	expect := func(domain string, secs string) {
+	expect := func(domain string, secs int) {
 		t.Helper()
 		pool, nginx := conf(domain)
-		if !strings.Contains(pool, "request_terminate_timeout = "+secs+"s\n") {
-			t.Errorf("%s: pool without request_terminate_timeout %ss:\n%s", domain, secs, pool)
+		if !strings.Contains(pool, fmt.Sprintf("request_terminate_timeout = %ds\n", secs)) {
+			t.Errorf("%s: pool without request_terminate_timeout %ds:\n%s", domain, secs, pool)
 		}
-		if strings.Count(nginx, "fastcgi_read_timeout "+secs+"s;") < 1 || strings.Contains(nginx, "fastcgi_read_timeout 300s") || strings.Contains(nginx, "snippets/fastcgi.conf") {
-			t.Errorf("%s: nginx must wait %ss in its PHP locations:\n%s", domain, secs, nginx)
+		if strings.Count(nginx, fmt.Sprintf("fastcgi_read_timeout %ds;", secs+10)) < 1 || strings.Contains(nginx, "fastcgi_read_timeout 300s") || strings.Contains(nginx, "snippets/fastcgi.conf") {
+			t.Errorf("%s: nginx must wait %ds in its PHP locations:\n%s", domain, secs+10, nginx)
 		}
 	}
 	f.createSite(map[string]any{"domain": "bx.example.com", "user": "alex", "php_version": "8.4", "ssl": "none", "preset": "bitrix"})
-	expect("bx.example.com", "630")
+	expect("bx.example.com", 630)
 	_, nginx := conf("bx.example.com")
-	if strings.Count(nginx, "fastcgi_read_timeout 630s;") != 2 {
-		t.Errorf("both PHP locations of the Bitrix preset (@bitrix and \\.php$) wait 630 s:\n%s", nginx)
+	if strings.Count(nginx, "fastcgi_read_timeout 640s;") != 2 {
+		t.Errorf("both PHP locations of the Bitrix preset (@bitrix and \\.php$) wait 640 s:\n%s", nginx)
 	}
 	f.createSite(map[string]any{"domain": "plain.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
-	expect("plain.example.com", "150")
+	expect("plain.example.com", 150)
 
 	// The server-wide layer re-applies every PHP site, and counts.
 	var res apitypes.GlobalPHPResult
@@ -123,16 +172,41 @@ func TestRequestTimeoutFollowsTheLayers(t *testing.T) {
 	for _, id := range res.Jobs {
 		f.waitJob(id)
 	}
-	expect("plain.example.com", "230")
-	expect("bx.example.com", "630") // the preset is above the global layer
+	expect("plain.example.com", 230)
+	expect("bx.example.com", 630) // the preset is above the global layer
 
 	f.siteJob(http.MethodPatch, "/sites/plain.example.com", map[string]any{"php_ini": map[string]string{"max_execution_time": "0"}})
-	expect("plain.example.com", "3600")
+	expect("plain.example.com", 3600)
+
+	// A day at most, and nothing negative: 999999999999999 gave every
+	// site a timeout php-fpm -t and nginx -t refused, and -1 (no limit to
+	// PHP) a pool that cut at 150 s. max_input_time takes PHP's own -1.
+	for _, c := range []struct {
+		key, value string
+		ok         bool
+	}{{"max_execution_time", "999999999999999", false}, {"max_execution_time", "-1", false}, {"max_execution_time", "86401", false}, {"max_execution_time", "86400", true}, {"max_input_time", "-1", true}, {"max_input_time", "-2", false}} {
+		status := http.StatusUnprocessableEntity
+		if c.ok {
+			status = http.StatusOK
+		}
+		var out struct {
+			Detail string  `json:"detail"`
+			Jobs   []int64 `json:"jobs"`
+		}
+		f.call(http.MethodPut, "/php/settings", map[string]any{"php_ini": map[string]string{c.key: c.value}}, status, &out)
+		if !c.ok && !strings.Contains(out.Detail, "a whole number from ") {
+			t.Errorf("%s=%s: %q", c.key, c.value, out.Detail)
+		}
+		for _, id := range out.Jobs {
+			f.waitJob(id)
+		}
+	}
 
 	for _, c := range []struct {
 		values []render.KV
 		want   int
-	}{{nil, 150}, {[]render.KV{{Key: "max_execution_time", Value: "600"}}, 630}, {[]render.KV{{Key: "max_execution_time", Value: "0"}}, 3600}, {[]render.KV{{Key: "max_execution_time", Value: "abc"}}, 150}} {
+	}{{nil, 150}, {[]render.KV{{Key: "max_execution_time", Value: "600"}}, 630}, {[]render.KV{{Key: "max_execution_time", Value: "0"}}, 3600}, {[]render.KV{{Key: "max_execution_time", Value: "abc"}}, 150},
+		{[]render.KV{{Key: "max_execution_time", Value: "-1"}}, 3600}, {[]render.KV{{Key: "max_execution_time", Value: "999999999999999"}}, 86430}} {
 		if got, _ := requestTimeout(c.values); got != c.want {
 			t.Errorf("requestTimeout(%v) = %d, want %d", c.values, got, c.want)
 		}
@@ -246,18 +320,23 @@ func TestProxySiteHasNoPHP(t *testing.T) {
 func TestWildcardSiteNameRefusal(t *testing.T) {
 	f := newSiteFixture(t)
 	f.createSite(map[string]any{"domain": "c.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	// The hint names the command that fits: mp site set for a site that is
+	// there, mp site add for one the refusal did not make — with the base
+	// name when the domain is the wildcard itself.
 	for _, req := range []struct {
 		method, path string
 		body         map[string]any
+		hint         string
 	}{
-		{http.MethodPatch, "/sites/c.example.com", map[string]any{"aliases": []string{"*.c.example.com"}}},
-		{http.MethodPost, "/sites", map[string]any{"domain": "d.example.com", "user": "alex", "ssl": "none", "aliases": []string{"*.d.example.com"}}},
+		{http.MethodPatch, "/sites/c.example.com", map[string]any{"aliases": []string{"*.c.example.com"}}, "(mp site set c.example.com --alias shop.c.example.com)"},
+		{http.MethodPost, "/sites", map[string]any{"domain": "d.example.com", "user": "alex", "ssl": "none", "aliases": []string{"*.d.example.com"}}, "(mp site add d.example.com --alias shop.d.example.com)"},
+		{http.MethodPost, "/sites", map[string]any{"domain": "*.w.example.com", "user": "alex", "ssl": "none"}, "(mp site add w.example.com --alias shop.w.example.com)"},
 	} {
 		var refusal struct {
 			Detail string `json:"detail"`
 		}
 		f.call(req.method, req.path, req.body, http.StatusUnprocessableEntity, &refusal)
-		if !strings.Contains(refusal.Detail, "a site cannot have a wildcard name") || strings.Contains(refusal.Detail, "pass --dns") || !strings.Contains(refusal.Detail, "--alias") {
+		if !strings.Contains(refusal.Detail, "a site cannot have a wildcard name") || strings.Contains(refusal.Detail, "pass --dns") || !strings.Contains(refusal.Detail, req.hint) {
 			t.Errorf("%s %s: %q", req.method, req.path, refusal.Detail)
 		}
 	}
@@ -317,10 +396,16 @@ func TestDriftComparesWithTheTemplates(t *testing.T) {
 	before, _ := f.db.ListJobs(f.ctx, 1000, "")
 	f.s.refreshSiteConfigs(f.ctx)
 	now, _ := f.db.ListJobs(f.ctx, 1000, "")
-	if len(now) != len(before)+1 || now[0].Type != "site.apply" || now[0].LockKey != "site:drift.example.com" || now[0].RequestedBy != "system" {
-		t.Fatalf("the start must apply the site that differs, and it alone: %d → %d jobs", len(before), len(now))
+	if len(now) != len(before)+1 || now[0].Type != "sites.refresh" || now[0].LockKey != "sites.refresh" || now[0].RequestedBy != "system" {
+		t.Fatalf("the start must apply the sites that differ in one job: %d → %d jobs", len(before), len(now))
 	}
-	f.waitJob(now[0].ID)
+	var payload sitesRefreshPayload
+	if err := json.Unmarshal(now[0].Payload, &payload); err != nil || len(payload.SiteIDs) != 1 {
+		t.Fatalf("the site that differs, and it alone: %s", now[0].Payload)
+	}
+	if j := f.waitJob(now[0].ID); j.Status != store.JobDone {
+		t.Fatalf("sites.refresh: %s %s\n%s", j.Status, j.Error, j.Log)
+	}
 	if cur, _ := f.agent.File(pool); cur != old {
 		t.Fatal("the apply must render the pool anew")
 	}
@@ -334,6 +419,127 @@ func TestDriftComparesWithTheTemplates(t *testing.T) {
 	f.s.refreshSiteConfigs(f.ctx)
 	if again, _ := f.db.ListJobs(f.ctx, 1000, ""); len(again) != len(now) {
 		t.Fatal("the same version compares once")
+	}
+}
+
+// The first start of a version applies every PHP site whose files differ,
+// on a host with several branches: each reload of php-fpm stops every
+// worker of the branch, so the sites are applied with the reloads put off,
+// and nginx and each branch reload once at the end — not once per site. A
+// suspended site whose pool still runs (suspended under 0.9.13) is applied
+// too, though its stub is no different.
+func TestStartupRefreshReloadsEachBranchOnce(t *testing.T) {
+	f := newSiteFixture(t)
+	listening := map[string]bool{}
+	f.s.poolListens = func(p string) bool { return listening[p] }
+	if err := f.db.UpsertPHPVersion(f.ctx, &store.PHPVersion{Version: "8.3", Source: "sury", Status: store.PHPInstalled}); err != nil {
+		t.Fatal(err)
+	}
+	sites := map[string]string{"a1.example.com": "8.4", "b1.example.com": "8.3", "a2.example.com": "8.4", "b2.example.com": "8.3", "s1.example.com": "8.4"}
+	for _, d := range []string{"a1.example.com", "b1.example.com", "a2.example.com", "b2.example.com", "s1.example.com"} {
+		f.createSite(map[string]any{"domain": d, "user": "alex", "php_version": sites[d], "ssl": "none"})
+	}
+	f.siteJob(http.MethodPost, "/sites/s1.example.com/suspend", nil)
+	listening[filepath.Join(f.s.cfg.RunDir, "php", "s1.example.com.sock")] = true
+	// What an older version rendered: a timeout line of 0.9.13 in every
+	// live site's pool.
+	for d, v := range sites {
+		if d == "s1.example.com" {
+			continue
+		}
+		pool := "/etc/php/" + v + "/fpm/pool.d/" + d + ".conf"
+		cur, _ := f.agent.File(pool)
+		if _, err := f.s.agent.ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: pool, Content: cur + "; 0.9.13\n", Mode: 0o644}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	from := len(f.agent.ConfigSets())
+	f.s.refreshSiteConfigs(f.ctx)
+	jobs, _ := f.db.ListJobs(f.ctx, 1, "")
+	if j := f.waitJob(jobs[0].ID); jobs[0].Type != "sites.refresh" || j.Status != store.JobDone {
+		t.Fatalf("%s: %s %s\n%s", jobs[0].Type, j.Status, j.Error, j.Log)
+	}
+	var reloads [][]string
+	applied := map[string]bool{}
+	for _, set := range f.agent.ConfigSets()[from:] {
+		if d, ok := strings.CutPrefix(set.Origin, "site:"); ok {
+			applied[d] = true
+			if len(set.Reload) != 0 || len(set.Validate) == 0 {
+				t.Errorf("%s: the site's own set reloads %v (checks %v); the job reloads once for all", d, set.Reload, set.Validate)
+			}
+			continue
+		}
+		if len(set.Reload) > 0 {
+			reloads = append(reloads, set.Reload)
+		}
+	}
+	if len(applied) != 5 {
+		t.Errorf("applied: %v", applied)
+	}
+	if len(reloads) != 1 || !slices.Equal(reloads[0], []string{"nginx.service", "php8.4-fpm.service", "php8.3-fpm.service"}) {
+		t.Fatalf("reloads after the applies: %v, want nginx and each branch once", reloads)
+	}
+	for d := range sites {
+		if got := mustSite(t, f, d); (got.Status != store.SiteActive) != (d == "s1.example.com") {
+			t.Errorf("%s: %s", d, got.Status)
+		}
+	}
+	if got := f.doctorCheck("drift"); strings.HasPrefix(got, "warn") && !strings.Contains(got, "s1.example.com") {
+		t.Errorf("drift after the refresh: %q", got)
+	}
+}
+
+// A site the start could not compare — the agent slow or restarting while
+// the API starts — is compared again at the next start: the version is not
+// remembered as done. The doctor names the sites it could not compare,
+// also next to the ones that differ.
+func TestStartupRefreshComparesAgainAfterAFailure(t *testing.T) {
+	f := newSiteFixture(t)
+	f.createSite(map[string]any{"domain": "r.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	pool := "/etc/php/8.4/fpm/pool.d/r.example.com.conf"
+	cur, _ := f.agent.File(pool)
+	if _, err := f.s.agent.ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: pool, Content: cur + "; old\n", Mode: 0o644}}}); err != nil {
+		t.Fatal(err)
+	}
+	f.agent.Fail = map[string]string{"/v1/file/read": "the agent restarts"}
+	before, _ := f.db.ListJobs(f.ctx, 1000, "")
+	f.s.refreshSiteConfigs(f.ctx)
+	if now, _ := f.db.ListJobs(f.ctx, 1000, ""); len(now) != len(before) {
+		t.Fatal("a site not compared is not applied")
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingSitesRendered); v != "" {
+		t.Fatalf("a start that compared nothing remembered the version: %q", v)
+	}
+	if got := f.doctorCheck("drift"); !strings.Contains(got, "not compared: r.example.com") {
+		t.Fatalf("drift: %q", got)
+	}
+	delete(f.agent.Fail, "/v1/file/read")
+	f.s.refreshSiteConfigs(f.ctx)
+	now, _ := f.db.ListJobs(f.ctx, 1000, "")
+	if len(now) != len(before)+1 || now[0].Type != "sites.refresh" {
+		t.Fatal("the next start compares again and applies the site")
+	}
+	f.waitJob(now[0].ID)
+	if v, _ := f.db.GetSetting(f.ctx, settingSitesRendered); v != buildinfo.Version {
+		t.Fatalf("not remembered once compared: %q", v)
+	}
+
+	// A site that differs and one that cannot be compared (an account
+	// whose uid has no address for its Apache): the line names both.
+	if _, err := f.s.agent.ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: pool, Content: cur + "; old\n", Mode: 0o644}}}); err != nil {
+		t.Fatal(err)
+	}
+	uid := 20 << 20
+	odd := &store.User{Login: "odd", Role: store.RoleUser, Status: store.UserActive, UnixUID: &uid, UnixGID: &uid, Home: "/var/www/odd"}
+	if err := f.db.CreateUser(f.ctx, odd); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.CreateSite(f.ctx, &store.Site{UserID: odd.ID, Domain: "odd.example.com", Mode: store.ModeApache, PHPVersion: "8.4", SSL: "none", Status: store.SiteActive}); err != nil {
+		t.Fatal(err)
+	}
+	got := f.doctorCheck("drift")
+	if !strings.Contains(got, pool) || !strings.Contains(got, "(mp site apply r.example.com)") || !strings.Contains(got, "not compared: odd.example.com (") {
+		t.Fatalf("drift with a site that differs and one not compared: %q", got)
 	}
 }
 
@@ -449,5 +655,103 @@ func TestRefusedCMSInstallKeepsThePreset(t *testing.T) {
 	}
 	if conf, _ := f.agent.File("/etc/nginx/monopanel/sites/wp.example.com.conf"); !strings.Contains(conf, "location = /xmlrpc.php") {
 		t.Fatal("the WordPress preset's rules must be back")
+	}
+}
+
+// Any failure before the CMS's files are in the docroot puts the preset
+// back, not the docroot's refusal alone: a download that fails left the
+// site on the CMS's preset with nothing installed.
+func TestFailedCMSDownloadKeepsThePreset(t *testing.T) {
+	f := cmsFixture(t, nil) // no source: every download fails
+	site := f.createSite(map[string]any{"domain": "dl.example.com", "user": "alex", "php_version": "8.4", "ssl": "none", "preset": "wordpress"})
+	res, job := f.installCMS(t, site.Domain, map[string]any{"cms": "joomla"})
+	if job.Status != store.JobFailed || !strings.Contains(job.Error, "no test source") || !strings.Contains(job.Log, "the site keeps its preset: WordPress") {
+		t.Fatalf("install: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if got, _ := f.db.GetSite(f.ctx, site.ID); got.Preset != "wordpress" {
+		t.Fatalf("preset after the failed download: %q", got.Preset)
+	}
+	jobs, _ := f.db.ListJobs(f.ctx, 10, "")
+	if jobs[0].Type != "site.apply" || jobs[0].ID <= res.JobID {
+		t.Fatalf("the old preset must be applied again: %+v", jobs[0])
+	}
+	if j := f.waitJob(jobs[0].ID); j.Status != store.JobDone {
+		t.Fatalf("re-apply: %s %s", j.Status, j.Error)
+	}
+	if conf, _ := f.agent.File("/etc/nginx/monopanel/sites/dl.example.com.conf"); !strings.Contains(conf, "location = /xmlrpc.php") {
+		t.Fatal("the WordPress preset's rules must be back")
+	}
+}
+
+// A pool's socket counts as running when a process listens on it, not when
+// the file is there: php-fpm leaves the file behind when it dies, and every
+// apply of a suspended site reloaded the branch and waited for a file no
+// master held.
+func TestUnixListening(t *testing.T) {
+	if _, err := os.Stat("/proc/net/unix"); err != nil {
+		t.Skip("no /proc/net/unix")
+	}
+	dir, err := os.MkdirTemp("", "mp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "pool.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !unixListening(sock) {
+		t.Fatal("a socket listened on")
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	ln.Close()
+	if _, err := os.Stat(sock); err != nil {
+		t.Fatal(err)
+	}
+	if unixListening(sock) {
+		t.Fatal("a socket file nobody listens on")
+	}
+	if unixListening(filepath.Join(dir, "none.sock")) {
+		t.Fatal("no file at all")
+	}
+}
+
+// The requests the pools run are the connections their workers accepted:
+// the first reload of a branch after the panel gave it
+// process_control_timeout waits until there are none, as its master would
+// cut them.
+func TestPoolRequests(t *testing.T) {
+	if _, err := os.Stat("/proc/net/unix"); err != nil {
+		t.Skip("no /proc/net/unix")
+	}
+	dir, err := os.MkdirTemp("", "mp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	ln, err := net.Listen("unix", filepath.Join(dir, "a.example.com.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if n := poolRequests(dir); n != 0 {
+		t.Fatalf("an idle pool runs %d requests", n)
+	}
+	c, err := net.Dial("unix", filepath.Join(dir, "a.example.com.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := poolRequests(dir); n != 1 {
+		t.Fatalf("a request in flight: %d", n)
+	}
+	a.Close()
+	c.Close()
+	if n := poolRequests(dir); n != 0 {
+		t.Fatalf("after the request: %d", n)
 	}
 }

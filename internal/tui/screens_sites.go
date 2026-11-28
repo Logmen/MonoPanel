@@ -53,9 +53,12 @@ type siteActions struct {
 func siteActs() siteActions {
 	d := []string{"domain"}
 	suspended := func(v map[string]string) bool { return v["status"] == store.SiteSuspended }
+	// A proxy site has no PHP pool: no PHP values, PHP log or mp site php
+	// (the API answers that there is no pool).
+	php := func(v map[string]string) bool { return v["mode"] != store.ModeProxy }
 	return siteActions{
 		set:        &act{path: "site set", key: "s", args: d, prefill: sitePrefill(), change: true, label: T("Настройки сайта", "Site settings")},
-		ini:        &act{path: "site set", key: "i", args: d, only: []string{"ini"}, change: true, label: T("PHP-параметры сайта (php_value)", "The site's PHP values (php_value)")},
+		ini:        &act{path: "site set", key: "i", args: d, only: []string{"ini"}, change: true, when: php, label: T("PHP-параметры сайта (php_value)", "The site's PHP values (php_value)")},
 		apply:      &act{path: "site apply", key: "p", args: d, quick: true},
 		fix:        &act{path: "site fix", key: "x", args: d, quick: true},
 		suspend:    &act{path: "site suspend", key: "S", args: d, quick: true, when: func(v map[string]string) bool { return !suspended(v) }},
@@ -64,9 +67,9 @@ func siteActs() siteActions {
 		cms:        &act{path: "cms install", key: "c", args: d},
 		logAccess:  &act{path: "site logs", key: "l", args: d, quick: true, label: T("Лог доступа", "Access log")},
 		logError:   &act{path: "site logs", args: d, flags: map[string]string{"type": "=error"}, quick: true, label: T("Лог ошибок", "Error log")},
-		logPHP:     &act{path: "site logs", args: d, flags: map[string]string{"type": "=php"}, quick: true, label: T("Лог PHP", "PHP log")},
+		logPHP:     &act{path: "site logs", args: d, flags: map[string]string{"type": "=php"}, quick: true, when: php, label: T("Лог PHP", "PHP log")},
 		logOther:   &act{path: "site logs", args: d, label: T("Другой лог…", "Another log…")},
-		php:        &act{path: "site php", args: d, quick: true},
+		php:        &act{path: "site php", args: d, quick: true, when: php},
 		nginx:      &act{path: "site nginx", key: "n", args: d, quick: true, label: T("Свои nginx-директивы", "Custom nginx directives")},
 		nginxGen:   &act{path: "site nginx", args: d, flags: map[string]string{"generated": "=true"}, quick: true, label: T("Сгенерированный server-блок", "The generated server block")},
 		nginxEdit:  &act{path: "site nginx", key: "E", args: d, edit: "nginx", admin: true, label: T("Редактировать nginx-директивы в $EDITOR", "Edit the nginx directives in $EDITOR")},
@@ -100,7 +103,7 @@ func openSites(m *model, a *area) screen {
 			if len(st.Aliases) > 0 {
 				name += " +" + strconv.Itoa(len(st.Aliases))
 			}
-			res.rows = append(res.rows, row{cells: []string{name, st.Login, st.PHPVersion, mode, v["ssl-state"], st.Status, firstLine(st.LastError, "")},
+			res.rows = append(res.rows, row{cells: []string{name, st.Login, sitePHP(st), mode, v["ssl-state"], st.Status, firstLine(st.LastError, "")},
 				tones: []tone{toneNone, toneNone, toneNone, toneMuted, stateTone(v["ssl-state"]), stateTone(st.Status), toneErr}, vals: v})
 		}
 		return res, nil
@@ -167,7 +170,7 @@ func siteInfo(s *store.Site) []string {
 		sessions = "files"
 	}
 	out = append(out,
-		fmt.Sprintf(T("Режим: %s · PHP %s · пресет: %s · сессии: %s", "Mode: %s · PHP %s · preset: %s · sessions: %s"), mode, dash(s.PHPVersion), dash(s.Preset), sessions),
+		fmt.Sprintf(T("Режим: %s · PHP %s · пресет: %s · сессии: %s", "Mode: %s · PHP %s · preset: %s · sessions: %s"), mode, sitePHP(s), dash(s.Preset), sessions),
 		fmt.Sprintf(T("Docroot: %s · IP: %s · IPv6: %s", "Docroot: %s · IP: %s · IPv6: %s"), dash(s.Docroot), dash(s.IP), dash(s.IPv6)),
 		fmt.Sprintf(T("SSL: %s · HTTP/2 %s · HTTP/3 %s · на HTTPS %s · www: %s", "SSL: %s · HTTP/2 %s · HTTP/3 %s · to HTTPS %s · www: %s"), ssl, on(s.HTTP2), on(s.HTTP3), on(s.RedirectHTTPS), dash(s.RedirectWWW)),
 		fmt.Sprintf(T("FPM: %s, max_children %d · client_max_body %s · exec %s · статика nginx %s", "FPM: %s, max_children %d · client_max_body %s · exec %s · nginx statics %s"), dash(s.FPMPM), s.FPMMaxChildren, dash(s.ClientMaxBody), on(s.AllowExec), on(s.StaticByNginx)),
@@ -192,6 +195,16 @@ func siteInfo(s *store.Site) []string {
 		out = append(out, cms)
 	}
 	return out
+}
+
+// sitePHP is the site's PHP branch as mp site list shows it: a dash for a
+// proxy site, which keeps the branch it had for a switch back to fpm but
+// runs no PHP.
+func sitePHP(s *store.Site) string {
+	if s.Mode == store.ModeProxy {
+		return "—"
+	}
+	return dash(s.PHPVersion)
 }
 
 func dash(s string) string {

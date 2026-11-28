@@ -1,6 +1,7 @@
 {{- /* Blocks of a site's server block that pass a request on to PHP: to its
         pool (fastcgi) or to its account's Apache (proxy-apache). They carry the
-        site's own timeouts — the pool's request_terminate_timeout — where the
+        site's own timeouts — a little over the pool's request_terminate_timeout,
+        so that php-fpm ends a request before nginx gives up on it — where the
         snippets monopanel/snippets/fastcgi.conf and proxy-apache.conf wait a
         fixed 300 s: a timeout set in a location twice is an error to nginx, so
         a site's block has the snippet's lines here and does not include it.

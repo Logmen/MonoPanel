@@ -455,12 +455,26 @@ func (s *Server) jobPHPInstall(ctx context.Context, jc *jobs.Context) error {
 	files := append([]agent.FileSpec{idle}, ini...)
 	jc.Logf("the distribution's pool %s: idle (nobody, a socket of root's alone)", idle.Path)
 	syslog := true
+	var fpmConf *agent.FileSpec
 	if conf, err := s.fpmSyslogConf(ctx, layout); err != nil {
 		jc.Logf("php-fpm.conf: the master keeps its log file (the panel's next start tries again): %v", err)
 		syslog = false
 	} else if conf != nil {
-		files = append(files, *conf)
+		fpmConf = conf
 		jc.Logf("php-fpm master: log to syslog (%s)", layout.FPMConf)
+	}
+	// A reload lets the requests that run finish (php_pools.go): the
+	// reload of this set takes it up.
+	control := true
+	if conf, err := s.fpmControlConf(ctx, layout, fpmConf); err != nil {
+		jc.Logf("php-fpm.conf: no process_control_timeout, a reload cuts the requests that run (the panel's next start tries again): %v", err)
+		control = false
+	} else if conf != nil {
+		fpmConf = conf
+		jc.Logf("php-fpm master: a reload lets the requests that run finish, for up to %s (process_control_timeout)", fpmControlTimeout)
+	}
+	if fpmConf != nil {
+		files = append(files, *fpmConf)
 	}
 	if _, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Files: files, Validate: [][]string{layout.FPMCheckArgv}, Reload: []string{layout.FPMService}, Force: true, Origin: "php:" + p.Version}); err != nil {
 		return s.phpFail(ctx, p.Version, err)
@@ -470,6 +484,11 @@ func (s *Server) jobPHPInstall(ctx context.Context, jc *jobs.Context) error {
 	if syslog {
 		s.markPHPDistroIdle(ctx, p.Version)
 	} else if err := s.db.SetSetting(context.WithoutCancel(ctx), settingPHPDistroIdle(p.Version), ""); err != nil {
+		jc.Logf("warning: %v", err)
+	}
+	if control {
+		s.markFPMControl(ctx, p.Version)
+	} else if err := s.db.SetSetting(context.WithoutCancel(ctx), settingFPMControl(p.Version), ""); err != nil {
 		jc.Logf("warning: %v", err)
 	}
 	if _, err := s.agent.Service(ctx, layout.FPMService, "enable"); err != nil {

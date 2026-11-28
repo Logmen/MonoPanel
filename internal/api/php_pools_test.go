@@ -172,7 +172,12 @@ func TestPHPInstallOnELSendsTheMasterLogToSyslog(t *testing.T) {
 	if !ok {
 		t.Fatal("php-fpm.conf was not written")
 	}
-	assertOneLineChanged(t, stock, got, "error_log = /var/opt/remi/php83/log/php-fpm/error.log", "error_log = syslog")
+	// With the panel's process_control_timeout after [global] as well.
+	got, ok = strings.CutPrefix(got, strings.SplitAfter(stock, "[global]\n")[0]+controlLines)
+	if !ok {
+		t.Fatalf("no process_control_timeout after [global]:\n%s", got)
+	}
+	assertOneLineChanged(t, stock, strings.SplitAfter(stock, "[global]\n")[0]+got, "error_log = /var/opt/remi/php83/log/php-fpm/error.log", "error_log = syslog")
 	for _, p := range []string{pool, conf} {
 		c, _ := f.agent.File(p)
 		if err := confcheck.Check(p, []byte(c)); err != nil {
@@ -181,6 +186,103 @@ func TestPHPInstallOnELSendsTheMasterLogToSyslog(t *testing.T) {
 	}
 	if req := applyWriting(t, f, conf); req == nil || !slices.Contains(req.Reload, "php83-php-fpm.service") || len(req.Validate) == 0 {
 		t.Fatalf("php-fpm.conf went in without php-fpm -t and a reload: %+v", req)
+	}
+}
+
+// controlLines are what the panel adds to php-fpm.conf after [global]
+// (fpmControl).
+const controlLines = "; MonoPanel: a reload lets the requests that run finish, for up to 30s (php-fpm's default 0 cuts them).\nprocess_control_timeout = 30s\n"
+
+// debianStockConf is Debian's php-fpm.conf as php8.4-fpm installs it,
+// shortened.
+const debianStockConf = `;;;;;;;;;;;;;;;;;;;;;
+; FPM Configuration ;
+;;;;;;;;;;;;;;;;;;;;;
+
+;;;;;;;;;;;;;;;;;;
+; Global Options ;
+;;;;;;;;;;;;;;;;;;
+
+[global]
+; Pid file
+; Note: the default prefix is /var
+; Default Value: none
+pid = /run/php/php8.4-fpm.pid
+
+; Error log file
+error_log = /var/log/php8.4-fpm.log
+
+; Time limit for child processes to wait for a reaction on signals from master.
+; Available units: s(econds), m(inutes), h(ours), or d(ays)
+; Default Unit: seconds
+; Default Value: 0
+;process_control_timeout = 0
+
+;;;;;;;;;;;;;;;;;;;;
+; Pool Definitions ;
+;;;;;;;;;;;;;;;;;;;;
+
+include=/etc/php/8.4/fpm/pool.d/*.conf
+`
+
+// A reload of php-fpm lets the requests that run finish: the distributions
+// leave process_control_timeout at 0, and every site's apply cut the running
+// requests of every site on its branch. A branch the panel installs gets 30 s
+// in php-fpm.conf with the rest of its set, checked and taken up by the
+// reload; one an older panel installed gets it at the start, checked and not
+// reloaded (the sites' re-apply reloads it), once. A value the file sets
+// already, the administrator's, stays.
+func TestFPMControlTimeout(t *testing.T) {
+	withOSRelease(t, ubuntuRelease)
+	stubSury(t, true)
+	f := newSiteFixture(t)
+	configureChecks(t, f)
+	const conf83 = "/etc/php/8.3/fpm/php-fpm.conf"
+	stock83 := strings.ReplaceAll(debianStockConf, "8.4", "8.3")
+	f.agent.ReadFile[conf83] = stock83
+	installPHP(t, f, "8.3")
+	want := strings.Replace(stock83, "[global]\n", "[global]\n"+controlLines, 1)
+	if got, _ := f.agent.File(conf83); got != want {
+		t.Fatalf("%s:\n%s", conf83, got)
+	}
+	if err := confcheck.Check(conf83, []byte(want)); err != nil {
+		t.Fatalf("the agent refuses php-fpm.conf with process_control_timeout: %v", err)
+	}
+	if req := applyWriting(t, f, conf83); req == nil || !slices.Contains(req.Reload, "php8.3-fpm.service") || len(req.Validate) == 0 {
+		t.Fatalf("php-fpm.conf went in without php-fpm -t and a reload: %+v", req)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingFPMControl("8.3")); v != "yes" {
+		t.Fatalf("not remembered at the install: %q", v)
+	}
+
+	// 8.4, installed by an older panel: at the start, without a reload.
+	const conf84 = "/etc/php/8.4/fpm/php-fpm.conf"
+	f.agent.ReadFile[conf84] = debianStockConf
+	before := len(applies(t, f))
+	f.s.refreshFPMControl(f.ctx)
+	got := applies(t, f)[before:]
+	if len(got) != 1 || len(got[0].Files) != 1 || got[0].Files[0].Path != conf84 || len(got[0].Reload) != 0 || len(got[0].Validate) != 1 || got[0].Validate[0][0] != "/usr/sbin/php-fpm8.4" {
+		t.Fatalf("at the start: %+v", got)
+	}
+	if content, _ := f.agent.File(conf84); content != strings.Replace(debianStockConf, "[global]\n", "[global]\n"+controlLines, 1) {
+		t.Fatalf("%s:\n%s", conf84, content)
+	}
+	// Once: the administrator's file afterwards stays as it is.
+	f.agent.ReadFile[conf84] = debianStockConf
+	f.s.refreshFPMControl(f.ctx)
+	if n := len(applies(t, f)); n != before+1 {
+		t.Fatalf("written again: %d calls", n-before)
+	}
+
+	// A value of the administrator's, set before the panel looked.
+	for _, c := range []string{"process_control_timeout = 5s\n", "[global]\nPROCESS_CONTROL_TIMEOUT=0\n"} {
+		if out, changed := fpmControl(c); changed || out != c {
+			t.Errorf("fpmControl(%q) = %q, %v", c, out, changed)
+		}
+	}
+	// One in a pool is no master's setting; without [global] the line goes first.
+	if out, _ := fpmControl("pid = /run/php/x.pid\n[www]\nprocess_control_timeout = 5s\n"); out != controlLines+"pid = /run/php/x.pid\n[www]\nprocess_control_timeout = 5s\n" {
+		t.Errorf("fpmControl of a file without [global]: %q", out)
 	}
 }
 
