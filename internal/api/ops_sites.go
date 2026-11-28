@@ -850,12 +850,35 @@ func (s *Server) certFitsSite(ctx context.Context, c *store.Certificate, site *s
 	return nil
 }
 
-// certByRef finds a certificate by its id or its name.
+// certByRef finds a certificate by its id or a name, as mp ssl show and rm
+// do (store.FindCertificate): the record of that name, else the one that
+// carries the name among its names; several of those is a question for the
+// person (422 with their ids).
 func (s *Server) certByRef(ctx context.Context, ref string) (*store.Certificate, error) {
 	if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
 		return s.db.GetCertificate(ctx, id)
 	}
-	return s.db.GetCertificateByName(ctx, acme.NormalizeName(ref))
+	certs, err := s.db.ListCertificates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c, candidates := store.FindCertificate(certs, ref)
+	if c != nil {
+		return c, nil
+	}
+	if len(candidates) > 0 {
+		return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("several certificates carry the name %s: %s; give the id", acme.NormalizeName(ref), certList(candidates)))
+	}
+	return nil, store.ErrNotFound
+}
+
+// certList names certificates by id and name: "#3 a.example.com, #5 b.example.com".
+func certList(certs []*store.Certificate) string {
+	out := make([]string, 0, len(certs))
+	for _, c := range certs {
+		out = append(out, fmt.Sprintf("#%d %s", c.ID, c.Name))
+	}
+	return strings.Join(out, ", ")
 }
 
 // certUsable says whether a certificate can be served now. Files on disk
@@ -1185,11 +1208,11 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		// The one given by hand is not valid now: another serves meanwhile,
 		// and the site keeps the one it was given.
 		jc.Logf("warning: the certificate given to the site is not valid now; %s serves meanwhile", cert.Name)
-		jc.Logf("TLS: %s (%s, until %s)", cert.Name, cert.Issuer, cert.NotAfter.Format("2006-01-02"))
+		jc.Logf("TLS: %s (%s, until %s)", cert.Name, cert.Issuer, store.CertDay(*cert.NotAfter))
 	} else if tls {
 		id := cert.ID
 		site.CertificateID = &id
-		jc.Logf("TLS: %s (%s, until %s)", cert.Name, cert.Issuer, cert.NotAfter.Format("2006-01-02"))
+		jc.Logf("TLS: %s (%s, until %s)", cert.Name, cert.Issuer, store.CertDay(*cert.NotAfter))
 	} else if site.SSL == "auto" {
 		jc.Logf("TLS: no certificate yet; serving HTTP and ordering one")
 	}

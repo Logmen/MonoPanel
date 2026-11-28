@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -11,9 +12,15 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
+
+// SelfSignedOrg is the organization of the certificates EnsureSelfSigned
+// makes: it tells the panel's own fallback from a certificate somebody put
+// in its place, which the panel never makes again.
+const SelfSignedOrg = "MonoPanel self-signed"
 
 // EnsureSelfSigned creates an ECDSA P-256 self-signed certificate when the
 // files are missing. names may contain hostnames and IP addresses.
@@ -23,55 +30,139 @@ func EnsureSelfSigned(certPath, keyPath string, names []string) (created bool, e
 			return false, nil
 		}
 	}
+	if err := WriteSelfSigned(certPath, keyPath, names); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// selfSignedNames are the names a self-signed certificate for names
+// carries, in order and once each: names, then localhost and 127.0.0.1.
+func selfSignedNames(names []string) (dns []string, ips []net.IP) {
+	seen := map[string]bool{}
+	for _, n := range append(append([]string{}, names...), "localhost", "127.0.0.1") {
+		n = strings.TrimSpace(n)
+		if ip := net.ParseIP(n); ip != nil {
+			n = ip.String()
+		} else {
+			n = NormalizeName(n)
+		}
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		if ip := net.ParseIP(n); ip != nil {
+			ips = append(ips, ip)
+		} else {
+			dns = append(dns, n)
+		}
+	}
+	return dns, ips
+}
+
+// WriteSelfSigned makes a new self-signed certificate for names and writes
+// it over certPath and keyPath, each through a temporary file renamed into
+// place: a reader never sees half a file, and a symlink under the name is
+// replaced, not written through.
+func WriteSelfSigned(certPath, keyPath string, names []string) error {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return false, err
+		return err
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
-		return false, err
+		return err
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "MonoPanel", Organization: []string{"MonoPanel self-signed"}},
+		Subject:               pkix.Name{CommonName: "MonoPanel", Organization: []string{SelfSignedOrg}},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 	}
-	seen := map[string]bool{}
-	for _, n := range append(names, "localhost", "127.0.0.1") {
-		n = strings.TrimSpace(n)
-		if n == "" || seen[n] {
-			continue
-		}
-		seen[n] = true
-		if ip := net.ParseIP(n); ip != nil {
-			tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
-		} else {
-			tmpl.DNSNames = append(tmpl.DNSNames, n)
-		}
-	}
+	tmpl.DNSNames, tmpl.IPAddresses = selfSignedNames(names)
 	if len(tmpl.DNSNames) > 0 {
 		tmpl.Subject.CommonName = tmpl.DNSNames[0]
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
 	if err != nil {
-		return false, err
+		return err
 	}
 	keyDER, err := x509.MarshalECPrivateKey(priv)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(certPath), 0o700); err != nil {
-		return false, err
+	for _, p := range []string{certPath, keyPath} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			return err
+		}
 	}
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
-		return false, err
+	if err := atomicWrite(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		return err
 	}
-	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil {
-		return false, err
+	return atomicWrite(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644)
+}
+
+// SelfSignedStale says whether a certificate and its key (PEM) are a
+// self-signed certificate of the panel's own (SelfSignedOrg) that has to be
+// made again: its names are not the ones a new one for names would carry —
+// the host got another address (an IP moved, mp site move-ip) or another
+// name — or the key does not go with it. A certificate of anybody else's,
+// or one that does not parse, is left alone (false).
+func SelfSignedStale(certPEM, keyPEM []byte, names []string) bool {
+	block, _ := pem.Decode(certPEM)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return false
 	}
-	return true, nil
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || !slices.Equal(leaf.Subject.Organization, []string{SelfSignedOrg}) || leaf.Issuer.String() != leaf.Subject.String() {
+		return false
+	}
+	if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
+		return true
+	}
+	dns, ips := selfSignedNames(names)
+	if !sameSet(dns, normalizedDNS(leaf.DNSNames)) {
+		return true
+	}
+	return !sameSet(ipStrings(ips), ipStrings(leaf.IPAddresses))
+}
+
+// SelfSignedFileStale is SelfSignedStale for the files of a pair; files
+// that cannot be read are left alone.
+func SelfSignedFileStale(certPath, keyPath string, names []string) bool {
+	cert, err := os.ReadFile(certPath)
+	if err != nil {
+		return false
+	}
+	key, err := os.ReadFile(keyPath)
+	if err != nil {
+		return false
+	}
+	return SelfSignedStale(cert, key, names)
+}
+
+func normalizedDNS(names []string) []string {
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		out = append(out, NormalizeName(n))
+	}
+	return out
+}
+
+func ipStrings(ips []net.IP) []string {
+	out := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		out = append(out, ip.String())
+	}
+	return out
+}
+
+func sameSet(a, b []string) bool {
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(slices.Compact(a), slices.Compact(b))
 }

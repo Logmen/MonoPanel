@@ -518,14 +518,20 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 		}
 	}
 	if certs, err := s.db.ListCertificates(actx); err == nil {
+		s.decorateCertUsage(actx, certs)
+		now := time.Now()
 		for _, c := range certs {
 			switch {
+			case c.Status == store.CertPending && store.CertExpiredAt(c.NotAfter, now):
+				add(check("certificate "+c.Name, "warn", "expired on "+store.CertDay(*c.NotAfter)+"; a new order is under way"))
+			case store.CertExpiredAt(c.NotAfter, now):
+				add(certExpiredCheck(c))
 			case c.Status == store.CertError:
 				add(check("certificate "+c.Name, "warn", c.LastError))
-			case c.NotAfter != nil && time.Until(*c.NotAfter) < 14*24*time.Hour:
-				add(check("certificate "+c.Name, "warn", "expires "+c.NotAfter.Format("2006-01-02")))
+			case c.NotAfter != nil && c.NotAfter.Sub(now) < 14*24*time.Hour:
+				add(check("certificate "+c.Name, "warn", "expires "+store.CertDay(*c.NotAfter)))
 			case c.Status == store.CertValid:
-				add(check("certificate "+c.Name, "ok", "until "+c.NotAfter.Format("2006-01-02")))
+				add(check("certificate "+c.Name, "ok", "until "+store.CertDay(*c.NotAfter)))
 			}
 		}
 	}
@@ -871,4 +877,27 @@ func jobWork(j *store.Job) string {
 		key += "\x00" + p.Component
 	}
 	return key
+}
+
+// certExpiredCheck is the doctor's line for a certificate that has run out
+// (decorated: its usage is known). One the panel or a site would serve has
+// failed them — they fall back to another certificate or to HTTP; one
+// nobody uses is only clutter.
+func certExpiredCheck(c *store.Certificate) apitypes.Check {
+	detail := "expired on " + store.CertDay(*c.NotAfter)
+	if c.LastError != "" {
+		detail += "; the last renewal failed: " + firstLine(c.LastError)
+	}
+	users := append([]string{}, c.UsedBySites...)
+	if c.UsedByPanel {
+		users = append([]string{"the panel"}, users...)
+	}
+	if len(users) == 0 {
+		return check("certificate "+c.Name, "warn", fmt.Sprintf("%s; nothing uses it: delete it (mp ssl rm %d) or import a renewed one", detail, c.ID))
+	}
+	hint := "renew it (mp ssl renew " + strconv.FormatInt(c.ID, 10) + ")"
+	if c.Kind != store.CertKindACME {
+		hint = "import a renewed one (mp ssl import " + c.Name + " --cert … --key …)"
+	}
+	return check("certificate "+c.Name, "fail", fmt.Sprintf("%s; meant for %s: %s", detail, strings.Join(users, ", "), hint))
 }

@@ -2,15 +2,24 @@ package setup
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"monopanel/internal/acme"
 	"monopanel/internal/agent"
 	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/config"
@@ -36,9 +45,9 @@ func TestSelfSignedReplacesAPlantedSymlink(t *testing.T) {
 	if err := os.Symlink(victim, key); err != nil {
 		t.Fatal(err)
 	}
-	created, err := ensureSelfSigned(cfg, cert, key, []string{"panel.example.com"})
-	if err != nil || !created {
-		t.Fatalf("created=%v err=%v", created, err)
+	created, remade, err := ensureSelfSigned(cfg, cert, key, []string{"panel.example.com"})
+	if err != nil || !created || remade {
+		t.Fatalf("created=%v remade=%v err=%v", created, remade, err)
 	}
 	if b, _ := os.ReadFile(victim); string(b) != "root:x:0:0\n" {
 		t.Fatalf("written through the symlink: %q", b)
@@ -53,12 +62,94 @@ func TestSelfSignedReplacesAPlantedSymlink(t *testing.T) {
 		t.Errorf("the key: mode %v", st.Mode())
 	}
 	before, _ := os.ReadFile(key)
-	if created, err := ensureSelfSigned(cfg, cert, key, []string{"panel.example.com"}); err != nil || created {
-		t.Fatalf("again: created=%v err=%v", created, err)
+	if created, remade, err := ensureSelfSigned(cfg, cert, key, []string{"panel.example.com"}); err != nil || created || remade {
+		t.Fatalf("again: created=%v remade=%v err=%v", created, remade, err)
 	}
 	if after, _ := os.ReadFile(key); string(after) != string(before) {
 		t.Error("an existing key was replaced")
 	}
+}
+
+// The host's address changed (new.qaj.kz, 2026-11: the sites were moved
+// to another IP, and the panel's certificate went on naming the old one):
+// mp setup makes the panel's own self-signed certificate again for the
+// names it has now, through the same safe path. A certificate somebody put
+// there in its place is never replaced.
+func TestSelfSignedMadeAgainForTheHostsNames(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	if err := os.Mkdir(filepath.Join(cfg.DataDir, "tls"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cert, key := cfg.TLSCertPath(), cfg.TLSKeyPath()
+	if _, _, err := ensureSelfSigned(cfg, cert, key, []string{"panel.example.com", "203.0.113.163"}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(cert)
+	created, remade, err := ensureSelfSigned(cfg, cert, key, []string{"panel.example.com", "203.0.113.162"})
+	if err != nil || created || !remade {
+		t.Fatalf("created=%v remade=%v err=%v", created, remade, err)
+	}
+	after, _ := os.ReadFile(cert)
+	if string(after) == string(before) {
+		t.Fatal("the certificate was not made again")
+	}
+	info, err := acme.ParseCertificatePEM(after)
+	if err != nil || !slices.Contains(info.Names, "203.0.113.162") || slices.Contains(info.Names, "203.0.113.163") {
+		t.Fatalf("names %v (%v)", info.Names, err)
+	}
+	if st, _ := os.Stat(key); st.Mode().Perm() != 0o600 {
+		t.Errorf("the key: mode %v", st.Mode())
+	}
+	if _, remade, _ := ensureSelfSigned(cfg, cert, key, []string{"panel.example.com", "203.0.113.162"}); remade {
+		t.Error("made again with the same names")
+	}
+
+	// A place the administrator chose: the panel's own certificate there is
+	// made again in place; one of anybody else's stays as it is.
+	dir := t.TempDir()
+	cfg.Web.TLSCert, cfg.Web.TLSKey = filepath.Join(dir, "admin.crt"), filepath.Join(dir, "admin.key")
+	if err := acme.WriteSelfSigned(cfg.Web.TLSCert, cfg.Web.TLSKey, []string{"old.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if created, remade, err := ensureSelfSigned(cfg, cfg.TLSCertPath(), cfg.TLSKeyPath(), []string{"panel.example.com"}); err != nil || created || !remade {
+		t.Fatalf("the panel's own in the administrator's place: created=%v remade=%v err=%v", created, remade, err)
+	}
+	adminCert, adminKey := foreignCert(t, "panel.example.com")
+	if err := os.WriteFile(cfg.Web.TLSCert, adminCert, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.Web.TLSKey, adminKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if created, remade, err := ensureSelfSigned(cfg, cfg.TLSCertPath(), cfg.TLSKeyPath(), []string{"panel.example.com", "203.0.113.9"}); err != nil || created || remade {
+		t.Fatalf("an administrator's certificate: created=%v remade=%v err=%v", created, remade, err)
+	}
+	if b, _ := os.ReadFile(cfg.Web.TLSCert); string(b) != string(adminCert) {
+		t.Error("an administrator's certificate was replaced")
+	}
+}
+
+// foreignCert is a self-signed certificate the panel did not make.
+func foreignCert(t *testing.T, names ...string) (cert, key []byte) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: names[0], Organization: []string{"Example Ops"}}, DNSNames: names,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: k})
 }
 
 // The database and its journals are opened by name as root: anything but a

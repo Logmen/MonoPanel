@@ -303,6 +303,7 @@ func (s *Server) jobSitesMoveIP(ctx context.Context, jc *jobs.Context) error {
 	if err := s.waitSiteApplies(ctx, jc.Logf, applies, p.To); err != nil {
 		failed = errors.Join(failed, err)
 	}
+	s.panelCertFollowsHost(jc.Logf)
 	if failed != nil {
 		return failed
 	}
@@ -407,4 +408,19 @@ func (s *Server) waitSiteApplies(ctx context.Context, logf func(string, ...any),
 	}
 	sort.Strings(failed)
 	return fmt.Errorf("%d site(s) are not up on %s and have no server block until mp site apply <domain> succeeds: %s", len(failed), to, strings.Join(failed, "; "))
+}
+
+// panelCertFollowsHost loads the panel's certificate again after the host's
+// addresses changed: its own self-signed one names them, and is made again
+// now (certHolder.Reload) rather than at the next start of the API — an
+// address the host gave up goes from it once the host no longer has it.
+func (s *Server) panelCertFollowsHost(logf func(string, ...any)) {
+	before := s.tls.Info().Certificate.Fingerprint
+	if err := s.tls.Reload(); err != nil {
+		logf("warning: the panel's certificate: %v", err)
+		return
+	}
+	if now := s.tls.Info(); now.Source == "selfsigned" && now.Certificate.Fingerprint != before {
+		logf("the panel's self-signed certificate was made again for the host's addresses: %s (SHA-256 %s)", strings.Join(now.Certificate.Names, ", "), now.Certificate.Fingerprint)
+	}
 }

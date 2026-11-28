@@ -532,7 +532,11 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 			jc.Logf("certificate %s: %v", cert.Name, err)
 			continue
 		}
-		jc.Logf("certificate %s moved (valid until %s)", cert.Name, cert.NotAfter.Format("2006-01-02"))
+		if cert.NotAfter != nil {
+			jc.Logf("certificate %s moved (valid until %s)", cert.Name, store.CertDay(*cert.NotAfter))
+		} else {
+			jc.Logf("certificate %s moved", cert.Name)
+		}
 	}
 	if err := src.settle(ctx, jc, u); err != nil {
 		jc.Logf("warning: %v", err)

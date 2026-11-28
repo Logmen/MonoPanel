@@ -2,46 +2,162 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
 	"monopanel/internal/apitypes"
 	"monopanel/internal/client"
 	"monopanel/internal/store"
+	"monopanel/internal/termsafe"
 )
 
+// resolveCert finds the certificate an id or a name means. A name is the
+// certificate's record name first — what mp ssl list shows in NAME, and what
+// the server's --cert takes — and only then a name the certificate carries
+// (store.FindCertificate): a wildcard *.example.com that also carries
+// example.com sorts before the record example.com, and used to be shown,
+// renewed or deleted in its place. Several certificates carrying the name,
+// none of them named so, are refused with their ids (exit code 2). One
+// that is not there exits 1, by id or by name, as a missing site or user
+// does.
 func resolveCert(ctx context.Context, cl *client.Client, ref string) (*store.Certificate, error) {
+	name := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(ref), "."))
+	notFound := &exitError{code: 1, msg: T("сертификат не найден: ", "certificate not found: ") + name}
 	if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
-		return cl.GetCertificate(ctx, id)
+		c, err := cl.GetCertificate(ctx, id)
+		var ae *client.APIError
+		if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+			return nil, notFound
+		}
+		return c, err
 	}
 	list, err := cl.Certificates(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ref = strings.ToLower(strings.TrimSuffix(ref, "."))
-	for _, c := range list {
-		if c.Name == ref {
-			return c, nil
+	c, candidates := store.FindCertificate(list, ref)
+	switch {
+	case c != nil:
+		return c, nil
+	case len(candidates) > 0:
+		refs := make([]string, 0, len(candidates))
+		for _, c := range candidates {
+			refs = append(refs, fmt.Sprintf("#%d %s", c.ID, c.Name))
 		}
-		for _, n := range c.Names {
-			if n == ref {
-				return c, nil
-			}
-		}
+		return nil, &exitError{code: 2, msg: fmt.Sprintf(T("имя %s есть у нескольких сертификатов: %s — укажите id", "several certificates carry the name %s: %s; give the id"), name, strings.Join(refs, ", "))}
 	}
-	return nil, &exitError{code: 2, msg: T("сертификат не найден: ", "certificate not found: ") + ref}
+	return nil, notFound
 }
 
+// daysLeft is a certificate's expiry for a table: the day in UTC (as every
+// other place shows it, store.CertDay) and the whole days left — or that it
+// has expired.
 func daysLeft(t *time.Time) string {
 	if t == nil {
 		return "-"
 	}
-	d := int(time.Until(*t).Hours() / 24)
-	return fmt.Sprintf(T("%s (%dд)", "%s (%dd)"), t.Local().Format("2006-01-02"), d)
+	left := time.Until(*t)
+	if left <= 0 {
+		return fmt.Sprintf(T("%s (истёк)", "%s (expired)"), store.CertDay(*t))
+	}
+	return fmt.Sprintf(T("%s (%dд)", "%s (%dd)"), store.CertDay(*t), int(left.Hours()/24))
+}
+
+// certKindText names how a certificate came: ordered through ACME by the
+// panel, imported, or self-signed.
+func certKindText(kind string) string {
+	switch kind {
+	case store.CertKindACME:
+		return T("ACME (выпускает и продлевает панель)", "ACME (the panel issues and renews it)")
+	case store.CertKindCustom:
+		return T("импортированный", "imported")
+	case store.CertKindSelfSigned:
+		return T("самоподписанный", "self-signed")
+	}
+	return kind
+}
+
+// keyTypeText names a key type as the Web UI does.
+func keyTypeText(k string) string {
+	switch k {
+	case "ec256":
+		return "ECDSA P-256"
+	case "rsa2048":
+		return "RSA-2048"
+	}
+	return k
+}
+
+// printCert is mp ssl show without --json: what the record says, what
+// serves it, and where its files are. The values are the server's (an
+// imported certificate's issuer is anybody's text): no escape sequence of
+// theirs reaches the terminal.
+func printCert(c *store.Certificate) {
+	dash := func(s string) string {
+		if s == "" {
+			return "-"
+		}
+		return termsafe.Line(s)
+	}
+	valid := "-"
+	if c.NotAfter != nil {
+		valid = daysLeft(c.NotAfter)
+		if c.NotBefore != nil {
+			valid = store.CertDay(*c.NotBefore) + " — " + valid
+		}
+	}
+	var used []string
+	if c.UsedByPanel {
+		used = append(used, T("панель (HTTPS-порт)", "the panel (HTTPS port)"))
+	}
+	used = append(used, c.UsedBySites...)
+	usedBy := T("никто", "nothing")
+	if len(used) > 0 {
+		usedBy = strings.Join(used, ", ")
+	}
+	renew := T("нет", "no")
+	if c.AutoRenew {
+		renew = T("да", "yes")
+	}
+	rows := [][2]string{
+		{T("имена", "names"), strings.Join(c.Names, ", ")},
+		{T("вид", "kind"), certKindText(c.Kind)},
+		{T("статус", "status"), c.Status},
+		{T("издатель", "issuer"), c.Issuer},
+		{T("серийный номер", "serial"), c.Serial},
+		{T("действует", "valid"), valid},
+		{T("ключ", "key"), keyTypeText(c.KeyType)},
+		{T("автопродление", "auto-renew"), renew},
+		{T("используют", "used by"), usedBy},
+	}
+	if c.Kind == store.CertKindACME {
+		rows = append(rows, [2]string{"ACME", c.DirectoryURL})
+		if c.DNSProvider != "" {
+			rows = append(rows, [2]string{"DNS-01", c.DNSProvider})
+		}
+	}
+	if c.CertPath != "" {
+		rows = append(rows, [2]string{T("файлы", "files"), c.CertPath + ", " + c.KeyPath})
+	}
+	if c.LastError != "" {
+		rows = append(rows, [2]string{T("ошибка", "error"), c.LastError})
+	}
+	width := 0
+	for _, r := range rows {
+		width = max(width, utf8.RuneCountInString(r[0])+1)
+	}
+	fmt.Printf("#%d %s\n", c.ID, termsafe.Line(c.Name))
+	for _, r := range rows {
+		label := r[0] + ":"
+		fmt.Printf("%s%s %s\n", label, strings.Repeat(" ", width-utf8.RuneCountInString(label)), dash(r[1]))
+	}
 }
 
 func sslCmd() *cobra.Command {
@@ -111,7 +227,11 @@ func sslCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return printJSON(c)
+		if g.json {
+			return printJSON(c)
+		}
+		printCert(c)
+		return nil
 	}}
 	var all bool
 	renew := &cobra.Command{Use: "renew [id|hostname]", Short: T("продлить (перевыпустить) сертификат сейчас (--all — все ACME-сертификаты)", "renew (reissue) a certificate now (--all: every ACME certificate)"), Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -125,10 +245,20 @@ func sslCmd() *cobra.Command {
 			return err
 		}
 		var targets []*store.Certificate
+		skipped := 0
 		if all {
-			targets, err = cl.Certificates(cmd.Context())
+			list, err := cl.Certificates(cmd.Context())
 			if err != nil {
 				return err
+			}
+			// --all means the ACME ones: an imported certificate is renewed
+			// where it was bought, and comes back with mp ssl import.
+			for _, c := range list {
+				if c.Kind == store.CertKindACME {
+					targets = append(targets, c)
+				} else {
+					skipped++
+				}
 			}
 		} else {
 			if len(args) != 1 {
@@ -138,18 +268,28 @@ func sslCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// The one named cannot be renewed: saying nothing and exiting 0
+			// would pass for a renewal.
+			if c.Kind != store.CertKindACME {
+				return &exitError{code: 2, msg: fmt.Sprintf(T("сертификат #%d %s — %s: продлевать можно только ACME-сертификаты; продлённый импортируйте заново (mp ssl import)",
+					"certificate #%d %s is %s: only ACME certificates can be renewed; import the renewed one instead (mp ssl import)"), c.ID, c.Name, certKindText(c.Kind))}
+			}
 			targets = []*store.Certificate{c}
 		}
 		for _, c := range targets {
-			if c.Kind != store.CertKindACME {
-				continue
-			}
 			res, err := cl.RenewCertificate(cmd.Context(), c.ID)
 			if err != nil {
 				return err
 			}
 			if err := followJob(cmd, cl, res.JobID); err != nil {
 				return err
+			}
+		}
+		if all && !g.json {
+			if len(targets) == 0 {
+				fmt.Printf(T("ACME-сертификатов нет — продлевать нечего (прочих: %d)\n", "no ACME certificates: nothing to renew (others: %d)\n"), skipped)
+			} else {
+				fmt.Printf(T("ACME-сертификатов: %d (продление заказано), прочих пропущено: %d\n", "ACME certificates: %d (renewal ordered), others skipped: %d\n"), len(targets), skipped)
 			}
 		}
 		return nil
@@ -164,7 +304,15 @@ func sslCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return cl.DeleteCertificate(cmd.Context(), c.ID)
+		if err := cl.DeleteCertificate(cmd.Context(), c.ID); err != nil {
+			return err
+		}
+		// Which one went: a name may stand for another certificate than the
+		// one a person had in mind (resolveCert says how it is chosen).
+		if !g.json {
+			fmt.Printf(T("сертификат #%d %s удалён\n", "certificate #%d %s deleted\n"), c.ID, termsafe.Line(c.Name))
+		}
+		return nil
 	}}
 	c.AddCommand(issue, sslImportCmd(), list, show, renew, rm, sslPanelCmd())
 	return c
@@ -184,14 +332,16 @@ func webCmd() *cobra.Command {
 		if g.json {
 			return printJSON(info)
 		}
+		// "acme" is any stored certificate of the hostname, issued or
+		// imported: /web/tls does not say which (mp ssl panel does).
 		src := T("самоподписанный", "self-signed")
 		if info.Source == "acme" {
-			src = "ACME (Let's Encrypt)"
+			src = T("сертификат имени панели (выпущенный или импортированный)", "the hostname's certificate (issued or imported)")
 		}
 		fmt.Printf(T("hostname:   %s\nисточник:   %s\nsubject:    %s\nnames:      %s\nissuer:     %s\nдействует:  %s — %s\nsha256:     %s\n",
 			"hostname:   %s\nsource:     %s\nsubject:    %s\nnames:      %s\nissuer:     %s\nvalid:      %s — %s\nsha256:     %s\n"),
-			info.Hostname, src, info.Certificate.Subject, strings.Join(info.Certificate.Names, ", "), info.Certificate.Issuer,
-			info.Certificate.NotBefore.Local().Format("2006-01-02"), info.Certificate.NotAfter.Local().Format("2006-01-02"), info.Certificate.Fingerprint)
+			info.Hostname, src, termsafe.Line(info.Certificate.Subject), termsafe.Line(strings.Join(info.Certificate.Names, ", ")), termsafe.Line(info.Certificate.Issuer),
+			store.CertDay(info.Certificate.NotBefore), store.CertDay(info.Certificate.NotAfter), info.Certificate.Fingerprint)
 		return nil
 	}}
 	c.AddCommand(tlsCmd)
@@ -234,7 +384,9 @@ func dnsProviderCmd() *cobra.Command {
 		return nil
 	}}
 	add.Flags().StringVar(&req.Type, "type", "cloudflare", "cloudflare, hetzner, digitalocean, gandiv5, desec, namecheap, rfc2136")
-	add.Flags().StringSliceVar(&creds, "cred", nil, T("KEY=VALUE, например CLOUDFLARE_DNS_API_TOKEN=… (ключи типа: mp dns-provider types)", "KEY=VALUE, e.g. CLOUDFLARE_DNS_API_TOKEN=… (a type's keys: mp dns-provider types)"))
+	// An array, not a slice: a value is taken whole, commas and all (a
+	// slice flag would cut "KEY=a,b" into "KEY=a" and a stray "b").
+	add.Flags().StringArrayVar(&creds, "cred", nil, T("KEY=VALUE, например CLOUDFLARE_DNS_API_TOKEN=… (ключи типа: mp dns-provider types)", "KEY=VALUE, e.g. CLOUDFLARE_DNS_API_TOKEN=… (a type's keys: mp dns-provider types)"))
 	add.Flags().BoolVar(&credStdin, "cred-stdin", false, T("прочитать учётные данные KEY=VALUE из stdin, по одному в строке", "read the KEY=VALUE credentials from stdin, one per line"))
 	list := &cobra.Command{Use: "list", Short: T("список", "list the providers"), RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := newClient()

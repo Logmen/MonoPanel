@@ -431,10 +431,18 @@ func certsScreen(m *model) screen {
 			exp := "—"
 			tn := toneNone
 			if c.NotAfter != nil {
-				days := int(time.Until(*c.NotAfter).Hours() / 24)
-				exp = fmt.Sprintf(T("%s (%dд)", "%s (%dd)"), c.NotAfter.Local().Format("2006-01-02"), days)
+				// The day in UTC, as everywhere else (store.CertDay); the
+				// days left are whole ones, and a certificate past its
+				// last day says so instead of "0d".
+				left := time.Until(*c.NotAfter)
+				days := int(left.Hours() / 24)
+				if left <= 0 {
+					exp = fmt.Sprintf(T("%s (истёк)", "%s (expired)"), store.CertDay(*c.NotAfter))
+				} else {
+					exp = fmt.Sprintf(T("%s (%dд)", "%s (%dd)"), store.CertDay(*c.NotAfter), days)
+				}
 				switch {
-				case days < 7:
+				case left <= 0 || days < 7:
 					tn = toneErr
 				case days < 21:
 					tn = toneWarn
@@ -467,14 +475,24 @@ func panelTLSScreen(m *model) screen {
 		if err != nil {
 			return nil, err
 		}
+		// "acme" is any stored certificate of the hostname: the record
+		// behind it says whether it was imported or issued (as the Web UI
+		// and mp ssl panel tell them apart).
 		src := T("самоподписанный", "self-signed")
-		if p.Source == "acme" {
-			src = T("выпущенный (Let's Encrypt / ACME)", "issued (Let's Encrypt / ACME)")
+		switch {
+		case p.Source != "acme":
+			// the fallback
+		case p.Record != nil && p.Record.Kind == store.CertKindCustom:
+			src = T("импортированный", "imported")
+		case p.Record != nil && p.Record.Kind == store.CertKindACME:
+			src = T("выпущенный через ACME", "issued via ACME")
+		default:
+			src = T("сертификат имени панели (выпущенный или импортированный)", "the hostname's certificate (issued or imported)")
 		}
 		info := []string{
 			fmt.Sprintf(T("Имя панели: %s · отдаётся: %s", "Panel hostname: %s · serving: %s"), dash(p.Hostname), src),
 			fmt.Sprintf(T("Subject: %s · издатель: %s", "Subject: %s · issuer: %s"), p.Certificate.Subject, p.Certificate.Issuer),
-			fmt.Sprintf(T("Действует: %s — %s", "Valid: %s — %s"), p.Certificate.NotBefore.Local().Format("2006-01-02"), p.Certificate.NotAfter.Local().Format("2006-01-02")),
+			fmt.Sprintf(T("Действует: %s — %s", "Valid: %s — %s"), store.CertDay(p.Certificate.NotBefore), store.CertDay(p.Certificate.NotAfter)),
 		}
 		vals := map[string]string{"record": "false"}
 		if p.Record != nil {

@@ -1663,7 +1663,7 @@ func checkCertPair(certPEM, keyPEM string) (*acme.CertInfo, error) {
 		return nil, err
 	}
 	if time.Now().After(info.NotAfter) {
-		return nil, fmt.Errorf("the certificate expired on %s", info.NotAfter.Format("2006-01-02"))
+		return nil, fmt.Errorf("the certificate expired on %s", store.CertDay(info.NotAfter))
 	}
 	return info, nil
 }

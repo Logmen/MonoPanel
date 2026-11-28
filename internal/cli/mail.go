@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"monopanel/internal/apitypes"
+	"monopanel/internal/store"
 )
 
 func mailCmd() *cobra.Command {
@@ -156,7 +157,7 @@ func until(st *apitypes.MailStatus) string {
 	if st.CertUntil == nil {
 		return ""
 	}
-	return T(" до ", " until ") + st.CertUntil.Format("2006-01-02")
+	return T(" до ", " until ") + store.CertDay(*st.CertUntil)
 }
 
 func mailDomainCmd() *cobra.Command {

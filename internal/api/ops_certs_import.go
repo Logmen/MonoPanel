@@ -96,7 +96,7 @@ func (s *Server) importCertificatePEM(ctx context.Context, p *principal, req api
 		return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("certificate does not cover %s (names: %s)", name, strings.Join(names, ", ")))
 	}
 	if time.Now().After(info.NotAfter) {
-		return nil, huma.Error422UnprocessableEntity("certificate expired on " + info.NotAfter.Format("2006-01-02"))
+		return nil, huma.Error422UnprocessableEntity("certificate expired on " + store.CertDay(info.NotAfter))
 	}
 	// The sites it is given by hand: checked before anything is written.
 	var pinned []*store.Site

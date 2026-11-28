@@ -8,6 +8,7 @@ import (
 
 	"monopanel/internal/apitypes"
 	"monopanel/internal/client"
+	"monopanel/internal/store"
 )
 
 // Mail: the server, its domains with DKIM and DNS, mailboxes, aliases.
@@ -21,7 +22,7 @@ func mailStatusLines(st *apitypes.MailStatus) []string {
 	}
 	tls := st.TLS
 	if st.CertUntil != nil {
-		tls += T(" до ", " until ") + st.CertUntil.Format("2006-01-02")
+		tls += T(" до ", " until ") + store.CertDay(*st.CertUntil)
 	}
 	out = append(out, fmt.Sprintf(T("TLS: %s · доменов %d · ящиков %d · алиасов %d · лимит письма %d МБ", "TLS: %s · domains %d · mailboxes %d · aliases %d · message limit %d MB"), tls, st.Domains, st.Mailboxes, st.Aliases, st.MaxSizeMB))
 	out = append(out, fmt.Sprintf(T("POP3 %s · DKIM %s · порт 25 %s · RBL: %s", "POP3 %s · DKIM %s · port 25 %s · RBL: %s"), yesNo(st.POP3), yesNo(st.DKIM), yesNo(st.Port25), dash(strings.Join(st.RBL, ", "))))

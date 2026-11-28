@@ -22,6 +22,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"monopanel/internal/acme"
 	"monopanel/internal/agent"
 	"monopanel/internal/api"
 	"monopanel/internal/auth"
@@ -492,11 +493,14 @@ func Run(ctx context.Context, opts Options, out io.Writer) (*Result, error) {
 	}
 
 	certPath, keyPath := cfg.TLSCertPath(), cfg.TLSKeyPath()
-	created, err := ensureSelfSigned(cfg, certPath, keyPath, api.LocalNames(cfg.Web.Hostname))
+	created, remade, err := ensureSelfSigned(cfg, certPath, keyPath, api.LocalNames(cfg.Web.Hostname))
 	if err != nil {
 		return nil, err
 	}
-	if created {
+	switch {
+	case remade:
+		step(T("самоподписанный сертификат выпущен заново для нынешних имён и адресов хоста (отпечаток сменился): %s", "self-signed certificate made again for the host's current names and addresses (its fingerprint changed): %s"), certPath)
+	case created:
 		step(T("самоподписанный сертификат: %s", "self-signed certificate: %s"), certPath)
 	}
 	for _, p := range []string{certPath, keyPath} {
@@ -956,31 +960,47 @@ func chownDir(fd int, dir string, uid, gid int, skip string) error {
 }
 
 // ensureSelfSigned makes the panel's self-signed certificate when there is
-// none. Its default place is the data directory, which the API owns: a
-// symlink it left there under the name of the key would carry root's write
-// anywhere (the API cannot change what is written, but it could choose
-// where — over /etc/shadow). So there the pair is made in a directory of
-// root's own and moved in with agent.InstallFile, which replaces such a
-// symlink instead of writing through it, and only plain files count as
-// present. A place the administrator chose elsewhere (web.tls_cert) is
-// theirs, and so is a symlink there: Let's Encrypt's live/ files are links.
-func ensureSelfSigned(cfg config.Config, certPath, keyPath string, names []string) (bool, error) {
+// none, and makes it again (remade) when it is the panel's own and no
+// longer names the host's names and addresses (acme.SelfSignedStale: an IP
+// the host gave up, one it got). Its default place is the data directory,
+// which the API owns: a symlink it left there under the name of the key
+// would carry root's write anywhere (the API cannot change what is written,
+// but it could choose where — over /etc/shadow). So there the pair is made
+// in a directory of root's own and moved in with agent.InstallFile, which
+// replaces such a symlink instead of writing through it, only plain files
+// count as present, and they are read without following a symlink
+// (readPlain). A place the administrator chose elsewhere (web.tls_cert) is
+// theirs, and so is a symlink there: Let's Encrypt's live/ files are links;
+// the panel's own certificate there is made again in place, anybody else's
+// never.
+func ensureSelfSigned(cfg config.Config, certPath, keyPath string, names []string) (created, remade bool, err error) {
 	if !below(cfg.DataDir, certPath) && !below(cfg.DataDir, keyPath) {
-		return api.EnsureSelfSigned(certPath, keyPath, names)
+		if created, err := api.EnsureSelfSigned(certPath, keyPath, names); err != nil || created {
+			return created, false, err
+		}
+		if !acme.SelfSignedFileStale(certPath, keyPath, names) {
+			return false, false, nil
+		}
+		return false, true, acme.WriteSelfSigned(certPath, keyPath, names)
 	}
 	haveCert, certErr := agent.PlainFile(certPath)
 	haveKey, keyErr := agent.PlainFile(keyPath)
 	if haveCert && haveKey && certErr == nil && keyErr == nil {
-		return false, nil
+		cert, cerr := readPlain(certPath)
+		key, kerr := readPlain(keyPath)
+		if cerr != nil || kerr != nil || !acme.SelfSignedStale(cert, key, names) {
+			return false, false, nil
+		}
+		remade = true
 	}
 	tmp, err := os.MkdirTemp("", "mp-setup-tls-")
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer os.RemoveAll(tmp) //nolint:errcheck // a scratch directory of this run
 	tmpCert, tmpKey := filepath.Join(tmp, "panel.crt"), filepath.Join(tmp, "panel.key")
 	if _, err := api.EnsureSelfSigned(tmpCert, tmpKey, names); err != nil {
-		return false, err
+		return false, false, err
 	}
 	for _, f := range []struct {
 		from, to string
@@ -988,13 +1008,33 @@ func ensureSelfSigned(cfg config.Config, certPath, keyPath string, names []strin
 	}{{tmpKey, keyPath, 0o600}, {tmpCert, certPath, 0o644}} {
 		b, err := os.ReadFile(f.from)
 		if err != nil {
-			return false, err
+			return false, false, err
 		}
 		if err := agent.InstallFile(f.to, b, f.mode); err != nil {
-			return false, fmt.Errorf("%s: %w", f.to, err)
+			return false, false, fmt.Errorf("%s: %w", f.to, err)
 		}
 	}
-	return true, nil
+	return !remade, remade, nil
+}
+
+// readPlain reads a small file of the API's as root: not through a symlink
+// under its name, never blocking on a FIFO, a plain file only and no more
+// of it than a certificate takes.
+func readPlain(path string) ([]byte, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close() //nolint:errcheck // opened for reading
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a plain file", path)
+	}
+	return io.ReadAll(io.LimitReader(f, 1<<20))
 }
 
 // checkDBFiles refuses to open the panel's database as root when its file or

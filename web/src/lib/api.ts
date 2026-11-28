@@ -115,8 +115,19 @@ export function when(s: string | null | undefined): string {
   return isNaN(d.getTime()) ? s : d.toLocaleString(dateLocale(), { dateStyle: 'short', timeStyle: 'short' });
 }
 
+// certDay is the day a certificate's validity starts or ends, in UTC and
+// saying so — the day the CLI, the doctor and the job logs show for it
+// (store.CertDay), whatever the browser's zone.
+export function certDay(s: string | null | undefined): string {
+  if (!s) return '—';
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? s : `${d.toLocaleDateString(dateLocale(), { timeZone: 'UTC' })} UTC`;
+}
+
+// daysLeft is a certificate's expiry: its day (certDay) and the whole days
+// left, or that it has expired.
 export function daysLeft(s: string | null | undefined): string {
   if (!s) return '—';
-  const d = Math.round((new Date(s).getTime() - Date.now()) / 86400000);
-  return `${new Date(s).toLocaleDateString(dateLocale())} (${tn('common.days', d)})`;
+  const ms = new Date(s).getTime() - Date.now();
+  return `${certDay(s)} (${ms <= 0 ? t('common.expired') : tn('common.days', Math.floor(ms / 86400000))})`;
 }

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -57,7 +58,12 @@ func (s *Server) noPanelHostname() error {
 
 // certUsers reports which sites serve each certificate: by reference, and
 // for auto-SSL sites that have not been re-applied since their certificate
-// arrived, by name — or the certificate their apply takes (a wildcard).
+// arrived, by name — or the certificate their apply takes (a wildcard). A
+// site with SSL off serves none, whatever its record still references: it
+// keeps the reference (mp site set --ssl none leaves it, so that turning
+// SSL on again brings back the certificate it was given), but nothing it
+// serves is lost when that certificate goes — the reference is cleared then
+// (store.DeleteCertificate).
 func (s *Server) certUsers(ctx context.Context) (byID map[int64][]string, byName map[string][]string) {
 	byID, byName = map[int64][]string{}, map[string][]string{}
 	sites, err := s.db.ListSites(ctx, 0)
@@ -65,13 +71,13 @@ func (s *Server) certUsers(ctx context.Context) (byID map[int64][]string, byName
 		return byID, byName
 	}
 	for _, site := range sites {
-		if site.Status == store.SiteDeleting {
+		if site.Status == store.SiteDeleting || site.SSL != "auto" {
 			continue
 		}
 		switch {
 		case site.CertificateID != nil:
 			byID[*site.CertificateID] = append(byID[*site.CertificateID], site.Domain)
-		case site.SSL == "auto":
+		default:
 			byName[site.Domain] = append(byName[site.Domain], site.Domain)
 			if c := s.certForSite(ctx, site); c != nil && c.Name != site.Domain {
 				byID[c.ID] = append(byID[c.ID], site.Domain)
@@ -81,12 +87,21 @@ func (s *Server) certUsers(ctx context.Context) (byID map[int64][]string, byName
 	return byID, byName
 }
 
-// decorateCertUsage fills UsedByPanel and UsedBySites for a listing.
+// decorateCertUsage fills what the API computes for every certificate it
+// returns, the list and a single one alike: UsedByPanel and UsedBySites,
+// and the status "expired" for a valid one whose NotAfter has passed —
+// nothing changes the stored record when it runs out (an imported one is
+// never renewed), and "valid" next to a date in the past says the opposite
+// of what the doctor and the import say.
 func (s *Server) decorateCertUsage(ctx context.Context, certs []*store.Certificate) {
 	byID, byName := s.certUsers(ctx)
 	panel := s.panelCertName()
 	served, _ := s.tls.Files()
+	now := time.Now()
 	for _, c := range certs {
+		if c.Status == store.CertValid && store.CertExpiredAt(c.NotAfter, now) {
+			c.Status = store.CertExpired
+		}
 		c.UsedByPanel = panel != "" && (c.Name == panel || (c.CertPath != "" && c.CertPath == served))
 		c.UsedBySites = append(append([]string{}, byID[c.ID]...), byName[c.Name]...)
 		if c.UsedBySites == nil {
@@ -100,13 +115,45 @@ func (s *Server) certInUse(ctx context.Context, c *store.Certificate) error {
 	s.decorateCertUsage(ctx, []*store.Certificate{c})
 	switch {
 	case c.UsedByPanel && len(c.UsedBySites) > 0:
-		return huma.Error409Conflict(fmt.Sprintf("the panel and the sites %s serve this certificate; switch the panel to self-signed and the sites to another certificate first", strings.Join(c.UsedBySites, ", ")))
+		return huma.Error409Conflict(fmt.Sprintf("the panel and %s serve this certificate; switch the panel to self-signed (mp ssl panel self-signed) and give %s another certificate (mp site set <site> --cert <id|name|auto>) or turn %s SSL off (--ssl none) first",
+			sitesNamed(c.UsedBySites), them(c.UsedBySites), their(c.UsedBySites)))
 	case c.UsedByPanel:
 		return huma.Error409Conflict("the panel serves this certificate on its HTTPS port; switch it to self-signed first (mp ssl panel self-signed)")
 	case len(c.UsedBySites) > 0:
-		return huma.Error409Conflict(fmt.Sprintf("the sites %s serve this certificate; give them another one or turn their SSL off first", strings.Join(c.UsedBySites, ", ")))
+		return huma.Error409Conflict(fmt.Sprintf("%s %s this certificate; give %s another certificate (mp site set <site> --cert <id|name|auto>) or turn %s SSL off (--ssl none) first",
+			sitesNamed(c.UsedBySites), serve(c.UsedBySites), them(c.UsedBySites), their(c.UsedBySites)))
 	}
 	return nil
+}
+
+// sitesNamed, serve, them and their put the sites in a message: one site
+// or several (the site a.example.com serves, the sites a, b serve).
+func sitesNamed(sites []string) string {
+	if len(sites) == 1 {
+		return "the site " + sites[0]
+	}
+	return "the sites " + strings.Join(sites, ", ")
+}
+
+func serve(sites []string) string {
+	if len(sites) == 1 {
+		return "serves"
+	}
+	return "serve"
+}
+
+func them(sites []string) string {
+	if len(sites) == 1 {
+		return "it"
+	}
+	return "them"
+}
+
+func their(sites []string) string {
+	if len(sites) == 1 {
+		return "its"
+	}
+	return "their"
 }
 
 func (s *Server) panelTLS(ctx context.Context) apitypes.PanelTLS {
@@ -186,7 +233,11 @@ func (s *Server) registerPanelTLS() {
 		}
 		s.decorateCertUsage(ctx, []*store.Certificate{c})
 		if len(c.UsedBySites) > 0 {
-			return nil, huma.Error409Conflict(fmt.Sprintf("the sites %s serve this certificate too; it stays until they have another one", strings.Join(c.UsedBySites, ", ")))
+			has := "they have"
+			if len(c.UsedBySites) == 1 {
+				has = "it has"
+			}
+			return nil, huma.Error409Conflict(fmt.Sprintf("%s %s this certificate too; it stays until %s another one", sitesNamed(c.UsedBySites), serve(c.UsedBySites), has))
 		}
 		if err := s.acme.Remove(c.Name); err != nil {
 			return nil, err

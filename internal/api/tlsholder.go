@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -48,10 +49,23 @@ func (h *certHolder) Reload() error {
 		}
 	}
 	certPath, keyPath := h.cfg.TLSCertPath(), h.cfg.TLSKeyPath()
-	if created, err := acme.EnsureSelfSigned(certPath, keyPath, LocalNames(h.cfg.Web.Hostname)); err != nil {
+	names := LocalNames(h.cfg.Web.Hostname)
+	if created, err := acme.EnsureSelfSigned(certPath, keyPath, names); err != nil {
 		return err
 	} else if created {
 		h.log.Info("generated self-signed certificate", "cert", certPath)
+	} else if acme.SelfSignedFileStale(certPath, keyPath, names) {
+		// The host's addresses or name are no longer the ones the panel's
+		// own certificate names (new.qaj.kz, 2026-11: after mp site move-ip
+		// it named the address the host had given up, and https://<the new
+		// one>:8443 failed the name check even for a client that trusts
+		// it): it is made again. Nobody else's certificate is touched, and
+		// one that cannot be written keeps being served.
+		if err := acme.WriteSelfSigned(certPath, keyPath, names); err != nil {
+			h.log.Warn("self-signed certificate: the host's names changed, but it could not be made again", "cert", certPath, "err", err)
+		} else {
+			h.log.Info("self-signed certificate made again for the host's names and addresses", "cert", certPath, "names", strings.Join(names, ", "))
+		}
 	}
 	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
@@ -94,7 +108,7 @@ func (h *certHolder) set(cert *tls.Certificate, source, path, keyPath string) {
 	h.files.Store(&[2]string{path, keyPath})
 	h.info.Store(&info)
 	if prev == nil || prev.Source != source || prev.Certificate.Fingerprint != info.Certificate.Fingerprint {
-		h.log.Info("panel certificate", "source", source, "subject", info.Certificate.Subject, "issuer", info.Certificate.Issuer, "expires", info.Certificate.NotAfter.Format(time.RFC3339))
+		h.log.Info("panel certificate", "source", source, "subject", info.Certificate.Subject, "issuer", info.Certificate.Issuer, "expires", info.Certificate.NotAfter.Format(time.RFC3339), "sha256", info.Certificate.Fingerprint)
 	}
 }
 
