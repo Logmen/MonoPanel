@@ -39,7 +39,8 @@ mp update check | apply [--version v0.9.13]    # apply ставит заново
 mp update settings [--repo owner/name] [--channel stable|beta] [--check-hours 24] [--auto-apply] [--api …]
                    [--token …|--token-stdin|--clear-token]   # --repo "-" выключает обновления
 mp update trust [--key <ключ форка>] [--restart] | --clear | --off   # только root на сервере; без флагов — какой ключ проверяет подпись
-mp config show [--local]             # имя, адрес HTTPS-порта, журнал, число задач, каталоги, файл журнала аудита (log.audit_file)
+mp config show [--local]             # имя, адрес HTTPS-порта, журнал, число задач, каталоги, файл журнала аудита (log.audit_file:
+                                     # тот, в который пишет работающий monopanel-api; с --local — из файла)
 mp config set <ключ> <значение> [--restart] [--local]   # web.hostname, web.listen, log.level, log.format, jobs.workers
 mp config templates                  # встроенные шаблоны конфигураций и их переопределения
 

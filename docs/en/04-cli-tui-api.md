@@ -39,7 +39,8 @@ mp update check | apply [--version v0.9.13]    # apply installs a version whose 
 mp update settings [--repo owner/name] [--channel stable|beta] [--check-hours 24] [--auto-apply] [--api …]
                    [--token …|--token-stdin|--clear-token]   # --repo "-" turns updates off
 mp update trust [--key <fork key>] [--restart] | --clear | --off   # root on the server only; no flags — which key checks the signature
-mp config show [--local]             # name, HTTPS address, logging, job workers, directories, the audit log file (log.audit_file)
+mp config show [--local]             # name, HTTPS address, logging, job workers, directories, the audit log file (log.audit_file:
+                                     # the one the running monopanel-api writes; with --local, the file's)
 mp config set <key> <value> [--restart] [--local]       # web.hostname, web.listen, log.level, log.format, jobs.workers
 mp config templates                  # the built-in configuration templates and their overrides
 

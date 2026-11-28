@@ -373,3 +373,69 @@ func TestRevokedTokenTakesItsBox(t *testing.T) {
 		t.Error("the Settings page no longer drops the box of a revoked token")
 	}
 }
+
+// A one-column field of the new-site form's four-column grid is about 24
+// characters of the monospace font wide at 1280 px, a number field two less
+// for its spinner: a longer placeholder was cut off ("8; 1С-Битрикс — по
+// памяти" of max_children, "the server's first address" of the IPv4
+// address). Every value a placeholder there can show — a literal or a
+// dictionary message, in both languages — fits.
+func TestNewSitePlaceholdersFit(t *testing.T) {
+	b, err := os.ReadFile("src/routes/sites/+page.svelte")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := markup(string(b))
+	en, ru := messages(t, "sites.ts")
+	cell := regexp.MustCompile(`<div><label class="label" for="\w+">[^<]*</label>$`)
+	placeholder := regexp.MustCompile(`\splaceholder=(\{[^}]*\}|"[^"]*")`)
+	message := regexp.MustCompile(`\bt\('([\w.]+)'\)`)
+	literal := regexp.MustCompile(`'([^']*)'`)
+	n := 0
+	tags, offs := inputTags(m)
+	for i, tag := range tags {
+		ph := placeholder.FindStringSubmatch(tag)
+		if ph == nil || !cell.MatchString(m[max(0, offs[i]-200):offs[i]]) {
+			continue
+		}
+		limit := 24
+		if strings.Contains(tag, `type="number"`) {
+			limit = 22
+		}
+		expr := ph[1]
+		if strings.HasPrefix(expr, `"`) {
+			expr = "{'" + strings.Trim(expr, `"`) + "'}"
+		}
+		var values []string
+		for _, k := range message.FindAllStringSubmatch(expr, -1) {
+			if en[k[1]] == "" || ru[k[1]] == "" {
+				t.Errorf("line %d: no message %s in both languages", lineAt(m, offs[i]), k[1])
+			}
+			values = append(values, en[k[1]], ru[k[1]])
+		}
+		for _, lit := range literal.FindAllStringSubmatch(message.ReplaceAllString(expr, ""), -1) {
+			values = append(values, lit[1])
+		}
+		for _, v := range values {
+			n++
+			if len([]rune(v)) > limit {
+				t.Errorf("line %d: the placeholder %q is cut off in a one-column field (%d characters fit)", lineAt(m, offs[i]), v, limit)
+			}
+		}
+	}
+	if n < 4 {
+		t.Fatalf("%d placeholders of one-column fields found: the scan is broken", n)
+	}
+}
+
+// The jobs table's message column gives up its width first, and the header
+// "Requested by" broke into two lines at 1280 px for it.
+func TestJobsHeaderStaysOnOneLine(t *testing.T) {
+	b, err := os.ReadFile("src/routes/jobs/+page.svelte")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(markup(string(b)), `<th class="whitespace-nowrap">{t('jobs.colWho')}</th>`) {
+		t.Error("the jobs table's 'Requested by' header may wrap: keep it whitespace-nowrap")
+	}
+}

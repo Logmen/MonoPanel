@@ -38,6 +38,10 @@
     rate_limit: 0, allow_from: '', php_ini: '', http2: true, http3: false, redirect_https: true, static_by_nginx: true, allow_exec: false, security_headers: false
   });
   const presetInfo = $derived(presets.find((p) => p.id === form.preset));
+  // The placeholders of the pool size and the body limit are what the site
+  // gets when the field stays empty: the server's default, or 1C-Bitrix's
+  // own. One short value fits the field; both at once were cut off.
+  const bitrix = $derived(form.preset === 'bitrix');
   const admin = $derived(auth.me?.role === 'admin');
   const proxy = $derived(form.mode === 'proxy');
   /* Moving every site of an address to another one (admin): after the host's
@@ -200,10 +204,10 @@
         <div><label class="label" for="ip">{t('site.ip')}</label><input id="ip" class="input font-mono" list="site-ips-new" bind:value={form.ip} placeholder={t('sites.ipPh')} /></div>
         <div class="md:col-span-2"><label class="label" for="i6m">IPv6</label><select id="i6m" class="input" bind:value={form.ipv6Mode}><option value="auto">{t('sites.ipv6Auto')}</option><option value="none">{t('sites.ipv6None')}</option><option value="addr">{t('sites.ipv6Addr')}</option></select></div>
         {#if form.ipv6Mode === 'addr'}<div><label class="label" for="i6">{t('sites.ipv6Address')}</label><input id="i6" class="input font-mono" bind:value={form.ipv6} placeholder="2001:db8::10" required /></div>{/if}
-        <div><label class="label" for="mb">client_max_body_size</label><input id="mb" class="input font-mono" bind:value={form.client_max_body} pattern={'[0-9]+[kKmMgG]?'} title={t('common.sizeHint')} placeholder={t('sites.maxBodyPh')} /></div>
+        <div><label class="label" for="mb">client_max_body_size</label><input id="mb" class="input font-mono" bind:value={form.client_max_body} pattern={'[0-9]+[kKmMgG]?'} title={t('common.sizeHint')} placeholder={bitrix ? '256m' : '64m'} /></div>
         {#if !proxy}
           <div class="md:col-span-2"><label class="label" for="pm">php-fpm pm</label><select id="pm" class="input" bind:value={form.fpm_pm}><option value="">{t('sites.byDefault', { value: 'ondemand' })}</option><option value="ondemand">ondemand</option><option value="dynamic">dynamic</option><option value="static">static</option></select></div>
-          <div><label class="label" for="mc">max_children</label><input id="mc" class="input" type="number" min="1" max="512" bind:value={form.fpm_max_children} placeholder={t('sites.maxChildrenPh')} /></div>
+          <div><label class="label" for="mc">max_children</label><input id="mc" class="input" type="number" min="1" max="512" bind:value={form.fpm_max_children} placeholder={bitrix ? t('sites.byRAM') : '8'} /></div>
         {/if}
         <div><label class="label" for="rl">{t('site.rateLimit')}</label><input id="rl" class="input" type="number" min="0" max="10000" bind:value={form.rate_limit} /></div>
         <div class="md:col-span-4"><label class="label" for="af">{t('site.allowFrom')}</label><input id="af" class="input font-mono" bind:value={form.allow_from} placeholder="203.0.113.0/24, 198.51.100.7" /></div>

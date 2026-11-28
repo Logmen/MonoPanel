@@ -140,7 +140,7 @@ func logFormatName(v string) string {
 func (s *Server) registerPanelConfig() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "system-config-get", Method: http.MethodGet, Path: "/system/config", Summary: "The panel's own settings in config.yaml: name, HTTPS address, logging, job workers", Tags: []string{"system"}, Security: secured, Metadata: adminOnly,
-		Description: "Read from the file on every call. restart_pending says that the file differs from what the running monopanel-api loaded. The release key (update.public_key) is not here: root changes it with mp update trust.",
+		Description: "Read from the file on every call, but for audit_file and key_pinned: those are what the running monopanel-api uses, and one changed in the file takes over at its restart. restart_pending says that the file differs from what the running monopanel-api loaded. The release key (update.public_key) is not here: root changes it with mp update trust.",
 	}, func(_ context.Context, _ *struct{}) (*panelConfigOutput, error) {
 		file, err := s.panelConfigFile()
 		if err != nil {
