@@ -1,0 +1,37 @@
+{{- /* Blocks of a site's server block that pass a request on to PHP: to its
+        pool (fastcgi) or to its account's Apache (proxy-apache). They carry the
+        site's own timeouts — the pool's request_terminate_timeout — where the
+        snippets monopanel/snippets/fastcgi.conf and proxy-apache.conf wait a
+        fixed 300 s: a timeout set in a location twice is an error to nginx, so
+        a site's block has the snippet's lines here and does not include it.
+        The snippets stay for the webmail, phpMyAdmin and the server blocks an
+        earlier version wrote. This file is read with nginx/site.conf.tmpl and
+        the presets, so an override of either keeps working. */}}
+{{- define "fastcgi" }}
+        include /etc/nginx/fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param PATH_INFO $fastcgi_path_info;
+        fastcgi_param HTTPS $https if_not_empty;
+        fastcgi_index index.php;
+        fastcgi_split_path_info ^(.+\.php)(/.+)$;
+        fastcgi_intercept_errors off;
+        fastcgi_buffers 16 16k;
+        fastcgi_buffer_size 32k;
+        fastcgi_read_timeout {{ .UpstreamTimeout }}s;
+        fastcgi_send_timeout {{ .UpstreamTimeout }}s;
+{{- end }}
+
+{{- define "proxy-apache" }}
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header Connection "";
+        proxy_buffers 16 16k;
+        proxy_buffer_size 32k;
+        proxy_read_timeout {{ .UpstreamTimeout }}s;
+        proxy_send_timeout {{ .UpstreamTimeout }}s;
+        proxy_redirect off;
+{{- end }}

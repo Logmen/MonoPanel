@@ -1795,3 +1795,45 @@ func TestEndsPanel(t *testing.T) {
 		}
 	}
 }
+
+// --ini takes a value with commas whole (a slice flag cut it there), a
+// proxy site is created without "PHP ,", lists without a PHP version, and a
+// log nothing wrote is not shown as 0 bytes.
+func TestSitePHPFlagsAndProxy(t *testing.T) {
+	t.Setenv("MP_LANG", "en")
+	proxySite := map[string]any{"id": 7, "domain": "px.example.com", "login": "alex", "mode": "proxy", "backend": "http://127.0.0.1:38123", "php_version": "8.4", "status": "active"}
+	f := newFakeAPI(t, map[string]fakeResp{
+		"PATCH /sites/example.com":        {status: 202, body: map[string]any{"site": map[string]any{"domain": "example.com"}, "job_id": 0}},
+		"POST /sites":                     {status: 202, body: map[string]any{"site": proxySite, "job_id": 0}},
+		"GET /sites":                      {body: []any{proxySite}},
+		"GET /sites/example.com/logs/php": {body: map[string]any{"path": "/var/log/monopanel/sites/alex/example.com.php.error.log", "lines": []string{}, "missing": true}},
+	})
+	// The API judges the value; the flag carries it whole.
+	if _, err := mp(t, "", "--no-wait", "site", "set", "example.com", "--ini", "session.cookie_samesite=Lax", "--ini", "precision=14,5"); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.call(t, "PATCH", "/sites/example.com"), map[string]any{"php_ini": map[string]any{"session.cookie_samesite": "Lax", "precision": "14,5"}})
+	out, err := mp(t, "", "--no-wait", "site", "add", "px.example.com", "--user", "alex", "--mode", "proxy", "--backend", "http://127.0.0.1:38123")
+	if err != nil || !strings.Contains(out, "site px.example.com (user alex, proxy → http://127.0.0.1:38123) created") || strings.Contains(out, "PHP") {
+		t.Fatalf("add: %v %q", err, out)
+	}
+	out, err = mp(t, "", "site", "list")
+	if err != nil || strings.Contains(out, "8.4") || !strings.Contains(out, "px.example.com  alex  -") {
+		t.Fatalf("list: %v %q", err, out)
+	}
+	out, err = mp(t, "", "site", "logs", "example.com", "--type", "php")
+	if err != nil || out != "" {
+		t.Fatalf("logs: %v %q", err, out)
+	}
+	for _, name := range []string{"add", "set"} {
+		var cmd *cobra.Command
+		for _, c := range siteCmd().Commands() {
+			if c.Name() == name {
+				cmd = c
+			}
+		}
+		if fl := cmd.Flags().Lookup("ini"); fl == nil || fl.Value.Type() != "stringArray" {
+			t.Errorf("site %s --ini: %v", name, fl)
+		}
+	}
+}

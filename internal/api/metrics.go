@@ -275,8 +275,26 @@ func (s *Server) registerMetrics() {
 			}
 		}
 		res, err := s.agent.ReadFile(ctx, p, limit)
-		if err != nil {
+		var ae *agent.Error
+		switch {
+		case errors.As(err, &ae) && ae.Status == http.StatusNotFound:
+			// The demo's agent answers a missing file so.
+			res = &agent.ReadFileResponse{Missing: true}
+		case err != nil:
 			return nil, huma.Error502BadGateway(err.Error())
+		}
+		if res.Missing {
+			// A log the site cannot have is not an empty one: Apache's of a
+			// site Apache does not serve (on EL no site does), PHP's of a
+			// proxy site, which has no pool. One left from before a switch
+			// of the mode is still shown above.
+			switch {
+			case (in.Type == "apache-access" || in.Type == "apache-error") && site.Mode != store.ModeApache:
+				return nil, huma.Error404NotFound(fmt.Sprintf("%s does not run in Apache mode (mode %s): it has no Apache logs", site.Domain, site.Mode))
+			case (in.Type == "php" || in.Type == "slow") && site.Mode == store.ModeProxy:
+				return nil, huma.Error404NotFound(fmt.Sprintf("%s is a proxy site: it has no PHP pool and no PHP logs", site.Domain))
+			}
+			return &logsOutput{Body: apitypes.LogTail{Path: p, Lines: []string{}, Missing: true}}, nil
 		}
 		return &logsOutput{Body: apitypes.LogTail{Path: p, Size: res.Size, Lines: lastLines(res.Content, in.Lines)}}, nil
 	})
@@ -639,37 +657,9 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	if off := s.sitesOffHost(actx); len(off) > 0 {
 		add(check("site addresses", "fail", s.offHostHint(off)))
 	}
-	if sites, err := s.db.ListSites(actx, 0); err == nil {
-		paths := []string{}
-		for _, site := range sites {
-			// A site whose apply failed is "error" — after a move-ip, without
-			// any server block (jobSitesMoveIP).
-			if site.Status != store.SiteActive && site.Status != store.SiteError {
-				continue
-			}
-			if u, err := s.db.GetUserByID(actx, site.UserID); err == nil {
-				l := s.layoutFor(site, u)
-				paths = append(paths, l.nginxConf)
-				if l.poolConf != "" {
-					paths = append(paths, l.poolConf)
-				}
-			}
-		}
-		if len(paths) > 0 {
-			if st, err := s.agent.Stat(actx, paths...); err == nil {
-				missing := []string{}
-				for _, e := range st.Entries {
-					if !e.Exists {
-						missing = append(missing, e.Path)
-					}
-				}
-				if len(missing) > 0 {
-					add(check("drift", "warn", "missing generated files: "+strings.Join(missing, ", ")+" (mp site apply)"))
-				} else {
-					add(check("drift", "ok", fmt.Sprintf("%d generated files present", len(paths))))
-				}
-			}
-		}
+	// The sites' generated files against what the panel renders now.
+	if c := s.driftCheck(actx); c != nil {
+		add(*c)
 	}
 	if c := s.apiSocketCheck(actx); c != nil {
 		add(*c)

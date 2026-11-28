@@ -119,6 +119,32 @@ func (f *siteFixture) installCMS(t *testing.T, domain string, body map[string]an
 	return res, f.waitJob(res.JobID)
 }
 
+// refuseCMS asks for an install the docroot refuses: files of the site's
+// own and no force. The request says so, and nothing changes: no job, and
+// the site keeps its preset.
+func (f *siteFixture) refuseCMS(t *testing.T, domain string, body map[string]any) {
+	t.Helper()
+	before, err := f.db.GetSiteByDomain(f.ctx, domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, _ := f.db.ListJobs(f.ctx, 1000, "")
+	var refusal struct {
+		Detail string `json:"detail"`
+	}
+	f.call(http.MethodPost, "/sites/"+domain+"/cms", body, http.StatusConflict, &refusal)
+	if !strings.Contains(refusal.Detail, "not empty") || !strings.Contains(refusal.Detail, "nothing was changed") {
+		t.Fatalf("refusal: %q", refusal.Detail)
+	}
+	after, _ := f.db.GetSiteByDomain(f.ctx, domain)
+	if after.Preset != before.Preset {
+		t.Fatalf("a refused install changed the preset: %q → %q", before.Preset, after.Preset)
+	}
+	if now, _ := f.db.ListJobs(f.ctx, 1000, ""); len(now) != len(jobs) {
+		t.Fatalf("a refused install queued a job: %d → %d", len(jobs), len(now))
+	}
+}
+
 // cmsJobPasswords returns the administrator and database passwords a CMS job
 // carried (encrypted in its payload).
 func (f *siteFixture) cmsJobPasswords(t *testing.T, job *store.Job) (admin, db string) {
@@ -256,7 +282,7 @@ func TestCMSInstallWordPress(t *testing.T) {
 	wp := func(args ...string) []string {
 		return append([]string{wpCLIPhar, "--path=/var/www/alex/data/www/wp.example.com"}, args...)
 	}
-	config, install, version, chown, wpcli := false, false, false, false, false
+	config, install, version, permalinks, chown, wpcli := false, false, false, false, false, false
 	for _, run := range f.installerRuns(t) {
 		switch {
 		case slices.Equal(run.effective, wp("config", "create", "--dbname=alex_wordpress", "--dbuser=alex_wordpress", "--dbhost=localhost", "--skip-check", "--dbpass="+dbPassword)):
@@ -265,12 +291,17 @@ func TestCMSInstallWordPress(t *testing.T) {
 			install = slices.Equal(run.stdin, []string{"--admin_password=" + res.AdminPassword})
 		case slices.Equal(run.effective, wp("core", "version")):
 			version = run.stdin == nil // nothing secret: no bootstrap
+		case slices.Equal(run.effective, wp("rewrite", "structure", "/%year%/%monthnum%/%day%/%postname%/")):
+			// Pretty permalinks, whether the site's name points here yet
+			// or not: WordPress's own install switches them on only when
+			// its request to its own URL comes back.
+			permalinks = install && run.stdin == nil
 		default:
 			t.Fatalf("unexpected wp-cli run: %q", run.effective)
 		}
 	}
-	if !config || !install || !version {
-		t.Fatalf("config=%v install=%v version=%v; runs: %+v", config, install, version, f.agent.RunAs())
+	if !config || !install || !version || !permalinks {
+		t.Fatalf("config=%v install=%v version=%v permalinks=%v; runs: %+v", config, install, version, permalinks, f.agent.RunAs())
 	}
 	f.assertOffArgv(t, adminPassword, dbPassword)
 	for _, c := range f.agent.Calls() {
@@ -424,10 +455,7 @@ func TestCMSInstallOpenCartAndForce(t *testing.T) {
 		}
 		return prev(req)
 	}
-	_, job = f.installCMS(t, site.Domain, map[string]any{"cms": "opencart"})
-	if job.Status != store.JobFailed || !strings.Contains(job.Error, "not empty") {
-		t.Fatalf("a full docroot must stop the install: %s %s", job.Status, job.Error)
-	}
+	f.refuseCMS(t, site.Domain, map[string]any{"cms": "opencart"})
 	res, job = f.installCMS(t, site.Domain, map[string]any{"cms": "opencart", "force": true})
 	if job.Status != store.JobDone || res.Database != "alex_opencart" {
 		t.Fatalf("force reuses the database: %s %s; database %s", job.Status, job.Error, res.Database)
@@ -490,13 +518,9 @@ func TestCMSInstallOverPlaceholder(t *testing.T) {
 
 	// Same size, other text: the owner's page, not the panel's.
 	page = strings.Replace(welcome, "coming", "moving", 1)
-	if _, job := f.installCMS(t, site.Domain, map[string]any{"cms": "opencart"}); job.Status != store.JobFailed || !strings.Contains(job.Error, "not empty") {
-		t.Fatalf("an edited page must stop the install: %s %s", job.Status, job.Error)
-	}
+	f.refuseCMS(t, site.Domain, map[string]any{"cms": "opencart"})
 	page, extra = welcome, `,{"name":"app.php","type":"file","size":5}`
-	if _, job := f.installCMS(t, site.Domain, map[string]any{"cms": "opencart"}); job.Status != store.JobFailed || !strings.Contains(job.Error, "not empty") {
-		t.Fatalf("a file next to the placeholder must stop the install: %s %s", job.Status, job.Error)
-	}
+	f.refuseCMS(t, site.Domain, map[string]any{"cms": "opencart"})
 
 	extra = ""
 	if _, job := f.installCMS(t, site.Domain, map[string]any{"cms": "opencart"}); job.Status != store.JobDone {

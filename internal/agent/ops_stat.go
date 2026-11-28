@@ -42,6 +42,9 @@ func (s *Server) stat(_ context.Context, req *StatRequest) (*StatResponse, error
 	return resp, nil
 }
 
+// nginxSiteConfRe is a site's generated server block.
+var nginxSiteConfRe = regexp.MustCompile(`^/etc/nginx/monopanel/sites/[a-z0-9][a-z0-9.-]*\.conf$`)
+
 // readFile serves log tails: only regular files in the panel's log directory
 // (the site logs in <log_dir>/sites/<login>/ among them), well-known service
 // logs and the PHP configuration. Nothing in the accounts' homes: the site
@@ -58,6 +61,13 @@ func (s *Server) readFile(_ context.Context, req *ReadFileRequest) (*ReadFileRes
 		if strings.HasPrefix(p, pre) {
 			allowed = true
 		}
+	}
+	// The server blocks the panel renders for its sites (0644, the API
+	// shows them as they are: mp site nginx --generated), which the doctor
+	// compares with what it would render now. Not the rest of
+	// /etc/nginx/monopanel: apache/<login>.conf holds an account's secret.
+	if nginxSiteConfRe.MatchString(p) {
+		allowed = true
 	}
 	if !allowed {
 		return nil, &Error{Status: http.StatusForbidden, Message: "not a readable log path: " + p}
@@ -81,7 +91,7 @@ func (s *Server) readFile(_ context.Context, req *ReadFileRequest) (*ReadFileRes
 	}
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return &ReadFileResponse{}, nil
+			return &ReadFileResponse{Missing: true}, nil
 		}
 		return nil, err
 	}

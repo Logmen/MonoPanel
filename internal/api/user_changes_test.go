@@ -216,8 +216,11 @@ func TestShutdownWhileUserDeleteWaitsForACMSInstall(t *testing.T) {
 	held, release := make(chan struct{}), make(chan struct{})
 	var once, opened sync.Once
 	open := func() { opened.Do(func() { close(release) }) }
+	// The request looks at the docroot first, to refuse a full one before
+	// it changes anything (the first list); the job's look is the second.
+	var lists atomic.Int32
 	h.agent.SetBefore(func(p string, body []byte) {
-		if p == "/v1/runas" && strings.Contains(string(body), `"list"`) {
+		if p == "/v1/runas" && strings.Contains(string(body), `"list"`) && lists.Add(1) == 2 {
 			once.Do(func() {
 				close(held)
 				<-release

@@ -17,7 +17,7 @@
     location / { try_files $uri $uri/ /index.php?$args; }
     location ~ \.php$ {
         try_files $uri =404;
-        include monopanel/snippets/fastcgi.conf;
+{{- template "fastcgi" . }}
         fastcgi_pass unix:{{ .FPMSocket }};
     }
 {{- end }}

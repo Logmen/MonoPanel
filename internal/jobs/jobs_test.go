@@ -325,3 +325,57 @@ func TestTypeLimitOutlastsTheDefault(t *testing.T) {
 	cancel()
 	r.Wait()
 }
+
+// A step of a job — the site's apply inside a CMS install — reports its
+// progress from 0 to 100 as on its own, and the job shows it in the share
+// it gave the step: never 100 % in the middle of the job, never back.
+func TestStepProgressStaysInItsShare(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "p.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	r := NewRunner(db, 1, nil)
+	r.Register("outer", func(ctx context.Context, jc *Context) error {
+		jc.Progress(2, "step")
+		step := jc.Step(2, 10)
+		if !step.Nested() || jc.Nested() {
+			t.Error("Nested: the step is one, the job is not")
+		}
+		step.Progress(10, "inner")
+		step.Progress(55, "inner")
+		// A step of the step: the second half of the first one's share.
+		inner := step.Step(50, 100)
+		inner.Progress(0, "deeper")
+		inner.Progress(100, "deeper")
+		step.Progress(100, "inner")
+		jc.Progress(10, "next")
+		return nil
+	})
+	r.Start(ctx)
+	all, stop := r.Broker().Subscribe(0, 64)
+	defer stop()
+	if _, err := r.Enqueue(ctx, "outer", nil); err != nil {
+		t.Fatal(err)
+	}
+	var got []int
+	for e := waitFor(t, all, "progress"); ; e = waitFor(t, all, "progress") {
+		got = append(got, e.Progress)
+		if e.Message == "next" {
+			break
+		}
+	}
+	want := []int{2, 2, 6, 6, 10, 10, 10}
+	if len(got) != len(want) {
+		t.Fatalf("progress %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("progress %v, want %v", got, want)
+		}
+	}
+	cancel()
+	r.Wait()
+}

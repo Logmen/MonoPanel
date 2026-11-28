@@ -26,6 +26,9 @@ type Context struct {
 	Payload     json.RawMessage
 	RequestedBy string
 	runner      *Runner
+	// lo and hi are the share of the job's progress a step reports in
+	// (Step); 0 and 0 for the job itself.
+	lo, hi int
 }
 
 // Logf appends a line to the job log and streams it.
@@ -33,10 +36,31 @@ func (c *Context) Logf(format string, args ...any) {
 	c.runner.logLine(c.ID, fmt.Sprintf(format, args...))
 }
 
-// Progress updates progress (0-100) and the status message.
+// Progress updates progress (0-100) and the status message. In a step
+// (Step) 0-100 is the step's own share of the job's.
 func (c *Context) Progress(pct int, message string) {
+	if c.Nested() {
+		pct = c.lo + max(0, min(pct, 100))*(c.hi-c.lo)/100
+	}
 	c.runner.progress(c.ID, pct, message)
 }
+
+// Step is the context for work of another job's kind done inside this one —
+// a site.cms applies the site with its preset first — that reports its
+// progress from 0 to 100 as it would on its own: here that is lo to hi of
+// this job's, never back to the step's 100 % in the middle of the job.
+func (c *Context) Step(lo, hi int) *Context {
+	sub := *c
+	if c.Nested() {
+		lo, hi = c.lo+lo*(c.hi-c.lo)/100, c.lo+hi*(c.hi-c.lo)/100
+	}
+	sub.lo, sub.hi = lo, hi
+	return &sub
+}
+
+// Nested tells whether the context is a step of a job (Step), whose end is
+// not the job's.
+func (c *Context) Nested() bool { return c.hi > c.lo }
 
 // Unmarshal decodes the payload.
 func (c *Context) Unmarshal(v any) error { return json.Unmarshal(c.Payload, v) }

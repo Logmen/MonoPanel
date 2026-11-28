@@ -423,11 +423,13 @@ type ReadFileRequest struct {
 	TailBytes int64  `json:"tail_bytes,omitempty"`
 }
 
-// ReadFileResponse carries the content.
+// ReadFileResponse carries the content. Missing says the file is not
+// there; an agent before 0.9.14 answered such a file with nothing at all.
 type ReadFileResponse struct {
 	Content   string `json:"content"`
 	Size      int64  `json:"size"`
 	Truncated bool   `json:"truncated"`
+	Missing   bool   `json:"missing,omitempty"`
 }
 
 // SetUnixPasswordRequest sets a login password (chpasswd) for SFTP/SSH.

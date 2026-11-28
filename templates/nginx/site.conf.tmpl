@@ -97,12 +97,12 @@ server {
         headers: a level that sets one proxy_set_header drops every inherited one. */}}
 
     location / {
-        include monopanel/snippets/proxy-apache.conf;
+{{- template "proxy-apache" . }}
         include {{ .ApacheBackendConf }};
         proxy_pass http://{{ .ApacheBackend }};
     }
     location @apache {
-        include monopanel/snippets/proxy-apache.conf;
+{{- template "proxy-apache" . }}
         include {{ .ApacheBackendConf }};
         proxy_pass http://{{ .ApacheBackend }};
     }
@@ -131,7 +131,7 @@ server {
     location / { try_files $uri $uri/ /index.php?$args; }
     location ~ \.php$ {
         try_files $uri =404;
-        include monopanel/snippets/fastcgi.conf;
+{{- template "fastcgi" . }}
         fastcgi_pass unix:{{ .FPMSocket }};
     }
 {{- end }}
@@ -148,7 +148,7 @@ server {
 
     location ~ ^/[^/]+\.php(?:/|$) {
         if (!-f $document_root$fastcgi_script_name) { return 404; }
-        include monopanel/snippets/fastcgi.conf;
+{{- template "fastcgi" . }}
         fastcgi_pass unix:{{ .FPMSocket }};
     }
 {{- end }}

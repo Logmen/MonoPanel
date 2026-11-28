@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path"
@@ -140,11 +141,16 @@ func (s *Server) registerSiteNginx() {
 	})
 
 	huma.Register(s.api, huma.Operation{
-		OperationID: "sites-php-get", Method: http.MethodGet, Path: "/sites/{domain}/php", Summary: "Effective PHP settings of a site (defaults + overrides) and the keys that may be overridden", Tags: []string{"sites"}, Security: secured,
+		OperationID: "sites-php-get", Method: http.MethodGet, Path: "/sites/{domain}/php", Summary: "PHP settings the panel writes into a site's pool (panel defaults, server-wide, preset, site) and the keys a site may set", Tags: []string{"sites"}, Security: secured,
 	}, func(ctx context.Context, in *siteDomainInput) (*sitePHPOutput, error) {
 		site, err := s.loadSiteFor(ctx, in.Domain)
 		if err != nil {
 			return nil, err
+		}
+		// A proxy site has no pool: the PHP version and settings it keeps
+		// for a switch back are nobody's now, and the pool file is not there.
+		if site.Mode == store.ModeProxy {
+			return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("%s is a proxy site (nginx → %s): it has no PHP pool and no PHP settings", site.Domain, site.Backend))
 		}
 		user, err := s.db.GetUserByID(ctx, site.UserID)
 		if err != nil {

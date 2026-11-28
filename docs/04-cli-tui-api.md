@@ -64,7 +64,7 @@ mp site apply | fix | suspend | unsuspend <domain>   # fix — владелец,
 mp site rm <domain> [--purge]                     # --purge удаляет и каталог сайта, и его журналы (/var/log/monopanel/sites/<логин>/<домен>.*); без него журналы остаются, задача пишет где
 mp site logs <domain> [--type access|error|php|slow|apache-access|apache-error] [-n 100]
 mp site nginx <domain> [--set файл | --clear | --generated]   # свои директивы в server {}: проверка агентом, nginx -t и откат
-mp site php <domain>                 # действующие PHP-параметры и откуда каждый взялся
+mp site php <domain>                 # PHP-параметры, которые панель пишет в пул, и откуда каждый взялся
 mp site tls <domain> [--dns <провайдер>] [--staging] [--email …]   # сертификат на домен с алиасами, сайт переходит на HTTPS
 mp site move-ip <новый-адрес> [--from <прежний>]   # после смены IP хоста: все сайты пропавших адресов разом; каждый сайт — под своей блокировкой: меняется только адрес, удалённые и удаляемые сайты пропускаются, блок вебпочты на порту переезжает вместе с её сайтом; задача заканчивается, когда сайты применены на новом адресе, и падает, называя сайты, чьё применение не прошло (у них нет server block до удачного mp site apply) — прежний адрес с интерфейса снимают после неё
 mp selinux [enforcing|permissive] [--yes]

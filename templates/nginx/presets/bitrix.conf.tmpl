@@ -37,13 +37,13 @@
         fastcgi_param HTTPS $https if_not_empty;
         fastcgi_buffers 16 16k;
         fastcgi_buffer_size 32k;
-        fastcgi_read_timeout 300s;
-        fastcgi_send_timeout 300s;
+        fastcgi_read_timeout {{ .UpstreamTimeout }}s;
+        fastcgi_send_timeout {{ .UpstreamTimeout }}s;
         fastcgi_pass unix:{{ .FPMSocket }};
     }
     location ~ \.php$ {
         try_files $uri @bitrix;
-        include monopanel/snippets/fastcgi.conf;
+{{- template "fastcgi" . }}
         fastcgi_pass unix:{{ .FPMSocket }};
     }
 {{- end }}

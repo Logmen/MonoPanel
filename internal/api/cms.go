@@ -38,8 +38,11 @@ import (
 // against a database made for it. The site gets the matching preset first.
 
 const (
-	wpCLIPhar = "/usr/local/lib/monopanel/wp-cli.phar"
-	wpCLIURL  = "https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar"
+	// wpPermalinks is the structure WordPress's install picks when its
+	// check of pretty permalinks passes (wp_install_maybe_enable_pretty_permalinks).
+	wpPermalinks = "/%year%/%monthnum%/%day%/%postname%/"
+	wpCLIPhar    = "/usr/local/lib/monopanel/wp-cli.phar"
+	wpCLIURL     = "https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar"
 )
 
 type cmsDef struct {
@@ -48,7 +51,7 @@ type cmsDef struct {
 }
 
 var cmsCatalog = []cmsDef{
-	{ID: "wordpress", Name: "WordPress", Preset: presetWordPress, Source: "wordpress.org (latest), wp-cli from wp-cli.org", AdminPath: "wp-admin/", Notes: "Pretty permalinks are switched on by the preset; no e-mail is sent to the administrator."},
+	{ID: "wordpress", Name: "WordPress", Preset: presetWordPress, Source: "wordpress.org (latest), wp-cli from wp-cli.org", AdminPath: "wp-admin/", Notes: "Pretty permalinks (/%year%/%monthnum%/%day%/%postname%/) are switched on, the preset serves them; no e-mail is sent to the administrator."},
 	{ID: "joomla", Name: "Joomla", Preset: presetJoomla, Source: "github.com/joomla/joomla-cms, latest release", AdminPath: "administrator/", Notes: "The installation/ directory is removed after the install."},
 	{ID: "opencart", Name: "OpenCart", Preset: presetOpenCart, Source: "github.com/opencart/opencart, latest release", AdminPath: "admin/", Notes: "The install/ directory is removed after the install; the preset closes storage/."},
 	{ID: "bitrix", Name: "1C-Bitrix", Preset: presetBitrix, Source: "1c-bitrix.ru, trial edition: start, standard, small_business or business", AdminPath: "bitrix/admin/", Editions: []string{"start", "standard", "small_business", "business"},
@@ -85,6 +88,9 @@ type cmsPayload struct {
 	// forced reinstall empties it; any other database is never dropped.
 	ReuseDatabase bool `json:"reuse_database,omitempty"`
 	ApplyPreset   bool `json:"apply_preset,omitempty"`
+	// PresetWas is the site's preset before the install gave it the CMS's
+	// (ApplyPreset): a refused install puts it back.
+	PresetWas string `json:"preset_was,omitempty"`
 }
 
 // Test hooks: the downloads and the release lookup.
@@ -222,6 +228,17 @@ func (s *Server) registerCMS() {
 			return nil, err
 		}
 		payload := cmsPayload{SiteID: site.ID, Domain: site.Domain, CMS: def.ID, Title: title, AdminLogin: login, AdminEmail: email, AdminPasswordEnc: pwEnc, Edition: in.Body.Edition, Solution: in.Body.Solution, Database: dbName, DBPasswordEnc: dbEnc, Force: in.Body.Force, ReuseDatabase: reuse}
+		// Without force a docroot with files of the site's own refuses the
+		// install, and nothing changes: not the preset either, whose rules a
+		// live site keeps (the WordPress preset's closed xmlrpc.php and its
+		// uploads without PHP). The job looks again under the site's lock
+		// and puts the preset back should files have come since; an answer
+		// the agent cannot give here is left to it.
+		if !in.Body.Force {
+			if _, entries, placeholder, err := s.cmsDocroot(ctx, owner, s.layoutFor(site, owner), site.Domain); err == nil && len(entries) > 0 && !placeholder {
+				return nil, huma.Error409Conflict(cmsDocrootFull(s.layoutFor(site, owner), len(entries)).Error() + "; nothing was changed")
+			}
+		}
 		if site.Preset != def.Preset {
 			// The preset alone: a change made to the site since it was read
 			// above stays (UpdateSiteChanges).
@@ -230,7 +247,7 @@ func (s *Server) registerCMS() {
 			if err := s.writeSiteChange(ctx, was, site); err != nil {
 				return nil, err
 			}
-			payload.ApplyPreset = true
+			payload.ApplyPreset, payload.PresetWas = true, was.Preset
 		}
 		job, err := s.jobs.Enqueue(ctx, "site.cms", payload, jobs.WithLockKey("site:"+site.Domain), jobs.WithRequestedBy(p.Login))
 		if err != nil {
@@ -320,7 +337,9 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) error {
 	}
 	if p.ApplyPreset {
 		jc.Progress(2, "applying the "+def.Name+" preset")
-		if err := s.jobSiteApply(ctx, jc); err != nil {
+		// The site's apply is a step of the install: its progress within
+		// 2-10 %, and no "is live" before the CMS is there.
+		if err := s.jobSiteApply(ctx, jc.Step(2, 10)); err != nil {
 			return fmt.Errorf("apply the preset: %w", err)
 		}
 	}
@@ -344,7 +363,13 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) error {
 	// unpacked over the CMS), and the rare move of its address or its
 	// Apache; the site's own jobs wait for the install anyway, under its job
 	// lock. The preset's apply above takes the lock itself.
-	defer s.lockSite(p.SiteID)()
+	unlock := s.lockSite(p.SiteID)
+	locked := true
+	defer func() {
+		if locked {
+			unlock()
+		}
+	}()
 	if site, owner, err = s.cmsSiteStays(ctx, p.SiteID, p.Domain); err != nil {
 		return err
 	}
@@ -353,19 +378,22 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) error {
 	}
 
 	jc.Progress(10, "checking the docroot")
-	rel := strings.TrimPrefix(l.docroot, l.home+"/")
-	out, err := s.fsop(ctx, owner, nil, "list", rel)
+	rel, entries, placeholder, err := s.cmsDocroot(ctx, owner, l, site.Domain)
 	if err != nil {
 		return fmt.Errorf("list the docroot: %w", err)
 	}
-	var entries []apitypes.FileEntry
-	_ = json.Unmarshal(out, &entries)
 	if len(entries) > 0 {
 		// A fresh site holds only the panel's placeholder page: that is an empty
 		// docroot for a CMS, no force (which would also drop the database) needed.
-		placeholder := !p.Force && s.onlyPlaceholder(ctx, owner, rel, site.Domain, entries)
+		placeholder = !p.Force && placeholder
 		if !p.Force && !placeholder {
-			return fmt.Errorf("the docroot %s is not empty (%d entries); install with force to replace its files", l.docroot, len(entries))
+			// Files came in since the request looked: the preset goes back,
+			// applied by a site.apply after this job (the site's lock, which
+			// that apply takes, is let go first).
+			unlock()
+			locked = false
+			s.cmsPresetBack(ctx, jc, p, site)
+			return cmsDocrootFull(l, len(entries))
 		}
 		args := []string{"rm"}
 		for _, e := range entries {
@@ -455,6 +483,51 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) error {
 	jc.Logf("administrator %s signs in at %s", p.AdminLogin, admin)
 	jc.Progress(100, fmt.Sprintf("%s %s installed: %s", def.Name, version, admin))
 	return nil
+}
+
+// cmsDocroot lists a site's docroot for an install: its path below the
+// home, what it holds, and whether that is the panel's placeholder page
+// alone — an empty docroot for a CMS.
+func (s *Server) cmsDocroot(ctx context.Context, owner *store.User, l *siteLayout, domain string) (string, []apitypes.FileEntry, bool, error) {
+	rel := strings.TrimPrefix(l.docroot, l.home+"/")
+	out, err := s.fsop(ctx, owner, nil, "list", rel)
+	if err != nil {
+		return rel, nil, false, err
+	}
+	var entries []apitypes.FileEntry
+	_ = json.Unmarshal(out, &entries)
+	return rel, entries, len(entries) > 0 && s.onlyPlaceholder(ctx, owner, rel, domain, entries), nil
+}
+
+// cmsDocrootFull is the refusal of an install without force into a docroot
+// that holds files.
+func cmsDocrootFull(l *siteLayout, n int) error {
+	return fmt.Errorf("the docroot %s is not empty (%d entries); install with force to replace its files", l.docroot, n)
+}
+
+// cmsPresetBack gives a site whose install was refused the preset it had
+// before the request gave it the CMS's, while it still has that one: a
+// preset changed meanwhile stays (UpdateSiteChanges). The job applied the
+// CMS's preset already: a site.apply, queued behind this job under the
+// site's key, applies the old one again.
+func (s *Server) cmsPresetBack(ctx context.Context, jc *jobs.Context, p cmsPayload, site *store.Site) {
+	def := cmsByID(p.CMS)
+	if !p.ApplyPreset || def == nil || site.Preset != def.Preset {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	was := site.Clone()
+	site.Preset = p.PresetWas
+	if err := s.db.UpdateSiteChanges(ctx, was, site); err != nil {
+		jc.Logf("warning: the preset %s stays: %v", presetTitle(def.Preset), err)
+		return
+	}
+	jc.Logf("the site keeps its preset: %s", presetTitle(p.PresetWas))
+	if id, err := s.enqueueSiteApply(ctx, site, jc.RequestedBy); err != nil {
+		jc.Logf("warning: the site is still served with the %s preset: %v (mp site apply %s)", presetTitle(def.Preset), err, site.Domain)
+	} else {
+		jc.Logf("job #%d applies it", id)
+	}
 }
 
 // cmsSiteStays reads the site of an install and its owner again, under the
@@ -710,6 +783,16 @@ func (s *Server) cmsInstallWordPress(ctx context.Context, jc *jobs.Context, in c
 	}
 	if _, err := wp([]string{"core", "install", "--url=" + in.url, "--title=" + in.title, "--admin_user=" + in.login, "--admin_email=" + in.email, "--skip-email"}, "--admin_password="+in.password); err != nil {
 		return "", fmt.Errorf("wp core install: %w", err)
+	}
+	// WordPress switches pretty permalinks on during its install only when a
+	// request to its own URL comes back from this server — not for a name
+	// whose DNS does not point here yet: a new site, a move before the
+	// cutover. The preset serves them either way, so they are set here, the
+	// structure WordPress itself picks.
+	if _, err := wp([]string{"rewrite", "structure", wpPermalinks}); err != nil {
+		jc.Logf("warning: pretty permalinks are not switched on (Settings → Permalinks does it): %v", err)
+	} else {
+		jc.Logf("pretty permalinks: %s", wpPermalinks)
 	}
 	version, _ := wp([]string{"core", "version"})
 	jc.Logf("WordPress %s installed with wp-cli", strings.TrimSpace(version))

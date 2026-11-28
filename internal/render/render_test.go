@@ -17,7 +17,7 @@ func exampleSite(mode string) Site {
 		CertPath: "/var/lib/monopanel/certs/example.com/fullchain.pem", KeyPath: "/var/lib/monopanel/certs/example.com/privkey.pem",
 		Docroot: "/var/www/alex/data/www/example.com", LogDir: "/var/log/monopanel/sites/alex",
 		IncludeDir: "monopanel/sites/example.com.d", ClientMaxBodySize: "64m", StaticByNginx: true,
-		ApacheBackend: "127.100.3.233:81", ApacheBackendConf: "monopanel/apache/alex.conf", FPMSocket: "/run/monopanel/php/example.com.sock", ProxyTimeout: 150,
+		ApacheBackend: "127.100.3.233:81", ApacheBackendConf: "monopanel/apache/alex.conf", FPMSocket: "/run/monopanel/php/example.com.sock", ProxyTimeout: 150, RequestTimeout: 150,
 	}
 }
 
@@ -49,13 +49,14 @@ func TestGolden(t *testing.T) {
 		{"nginx-ip-default.conf", "nginx/ip-default.conf.tmpl", IPDefault{IP: "203.0.113.10", TLS: true, HTTP3: true, CertPath: "/c.pem", KeyPath: "/k.pem", PanelHost: "panel.example.com", PanelPort: 8443}, []string{"quic reuseport", "default_server"}},
 		{"nginx-ip-default-nocert.conf", "nginx/ip-default.conf.tmpl", IPDefault{IP: "[2001:db8::10]", TLS: true, PanelHost: "panel.example.com", PanelPort: 8443}, []string{"listen [2001:db8::10]:443 ssl default_server;", "ssl_reject_handshake on;", "listen [2001:db8::10]:80 default_server;"}},
 		{"nginx-ip-default-nosni.conf", "nginx/ip-default.conf.tmpl", IPDefault{IP: "203.0.113.10", TLS: true, CertPath: "/c.pem", KeyPath: "/k.pem", NoSNISite: "kz.example.com"}, []string{"listen 203.0.113.10:443 ssl default_server;", "ssl_certificate     /c.pem;", "return 301 https://kz.example.com$request_uri;", `server_name "~[a-z]";`, "ssl_reject_handshake on;"}},
-		{"nginx-site-fpm.conf", "nginx/site.conf.tmpl", exampleSite("fpm"), []string{"location ~ ^/[^/]+\\.php(?:/|$) {", "location ~ ^/upload/exchange/.*\\.(?:php|phtml|phar)(?:/|$) { return 403; }", "fastcgi_pass unix:/run/monopanel/php/example.com.sock;", "return 301 https://$host$request_uri;", "listen 203.0.113.10:443 quic;", "listen [2001:db8::10]:443 ssl;", "listen [2001:db8::10]:443 quic;", "if ($host = www.example.com)", "add_header Strict-Transport-Security \"max-age=31536000\" always;", "add_header X-Frame-Options SAMEORIGIN always;", "map $uri $mp_example_com_key", "limit_req_zone $mp_example_com_key zone=mp_example_com:2m rate=10r/s;", "limit_req zone=mp_example_com burst=20 nodelay;", "limit_req_status 429;", "access_log /var/log/monopanel/sites/alex/example.com.access.log main;", "error_log  /var/log/monopanel/sites/alex/example.com.error.log;"}},
+		{"nginx-site-fpm.conf", "nginx/site.conf.tmpl", exampleSite("fpm"), []string{"fastcgi_read_timeout 150s;\n        fastcgi_send_timeout 150s;\n        fastcgi_pass unix:/run/monopanel/php/example.com.sock;", "location ~ ^/[^/]+\\.php(?:/|$) {", "location ~ ^/upload/exchange/.*\\.(?:php|phtml|phar)(?:/|$) { return 403; }", "fastcgi_pass unix:/run/monopanel/php/example.com.sock;", "return 301 https://$host$request_uri;", "listen 203.0.113.10:443 quic;", "listen [2001:db8::10]:443 ssl;", "listen [2001:db8::10]:443 quic;", "if ($host = www.example.com)", "add_header Strict-Transport-Security \"max-age=31536000\" always;", "add_header X-Frame-Options SAMEORIGIN always;", "map $uri $mp_example_com_key", "limit_req_zone $mp_example_com_key zone=mp_example_com:2m rate=10r/s;", "limit_req zone=mp_example_com burst=20 nodelay;", "limit_req_status 429;", "access_log /var/log/monopanel/sites/alex/example.com.access.log main;", "error_log  /var/log/monopanel/sites/alex/example.com.error.log;"}},
 		{"nginx-site-proxy.conf", "nginx/site.conf.tmpl", func() Site { s := exampleSite("proxy"); s.Backend = "http://127.0.0.1:3000"; return s }(), []string{"proxy_pass http://127.0.0.1:3000;", "proxy-app.conf"}},
-		{"nginx-site-apache.conf", "nginx/site.conf.tmpl", exampleSite("apache"), []string{"proxy_pass http://127.100.3.233:81;", "try_files $uri @apache;", "proxy-apache.conf",
+		{"nginx-site-apache.conf", "nginx/site.conf.tmpl", exampleSite("apache"), []string{"proxy_pass http://127.100.3.233:81;", "try_files $uri @apache;",
 			// The account's secret in both locations that proxy to its Apache,
-			// at the level of the snippet's headers.
-			"    location / {\n        include monopanel/snippets/proxy-apache.conf;\n        include monopanel/apache/alex.conf;\n        proxy_pass http://127.100.3.233:81;\n    }\n",
-			"    location @apache {\n        include monopanel/snippets/proxy-apache.conf;\n        include monopanel/apache/alex.conf;\n        proxy_pass http://127.100.3.233:81;\n    }\n"}},
+			// at the level of the proxy headers, which wait as long as the
+			// pool lets a request run.
+			"    location / {\n        proxy_http_version 1.1;\n", "        proxy_read_timeout 150s;\n        proxy_send_timeout 150s;\n        proxy_redirect off;\n        include monopanel/apache/alex.conf;\n        proxy_pass http://127.100.3.233:81;\n    }\n",
+			"    location @apache {\n        proxy_http_version 1.1;\n"}},
 		{"apache-site.conf", "apache/site.conf.tmpl", func() Site {
 			s := exampleSite("apache")
 			s.IncludeDir = "/etc/apache2/monopanel/accounts/alex/sites/example.com.d"
@@ -109,15 +110,21 @@ func TestGolden(t *testing.T) {
 			"kill -USR1 \"$(cat /run/nginx.pid)\" 2>/dev/null || true\n\tendscript"}},
 		{"php-fpm-pool.conf", "php-fpm/pool.conf.tmpl", examplePool(), []string{"[example.com]", "listen.group = monopanel-web", "php_value[memory_limit] = 256M", "pm = ondemand", "slowlog = /var/log/monopanel/sites/alex/example.com.php.slow.log", "php_admin_value[error_log]         = /var/log/monopanel/sites/alex/example.com.php.error.log"}},
 	}
-	presets := []string{"nginx/presets/wordpress.conf.tmpl", "nginx/presets/joomla.conf.tmpl", "nginx/presets/bitrix.conf.tmpl", "nginx/presets/opencart.conf.tmpl"}
-	for _, pr := range []struct{ id, must string }{{"wordpress", "location = /xmlrpc.php"}, {"joomla", "location /api/ { try_files $uri $uri/ /api/index.php?$args; }"}, {"bitrix", "SCRIPT_FILENAME $document_root/bitrix/urlrewrite.php"}, {"opencart", "rewrite ^/(.+)$ /index.php?_route_=$1 last;"}} {
+	presets := []string{"nginx/presets/wordpress.conf.tmpl", "nginx/presets/joomla.conf.tmpl", "nginx/presets/bitrix.conf.tmpl", "nginx/presets/opencart.conf.tmpl", SiteUpstreamTemplate}
+	// 1C-Bitrix's 600 s of max_execution_time: nginx waits the pool's 630 s
+	// in both of its PHP locations, not the snippet's 300 s.
+	bitrixTimeouts := "        fastcgi_read_timeout 630s;\n        fastcgi_send_timeout 630s;\n        fastcgi_pass unix:/run/monopanel/php/example.com.sock;\n"
+	for _, pr := range []struct {
+		id, must string
+		timeout  int
+	}{{"wordpress", "location = /xmlrpc.php", 150}, {"joomla", "location /api/ { try_files $uri $uri/ /api/index.php?$args; }", 150}, {"bitrix", bitrixTimeouts, 630}, {"opencart", "rewrite ^/(.+)$ /index.php?_route_=$1 last;", 150}} {
 		pr := pr
 		cases = append(cases, struct {
 			golden string
 			tmpl   string
 			data   any
 			must   []string
-		}{"nginx-site-" + pr.id + ".conf", "nginx/site.conf.tmpl", func() Site { s := exampleSite("fpm"); s.Preset = pr.id; return s }(), []string{pr.must, "fastcgi_pass unix:/run/monopanel/php/example.com.sock;", "add_header Strict-Transport-Security"}})
+		}{"nginx-site-" + pr.id + ".conf", "nginx/site.conf.tmpl", func() Site { s := exampleSite("fpm"); s.Preset, s.RequestTimeout = pr.id, pr.timeout; return s }(), []string{pr.must, "fastcgi_pass unix:/run/monopanel/php/example.com.sock;", "add_header Strict-Transport-Security"}})
 	}
 	for _, c := range cases {
 		t.Run(c.golden, func(t *testing.T) {
@@ -180,7 +187,7 @@ func TestOverrideAndList(t *testing.T) {
 // names the field.
 func TestRenderRefusesLineBreaks(t *testing.T) {
 	r := New("")
-	presets := []string{"nginx/presets/wordpress.conf.tmpl", "nginx/presets/joomla.conf.tmpl", "nginx/presets/bitrix.conf.tmpl", "nginx/presets/opencart.conf.tmpl"}
+	presets := []string{"nginx/presets/wordpress.conf.tmpl", "nginx/presets/joomla.conf.tmpl", "nginx/presets/bitrix.conf.tmpl", "nginx/presets/opencart.conf.tmpl", SiteUpstreamTemplate}
 	site := func(edit func(*Site)) Site { s := exampleSite("fpm"); edit(&s); return s }
 	pool := func(edit func(*Pool)) Pool { p := examplePool(); edit(&p); return p }
 	for _, c := range []struct {

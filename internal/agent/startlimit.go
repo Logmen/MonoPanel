@@ -69,7 +69,9 @@ func (s *Server) startUnit(ctx context.Context, conn systemdConn, action, unit s
 		case "restart":
 			return conn.Restart(ctx, unit)
 		}
-		return conn.ReloadOrRestart(ctx, unit)
+		// nginx's reload is a signal: done once the new configuration
+		// serves (reloadSettled).
+		return s.reloadSettled(ctx, conn, unit, func() error { return conn.ReloadOrRestart(ctx, unit) })
 	}
 	err := run()
 	if err == nil || !startLimitHit(ctx, conn, unit, err) {
