@@ -8,7 +8,25 @@ import (
 	"github.com/spf13/cobra"
 
 	"monopanel/internal/apitypes"
+	"monopanel/internal/store"
+	"monopanel/internal/termsafe"
 )
+
+// panelSource says what the panel serves: its fallback, or a stored
+// certificate of its hostname — imported or issued through ACME, as the
+// record behind it says ("acme" in the answer is either), the way the Web
+// UI tells them apart.
+func panelSource(p *apitypes.PanelTLS) string {
+	switch {
+	case p.Source != "acme":
+		return T("самоподписанный", "self-signed")
+	case p.Record != nil && p.Record.Kind == store.CertKindCustom:
+		return T("импортированный", "imported")
+	case p.Record != nil && p.Record.Kind == store.CertKindACME:
+		return T("выпущенный через ACME", "issued via ACME")
+	}
+	return T("сертификат имени панели (выпущенный или импортированный)", "the hostname's certificate (issued or imported)")
+}
 
 // sslPanelCmd manages the certificate of the panel's own HTTPS port, apart
 // from the certificates of sites.
@@ -25,14 +43,10 @@ func sslPanelCmd() *cobra.Command {
 		if g.json {
 			return printJSON(p)
 		}
-		src := T("самоподписанный", "self-signed")
-		if p.Source == "acme" {
-			src = T("выпущенный (Let's Encrypt / ACME)", "issued (Let's Encrypt / ACME)")
-		}
 		fmt.Printf(T("hostname:   %s\nотдаётся:   %s\nsubject:    %s\nissuer:     %s\nдействует:  %s — %s\n",
 			"hostname:   %s\nserving:    %s\nsubject:    %s\nissuer:     %s\nvalid:      %s — %s\n"),
-			p.Hostname, src, p.Certificate.Subject, p.Certificate.Issuer,
-			p.Certificate.NotBefore.Local().Format("2006-01-02"), p.Certificate.NotAfter.Local().Format("2006-01-02"))
+			p.Hostname, panelSource(p), termsafe.Line(p.Certificate.Subject), termsafe.Line(p.Certificate.Issuer),
+			store.CertDay(p.Certificate.NotBefore), store.CertDay(p.Certificate.NotAfter))
 		if p.Record != nil {
 			fmt.Printf(T("запись:     #%d %s, авто-продление: %v\n", "record:     #%d %s, auto-renew: %v\n"), p.Record.ID, p.Record.Status, p.Record.AutoRenew)
 			if p.Record.LastError != "" {

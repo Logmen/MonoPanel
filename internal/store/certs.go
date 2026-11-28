@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -17,6 +18,10 @@ const (
 	CertPending = "pending"
 	CertValid   = "valid"
 	CertError   = "error"
+	// CertExpired is never stored: the API reports a valid certificate
+	// whose NotAfter has passed so (nothing else changes the record once it
+	// runs out — an imported one is never renewed).
+	CertExpired = "expired"
 )
 
 // Certificate is a TLS certificate managed by the panel. Name is the primary
@@ -38,8 +43,9 @@ type Certificate struct {
 	Status       string     `json:"status"`
 	LastError    string     `json:"last_error,omitempty"`
 	LastAttempt  *time.Time `json:"last_attempt,omitempty"`
-	// UsedByPanel and UsedBySites are computed by the API for listings:
-	// a certificate somebody serves cannot simply be deleted.
+	// UsedByPanel and UsedBySites are computed by the API for every
+	// certificate it returns (the list and a single one): a certificate
+	// somebody serves cannot simply be deleted.
 	UsedByPanel bool     `json:"used_by_panel"`
 	UsedBySites []string `json:"used_by_sites"`
 	CertPath    string   `json:"cert_path,omitempty"`
@@ -170,14 +176,67 @@ func (d *DB) SetCertificateStatus(ctx context.Context, id int64, status, lastErr
 	return err
 }
 
-// DeleteCertificate removes the row.
+// DeleteCertificate removes the row. The sites that referenced it lose the
+// reference (the foreign key sets it to NULL) and with it their claim to it:
+// a site still marked as given it by hand would hold on to whatever its next
+// apply picks in its place (sites.cert_pinned) — and one with SSL off, which
+// the panel lets the certificate go from, may hold the reference.
 func (d *DB) DeleteCertificate(ctx context.Context, id int64) error {
-	res, err := d.sql.ExecContext(ctx, `DELETE FROM certificates WHERE id=?`, id)
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+	if _, err := tx.ExecContext(ctx, `UPDATE sites SET cert_pinned=0 WHERE certificate_id=? AND cert_pinned<>0`, id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM certificates WHERE id=?`, id)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
+}
+
+// FindCertificate picks the certificate a name given by a person means: the
+// one whose record has that name — the name mp ssl list shows, and the
+// directory under <data>/certs/ — else the one that carries the name among
+// its names. Several carrying it and none named so is a question only the
+// person can answer: c is nil then and candidates lists them. A wildcard
+// that merely covers the name does not count: *.example.com is not
+// www.example.com's certificate by name.
+func FindCertificate(certs []*Certificate, ref string) (c *Certificate, candidates []*Certificate) {
+	ref = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(ref), "."))
+	for _, c := range certs {
+		if c.Name == ref {
+			return c, nil
+		}
+	}
+	for _, c := range certs {
+		for _, n := range c.Names {
+			if strings.EqualFold(strings.TrimSuffix(n, "."), ref) {
+				candidates = append(candidates, c)
+				break
+			}
+		}
+	}
+	if len(candidates) == 1 {
+		return candidates[0], nil
+	}
+	return nil, candidates
+}
+
+// CertDay is the day a certificate's validity starts or ends, in UTC and
+// saying so: the CLI, the TUI, the Web UI, the doctor and the job logs all
+// show the same date for the same instant, wherever they run (a host east
+// of UTC would otherwise show the next day in some places).
+func CertDay(t time.Time) string {
+	return t.UTC().Format("2006-01-02") + " UTC"
+}
+
+// CertExpiredAt says whether a certificate's validity has run out by now.
+func CertExpiredAt(notAfter *time.Time, now time.Time) bool {
+	return notAfter != nil && !now.Before(*notAfter)
 }

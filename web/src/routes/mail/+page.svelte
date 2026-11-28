@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, ApiError } from '$lib/api';
+  import { api, ApiError, certDay } from '$lib/api';
   import { auth, notify } from '$lib/state.svelte';
   import PageHead from '$lib/components/PageHead.svelte';
   import Skeleton from '$lib/components/Skeleton.svelte';
@@ -335,7 +335,7 @@
           <span class={s.active_state === 'active' ? 'text-ok' : 'text-danger'}>{s.active_state}</span></div>
       {/each}
       <div class="flex justify-between text-sm py-0.5 border-t border-line mt-2 pt-2"><span>TLS</span>
-        <span class={st.tls === 'acme' || st.tls === 'custom' ? 'text-ok' : 'text-warn'}>{st.tls}{st.cert_until ? ' ' + t('mail.certUntil', { date: st.cert_until.slice(0, 10) }) : ''}</span></div>
+        <span class={st.tls === 'acme' || st.tls === 'custom' ? 'text-ok' : 'text-warn'}>{st.tls}{st.cert_until ? ' ' + t('mail.certUntil', { date: certDay(st.cert_until) }) : ''}</span></div>
       <div class="flex justify-between text-sm py-0.5"><span>{t('mail.maxSize')}</span><span class="tabular-nums">{st.max_size_mb}</span></div>
     </div>
     <div class="card rise" style="--i:1">

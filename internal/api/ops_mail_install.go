@@ -477,7 +477,7 @@ func (s *Server) stubPostfix(ctx context.Context, c mailConfig) error {
 // self-signed pair.
 func (s *Server) orderMailCertificate(ctx context.Context, jc *jobs.Context, c mailConfig) {
 	if existing := s.systemCert(ctx, c.Hostname); existing != nil {
-		jc.Logf("certificate %s covers %s, valid until %s", existing.Name, c.Hostname, existing.NotAfter.Format("2006-01-02"))
+		jc.Logf("certificate %s covers %s, valid until %s", existing.Name, c.Hostname, store.CertDay(*existing.NotAfter))
 		return
 	}
 	local := map[string]bool{}

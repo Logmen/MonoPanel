@@ -214,6 +214,9 @@ type CertificateWithJob struct {
 }
 
 // TLSInfo describes the certificate the panel itself serves on :8443.
+// Source "acme" is a stored certificate of the hostname — issued through
+// ACME or imported alike (PanelTLS.Record.Kind tells which); "selfsigned"
+// is the panel's fallback.
 type TLSInfo struct {
 	Hostname    string        `json:"hostname"`
 	Source      string        `json:"source"` // acme | selfsigned

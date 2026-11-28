@@ -123,8 +123,8 @@ mp db phpmyadmin open <name>                      # one-time link (one minute, o
 # TUI: Databases → o opens the database in phpMyAdmin, m the phpMyAdmin screen (i install/move, d remove).
 # API: GET/POST/DELETE /api/v1/db/phpmyadmin, POST /api/v1/databases/{name}/phpmyadmin.
 
-mp ssl list | show <id|name> | rm <id|name>
-mp ssl renew <id|name> | --all
+mp ssl list | show <id|name> | rm <id|name>   # name: the record's name (NAME), else a name the certificate carries; show prints a card, --json the record
+mp ssl renew <id|name> | --all                # ACME only: an imported one is refused with exit code 2; --all skips the others and counts them
 mp ssl issue <name> [name…] [--dns <provider>] [--staging] [--rsa] [--email …] [--no-auto-renew] [--directory URL]
 mp ssl import [name] --cert f --key f [--chain f] [--no-auto-renew] [--site <domain>…]   # --site: the site keeps this certificate
 mp ssl panel                         # the panel's own certificate and the record behind it
@@ -240,6 +240,7 @@ Conventions:
 - Commands backed by a job wait for it to finish by default and print its progress and log (`--no-wait` returns the job number at once).
 - Exit codes: 0 — ok, 1 — error (an unknown command or flag, an extra argument and a missing one too: `mp service list` is an unknown command of the group, `mp cron list alex` an extra argument, an account is named with `--user`), 2 — invalid input (a value the command or the API refused with 400/422, nothing on stdin, no answer to a question), 3 — the job failed (also `mp doctor` with a failed check and `mp migrate plan` when the move is not possible yet), 4 — permission denied (the socket is closed, the API answered 401/403, `--local` not as root). `mp --json doctor` exits 0 even when a check failed: its status is in the JSON.
 - `--json` prints a single JSON object (or array), without progress or hints.
+- An object that is not there exits 1 by id and by name alike (`mp ssl show 9999` and `mp ssl show nosuch.example.com` both say "certificate not found: …"); a name that fits several objects exits 2 with their ids.
 - A secret need not go on the command line, where `ps` and the shell history show it: every password, token, webhook secret, DNS provider credential and the variables of a backup repository and of an app service have a `--…-stdin` twin (`--password-stdin`, `--token-stdin`, `--secret-stdin`, `--cred-stdin`, `--env-stdin`). The value is the first line of stdin, and a terminal asks for it without echo; `KEY=VALUE` lists come one per line up to an empty line or the end — after the password line when the command reads one too. Your own API token for `--server` goes in `MP_TOKEN`.
 - `--user <login>` says whose object it is. An administrator names the account (required for `site add`, `db create`, `mail domain add`, `mail webmail` and `files`), an ordinary account works with its own. For `cron`, `app` and `valkey`, no `--user` means your own account, and an administrator's `list` shows everyone's; root on the socket has no panel account and names one every time except for `list`.
 - Commands that ask for confirmation (`user rm`, `selinux permissive`) take `--yes`; with nobody to answer (stdin closed) they exit with code 2.

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, ApiError, daysLeft, when } from '$lib/api';
+  import { api, ApiError, certDay, daysLeft, when } from '$lib/api';
   import { notify } from '$lib/state.svelte';
   import JobLog from '$lib/components/JobLog.svelte';
   import PageHead from '$lib/components/PageHead.svelte';
@@ -202,13 +202,13 @@
     };
   };
 
-  // Details open at once from the listing and refresh from GET /certificates/{id}.
+  // Details open at once from the listing and refresh from GET /certificates/{id},
+  // which carries the same usage and status as the list.
   async function openCert(c: any) {
     detail = { cert: c };
     try {
       const fresh: any = await api(`/certificates/${c.id}`);
-      // The record by id carries no usage: the API computes it for listings only.
-      if (detail?.cert.id === c.id) detail = { cert: { ...fresh, used_by_panel: c.used_by_panel, used_by_sites: c.used_by_sites } };
+      if (detail?.cert.id === c.id) detail = { cert: fresh };
     } catch (e) { if (detail?.cert.id === c.id) detail = { cert: c, error: errText(e) }; }
     if (c.user_id && !users) users = await api<any[]>('/users').catch(() => []);
   }
@@ -222,7 +222,7 @@
   const usedText = (c: any) => [c.used_by_panel ? t('ssl.usedPanel') : '', c.used_by_sites?.length ? t('ssl.usedSites', { sites: c.used_by_sites.join(', ') }) : ''].filter(Boolean).join('; ') || t('ssl.usedNone');
   const ownerOf = (id: number | null | undefined) => (!id ? '—' : (users?.find((u) => u.id === id)?.login ?? sites.find((s) => s.user_id === id)?.login ?? '#' + id));
   const expiryTag = (s: string | null) => { if (!s) return 'tag-muted'; const d = days(s); return d < 14 ? 'tag-err' : d < 30 ? 'tag-warn' : 'tag-muted'; };
-  const statusTag = (st: string) => (st === 'valid' ? 'tag-ok' : st === 'error' ? 'tag-err' : 'tag-warn');
+  const statusTag = (st: string) => (st === 'valid' ? 'tag-ok' : st === 'error' || st === 'expired' ? 'tag-err' : 'tag-warn');
 </script>
 
 {#snippet certStatus(c: any, full: boolean)}
@@ -456,7 +456,7 @@
         {@render kv(t('ssl.colAuto'), c.auto_renew ? t('ssl.autoRenewOn') : t('ssl.no'))}
         {@render kv(t('ssl.colIssuer'), c.issuer || '—')}
         {@render kv(t('ssl.fSerial'), c.serial || '—', true)}
-        {@render kv(t('ssl.fValid'), c.not_after ? `${when(c.not_before)} — ${daysLeft(c.not_after)}` : '—')}
+        {@render kv(t('ssl.fValid'), c.not_after ? `${certDay(c.not_before)} — ${daysLeft(c.not_after)}` : '—')}
         {@render kv(t('ssl.keyType'), keyText(c.key_type))}
         {@render kv(t('ssl.fLastAttempt'), when(c.last_attempt))}
         {@render kv(t('ssl.fUsedBy'), usedText(c))}
@@ -484,7 +484,7 @@
       {@render kv(t('ssl.fNames'), x?.names?.join(', ') || '—', true)}
       {@render kv(t('ssl.colIssuer'), [x?.issuer, x?.issuer_org].filter(Boolean).join(' · ') || '—')}
       {@render kv(t('ssl.fSerial'), x?.serial || '—', true)}
-      {@render kv(t('ssl.fValid'), x ? `${when(x.not_before)} — ${daysLeft(x.not_after)}` : '—')}
+      {@render kv(t('ssl.fValid'), x ? `${certDay(x.not_before)} — ${daysLeft(x.not_after)}` : '—')}
       {@render kv(t('ssl.fSelfSigned'), x ? (x.self_signed ? t('ssl.yes') : t('ssl.no')) : '—')}
       <!-- Lines break between the bytes only; <wbr> adds nothing to the copied text. -->
       <dt class="text-muted">{t('ssl.fFingerprint')}</dt><dd class="min-w-0 font-mono text-xs select-all">{#if x}{#each x.fingerprint_sha256.split(':') as b, n}{#if n}:<wbr />{/if}{b}{/each}{:else}—{/if}</dd>

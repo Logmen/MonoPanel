@@ -92,6 +92,10 @@ func (s *Server) registerCerts() {
 		if err != nil {
 			return nil, err
 		}
+		// The same usage and status as in the list: one shown on its own
+		// (mp ssl show, the details in the Web UI) before it is deleted
+		// must not look unused when the panel or a site serves it.
+		s.decorateCertUsage(ctx, []*store.Certificate{c})
 		return &certOutput{Body: c}, nil
 	})
 

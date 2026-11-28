@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -485,21 +486,46 @@ func ParseCertificatePEM(b []byte) (*CertInfo, error) {
 	for i := 0; i < len(hexs); i += 2 {
 		parts = append(parts, strings.ToUpper(hexs[i:i+2]))
 	}
-	names := append([]string{}, leaf.DNSNames...)
+	// Each name once, the way the panel writes names (lower case, no
+	// trailing dot): a certificate may carry one twice — OpenSSL 4 adds the
+	// CN to the SAN it was given — and the record would list it twice.
+	names := make([]string, 0, len(leaf.DNSNames)+len(leaf.IPAddresses))
+	seen := map[string]bool{}
+	for _, n := range leaf.DNSNames {
+		if n = NormalizeName(n); n != "" && !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
 	for _, ip := range leaf.IPAddresses {
-		names = append(names, ip.String())
+		if n := ip.String(); !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
 	}
 	return &CertInfo{
 		Subject:     leaf.Subject.CommonName,
 		Names:       names,
 		Issuer:      leaf.Issuer.CommonName,
 		IssuerOrg:   strings.Join(leaf.Issuer.Organization, " "),
-		Serial:      leaf.SerialNumber.Text(16),
+		Serial:      serialHex(leaf.SerialNumber),
 		NotBefore:   leaf.NotBefore,
 		NotAfter:    leaf.NotAfter,
 		SelfSigned:  leaf.Issuer.String() == leaf.Subject.String(),
 		Fingerprint: strings.Join(parts, ":"),
 	}, nil
+}
+
+// serialHex writes a serial as openssl, browsers and CA portals do:
+// upper-case hex of whole bytes, so a first byte below 0x10 keeps its
+// leading zero (09 2A … is "092A…", not "92a…"). Stored serials of the old
+// form are rewritten the same way by the store migration cert_serial_bytes.
+func serialHex(n *big.Int) string {
+	s := strings.ToUpper(n.Text(16))
+	if len(s)%2 == 1 {
+		s = "0" + s
+	}
+	return s
 }
 
 // ensureWebroot creates the challenge directory world-readable regardless of

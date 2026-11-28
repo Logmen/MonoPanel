@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { page } from '$app/state';
   import { slide } from 'svelte/transition';
-  import { api, ApiError, bytes } from '$lib/api';
+  import { api, ApiError, bytes, certDay } from '$lib/api';
   import { auth, notify, dur } from '$lib/state.svelte';
   import JobLog from '$lib/components/JobLog.svelte';
   import PageHead from '$lib/components/PageHead.svelte';
@@ -281,7 +281,7 @@
       <div><label class="label" for="dr">{t('site.docrootSub')}</label><input id="dr" class="input" bind:value={site.docroot} placeholder="public" /></div>
       <div><label class="label" for="ssl">SSL</label><select id="ssl" class="input" bind:value={site.ssl}><option value="auto">auto (Let's Encrypt)</option><option value="none">none</option></select>
         <div class="text-xs mt-1 flex flex-wrap items-center gap-2">
-          {#if cert}<span class="tag {cert.status === 'valid' ? 'tag-ok' : cert.status === 'error' ? 'tag-err' : 'tag-warn'}">{cert.status}</span><span class="text-muted">{cert.issuer || cert.name}{cert.not_after ? ' · ' + t('site.certUntil', { date: new Date(cert.not_after).toLocaleDateString(dateLocale()) }) : ''}</span>{:else if saved.certificate_id}<span class="text-muted">{t('site.certInstalled')}</span>{:else}<span class="text-muted">{t('site.noCert')}</span>{/if}
+          {#if cert}<span class="tag {cert.status === 'valid' ? 'tag-ok' : cert.status === 'error' || cert.status === 'expired' ? 'tag-err' : 'tag-warn'}">{cert.status}</span><span class="text-muted">{cert.issuer || cert.name}{cert.not_after ? ' · ' + t('site.certUntil', { date: certDay(cert.not_after) }) : ''}</span>{:else if saved.certificate_id}<span class="text-muted">{t('site.certInstalled')}</span>{:else}<span class="text-muted">{t('site.noCert')}</span>{/if}
           {#if admin}<button type="button" class="btn btn-sm" onclick={() => { tform = { staging: false, dns: '', email: '' }; tlsOpen = true; }}><Icon name="plus" size={12} /> {t('site.issue')}</button>{/if}
         </div>
         {#if cert?.last_error}<div class="text-xs text-danger mt-1 break-words">{cert.last_error}</div>{/if}
