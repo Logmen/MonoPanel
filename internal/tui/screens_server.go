@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"monopanel/internal/apitypes"
 	"monopanel/internal/client"
 	"monopanel/internal/store"
 )
@@ -530,18 +531,39 @@ func openFirewall(m *model, a *area) screen {
 		if err != nil {
 			return nil, err
 		}
-		state := styleWarn.Render(T("выключен", "disabled"))
-		if st.Enabled {
-			state = styleKey.Render(T("включён", "enabled"))
-			if !st.Active {
-				state += styleErr.Render(T(" (таблица не загружена!)", " (table not loaded!)"))
-			}
-		}
 		ports := make([]string, 0, len(st.SSHPorts))
 		for _, p := range st.SSHPorts {
 			ports = append(ports, strconv.Itoa(p))
 		}
-		info := []string{fmt.Sprintf(T("nftables: %s · policy drop · всегда открыты: ssh %s, 80, 443, панель %d · правил: %d", "nftables: %s · policy drop · always open: ssh %s, 80, 443, panel %d · rules: %d"), state, strings.Join(ports, ","), st.PanelPort, len(st.Rules))}
+		var info []string
+		if st.Enabled {
+			state := styleKey.Render(T("включён", "enabled"))
+			if !st.Active {
+				state += styleErr.Render(T(" (таблица не загружена!)", " (table not loaded!)"))
+			}
+			info = append(info, fmt.Sprintf(T("nftables: %s · policy drop · всегда открыты: ssh %s, 80, 443, панель %d · правил: %d", "nftables: %s · policy drop · always open: ssh %s, 80, 443, panel %d · rules: %d"), state, strings.Join(ports, ","), st.PanelPort, len(st.Rules)))
+			if also := servicePorts(st.ServicePorts); also != "" {
+				info = append(info, T("Открыты и для служб: ", "Also open for services: ")+also)
+			}
+		} else {
+			// The panel's table is not loaded: no policy or ports of its to show.
+			info = append(info, fmt.Sprintf(T("nftables (таблица панели): %s · правил: %d", "nftables (the panel's table): %s · rules: %d"), styleWarn.Render(T("выключен", "disabled")), len(st.Rules)))
+		}
+		if fd := st.Firewalld; fd != nil {
+			zone := fd.Zone
+			if zone == "" {
+				zone = "?"
+			}
+			what := fmt.Sprintf(T("зона %s: службы %s; порты %s", "zone %s: services %s; ports %s"), zone, joinOrDash(fd.Services), joinOrDash(fd.Ports))
+			if st.Enabled {
+				info = append(info, styleWarn.Render(T("firewalld тоже запущен (", "firewalld runs too (")+what+T("): «Применить» снова остановит его", "): Apply stops it again")))
+			} else {
+				info = append(info, T("Фильтрует firewalld (", "Filtering is done by firewalld (")+what+T("); «включить» заменит его таблицей панели", "); enable replaces it with the panel's table"))
+			}
+		}
+		for _, sk := range st.Skipped {
+			info = append(info, styleErr.Render(fmt.Sprintf(T("правило #%d не попадает в таблицу: %s — удалите и добавьте заново", "rule #%d is left out of the table: %s — delete it and add it again"), sk.ID, sk.Problem)))
+		}
 		for _, r := range st.Restricted {
 			only := T("никого", "no one")
 			if len(r.Sources) > 0 {
@@ -560,7 +582,7 @@ func openFirewall(m *model, a *area) screen {
 				info = append(info, styleMuted.Render(T("fail2ban не установлен: Расширения → fail2ban", "fail2ban is not installed: Extensions → fail2ban")))
 			}
 			if len(f.Trusted) > 0 {
-				info = append(info, T("Доверенные (не банятся): ", "Trusted (never banned): ")+strings.Join(f.Trusted, ", "))
+				info = append(info, T("Доверенные (fail2ban их не банит): ", "Trusted (fail2ban does not ban them): ")+strings.Join(f.Trusted, ", "))
 			}
 		} else {
 			info = append(info, styleMuted.Render(T("fail2ban не установлен: Расширения → fail2ban", "fail2ban is not installed: Extensions → fail2ban")))
@@ -583,6 +605,35 @@ func openFirewall(m *model, a *area) screen {
 	return h
 }
 
+// servicePorts groups the firewall's service ports by service: "mail
+// 25,110 · webmail 2096 · http3 udp/443".
+func servicePorts(ports []apitypes.ServicePort) string {
+	var order []string
+	by := map[string][]string{}
+	for _, p := range ports {
+		v := strconv.Itoa(p.Port)
+		if p.Proto == "udp" {
+			v = "udp/" + v
+		}
+		if _, ok := by[p.Service]; !ok {
+			order = append(order, p.Service)
+		}
+		by[p.Service] = append(by[p.Service], v)
+	}
+	parts := make([]string, 0, len(order))
+	for _, svc := range order {
+		parts = append(parts, svc+" "+strings.Join(by[svc], ","))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func joinOrDash(list []string) string {
+	if len(list) == 0 {
+		return "—"
+	}
+	return strings.Join(list, " ")
+}
+
 func firewallRulesScreen(m *model) screen {
 	s := &listScreen{screenBase: screenBase{title: T("Правила", "Rules")},
 		cols: []column{{title: "ID", right: true}, {title: T("Тип", "Kind")}, {title: "Proto"}, {title: T("Порт", "Port")}, {title: T("Источник", "Source")}, {title: T("Комментарий", "Comment")}}}
@@ -591,13 +642,21 @@ func firewallRulesScreen(m *model) screen {
 		if err != nil {
 			return nil, err
 		}
-		res := &result{info: []string{styleMuted.Render(T("Порядок: allow с источником, затем все deny, затем открытые порты и allow без источника.", "Order: allow rules with a source, then every deny, then the open ports and allow rules without a source."))}}
+		res := &result{info: []string{styleMuted.Render(T("В порядке проверки: allow с источником, затем все deny, затем открытые порты и allow без источника.", "In the order of checks: allow rules with a source, then every deny, then the open ports and allow rules without a source."))}}
+		skipped := map[int64]string{}
+		for _, sk := range st.Skipped {
+			skipped[sk.ID] = sk.Problem
+		}
 		for _, r := range st.Rules {
 			tn := toneOK
 			if r.Kind == "deny" {
 				tn = toneErr
 			}
-			res.rows = append(res.rows, row{cells: []string{strconv.FormatInt(r.ID, 10), r.Kind, r.Proto, r.Port, r.Source, r.Comment}, tones: []tone{toneMuted, tn},
+			comment := r.Comment
+			if p, ok := skipped[r.ID]; ok {
+				tn, comment = toneMuted, T("не в таблице: ", "not in the table: ")+p
+			}
+			res.rows = append(res.rows, row{cells: []string{strconv.FormatInt(r.ID, 10), r.Kind, r.Proto, r.Port, r.Source, comment}, tones: []tone{toneMuted, tn},
 				vals: map[string]string{"id": strconv.FormatInt(r.ID, 10)}})
 		}
 		return res, nil

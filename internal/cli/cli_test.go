@@ -1795,3 +1795,58 @@ func TestEndsPanel(t *testing.T) {
 		}
 	}
 }
+
+// The firewall status says what is open only for a table that is loaded:
+// on, its policy, ports and the service ports; off, that it is off and what
+// filters instead (firewalld); and it names the rules the table leaves out.
+func TestFirewallStatusLines(t *testing.T) {
+	newFakeAPI(t, map[string]fakeResp{
+		"GET /firewall": {body: map[string]any{"enabled": true, "active": true, "panel_port": 8443, "ssh_ports": []any{22}, "rules": []any{}, "trusted": []any{"198.51.100.78"},
+			"service_ports": []any{map[string]any{"service": "mail", "port": 25, "proto": "tcp"}, map[string]any{"service": "mail", "port": 587, "proto": "tcp"}, map[string]any{"service": "webmail", "port": 2096, "proto": "tcp"}, map[string]any{"service": "http3", "port": 443, "proto": "udp"}},
+			"skipped":       []any{map[string]any{"id": 6, "problem": "port must be 1-65535 (N or N-M with N<=M)"}}}},
+	})
+	out, err := mp(t, "", "firewall", "status")
+	if err != nil || !strings.Contains(out, "firewall: enabled · policy drop · always open: ssh 22, 80, 443, panel 8443") ||
+		!strings.Contains(out, "also open for services: mail 25,587 · webmail 2096 · http3 udp/443") ||
+		!strings.Contains(out, "rule #6 is left out of the table: port must be 1-65535") || !strings.Contains(out, "mp firewall rm 6") ||
+		!strings.Contains(out, "trusted addresses (fail2ban does not ban them): 198.51.100.78") || strings.Contains(out, "never banned") {
+		t.Fatalf("enabled: %v\n%s", err, out)
+	}
+	newFakeAPI(t, map[string]fakeResp{
+		"GET /firewall": {body: map[string]any{"enabled": false, "active": false, "panel_port": 8443, "ssh_ports": []any{22}, "rules": []any{}, "trusted": []any{},
+			"firewalld": map[string]any{"zone": "public", "services": []any{"cockpit", "dhcpv6-client", "ssh"}, "ports": []any{"8443/tcp", "80/tcp"}}}},
+	})
+	out, err = mp(t, "", "firewall", "status")
+	if err != nil || strings.Contains(out, "policy drop") || strings.Contains(out, "always open") || !strings.Contains(out, "firewall (the panel's nftables table): disabled") ||
+		!strings.Contains(out, "filtering is done by firewalld (zone public: services cockpit dhcpv6-client ssh; ports 8443/tcp 80/tcp)") {
+		t.Fatalf("disabled: %v\n%s", err, out)
+	}
+}
+
+// A secret given on stdin is not printed back; a generated one is, once.
+// An id that begins with "-" gets a hint at "--" instead of only "unknown flag".
+func TestWebhookSecretAndDashIDs(t *testing.T) {
+	newFakeAPI(t, map[string]fakeResp{
+		"POST /webhooks": {status: 201, body: map[string]any{"id": "0a1b2c3d", "url": "https://hooks.example.com/x", "events": []any{"job.failed"}}},
+	})
+	out, err := mp(t, "stdin-only-secret\n", "webhook", "add", "--url", "https://hooks.example.com/x", "--events", "job.failed", "--secret-stdin")
+	if err != nil || strings.Contains(out, "stdin-only-secret") || strings.Contains(out, "signing secret") || !strings.Contains(out, "signed with your secret") {
+		t.Fatalf("own secret: %v %q", err, out)
+	}
+	newFakeAPI(t, map[string]fakeResp{
+		"POST /webhooks": {status: 201, body: map[string]any{"id": "0a1b2c3d", "url": "https://hooks.example.com/x", "events": []any{"*"}, "secret": "made-by-the-panel"}},
+	})
+	if out, err = mp(t, "", "webhook", "add", "--url", "https://hooks.example.com/x"); err != nil || !strings.Contains(out, "signing secret (generated, shown once): made-by-the-panel") {
+		t.Fatalf("generated secret: %v %q", err, out)
+	}
+	f := newFakeAPI(t, map[string]fakeResp{"DELETE /webhooks/-Xabcdef": {status: 204}})
+	for _, sub := range []string{"rm", "test"} {
+		if _, err := mp(t, "", "webhook", sub, "-Xabcdef"); err == nil || !strings.Contains(err.Error(), "mp webhook "+sub+" -- <id>") {
+			t.Errorf("webhook %s -Xabcdef: %v", sub, err)
+		}
+	}
+	if _, err := mp(t, "", "webhook", "rm", "--", "-Xabcdef"); err != nil {
+		t.Fatalf("rm -- -Xabcdef: %v", err)
+	}
+	f.call(t, "DELETE", "/webhooks/-Xabcdef")
+}

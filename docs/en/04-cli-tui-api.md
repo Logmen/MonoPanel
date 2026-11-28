@@ -157,9 +157,9 @@ mp app set <name> [--command …] [--workdir …] [--env …|--env-stdin] [--env
 mp app list | show | start | stop | restart | logs [-n 100] | rm <name>   # cron, app and valkey: [--user <login>], your own account without it
 mp files ls|get|put|mkdir|touch|rm|mv|chmod|extract|size --user <login> <path…>   # through the helper, as the client; touch --force empties a file
 
-mp firewall status | enable | disable | apply
-mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]
-mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr>
+mp firewall status | enable | disable | apply   # status: the open ports, mail, webmail and phpMyAdmin ones too; when off, what filters (firewalld)
+mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]   # port 1-65535 or N-M (N<=M); --port, --source or both are required
+mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr>   # ban: not your own address, not loopback, not under an allow with a source
 
 mp mail install [--hostname …] [--no-pop3] | status | apply   # details in 06-mail.md
 mp mail settings [--hostname …] [--max-size MB] [--pop3 true|false] [--port25 true|false] [--dkim true|false]   # --dkim true after an install without DKIM: then mp mail install again (06 §12)
@@ -187,11 +187,11 @@ mp service status|stop|start monopanel-apache@<login>   # an account's Apache
 mp logs <unit> [-n 100]              # the unit's journal, through the agent: mp logs monopanel-apache@<login>
 mp metrics [--range 1h|6h|24h|7d|30d]
 mp job list [--status …] [--limit …] | show <id> | wait <id>
-mp audit [-n 50] [--actor <login>] [--action auth.|token.|site.]   # audit log: sign-ins, tokens, changes
+mp audit [-n 50] [--actor <login>] [--action auth.|token.|site.]   # audit log: sign-ins, tokens, changes; --action is a literal prefix (% and _ are plain characters)
 mp token create [--name …] [--scopes …] [--expires <days>] [--user <login>]
-mp token list [--user …] | revoke <id>
-mp webhook add --url … [--events job.failed,backup.run.*] [--secret …|--secret-stdin]
-mp webhook list | test <id> | rm <id>
+mp token list [--user …] | revoke <id>   # token ids are never given again; token.revoke in the audit log names the token and its account
+mp webhook add --url … [--events job.failed,backup.run.*] [--secret …|--secret-stdin]   # the secret is printed only when the panel generated it
+mp webhook list | test <id> | rm <id>   # an id from before 0.9.14 that begins with "-": mp webhook rm -- <id>
 mp completion bash|zsh|fish|powershell   # shell completion script
 ```
 
@@ -281,7 +281,7 @@ Keys:
 - `PUT /system/config` changes five keys of `config.yaml` — `web.hostname`, `web.listen`, `log.level`, `log.format`, `jobs.workers`; the agent writes the file, and the release signing key is not among them. A new `web.listen` must be an address the server can listen on, and its port is opened in the firewall before anything is written. Changes take effect once monopanel-api restarts; `restart_pending` in `GET /system/config` says the file no longer matches what the running process loaded.
 - Errors are RFC 9457 `application/problem+json` with an `errors[]` field for per-field validation. `/services/{unit}` passes an agent's refusal on with its own status (403, 409, 400, 422) and reason; 502 means the agent is unreachable or the action itself failed. So do giving and taking away a shared folder (`POST /users/{login}/shares`, `DELETE /users/{login}/shares/{name}`): 403 — the agent does not take the folder or the mount point (`mp user share add|rm` exits with 4), 409 — the folder is in use, 503 — an extraction, a restore or another long walk of a tree below the web root (the chown and ACLs of `mp site fix`) holds the shared folders' lock: try again once it is done.
 - Lists are returned whole; jobs support `?limit` and `?status`, the audit log `?limit`, `?actor` and `?action`, backups `?limit` and `?target`. Cursor pagination, filters, field selection and `Idempotency-Key` are planned.
-- Webhooks: a JSON `POST` to the URL when jobs finish — events `job.done`, `job.failed` and `<job type>.done|failed` (`site.apply.done`, `cert.issue.failed`, `backup.run.*`, `*`), headers `X-MonoPanel-Event` and `X-MonoPanel-Signature: sha256=<HMAC of the body>`, three attempts. Events outside jobs (`service.down`, an expiring certificate) are planned.
+- Webhooks: a JSON `POST` to the URL when jobs finish — events `job.done`, `job.failed` and `<job type>.done|failed` (`site.apply.done`, `cert.issue.failed`, `backup.run.*`, `*`), headers `X-MonoPanel-Event` and `X-MonoPanel-Signature: sha256=<HMAC of the body>`, three attempts. An event name no job raises (`backup.failed` for `backup.run.failed`) is refused with 422 and the list of job types; the response of `POST /webhooks` carries the signing secret only when the panel generated it. Events outside jobs (`service.down`, an expiring certificate) are planned.
 
 Resources:
 

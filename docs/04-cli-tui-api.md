@@ -157,9 +157,9 @@ mp app set <name> [--command …] [--workdir …] [--env …|--env-stdin] [--env
 mp app list | show | start | stop | restart | logs [-n 100] | rm <name>   # у cron, app и valkey: [--user <login>], без него — свой аккаунт
 mp files ls|get|put|mkdir|touch|rm|mv|chmod|extract|size --user <login> <путь…>   # через helper от имени клиента; touch --force опустошает файл
 
-mp firewall status | enable | disable | apply
-mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]
-mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr>
+mp firewall status | enable | disable | apply   # status: открытые порты, в т.ч. почты, webmail, phpMyAdmin; выключен — что фильтрует (firewalld)
+mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]   # порт 1-65535 или N-M (N<=M); нужен --port, --source или оба
+mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr>   # ban: не свой адрес, не loopback, не под allow с источником
 
 mp mail install [--hostname …] [--no-pop3] | status | apply   # подробно — 06-mail.md
 mp mail settings [--hostname …] [--max-size МБ] [--pop3 true|false] [--port25 true|false] [--dkim true|false]   # --dkim true после установки без DKIM: затем ещё раз mp mail install (06 §12)
@@ -187,11 +187,11 @@ mp service status|stop|start monopanel-apache@<логин>   # Apache аккау
 mp logs <unit> [-n 100]              # журнал юнита через агент: mp logs monopanel-apache@<логин>
 mp metrics [--range 1h|6h|24h|7d|30d]
 mp job list [--status …] [--limit …] | show <id> | wait <id>
-mp audit [-n 50] [--actor <login>] [--action auth.|token.|site.]   # журнал действий: входы, токены, изменения
+mp audit [-n 50] [--actor <login>] [--action auth.|token.|site.]   # журнал действий: входы, токены, изменения; --action — начало имени как есть (% и _ — просто символы)
 mp token create [--name …] [--scopes …] [--expires <дней>] [--user <login>]
-mp token list [--user …] | revoke <id>
-mp webhook add --url … [--events job.failed,backup.run.*] [--secret …|--secret-stdin]
-mp webhook list | test <id> | rm <id>
+mp token list [--user …] | revoke <id>   # id токена не выдаётся повторно; token.revoke в журнале называет токен и его аккаунт
+mp webhook add --url … [--events job.failed,backup.run.*] [--secret …|--secret-stdin]   # секрет печатается, только если его сгенерировала панель
+mp webhook list | test <id> | rm <id>   # id до 0.9.14, начинающийся с «-»: mp webhook rm -- <id>
 mp completion bash|zsh|fish|powershell   # скрипт автодополнения
 ```
 
@@ -281,7 +281,7 @@ mp completion bash|zsh|fish|powershell   # скрипт автодополнен
 - `PUT /system/config` меняет пять ключей `config.yaml` — `web.hostname`, `web.listen`, `log.level`, `log.format`, `jobs.workers`; файл пишет агент, ключ подписи релизов сюда не входит. Новый `web.listen` должен быть адресом, который сервер может слушать, и его порт открывается в firewall до записи. Изменения действуют после перезапуска monopanel-api, `restart_pending` в `GET /system/config` говорит, что файл уже не совпадает с тем, что загрузил работающий процесс.
 - Ошибки — RFC 9457 `application/problem+json` с полем `errors[]` для валидации по полям. `/services/{unit}` передаёт отказ агента с его же статусом (403, 409, 400, 422) и причиной; 502 — только когда агент недоступен или сама операция не удалась. Так же выдача и удаление общей папки (`POST /users/{login}/shares`, `DELETE /users/{login}/shares/{name}`): 403 — папку или точку монтирования агент не принимает (у `mp user share add|rm` — код выхода 4), 409 — папка занята, 503 — блокировку общих папок держат распаковка архива, восстановление или другой долгий обход дерева ниже веб-корня (chown и ACL в `mp site fix`), повторите, когда они закончатся.
 - Списки отдаются целиком; у задач есть `?limit` и `?status`, у журнала действий — `?limit`, `?actor` и `?action`, у бэкапов — `?limit` и `?target`. Курсорная пагинация, фильтры, выбор полей и `Idempotency-Key` — планируются.
-- Webhooks: `POST` JSON на URL при завершении задач — события `job.done`, `job.failed` и `<тип задачи>.done|failed` (`site.apply.done`, `cert.issue.failed`, `backup.run.*`, `*`), заголовки `X-MonoPanel-Event` и `X-MonoPanel-Signature: sha256=<HMAC тела>`, три попытки. События вне задач (`service.down`, истекающий сертификат) — планируются.
+- Webhooks: `POST` JSON на URL при завершении задач — события `job.done`, `job.failed` и `<тип задачи>.done|failed` (`site.apply.done`, `cert.issue.failed`, `backup.run.*`, `*`), заголовки `X-MonoPanel-Event` и `X-MonoPanel-Signature: sha256=<HMAC тела>`, три попытки. Имя события, которого не бывает у задач (`backup.failed` вместо `backup.run.failed`), отклоняется с 422 и списком типов задач; секрет подписи ответ `POST /webhooks` возвращает, только если его сгенерировала панель. События вне задач (`service.down`, истекающий сертификат) — планируются.
 
 Ресурсы:
 

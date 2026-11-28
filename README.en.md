@@ -232,7 +232,7 @@ Under each heading are that area's `mp` commands.
 
 `mp firewall status|enable|disable|apply|allow|deny|rm|ban|unban|trust|untrust`, `mp stack install fail2ban`, `mp stack real-ip --cloudflare [--from CIDR]`
 
-- The nftables table `inet monopanel` with a drop policy; SSH, 80, 443 and the panel port are always open; the `monopanel-firewall` unit.
+- The nftables table `inet monopanel` with a drop policy; SSH, 80, 443 and the panel port are always open, the mail, webmail and phpMyAdmin ports while those are installed (`mp firewall status` names them all); the `monopanel-firewall` unit. A rule is applied before it is stored: a table `nft -c` refuses is rolled back by the agent, and nothing changes. A port is 1–65535 (`N-M` with N ≤ M), and a rule needs a port or a source.
 - Allows with a source are checked before denies: `deny --port 8443` + `allow --port 8443 --source <VPN>` limits the panel to the VPN. A deny that would lock you out (SSH or the panel with no per-source allow, or your own current address) is refused.
 - fail2ban jails for sshd, nginx and the panel itself. The nginx jails read every site's own logs (the list follows the sites), not only the shared log. Trusted addresses (`mp firewall trust <ip|network>`) go to `ignoreip`. Your own settings live in `/etc/fail2ban/jail.d/zz-local.local`, which the panel never touches.
 - Trusted proxies for nginx `real_ip` (Cloudflare ranges built in), so allow-lists and logs see the visitor rather than the proxy.
@@ -305,7 +305,7 @@ Under each heading are that area's `mp` commands.
 `mp token create|list|revoke`, `mp totp status|setup|enable|disable`, `mp user totp-reset`, `mp webhook add|list|test|rm`, `mp whoami`
 
 - A token belongs to an account; an administrator can mint one for another account (`--user`), and root on the local socket gets one for the single administrator with no flags.
-- TOTP 2FA with a QR code — in the web UI, the terminal menu and the terminal itself (`mp totp setup` draws the QR code); 2FA can be set up anew only after turning it off with the password. Bearer tokens, webhooks signed with HMAC-SHA256 on job events.
+- TOTP 2FA with a QR code — in the web UI, the terminal menu and the terminal itself (`mp totp setup` draws the QR code); 2FA can be set up anew only after turning it off with the password. A code is good once: the same code does not sign in twice. Bearer tokens, webhooks signed with HMAC-SHA256 on job events.
 - A new password and a suspension end the account's browser sessions (except the one it changed its own password from); after a password change the API tokens keep working and are revoked separately. A suspension closes the panel only — signing in, the sessions, the API tokens and `mp` over the local socket —, while SFTP/SSH, sites, databases and cron keep working. `mp whoami` shows who you are to the panel: account, role, how you are authenticated, token and 2FA.
 
 ### Languages

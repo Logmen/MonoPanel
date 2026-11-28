@@ -68,7 +68,8 @@ func (d *DB) Audit(ctx context.Context, e AuditEntry) error {
 }
 
 // AuditFilter narrows ListAudit: an empty field matches everything, Action
-// matches a prefix ("auth." is every sign-in event).
+// matches a literal prefix, case and all ("auth." is every sign-in event; a
+// "%" or "_" in it is that character, not a LIKE wildcard).
 type AuditFilter struct {
 	Limit  int
 	Actor  string
@@ -81,7 +82,7 @@ func (d *DB) ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, error)
 		f.Limit = 100
 	}
 	rows, err := d.sql.QueryContext(ctx, `SELECT id, ts, actor, action, target, ip, result, details FROM audit_log
-		WHERE (? = '' OR actor = ?) AND (? = '' OR action LIKE ? || '%') ORDER BY id DESC LIMIT ?`, f.Actor, f.Actor, f.Action, f.Action, f.Limit)
+		WHERE (? = '' OR actor = ?) AND (? = '' OR substr(action, 1, length(?)) = ?) ORDER BY id DESC LIMIT ?`, f.Actor, f.Actor, f.Action, f.Action, f.Action, f.Limit)
 	if err != nil {
 		return nil, err
 	}

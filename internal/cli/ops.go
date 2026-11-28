@@ -6,6 +6,7 @@ import (
 	"monopanel/internal/termsafe"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -193,24 +194,88 @@ func cronCmd() *cobra.Command {
 
 var cmd0 *cobra.Command
 
+// servicePortsLine groups the service ports of the firewall status by
+// service, in the order the API lists them: "mail 25,110 · webmail 2096 ·
+// http3 udp/443".
+func servicePortsLine(ports []apitypes.ServicePort) string {
+	var order []string
+	by := map[string][]string{}
+	for _, p := range ports {
+		v := strconv.Itoa(p.Port)
+		if p.Proto == "udp" {
+			v = "udp/" + v
+		}
+		if _, ok := by[p.Service]; !ok {
+			order = append(order, p.Service)
+		}
+		by[p.Service] = append(by[p.Service], v)
+	}
+	parts := make([]string, 0, len(order))
+	for _, svc := range order {
+		parts = append(parts, svc+" "+strings.Join(by[svc], ","))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// listOrDash joins a list with spaces, "—" for an empty one.
+func listOrDash(list []string) string {
+	if len(list) == 0 {
+		return "—"
+	}
+	return strings.Join(list, " ")
+}
+
+// normalizeAddr writes an IP or CIDR the way the API stores it.
+func normalizeAddr(v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	if ip := net.ParseIP(v); ip != nil {
+		return ip.String(), true
+	}
+	if _, n, err := net.ParseCIDR(v); err == nil {
+		return n.String(), true
+	}
+	return "", false
+}
+
 func firewallCmd() *cobra.Command {
 	c := &cobra.Command{Use: "firewall", Short: T("nftables-firewall и fail2ban", "nftables firewall and fail2ban")}
 	printStatus := func(st *apitypes.FirewallStatus) error {
 		if g.json {
 			return printJSON(st)
 		}
-		state := T("выключен", "disabled")
-		if st.Enabled {
-			state = T("включён", "enabled")
-			if !st.Active {
-				state += T(" (таблица не загружена!)", " (table not loaded!)")
-			}
-		}
 		ports := make([]string, 0, len(st.SSHPorts))
 		for _, p := range st.SSHPorts {
 			ports = append(ports, strconv.Itoa(p))
 		}
-		fmt.Printf(T("firewall: %s · policy drop · всегда открыты: ssh %s, 80, 443, панель %d\n", "firewall: %s · policy drop · always open: ssh %s, 80, 443, panel %d\n"), state, strings.Join(ports, ","), st.PanelPort)
+		if st.Enabled {
+			state := T("включён", "enabled")
+			if !st.Active {
+				state += T(" (таблица не загружена!)", " (table not loaded!)")
+			}
+			fmt.Printf(T("firewall: %s · policy drop · всегда открыты: ssh %s, 80, 443, панель %d\n", "firewall: %s · policy drop · always open: ssh %s, 80, 443, panel %d\n"), state, strings.Join(ports, ","), st.PanelPort)
+			if also := servicePortsLine(st.ServicePorts); also != "" {
+				fmt.Printf(T("  открыты и для служб: %s\n", "  also open for services: %s\n"), also)
+			}
+		} else {
+			// Nothing of the panel's table is loaded: its policy and ports
+			// would describe a table that is not there.
+			fmt.Println(T("firewall (таблица nftables панели): выключен", "firewall (the panel's nftables table): disabled"))
+		}
+		if fd := st.Firewalld; fd != nil {
+			zone := fd.Zone
+			if zone == "" {
+				zone = "?"
+			}
+			what := fmt.Sprintf(T("зона %s: службы %s; порты %s", "zone %s: services %s; ports %s"), zone, listOrDash(fd.Services), listOrDash(fd.Ports))
+			if st.Enabled {
+				fmt.Printf(T("  firewalld тоже запущен (%s): два набора правил фильтруют сервер; mp firewall apply снова остановит его\n", "  firewalld runs too (%s): two rule sets filter the host; mp firewall apply stops it again\n"), what)
+			} else {
+				fmt.Printf(T("  фильтрует firewalld (%s); mp firewall enable заменит его таблицей панели\n", "  filtering is done by firewalld (%s); mp firewall enable replaces it with the panel's table\n"), what)
+			}
+		}
+		for _, sk := range st.Skipped {
+			fmt.Printf(T("  правило #%d не попадает в таблицу: %s (mp firewall rm %d и добавьте заново)\n", "  rule #%d is left out of the table: %s (mp firewall rm %d and add it again)\n"), sk.ID, sk.Problem, sk.ID)
+		}
 		for _, r := range st.Restricted {
 			only := T("никого — deny без allow с источником", "no one — a deny with no per-source allow")
 			if len(r.Sources) > 0 {
@@ -232,7 +297,7 @@ func firewallCmd() *cobra.Command {
 		}
 		// The list is kept while fail2ban is not installed, and applies once it is.
 		if len(st.Trusted) > 0 {
-			fmt.Printf(T("  доверенные адреса (не банятся): %s\n", "  trusted addresses (never banned): %s\n"), strings.Join(st.Trusted, ", "))
+			fmt.Printf(T("  доверенные адреса (fail2ban их не банит): %s\n", "  trusted addresses (fail2ban does not ban them): %s\n"), strings.Join(st.Trusted, ", "))
 		}
 		if st.Fail2ban != nil {
 			for _, j := range st.Fail2ban.Jails {
@@ -267,7 +332,7 @@ func firewallCmd() *cobra.Command {
 		}})
 	}
 	var rule apitypes.FirewallRuleRequest
-	allow := &cobra.Command{Use: "allow", Short: T("открыть порт (опционально для источника)", "open a port (optionally for a source)"), RunE: func(cmd *cobra.Command, _ []string) error {
+	allow := &cobra.Command{Use: "allow", Short: T("открыть порт, адрес или порт для адреса (--port, --source или оба)", "open a port, an address or a port for an address (--port, --source or both)"), RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := newClient()
 		if err != nil {
 			return err
@@ -283,7 +348,7 @@ func firewallCmd() *cobra.Command {
 		fmt.Printf(T("правило #%d добавлено\n", "rule #%d added\n"), r.ID)
 		return nil
 	}}
-	allow.Flags().StringVar(&rule.Port, "port", "", T("порт или диапазон N-M", "port or range N-M"))
+	allow.Flags().StringVar(&rule.Port, "port", "", T("порт или диапазон N-M (1-65535)", "port or range N-M (1-65535)"))
 	allow.Flags().StringVar(&rule.Proto, "proto", "tcp", T("tcp, udp или any", "tcp, udp or any"))
 	allow.Flags().StringVar(&rule.Source, "source", "", T("IP или CIDR", "IP or CIDR"))
 	allow.Flags().StringVar(&rule.Comment, "comment", "", T("комментарий", "comment"))
@@ -328,7 +393,7 @@ refused, so you cannot lock yourself out.`), RunE: func(cmd *cobra.Command, _ []
 		fmt.Printf(T("правило #%d добавлено\n", "rule #%d added\n"), r.ID)
 		return nil
 	}}
-	denyCmd.Flags().StringVar(&deny.Port, "port", "", T("порт или диапазон", "port or range"))
+	denyCmd.Flags().StringVar(&deny.Port, "port", "", T("порт или диапазон N-M (1-65535)", "port or range N-M (1-65535)"))
 	denyCmd.Flags().StringVar(&deny.Proto, "proto", "any", T("tcp, udp или any", "tcp, udp or any"))
 	denyCmd.Flags().StringVar(&deny.Source, "source", "", T("IP или CIDR", "IP or CIDR"))
 	denyCmd.Flags().StringVar(&deny.Comment, "comment", "", T("комментарий", "comment"))
@@ -360,7 +425,14 @@ refused, so you cannot lock yourself out.`), RunE: func(cmd *cobra.Command, _ []
 			if err != nil {
 				return err
 			}
-			return printStatus(st)
+			if err := printStatus(st); err != nil || g.json || action != "ban" {
+				return err
+			}
+			// Trust is fail2ban's ignoreip: the ban blocks the address anyway.
+			if ip, ok := normalizeAddr(args[0]); ok && slices.Contains(st.Trusted, ip) {
+				fmt.Printf(T("заметка: %s в доверенных — fail2ban его не банит, но этот бан его блокирует\n", "note: %s is trusted — fail2ban leaves it alone, but this ban blocks it\n"), ip)
+			}
+			return nil
 		}})
 	}
 	c.AddCommand(status, allow, denyCmd, rm)

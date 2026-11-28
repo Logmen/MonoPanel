@@ -249,6 +249,10 @@ func TestToolPolicyAcceptsThePanelsCallsDebian(t *testing.T) {
 		{"fail2ban unban v6", tc(modeTool, "fail2ban-client", "unban", "2001:db8::7")},
 		{"fail2ban unban net", tc(modeTool, "fail2ban-client", "unban", "198.51.100.0/24")},
 		{"firewalld state", tc(modeTool, "firewall-cmd", "--state")},
+		// what the firewall page shows of a running firewalld (firewalld.go)
+		{"firewalld zone", tc(modeTool, "firewall-cmd", "--get-default-zone")},
+		{"firewalld services", tc(modeTool, "firewall-cmd", "--list-services")},
+		{"firewalld zone ports", tc(modeTool, "firewall-cmd", "--list-ports")},
 		{"firewalld ports", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--add-port=80/tcp", "--add-port=443/tcp")},
 		{"firewalld ports at runtime", tc(modeTool, "firewall-cmd", "-q", "--add-port=80/tcp", "--add-port=443/tcp")},
 		{"firewalld query port", tc(modeTool, "firewall-cmd", "-q", "--query-port=443/udp")},
@@ -570,6 +574,9 @@ func TestToolPolicyRefusesTheRest(t *testing.T) {
 		{"firewalld runtime port big", tc(modeTool, "firewall-cmd", "-q", "--add-port=99999/tcp")},
 		{"firewalld close with more", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=443/udp", "--remove-port=22/tcp")},
 		{"firewalld close service", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-service=ssh")},
+		{"firewalld services of a zone", tc(modeTool, "firewall-cmd", "--list-services", "--zone=public")},
+		{"firewalld set default zone", tc(modeTool, "firewall-cmd", "--set-default-zone=trusted")},
+		{"firewalld list all zones", tc(modeTool, "firewall-cmd", "--list-all-zones")},
 		{"firewalld query and more", tc(modeTool, "firewall-cmd", "-q", "--query-port=443/udp", "--add-port=1/tcp")},
 		// postfix tools
 		{"postmap shadow", tc(modeTool, "postmap", "hash:/etc/shadow")},

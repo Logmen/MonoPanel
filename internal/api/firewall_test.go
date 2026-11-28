@@ -106,7 +106,9 @@ func TestFirewallGuardRefusesLockout(t *testing.T) {
 	if code, detail := deny("20-30", ""); code != 422 || !strings.Contains(detail, "SSH") {
 		t.Fatalf("ssh range deny: %d %q", code, detail)
 	}
-	if code, detail := deny("", "127.0.0.0/8"); code != 422 || !strings.Contains(detail, "127.0.0.1") {
+	// The fixture connects from 127.0.0.1; a loopback source is refused as
+	// such (it never matches), so the network that covers the caller is wider.
+	if code, detail := deny("", "0.0.0.0/0"); code != 422 || !strings.Contains(detail, "127.0.0.1") {
 		t.Fatalf("deny covering the caller: %d %q", code, detail)
 	}
 	if code, detail := fwCall(f, http.MethodPost, "/firewall/ban", map[string]any{"ip": "127.0.0.1"}); code != 422 || !strings.Contains(detail, "your own address") {
@@ -251,5 +253,311 @@ func TestFirewallEnableBringsFail2banBack(t *testing.T) {
 	}
 	if a := g.agent.UnitAction(fail2banService); a != "" {
 		t.Fatalf("fail2ban touched without firewalld: %q", a)
+	}
+}
+
+// A port nft would not take, a reversed range, a rule with neither port nor
+// source (a bare accept: policy drop off) and a loopback source are refused
+// with 422 before anything is stored or written; what passes is stored as
+// nft and the guard compare it.
+func TestFirewallRuleValidation(t *testing.T) {
+	f := newSiteFixture(t)
+	f.login()
+	if code, detail := fwCall(f, http.MethodPost, "/firewall/enable", nil); code != 200 {
+		t.Fatalf("enable: %d %q", code, detail)
+	}
+	sets := len(f.agent.ConfigSets())
+	for _, c := range []struct {
+		rule map[string]any
+		want string
+	}{
+		{map[string]any{"kind": "allow", "proto": "tcp", "port": "70000", "source": "198.51.100.0/24"}, "1-65535"},
+		{map[string]any{"kind": "allow", "proto": "tcp", "port": "0"}, "1-65535"},
+		{map[string]any{"kind": "allow", "proto": "tcp", "port": "9000-8000"}, "N<=M"},
+		{map[string]any{"kind": "deny", "port": "65536-65540"}, "1-65535"},
+		{map[string]any{"kind": "allow", "proto": "tcp"}, "a port or a source"},
+		{map[string]any{"kind": "allow", "proto": "any", "port": " "}, "a port or a source"},
+		{map[string]any{"kind": "deny"}, "a port or a source"},
+		{map[string]any{"kind": "allow", "source": "127.0.0.1"}, "loopback"},
+		{map[string]any{"kind": "deny", "port": "25", "source": "::1"}, "loopback"},
+		{map[string]any{"kind": "allow", "port": "25", "source": "300.1.1.1"}, "IP or CIDR"},
+	} {
+		if code, detail := fwCall(f, http.MethodPost, "/firewall/rules", c.rule); code != 422 || !strings.Contains(detail, c.want) {
+			t.Errorf("%v: %d %q, want 422 with %q", c.rule, code, detail, c.want)
+		}
+	}
+	if rules, _ := f.db.ListFirewallRules(f.ctx); len(rules) != 0 {
+		t.Fatalf("refused rules were stored: %+v", rules)
+	}
+	if n := len(f.agent.ConfigSets()); n != sets {
+		t.Fatalf("refused rules were written: %d config sets after %d", n, sets)
+	}
+	for _, port := range []string{"1", "65535", "8000-8000", "1-65535"} {
+		if code, detail := fwCall(f, http.MethodPost, "/firewall/rules", map[string]any{"kind": "allow", "proto": "tcp", "port": port, "source": "198.51.100.9"}); code != 201 {
+			t.Errorf("port %s: %d %q", port, code, detail)
+		}
+	}
+	// An address on every port stays valid, written as nft and unban compare it.
+	if code, detail := fwCall(f, http.MethodPost, "/firewall/rules", map[string]any{"kind": "allow", "source": " 10.1.2.3/8 "}); code != 201 {
+		t.Fatalf("allow a network on every port: %d %q", code, detail)
+	}
+	rules, _ := f.db.ListFirewallRules(f.ctx)
+	found := false
+	for _, r := range rules {
+		found = found || r.Source == "10.0.0.0/8"
+	}
+	if !found {
+		t.Fatalf("source not normalised: %+v", rules)
+	}
+	text, _ := f.agent.File(nftRulesPath)
+	for _, line := range strings.Split(text, "\n") {
+		if l := strings.TrimSpace(line); l == "accept" || l == "drop" {
+			t.Fatalf("a bare verb in the chain:\n%s", text)
+		}
+	}
+}
+
+// The table is written with the agent's nft -c as its check, so a table nft
+// refuses is rolled back by the agent instead of waiting for the next boot;
+// a rule whose table fails the check or does not load is not stored, the
+// file is written back from the stored rules, and the attempt is audited.
+func TestFirewallRuleChangeIsTransactional(t *testing.T) {
+	f := newSiteFixture(t)
+	f.login()
+	if code, detail := fwCall(f, http.MethodPost, "/firewall/enable", nil); code != 200 {
+		t.Fatalf("enable: %d %q", code, detail)
+	}
+	checked := false
+	for _, set := range f.agent.ConfigSets() {
+		for _, v := range set.Validate {
+			checked = checked || strings.Join(v, " ") == "/usr/sbin/nft -c -f "+nftRulesPath
+		}
+	}
+	if !checked {
+		t.Fatalf("the table was written without nft -c as its check: %+v", f.agent.ConfigSets())
+	}
+	if code, detail := fwCall(f, http.MethodPost, "/firewall/rules", map[string]any{"kind": "allow", "proto": "tcp", "port": "8081", "source": "198.51.100.4", "comment": "kept"}); code != 201 {
+		t.Fatalf("allow: %d %q", code, detail)
+	}
+
+	// nft refuses the table: nothing stored, the error names the check.
+	f.agent.CheckFails = map[string]string{"/usr/sbin/nft": "Error: Service out of range"}
+	code, detail := fwCall(f, http.MethodPost, "/firewall/rules", map[string]any{"kind": "allow", "proto": "tcp", "port": "8082", "source": "198.51.100.5"})
+	if code != 502 || !strings.Contains(detail, "nft check failed") || !strings.Contains(detail, "Service out of range") {
+		t.Fatalf("refused table: %d %q", code, detail)
+	}
+	rules, _ := f.db.ListFirewallRules(f.ctx)
+	if len(rules) != 1 || rules[0].Port != "8081" {
+		t.Fatalf("a rule whose table nft refused was stored: %+v", rules)
+	}
+	// The same for a delete: the rule stays.
+	if code, _ := fwCall(f, http.MethodDelete, "/firewall/rules/"+itoa(rules[0].ID), nil); code != 502 {
+		t.Fatalf("delete with a refused table: %d", code)
+	}
+	if rules, _ := f.db.ListFirewallRules(f.ctx); len(rules) != 1 {
+		t.Fatalf("a delete whose table nft refused removed the rule: %+v", rules)
+	}
+	f.agent.CheckFails = nil
+
+	// The check passes but nft -f does not load: not stored either, and the
+	// file is the stored rules' table again, not the one that failed.
+	f.agent.ToolHook = func(req agentReq) *agentRes {
+		if req.Name == "nft" && len(req.Args) == 2 && req.Args[0] == "-f" {
+			return &agentRes{ExitCode: 1, Output: "Error: Could not process rule: No such file or directory"}
+		}
+		return nil
+	}
+	if code, detail := fwCall(f, http.MethodPost, "/firewall/rules", map[string]any{"kind": "allow", "proto": "tcp", "port": "8083", "source": "198.51.100.6"}); code != 502 || !strings.Contains(detail, "nft load failed") {
+		t.Fatalf("table that does not load: %d %q", code, detail)
+	}
+	if rules, _ := f.db.ListFirewallRules(f.ctx); len(rules) != 1 {
+		t.Fatalf("a rule whose table did not load was stored: %+v", rules)
+	}
+	text, _ := f.agent.File(nftRulesPath)
+	if strings.Contains(text, "8083") || !strings.Contains(text, "8081") {
+		t.Fatalf("the file on disk is not the stored rules' table:\n%s", text)
+	}
+	f.agent.ToolHook = nil
+
+	var audit []store.AuditEntry
+	audit, _ = f.db.ListAudit(f.ctx, store.AuditFilter{Action: "firewall.rule", Limit: 20})
+	results := map[string]int{}
+	for _, e := range audit {
+		results[e.Action+" "+e.Result]++
+	}
+	if results["firewall.rule ok"] != 1 || results["firewall.rule error"] != 2 || results["firewall.rule.delete error"] != 1 {
+		t.Fatalf("audit of the attempts: %v", results)
+	}
+}
+
+// Rules 0.9.13 and older accepted — a port nft refuses, a reversed range, an
+// allow with neither port nor source — are left out of the table instead of
+// keeping it from loading or opening every port; the status and the doctor
+// name them, and the rest of the table applies.
+func TestFirewallSkipsInvalidStoredRules(t *testing.T) {
+	f := newSiteFixture(t)
+	f.login()
+	for _, r := range []*store.FirewallRule{
+		{Kind: "allow", Proto: "tcp", Port: "70000", Enabled: true},
+		{Kind: "allow", Proto: "tcp", Port: "54339-54330", Enabled: true},
+		{Kind: "allow", Proto: "tcp", Enabled: true},
+		{Kind: "allow", Proto: "tcp", Port: "8081", Source: "198.51.100.4", Enabled: true},
+	} {
+		if err := f.db.CreateFirewallRule(f.ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, detail := fwCall(f, http.MethodPost, "/firewall/enable", nil); code != 200 {
+		t.Fatalf("enable with old bad rules: %d %q", code, detail)
+	}
+	text, _ := f.agent.File(nftRulesPath)
+	if strings.Contains(text, "70000") || strings.Contains(text, "54339") || !strings.Contains(text, "ip saddr 198.51.100.4 tcp dport 8081 accept") {
+		t.Fatalf("table:\n%s", text)
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if strings.TrimSpace(line) == "accept" {
+			t.Fatalf("a bare accept in the chain:\n%s", text)
+		}
+	}
+	var st struct {
+		Skipped []struct {
+			ID      int64  `json:"id"`
+			Problem string `json:"problem"`
+		} `json:"skipped"`
+	}
+	f.call(http.MethodGet, "/firewall", nil, http.StatusOK, &st)
+	if len(st.Skipped) != 3 || !strings.Contains(st.Skipped[2].Problem, "port or a source") {
+		t.Fatalf("skipped = %+v", st.Skipped)
+	}
+	d := f.s.doctor(f.ctx)
+	found := false
+	for _, c := range d.Checks {
+		if c.Name == "firewall rules" {
+			found = c.Status == "warn" && strings.Contains(c.Detail, "#1") && strings.Contains(c.Detail, "mp firewall rm")
+		}
+	}
+	if !found {
+		t.Fatalf("doctor does not name the skipped rules: %+v", d.Checks)
+	}
+	// They can be deleted while the table applies.
+	if code, detail := fwCall(f, http.MethodDelete, "/firewall/rules/1", nil); code != 204 {
+		t.Fatalf("delete a skipped rule: %d %q", code, detail)
+	}
+}
+
+// A ban is a deny rule, and allows with a source are checked first: a ban
+// such an allow covers would list the address as banned while it gets in,
+// so it is refused, naming the rule; so is loopback, which the chain accepts
+// before any rule. A trusted address may be banned (trust is fail2ban's).
+func TestFirewallBanRefusesWhatCannotBlock(t *testing.T) {
+	f := newSiteFixture(t)
+	f.login()
+	if code, detail := fwCall(f, http.MethodPost, "/firewall/enable", nil); code != 200 {
+		t.Fatalf("enable: %d %q", code, detail)
+	}
+	if code, _ := fwCall(f, http.MethodPost, "/firewall/rules", map[string]any{"kind": "allow", "proto": "tcp", "port": "54322", "source": "198.51.100.0/24"}); code != 201 {
+		t.Fatal("allow")
+	}
+	for _, ip := range []string{"198.51.100.77", "198.51.100.0/25", "198.51.0.0/16"} {
+		if code, detail := fwCall(f, http.MethodPost, "/firewall/ban", map[string]any{"ip": ip}); code != 409 || !strings.Contains(detail, "allow rule #1") || !strings.Contains(detail, "54322") {
+			t.Errorf("ban %s under an allow: %d %q", ip, code, detail)
+		}
+	}
+	for _, ip := range []string{"127.0.0.2", "::1", "127.0.0.4/30"} {
+		if code, detail := fwCall(f, http.MethodPost, "/firewall/ban", map[string]any{"ip": ip}); code != 422 || !strings.Contains(detail, "loopback") {
+			t.Errorf("ban %s: %d %q", ip, code, detail)
+		}
+	}
+	if rules, _ := f.db.ListFirewallRules(f.ctx); len(rules) != 1 {
+		t.Fatalf("refused bans left rules: %+v", rules)
+	}
+	if code, _ := fwCall(f, http.MethodPost, "/firewall/trust", map[string]any{"ip": "203.0.113.78"}); code != 200 {
+		t.Fatal("trust")
+	}
+	if code, detail := fwCall(f, http.MethodPost, "/firewall/ban", map[string]any{"ip": " 203.0.113.78 "}); code != 200 {
+		t.Fatalf("ban a trusted address: %d %q", code, detail)
+	}
+	// A ban stored the way 0.9.13 did (as typed) is found by unban.
+	if err := f.db.CreateFirewallRule(f.ctx, &store.FirewallRule{Kind: "deny", Proto: "any", Source: "203.0.113.9/24", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if code, detail := fwCall(f, http.MethodPost, "/firewall/unban", map[string]any{"ip": "203.0.113.0/24"}); code != 200 {
+		t.Fatalf("unban: %d %q", code, detail)
+	}
+	rules, _ := f.db.ListFirewallRules(f.ctx)
+	if len(rules) != 2 {
+		t.Fatalf("rules after ban and unban: %+v", rules)
+	}
+	// The status lists the rules in the order the chain checks them.
+	var st struct {
+		Rules []struct {
+			Kind   string `json:"kind"`
+			Source string `json:"source"`
+		} `json:"rules"`
+	}
+	f.call(http.MethodGet, "/firewall", nil, http.StatusOK, &st)
+	if len(st.Rules) != 2 || st.Rules[0].Kind != "allow" || st.Rules[1].Source != "203.0.113.78" {
+		t.Fatalf("rules not in the order of the chain: %+v", st.Rules)
+	}
+}
+
+// The status names every port the table opens by itself and, with the
+// panel's table off, the firewalld that filters instead.
+func TestFirewallStatusServicePortsAndFirewalld(t *testing.T) {
+	f := newSiteFixture(t)
+	f.login()
+	f.agent.ToolHook = func(req agentReq) *agentRes {
+		if req.Name != "firewall-cmd" || len(req.Args) != 1 {
+			return nil
+		}
+		switch req.Args[0] {
+		case "--state":
+			return &agentRes{Output: "running\n"}
+		case "--get-default-zone":
+			return &agentRes{Output: "public\n"}
+		case "--list-services":
+			return &agentRes{Output: "cockpit dhcpv6-client ssh\n"}
+		case "--list-ports":
+			return &agentRes{Output: "8443/tcp 80/tcp 443/tcp\n"}
+		}
+		return nil
+	}
+	f.s.saveMailConfig(f.ctx, mailConfig{Installed: true, Port25: true, POP3: true, Webmail: "mail.example.com", WebmailPort: 2096}) //nolint:errcheck // test
+	var st struct {
+		Enabled      bool `json:"enabled"`
+		ServicePorts []struct {
+			Service string `json:"service"`
+			Port    int    `json:"port"`
+			Proto   string `json:"proto"`
+		} `json:"service_ports"`
+		Firewalld *struct {
+			Zone     string   `json:"zone"`
+			Services []string `json:"services"`
+			Ports    []string `json:"ports"`
+		} `json:"firewalld"`
+	}
+	f.call(http.MethodGet, "/firewall", nil, http.StatusOK, &st)
+	var got []string
+	for _, p := range st.ServicePorts {
+		got = append(got, p.Service+" "+itoa(int64(p.Port))+"/"+p.Proto)
+	}
+	if strings.Join(got, ",") != "mail 25/tcp,mail 110/tcp,mail 143/tcp,mail 465/tcp,mail 587/tcp,mail 993/tcp,mail 995/tcp,mail 4190/tcp,webmail 2096/tcp" {
+		t.Fatalf("service ports = %v", got)
+	}
+	if st.Enabled || st.Firewalld == nil || st.Firewalld.Zone != "public" || strings.Join(st.Firewalld.Services, " ") != "cockpit dhcpv6-client ssh" || len(st.Firewalld.Ports) != 3 {
+		t.Fatalf("firewalld = %+v", st.Firewalld)
+	}
+	// A deny without a source on a mail port gets the same tag as on SSH.
+	if err := f.db.CreateFirewallRule(f.ctx, &store.FirewallRule{Kind: "deny", Proto: "tcp", Port: "25", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	var rs struct {
+		Restricted []struct {
+			Port int `json:"port"`
+		} `json:"restricted"`
+	}
+	f.call(http.MethodGet, "/firewall", nil, http.StatusOK, &rs)
+	if len(rs.Restricted) != 1 || rs.Restricted[0].Port != 25 {
+		t.Fatalf("restricted = %+v", rs.Restricted)
 	}
 }

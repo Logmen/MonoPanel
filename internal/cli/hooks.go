@@ -30,13 +30,20 @@ func webhookCmd() *cobra.Command {
 		if g.json {
 			return printJSON(h)
 		}
-		fmt.Printf(T("webhook %s → %s, события: %s\nсекрет для проверки подписи: %s\n", "webhook %s → %s, events: %s\nsigning secret: %s\n"), h.ID, h.URL, strings.Join(h.Events, ","), h.Secret)
+		fmt.Printf(T("webhook %s → %s, события: %s\n", "webhook %s → %s, events: %s\n"), h.ID, h.URL, strings.Join(h.Events, ","))
+		// The API returns the secret only when it made one; a secret given
+		// with --secret-stdin stays out of the terminal and its logs.
+		if h.Secret != "" {
+			fmt.Printf(T("секрет для проверки подписи (сгенерирован, показывается один раз): %s\n", "signing secret (generated, shown once): %s\n"), h.Secret)
+		} else {
+			fmt.Println(T("подпись — вашим секретом", "signed with your secret"))
+		}
 		return nil
 	}}
 	add.Flags().StringVar(&req.URL, "url", "", T("адрес приёмника", "receiver URL"))
 	add.Flags().StringVar(&req.Secret, "secret", "", T("секрет HMAC (иначе генерируется)", "HMAC secret (generated if omitted)"))
 	add.Flags().BoolVar(&secretStdin, "secret-stdin", false, T("прочитать секрет HMAC из stdin", "read the HMAC secret from stdin"))
-	add.Flags().StringVar(&events, "events", "*", T("список через запятую: job.failed, site.apply.done, cert.issue.*, backup.run.*, *", "comma-separated list: job.failed, site.apply.done, cert.issue.*, backup.run.*, *"))
+	add.Flags().StringVar(&events, "events", "*", T("список через запятую: job.failed, site.apply.done, cert.issue.*, backup.run.*, * (имя, которого не бывает у задач, отклоняется)", "comma-separated list: job.failed, site.apply.done, cert.issue.*, backup.run.*, * (a name no job raises is refused)"))
 	add.MarkFlagRequired("url")
 	list := &cobra.Command{Use: "list", Short: T("список", "list webhooks"), RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := newClient()
@@ -78,6 +85,13 @@ func webhookCmd() *cobra.Command {
 		fmt.Println(T("доставлено", "delivered"))
 		return nil
 	}}
+	// Ids before 0.9.14 begin with "-" once in 64, which cobra reads as a
+	// flag: say how to give such an id instead of only "unknown flag".
+	for _, sub := range []*cobra.Command{rm, test} {
+		sub.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
+			return fmt.Errorf("%w\n%s", err, fmt.Sprintf(T("id, который начинается с «-», пишется после --: mp webhook %s -- <id>", "an id that begins with \"-\" goes after --: mp webhook %s -- <id>"), c.Name()))
+		})
+	}
 	c.AddCommand(add, list, rm, test)
 	return c
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"monopanel/internal/agent"
+	"monopanel/internal/apitypes"
 )
 
 // firewalldOpen opens ports ("80/tcp") in firewalld when it is running. Some
@@ -98,4 +99,27 @@ func (s *Server) firewalldRetire(ctx context.Context) (fail2banStopped bool, err
 		}
 	}
 	return fail2banStopped, nil
+}
+
+// firewalldStatus is what a running firewalld filters with — its default
+// zone with the services and ports open in it now —, nil while it does not
+// run. Read-only: the panel does not manage firewalld beyond opening its own
+// ports (firewalldAdd), but while its own table is off, firewalld is what
+// filters the host, and the firewall page says so.
+func (s *Server) firewalldStatus(ctx context.Context) *apitypes.FirewalldStatus {
+	if !s.firewalldRunning(ctx) {
+		return nil
+	}
+	st := &apitypes.FirewalldStatus{Services: []string{}, Ports: []string{}}
+	read := func(arg string) string {
+		res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "firewall-cmd", Args: []string{arg}})
+		if err != nil || res.ExitCode != 0 {
+			return ""
+		}
+		return res.Output
+	}
+	st.Zone = strings.TrimSpace(read("--get-default-zone"))
+	st.Services = append(st.Services, strings.Fields(read("--list-services"))...)
+	st.Ports = append(st.Ports, strings.Fields(read("--list-ports"))...)
+	return st
 }

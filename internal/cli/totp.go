@@ -94,6 +94,9 @@ resets another account's 2FA with mp user totp-reset <login>.`)}
 		st, err := cl.TOTPEnable(cmd.Context(), args[0])
 		if err != nil {
 			var ae *client.APIError
+			if errors.As(err, &ae) && ae.Status == 401 && strings.Contains(ae.Detail, "used already") {
+				return &exitError{code: 4, msg: T("этот код уже использован: дождитесь следующего в приложении", "this code was used already: wait for the next one in the app")}
+			}
 			if errors.As(err, &ae) && ae.Status == 401 {
 				return &exitError{code: 4, msg: T("код не подходит: введите текущий код из приложения (и проверьте время на телефоне)", "the code does not match: enter the current code from the app (and check the time on the phone)")}
 			}
