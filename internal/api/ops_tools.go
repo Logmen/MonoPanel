@@ -167,10 +167,11 @@ func (s *Server) sphinx3Installed(ctx context.Context, sx osprofile.SphinxLayout
 
 // toolUnits are the services the panel installs beside the stack that sites
 // depend on: memcached and Sphinx where they are installed, as the Stack
-// page tells it (toolComponents), and the accounts' Valkey instances (the
-// sessions of their sites, their caches). The doctor checks them like
-// nginx and php-fpm, mp status and the Services page list them.
-func (s *Server) toolUnits(ctx context.Context) []string {
+// page tells it (toolComponents), and the Valkey instances (the sessions of
+// their sites, their caches) of the accounts mine names — whose logins the
+// unit names carry. The doctor checks them like nginx and php-fpm, mp status
+// and the Services page list them.
+func (s *Server) toolUnits(ctx context.Context, mine func(login string) bool) []string {
 	mc := osprofile.Memcached(s.profile)
 	sx := osprofile.Sphinx(s.profile)
 	pkgs := []string{mc.Package}
@@ -193,11 +194,16 @@ func (s *Server) toolUnits(ctx context.Context) []string {
 	}
 	if list, err := s.db.ListValkey(ctx, 0); err == nil {
 		for _, v := range list {
-			units = append(units, v.Unit())
+			if mine(v.Login) {
+				units = append(units, v.Unit())
+			}
 		}
 	}
 	return units
 }
+
+// everyAccount is the toolUnits of an administrator's view: every account's.
+func everyAccount(string) bool { return true }
 
 // installSphinx sets the search server up for 1C-Bitrix: the package (on EL
 // after Manticore's repository), the panel's configuration with the bitrix

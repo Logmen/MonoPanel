@@ -21,7 +21,13 @@ func writeUpdateState(t *testing.T, dir string, st updater.State) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "state.json"), b, 0o644); err != nil {
+	// Whole, as the installer writes it: a look meanwhile reads the old
+	// state or the new one, never half of it.
+	tmp := filepath.Join(dir, "state.json.tmp")
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, "state.json")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -106,5 +112,13 @@ func TestUpdateOutcomeWaitEnds(t *testing.T) {
 	}
 	if entries, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Action: "update.", Limit: 10}); len(entries) != 0 {
 		t.Errorf("recorded: %+v", entries)
+	}
+
+	// A state read halfway through a write is no reason to stop looking.
+	if err := os.WriteFile(filepath.Join(f.s.cfg.UpdatesDir(), "state.json"), []byte(`{"status":"do`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !f.s.reportUpdateOutcome(f.ctx) {
+		t.Error("a half-written state ends the wait")
 	}
 }

@@ -538,10 +538,15 @@ func (s *Server) longJobUnderway(ctx context.Context) *store.Job {
 // The job that started it died with the old process, so this is the only
 // place the result is ever written to the audit log. It tells whether the
 // state still says installing: the installer has not written the outcome
-// yet, and a later look may find it.
+// yet, and a later look may find it. So does a state that cannot be read
+// now — one caught halfway through a write that was not a rename of a whole
+// file: the outcome may be the next look's.
 func (s *Server) reportUpdateOutcome(ctx context.Context) (pending bool) {
 	st, err := updater.ReadState(s.cfg.UpdatesDir())
-	if err != nil || st == nil {
+	if err != nil {
+		return true
+	}
+	if st == nil {
 		return false
 	}
 	if st.Status == updater.StatusInstalling {

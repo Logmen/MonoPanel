@@ -469,8 +469,13 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	// What the panel installed beside the stack and sites depend on —
 	// memcached, Sphinx, the accounts' Valkey instances — goes through the
 	// same check: a stopped cache or search is a failure like a stopped
-	// php-fpm.
-	units = append(units, s.toolUnits(actx)...)
+	// php-fpm. But one that is stopped and disabled too is a warning: an
+	// administrator who keeps memcached installed and unused (systemctl
+	// disable --now memcached, or a package that pulled it in) did so on
+	// purpose, and the doctor should not fail — exit 3, an alert — on every
+	// run for it, as it would not for a site nobody visits.
+	tools := s.toolUnits(actx, everyAccount)
+	units = append(units, tools...)
 	for _, u := range units {
 		st, err := s.agent.Service(actx, u, "status")
 		switch {
@@ -482,6 +487,12 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 			add(s.replacedBinaryCheck(actx, u, st.Status))
 		case st.Status.ActiveState == "active":
 			add(check("service "+u, "ok", st.Status.SubState))
+		case slices.Contains(tools, u) && (st.Status.UnitFileState == "disabled" || st.Status.UnitFileState == "masked"):
+			again := "systemctl enable --now " + u
+			if st.Status.UnitFileState == "masked" {
+				again = "systemctl unmask " + u + " && " + again
+			}
+			add(check("service "+u, "warn", fmt.Sprintf("%s (%s) and %s, so taken for stopped on purpose: %s starts it again", st.Status.ActiveState, st.Status.SubState, st.Status.UnitFileState, again)))
 		default:
 			add(check("service "+u, "fail", st.Status.ActiveState+" ("+st.Status.SubState+")"))
 		}

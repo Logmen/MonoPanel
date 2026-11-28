@@ -84,10 +84,24 @@ func TestDoctorChecksMemcachedSphinxAndValkey(t *testing.T) {
 		}
 	}
 	for _, unit := range []string{"memcached.service", "sphinxsearch.service", "monopanel-valkey-alex-sessions.service"} {
-		if !slices.Contains(f.s.knownUnits(), unit) {
-			t.Errorf("the services list lacks %s: %v", unit, f.s.knownUnits())
+		if units := f.s.knownUnits(f.ctx, adminView); !slices.Contains(units, unit) {
+			t.Errorf("the services list lacks %s: %v", unit, units)
 		}
 	}
+
+	// memcached kept installed and unused on purpose — stopped and
+	// disabled — is a warning, not a failure that fails every doctor run; a
+	// stopped one still enabled stays a failure.
+	f.agent.ActiveState = map[string]string{"memcached.service": "inactive", "sphinxsearch.service": "failed"}
+	f.agent.UnitFileState = map[string]string{"memcached.service": "disabled"}
+	got = map[string]string{}
+	for _, c := range f.s.doctor(f.ctx).Checks {
+		got[c.Name] = c.Status
+	}
+	if got["service memcached.service"] != "warn" || got["service sphinxsearch.service"] != "fail" {
+		t.Errorf("stopped tools: %v", got)
+	}
+	f.agent.ActiveState, f.agent.UnitFileState = nil, nil
 
 	f.agent.MissingPackages = map[string]bool{"memcached": true, "sphinxsearch": true}
 	for _, c := range f.s.doctor(f.ctx).Checks {
@@ -95,4 +109,68 @@ func TestDoctorChecksMemcachedSphinxAndValkey(t *testing.T) {
 			t.Errorf("a tool that is not installed is checked: %+v", c)
 		}
 	}
+}
+
+// adminView is an administrator's principal, for the unit lists.
+var adminView = &principal{Principal: apitypes.Principal{Login: "admin", Role: store.RoleAdmin}}
+
+// The units of an account carry its login — monopanel-apache@<login>,
+// monopanel-valkey-<login>-<purpose> — and GET /system/status answers every
+// account that signed in: an account's dashboard showed the other accounts'
+// logins and that they run a sessions instance. It gets its own units alone
+// (and the host's), an administrator, and GET /services, all of them.
+func TestSystemStatusShowsAnAccountItsOwnUnitsAlone(t *testing.T) {
+	f := newApacheFixture(t)
+	f.userWithPassword("bob", "bob-password", 1502)
+	f.createSite(map[string]any{"domain": "a.example.com", "user": "alex", "php_version": "8.4", "ssl": "none", "mode": "apache"})
+	f.createSite(map[string]any{"domain": "b.example.com", "user": "bob", "php_version": "8.4", "ssl": "none", "mode": "apache"})
+	for _, login := range []string{"alex", "bob"} {
+		u, err := f.db.GetUserByLogin(f.ctx, login)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.CreateValkey(f.ctx, &store.ValkeyInstance{UserID: u.ID, Purpose: store.ValkeySessions, MemoryMB: 64, Status: "active"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	units := func(path string) []string {
+		var out []string
+		var status apitypes.SystemStatus
+		var list []struct{ Unit string }
+		if path == "/system/status" {
+			f.call(http.MethodGet, path, nil, http.StatusOK, &status)
+			for _, st := range status.Services {
+				out = append(out, st.Unit)
+			}
+			return out
+		}
+		f.call(http.MethodGet, path, nil, http.StatusOK, &list)
+		for _, st := range list {
+			out = append(out, st.Unit)
+		}
+		return out
+	}
+	everyone := []string{"monopanel-apache@alex.service", "monopanel-apache@bob.service", "monopanel-valkey-alex-sessions.service", "monopanel-valkey-bob-sessions.service"}
+	for _, path := range []string{"/system/status", "/services"} {
+		got := units(path)
+		for _, unit := range append(everyone, "nginx.service", "memcached.service") {
+			if !slices.Contains(got, unit) {
+				t.Errorf("the administrator's %s lacks %s: %v", path, unit, got)
+			}
+		}
+	}
+
+	f.loginAs("bob", "bob-password")
+	got := units("/system/status")
+	for _, unit := range []string{"nginx.service", "memcached.service", "monopanel-apache@bob.service", "monopanel-valkey-bob-sessions.service"} {
+		if !slices.Contains(got, unit) {
+			t.Errorf("bob's status lacks %s: %v", unit, got)
+		}
+	}
+	for _, unit := range got {
+		if strings.Contains(unit, "alex") {
+			t.Errorf("bob's status shows alex's %s: %v", unit, got)
+		}
+	}
+	f.call(http.MethodGet, "/services", nil, http.StatusForbidden, nil)
 }

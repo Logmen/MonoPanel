@@ -164,16 +164,43 @@ func TestServiceStatusOfOneUnit(t *testing.T) {
 }
 
 // mp app-exec --expand does what systemd does to an ExecStart= line, with
-// the env file's variables too.
+// the env file's variables too. The cases of the second half are what
+// systemd 257 (AlmaLinux 10) made of the same arguments in a unit with the
+// same Environment=: it leaves ${NAME:-default} and ${NAME:+alt} as they are
+// (a shell then expands them), splits $NAME at whitespace but not in quotes,
+// and drops a reference that is no variable name.
 func TestAppExecExpandsAsSystemdDoes(t *testing.T) {
-	env := []string{"FOO=hello", "PORT=5000", "ARGS=--a  --b", "EMPTY=", "FOO=fromfile"}
-	var unset []string
-	got := expandCommand([]string{"-c", "echo A=$FOO B=${FOO} C=$${FOO} D=${NOPE} E=$", "$ARGS", "--port=${PORT}", "$PORT", "$NOPE", "$EMPTY", "${PORT", "100%", "$$", "$1"}, env, func(n string) { unset = append(unset, n) })
-	want := []string{"-c", "echo A=$FOO B=fromfile C=${FOO} D= E=$", "--a", "--b", "--port=5000", "5000", "${PORT", "100%", "$"}
+	env := []string{"FOO=hello", "PORT=5000", "ARGS=--a  --b", "EMPTY=", "FOO=fromfile", "WORKERS=4"}
+	got, unset, invalid := expandCommand([]string{"-c", "echo A=$FOO B=${FOO} C=$${FOO} D=${NOPE} E=$", "$ARGS", "--port=${PORT}", "$PORT", "$NOPE", "$EMPTY", "${PORT", "100%", "$$", "$1",
+		"exec node app.js --port ${PORT:-3000} -w ${WORKERS:-2} ${NOPE:+x}"}, env)
+	want := []string{"-c", "echo A=$FOO B=fromfile C=${FOO} D= E=$", "--a", "--b", "--port=5000", "5000", "${PORT", "100%", "$",
+		"exec node app.js --port ${PORT:-3000} -w ${WORKERS:-2} ${NOPE:+x}"}
 	if !slices.Equal(got, want) {
 		t.Errorf("expanded\n%q\nwant\n%q", got, want)
 	}
-	if !slices.Equal(unset, []string{"NOPE", "NOPE"}) {
-		t.Errorf("unset reported: %q", unset)
+	if !slices.Equal(unset, []string{"NOPE"}) || !slices.Equal(invalid, []string{"1"}) {
+		t.Errorf("reported: unset %q, invalid %q", unset, invalid)
+	}
+
+	env = []string{"FOO=hello", `ARGS=--title "a b" c'd e'`, "EMPTY=", `V1=a\ b "x"y '' z`, `V2='unclosed x`, `V3=back\`, `V4="in\"q" 's\q'`}
+	got, unset, invalid = expandCommand([]string{"${FOO:-dflt}", "${BAR:-dflt}", "${FOO:+alt}", "x${FOO}y", "${FOO-x}", "${A:-${FOO}}", "$ARGS", "${}", "${1x}", "${EMPTY:-e}", "$EMPTY", "$$X",
+		"$FOO-bar", "$", "$V1", "--", "$V2", "--", "$V3", "--", "$V4"}, env)
+	want = []string{"${FOO:-dflt}", "${BAR:-dflt}", "${FOO:+alt}", "xhelloy", "", "${A:-hello}", "--title", "a b", "cd e", "", "", "${EMPTY:-e}", "$X",
+		"a b", "xy", "", "z", "--", "unclosed x", "--", "back", "--", `in"q`, "sq"}
+	if !slices.Equal(got, want) {
+		t.Errorf("expanded\n%q\nwant\n%q", got, want)
+	}
+	slices.Sort(invalid)
+	if len(unset) != 0 || !slices.Equal(invalid, []string{"", "1x", "FOO-bar", "FOO-x"}) {
+		t.Errorf("reported: unset %q, invalid %q", unset, invalid)
+	}
+}
+
+// The env file's variable replaces one of the same name from Environment=
+// for the program itself: getenv() takes the first of two entries.
+func TestAppExecEnvFileWins(t *testing.T) {
+	got := mergeEnv([]string{"FOO=hello", "PATH=/bin"}, []string{"FOO=fromfile", "BAR=1", "BAR=2"})
+	if want := []string{"PATH=/bin", "FOO=fromfile", "BAR=2"}; !slices.Equal(got, want) {
+		t.Errorf("env %q, want %q", got, want)
 	}
 }

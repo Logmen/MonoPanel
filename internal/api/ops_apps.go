@@ -358,6 +358,12 @@ func (s *Server) refreshAppUnits(ctx context.Context) {
 			s.log.Warn("apps: cannot refresh the unit", "unit", a.Unit(), "err", err)
 			continue
 		}
+		// A command written for systemd's specifiers — %% for a %, the
+		// way around "Invalid slot" up to 0.9.13 — now reaches the
+		// program as typed, %% and all: say so, once, as the unit changes.
+		if changed && strings.Contains(a.Command, "%%") {
+			s.log.Warn("apps: the command has %%, which now reaches the program as it is: a % is written as a single % since 0.9.14 (mp app set --command)", "unit", a.Unit())
+		}
 		reload = reload || changed
 	}
 	if reload {

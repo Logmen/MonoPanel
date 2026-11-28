@@ -7,6 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/buildinfo"
 	"monopanel/internal/store"
@@ -21,17 +22,32 @@ type statusOutput struct {
 	Body apitypes.SystemStatus
 }
 
-func (s *Server) knownUnits() []string {
+// knownUnits are the units GET /system/status (mp status, the dashboard)
+// and GET /services report. The accounts' own units — their Apaches
+// (monopanel-apache@<login>), their Valkey instances
+// (monopanel-valkey-<login>-<purpose>) — carry the account's login in their
+// names, and /system/status answers every account that signed in: an
+// account gets its own alone (it sees no other account's sites or databases
+// either), an administrator all of them.
+func (s *Server) knownUnits(ctx context.Context, p *principal) []string {
+	mine := func(login string) bool {
+		return p != nil && (p.Role == store.RoleAdmin || (p.Login != "" && login == p.Login))
+	}
 	web := s.profile.Web()
+	units := []string{"monopanel-agent.service", web.NginxService}
 	// The accounts' Apaches (monopanel-apache@<login>) stand for Apache: the
 	// distribution's apache2.service serves no site of the panel.
-	units := append([]string{"monopanel-agent.service", web.NginxService}, s.apacheUnits(context.Background())...)
+	for _, unit := range s.apacheUnits(ctx) {
+		if login, ok := confcheck.ApacheInstanceLoginOf(unit); ok && mine(login) {
+			units = append(units, unit)
+		}
+	}
 	if s.profile.Family() == "rhel" {
 		units = append(units, "mysqld.service")
 	} else {
 		units = append(units, "mysql.service")
 	}
-	if versions, err := s.db.ListPHPVersions(context.Background()); err == nil {
+	if versions, err := s.db.ListPHPVersions(ctx); err == nil {
 		for _, v := range versions {
 			if v.Status == store.PHPInstalled {
 				units = append(units, v.FPMService)
@@ -40,7 +56,7 @@ func (s *Server) knownUnits() []string {
 	}
 	// memcached, Sphinx and the accounts' Valkey instances, which sites
 	// depend on: a stopped one shows on the dashboard and in mp status.
-	return append(units, s.toolUnits(context.Background())...)
+	return append(units, s.toolUnits(ctx, mine)...)
 }
 
 func (s *Server) registerSystem() {
@@ -82,7 +98,7 @@ func (s *Server) registerSystem() {
 		if info, err := s.agent.SystemInfo(actx); err == nil {
 			out.Body.Host = info
 		}
-		for _, unit := range s.knownUnits() {
+		for _, unit := range s.knownUnits(actx, principalFrom(ctx)) {
 			res, err := s.agent.Service(actx, unit, "status")
 			if err != nil {
 				out.Body.Services = append(out.Body.Services, systemd.Status{Unit: unit, LoadState: "unknown", ActiveState: "unknown"})
