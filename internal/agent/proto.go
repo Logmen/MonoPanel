@@ -139,6 +139,10 @@ type EnsureUnixUserResponse struct {
 	GID     int    `json:"gid"`
 	Home    string `json:"home"`
 	Created bool   `json:"created"`
+	// HomeKept: the user was made over a home that was there already (one
+	// an earlier account by the login left), which useradd -m leaves as it
+	// finds it.
+	HomeKept bool `json:"home_kept,omitempty"`
 }
 
 // ServiceRequest acts on a systemd unit.
@@ -249,6 +253,11 @@ type EnsureFileResponse struct {
 type SiteLogsRequest struct {
 	Login string   `json:"login"`
 	Files []string `json:"files,omitempty"`
+	// Adopt hands what an earlier account by the login left in its
+	// directory to this one: the directory root:<login> 0751 again, the PHP
+	// error logs (rotated copies too) the account's, the other logs
+	// root:<login>. A missing directory is not made.
+	Adopt bool `json:"adopt,omitempty"`
 }
 
 // SiteLogsResponse names the account's directory and what was made in it or
@@ -469,6 +478,12 @@ type RemoveUnixUserResponse struct {
 	Removed     bool `json:"removed"`
 	Killed      int  `json:"killed"`
 	HomeRemoved bool `json:"home_removed"`
+	// HomeRetired: the home kept (no RemoveHome) is root's now, root:root
+	// 0700, and so are the account's files in it; LogsRetired: its site
+	// logs too. Note says what was left out.
+	HomeRetired bool   `json:"home_retired,omitempty"`
+	LogsRetired bool   `json:"logs_retired,omitempty"`
+	Note        string `json:"note,omitempty"`
 }
 
 // InstallPanelRequest asks the agent to replace the panel itself with a

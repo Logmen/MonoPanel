@@ -129,3 +129,43 @@ func TestHomeReadsDoNotFollowSymlinks(t *testing.T) {
 		t.Errorf("a missing log: %v", err)
 	}
 }
+
+// A shared folder asks for 2770: setgid keeps the site owner's group on what
+// the guest creates there. The special bits survive the walk (dirIDs once
+// masked them with os.ModePerm, and the folder came out 0770), the levels made
+// on the way get the permission bits alone, and applying the folder again
+// keeps the bit instead of clearing it.
+func TestEnsureHomeDirKeepsTheSetgidBit(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "www")
+	if err := os.MkdirAll(filepath.Join(root, "alex", "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shared := filepath.Join(root, "alex", "data", "www", "example.com", "shared")
+	for i := 0; i < 2; i++ {
+		if _, err := ensureHomeDir(root, DirSpec{Path: shared, Mode: 0o2770}); err != nil {
+			t.Fatal(err)
+		}
+		st, err := os.Stat(shared)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode()&os.ModeSetgid == 0 || st.Mode().Perm() != 0o770 {
+			t.Fatalf("pass %d: the shared folder is %v, want drwxrws---", i, st.Mode())
+		}
+	}
+	for _, p := range []string{filepath.Join(root, "alex", "data", "www"), filepath.Join(root, "alex", "data", "www", "example.com")} {
+		if st, _ := os.Stat(p); st.Mode()&(os.ModeSetgid|os.ModeSetuid|os.ModeSticky) != 0 {
+			t.Errorf("a level made on the way carries a special bit: %s %v", p, st.Mode())
+		}
+	}
+	// A file made inside takes the folder's group, not the creator's primary
+	// one (the test's user has a single group, so the check is the bit's
+	// inheritance by a subdirectory, which the kernel copies with it).
+	sub := filepath.Join(shared, "from-guest")
+	if err := os.Mkdir(sub, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(sub); st.Mode()&os.ModeSetgid == 0 {
+		t.Errorf("a directory made in the shared folder did not inherit setgid: %v", st.Mode())
+	}
+}

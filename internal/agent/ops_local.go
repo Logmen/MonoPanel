@@ -112,9 +112,12 @@ func ensureDirAt(d DirSpec, t *dirTrust, follow int) (created bool, made []strin
 var errSymlinkInPath = errors.New("a symlink or a file in the path")
 
 // dirIDs resolves the mode and the numeric owner and group of a DirSpec (-1:
-// leave as is).
-func dirIDs(d DirSpec) (mode os.FileMode, uid, gid int, err error) {
-	mode = os.FileMode(d.Mode) & os.ModePerm
+// leave as is). The mode is the raw unix one, special bits included: a shared
+// folder asks for 2770, and os.FileMode keeps setgid in a bit of its own, so
+// masking with os.ModePerm dropped it (and the Fchmod then cleared a setgid
+// the folder had).
+func dirIDs(d DirSpec) (mode uint32, uid, gid int, err error) {
+	mode = d.Mode & 0o7777
 	if mode == 0 {
 		mode = 0o755
 	}
@@ -168,11 +171,19 @@ func ensureHomeDirGuarded(root string, d DirSpec, g *shareGuard) (created bool, 
 		made := false
 		next, err := unix.Openat(fd, name, flags, 0)
 		if errors.Is(err, unix.ENOENT) {
-			// a level made here gets the owner and the mode as well
-			if err := g.dirChange(cur, nil, false, uid, gid, uint32(mode)); err != nil {
+			// A level made here gets the owner and the mode as well; the
+			// levels on the way get the permission bits alone, as EnsureDir
+			// gives them: a setgid or sticky bit is the directory's that asks
+			// for it. The final Fchmod below sets the full mode (mkdir may
+			// drop the special bits).
+			lmode := mode
+			if i < len(parts)-1 {
+				lmode = mode & 0o777
+			}
+			if err := g.dirChange(cur, nil, false, uid, gid, lmode); err != nil {
 				return created, err
 			}
-			if err := unix.Mkdirat(fd, name, uint32(mode)); err != nil && !errors.Is(err, unix.EEXIST) {
+			if err := unix.Mkdirat(fd, name, lmode); err != nil && !errors.Is(err, unix.EEXIST) {
 				return created, &os.PathError{Op: "mkdir", Path: cur, Err: err}
 			}
 			made = true
@@ -210,11 +221,11 @@ func ensureHomeDirGuarded(root string, d DirSpec, g *shareGuard) (created bool, 
 		if err := unix.Fstat(fd, &st); err != nil {
 			return created, &os.PathError{Op: "stat", Path: d.Path, Err: err}
 		}
-		if err := g.dirChange(filepath.Clean(d.Path), &st, hasAccessACL(fd), uid, gid, uint32(mode)); err != nil {
+		if err := g.dirChange(filepath.Clean(d.Path), &st, hasAccessACL(fd), uid, gid, mode); err != nil {
 			return created, err
 		}
 	}
-	if err := unix.Fchmod(fd, uint32(mode)); err != nil {
+	if err := unix.Fchmod(fd, mode); err != nil {
 		return created, &os.PathError{Op: "chmod", Path: d.Path, Err: err}
 	}
 	if uid >= 0 || gid >= 0 {

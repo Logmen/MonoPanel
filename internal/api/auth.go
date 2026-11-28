@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -38,6 +39,10 @@ func (s *Server) authMiddleware(ctx huma.Context, next func(huma.Context)) {
 	op := ctx.Operation()
 	if len(op.Security) > 0 {
 		if p == nil {
+			if msg := s.socketRefusal(ctx.Context()); msg != "" {
+				huma.WriteErr(s.api, ctx, http.StatusForbidden, msg) //nolint:errcheck // the error response itself is best effort
+				return
+			}
 			huma.WriteErr(s.api, ctx, http.StatusUnauthorized, "authentication required") //nolint:errcheck // the error response itself is best effort
 			return
 		}
@@ -139,6 +144,33 @@ func (s *Server) authenticateWith(rctx context.Context, authorization string, se
 		return &principal{Principal: apitypes.Principal{UserID: u.ID, Login: u.Login, Role: u.Role, Via: "session"}, SessionID: sess.ID}
 	}
 	return nil
+}
+
+// socketRefusal says why the local socket, which knows the caller by the
+// uid the kernel vouches for, does not let a panel account's unix user in:
+// the account is suspended, not ready yet or being removed. Over the socket
+// there are no credentials to get wrong, so "authentication required" sent
+// the account looking for the wrong problem; and the caller is the account
+// itself, so this tells it nothing about anybody else. A sign-in, a token
+// and a session stay as vague as they are.
+func (s *Server) socketRefusal(ctx context.Context) string {
+	cred, ok := peercred.FromContext(ctx)
+	if !ok || cred.UID == 0 {
+		return ""
+	}
+	u, err := s.db.GetUserByUnixUID(ctx, int(cred.UID))
+	if err != nil {
+		return ""
+	}
+	switch u.Status {
+	case store.UserSuspended:
+		return fmt.Sprintf("the account %s is suspended: the panel is closed to it until an administrator lifts the suspension (mp user set %s --status active)", u.Login, u.Login)
+	case store.UserDeleting:
+		return fmt.Sprintf("the account %s is being removed", u.Login)
+	case store.UserPending:
+		return fmt.Sprintf("the account %s is not ready yet: its unix account is being made", u.Login)
+	}
+	return ""
 }
 
 // scopeAllowsOperation decides what a scoped token may reach. Only migration

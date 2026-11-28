@@ -46,7 +46,7 @@ mp config templates                  # встроенные шаблоны ко�
 mp user add <login> [--password …|--password-stdin|--generate] [--email …] [--role user|admin] [--shell] [--quota МБ]   # квота пока только хранится
 mp user set <login> [--password …|--password-stdin|--generate] [--current-password …|--current-password-stdin] [--email …] [--shell|--sftp-only] [--status active|suspended]   # свой пароль меняют с текущим (спрашивается в терминале)
 mp user list | show <login> | totp-reset <login>
-mp user rm <login> [--purge] [--yes]
+mp user rm <login> [--purge] [--yes]   # без --purge дом и журналы сайтов остаются, но переходят к root (root:root, 0700)
 mp user share list <login> | add <login> --site <домен> --path <папка> [--name …] [--no-php] [--entry] | entry <login> <name> [--off] | rm <login> <name>   # папка сайта другого аккаунта по SFTP; entry — сессия начинается в ней; IN HOME — путь в доме, --json — ещё mount_point и статус (share.status, share.last_error: почему агент папку не смонтировал)
 mp totp status | setup [--qr] | enable <код> | disable [--password-stdin]   # 2FA своего аккаунта; настроить заново — после disable
 
@@ -155,7 +155,7 @@ mp app add <name> --command … [--workdir …] [--env KEY=…|--env-stdin] [--e
 mp app set <name> [--command …] [--workdir …] [--env …|--env-stdin] [--env-file …] [--restart …] [--description …]
            [--enable|--disable]
 mp app list | show | start | stop | restart | logs [-n 100] | rm <name>   # у cron, app и valkey: [--user <login>], без него — свой аккаунт
-mp files ls|get|put|mkdir|touch|rm|mv|chmod|extract|size --user <login> <путь…>   # через helper от имени клиента; touch --force опустошает файл
+mp files ls|get|put|mkdir|touch|rm|mv|chmod|extract|size --user <login> <путь…>   # через helper от имени клиента; touch --force опустошает файл; chmod берёт и setuid/setgid/sticky (2770, 1777); size отсутствующего пути — ошибка
 
 mp firewall status | enable | disable | apply
 mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]
@@ -200,7 +200,7 @@ mp completion bash|zsh|fish|powershell   # скрипт автодополнен
 - Коды выхода: 0 — ok, 1 — ошибка (в том числе неизвестная команда или флаг и нехватка аргументов), 2 — неверный ввод (значение отклонила команда или API с 400/422, на stdin пусто, на вопрос нет ответа), 3 — задача завершилась с ошибкой (так же — `mp doctor` с проваленной проверкой и `mp migrate plan`, когда переезд пока невозможен), 4 — нет прав (сокет закрыт, API ответил 401/403, `--local` не от root). `mp --json doctor` завершается с 0 и при проваленной проверке: её статус — в JSON.
 - `--json` печатает один JSON-объект (или массив), без прогресса и подсказок.
 - Секрет не обязательно писать в командную строку, где его видно в `ps` и в истории: у каждого пароля, токена, секрета webhook, учётных данных DNS-провайдера и переменных репозитория бэкапов и app-сервиса есть пара `--…-stdin` (`--password-stdin`, `--token-stdin`, `--secret-stdin`, `--cred-stdin`, `--env-stdin`). Значение берётся из первой строки stdin, а в терминале спрашивается без эха; списки `KEY=VALUE` идут по строке на значение, до пустой строки или конца — после строки с паролем, если команда читает и его. Свой API-токен для `--server` передаётся в `MP_TOKEN`.
-- `--user <login>` — чей объект. Администратор называет аккаунт (у `site add`, `db create`, `mail domain add`, `mail webmail` и `files` — обязательно), обычный аккаунт работает со своим. У `cron`, `app` и `valkey` без `--user` — свой аккаунт, а `list` администратора показывает все; у root на сокете аккаунта панели нет, и кроме `list` он указывает `--user` всегда.
+- `--user <login>` — чей объект. Администратор называет аккаунт (у `site add`, `db create`, `mail domain add`, `mail webmail` и `files` — обязательно), обычный аккаунт работает со своим: свой логин в `--user` — то же, что без него, а чужой (есть такой аккаунт или нет) везде получает один и тот же отказ — 403 «only administrators can act for another account», код выхода 4; объект ни за кого не создаётся. До 0.9.13 `site add`, `db create` и `mail domain add` молча создавали объект на вызывающего, `cron`, `app` и `valkey` отвечали 404, а `token create --user <свой логин>` отклонялся. У `cron`, `app` и `valkey` без `--user` — свой аккаунт, а `list` администратора показывает все; у root на сокете аккаунта панели нет, и кроме `list` он указывает `--user` всегда.
 - Команды, которые спрашивают подтверждение (`user rm`, `selinux permissive`), принимают `--yes`; если ответить некому (stdin закрыт), они завершаются с кодом 2.
 - У `migrate plan|run` флаги `--token` и `--insecure` относятся к источнику, у `update settings` `--token` — токен репозитория с релизами; поэтому свой токен для `--server` этим командам передают в `MP_TOKEN`, а `migrate plan|run` — и `MP_INSECURE=1` вместо `--insecure`.
 - Язык CLI и TUI — по локали терминала, как язык Web UI по браузеру: язык стран СНГ в `LC_ALL`, `LC_MESSAGES`, `LANG` или `LANGUAGE` — русский, любой другой, в том числе `C`/`POSIX`, — английский; `MP_LANG=ru` или `MP_LANG=en` задаёт язык явно. Сообщения самого сервера — на английском.
@@ -344,7 +344,7 @@ GET             /health
 | Действие WHMCS | Вызовы API |
 |---|---|
 | `CreateAccount` | `POST /users` → `POST /sites` (+ `POST /databases` по пакету) |
-| `SuspendAccount` / `UnsuspendAccount` | `PATCH /users/{login}` со `status: suspended\|active` (вход в панель, сеансы, API-токены и локальный сокет; SFTP/SSH остаётся; приостановка завершает сессии аккаунта в браузере); заглушка 503 на сайтах — `POST /sites/{domain}/suspend` / `unsuspend` |
+| `SuspendAccount` / `UnsuspendAccount` | `PATCH /users/{login}` со `status: suspended\|active` (вход в панель, сеансы, API-токены и локальный сокет — `mp` на сервере отвечает приостановленному аккаунту 403 «the account … is suspended» с командой, которая снимает приостановку, а не «authentication required»; SFTP/SSH остаётся; приостановка завершает сессии аккаунта в браузере); заглушка 503 на сайтах — `POST /sites/{domain}/suspend` / `unsuspend` |
 | `TerminateAccount` | `DELETE /users/{login}?purge=true` |
 | `ChangePassword` | `PATCH /users/{login}` с `password` (сессии аккаунта в браузере завершаются, API-токены остаются) |
 | `ChangePackage` | `PATCH /sites/{domain}` (ветка PHP, `php_ini`, `fpm_max_children`…); квоты и лимиты пакета — планируются |

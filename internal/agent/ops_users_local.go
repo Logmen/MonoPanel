@@ -38,6 +38,13 @@ func EnsureGroup(ctx context.Context, req *EnsureGroupRequest) (*EnsureGroupResp
 
 // EnsureUnixUser creates a unix user when missing and adds supplementary groups.
 func EnsureUnixUser(ctx context.Context, profile osprofile.Profile, req *EnsureUnixUserRequest) (*EnsureUnixUserResponse, error) {
+	return ensureUnixUserWith(ctx, profile, req, 0)
+}
+
+// ensureUnixUserWith is EnsureUnixUser that gives a user it makes the uid id
+// and a group of its own by the same id (0: useradd chooses, -U); the agent
+// chooses id for its client accounts (unixids.go).
+func ensureUnixUserWith(ctx context.Context, profile osprofile.Profile, req *EnsureUnixUserRequest, id int) (*EnsureUnixUserResponse, error) {
 	if !nameRe.MatchString(req.Login) {
 		return nil, &Error{Status: http.StatusBadRequest, Message: "invalid login"}
 	}
@@ -53,7 +60,7 @@ func EnsureUnixUser(ctx context.Context, profile osprofile.Profile, req *EnsureU
 			return nil, &Error{Status: http.StatusForbidden, Message: "the group " + g + " is not allowed: it is a privileged group"}
 		}
 	}
-	created := false
+	created, homeKept := false, false
 	u, err := user.Lookup(req.Login)
 	if err == nil && !req.System {
 		// A panel account must never take over one of the system's own
@@ -77,6 +84,12 @@ func EnsureUnixUser(ctx context.Context, profile osprofile.Profile, req *EnsureU
 		}
 		if req.CreateHome {
 			argv = append(argv, "-m")
+			// useradd -m takes a directory that is there as it finds it: the
+			// home an earlier account by the login left (its removal without
+			// --purge keeps it), for the caller to hand over.
+			if st, err := os.Lstat(req.Home); req.Home != "" && err == nil && st.IsDir() {
+				homeKept = true
+			}
 		} else {
 			argv = append(argv, "-M")
 		}
@@ -88,11 +101,21 @@ func EnsureUnixUser(ctx context.Context, profile osprofile.Profile, req *EnsureU
 				return nil, &Error{Status: http.StatusBadRequest, Message: "invalid primary group"}
 			}
 			argv = append(argv, "-g", req.PrimaryGroup)
+		} else if id > 0 && !req.System {
+			// The group first, by the same id: useradd -U would take the
+			// next free gid, the freed one of the newest account removed.
+			if out, err := runArgv(ctx, nil, "groupadd", "-g", strconv.Itoa(id), req.Login); err != nil {
+				return nil, &Error{Message: "groupadd failed", Output: out}
+			}
+			argv = append(argv, "-u", strconv.Itoa(id), "-g", req.Login)
 		} else {
 			argv = append(argv, "-U")
 		}
 		argv = append(argv, "-s", shell, req.Login)
 		if out, err := runArgv(ctx, nil, argv...); err != nil {
+			if id > 0 && !req.System && req.PrimaryGroup == "" {
+				runArgv(ctx, nil, "groupdel", req.Login) //nolint:errcheck // the group made above for the user that was not made
+			}
 			return nil, &Error{Message: "useradd failed", Output: out}
 		}
 		created = true
@@ -118,7 +141,7 @@ func EnsureUnixUser(ctx context.Context, profile osprofile.Profile, req *EnsureU
 	}
 	uid, _ := strconv.Atoi(u.Uid)
 	gid, _ := strconv.Atoi(u.Gid)
-	return &EnsureUnixUserResponse{UID: uid, GID: gid, Home: u.HomeDir, Created: created}, nil
+	return &EnsureUnixUserResponse{UID: uid, GID: gid, Home: u.HomeDir, Created: created, HomeKept: homeKept}, nil
 }
 
 // uidMin is the first uid of ordinary accounts: UID_MIN of /etc/login.defs,

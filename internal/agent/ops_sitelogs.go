@@ -113,7 +113,7 @@ func (s *Server) ensureSiteLogs(ctx context.Context, req *SiteLogsRequest) (*Sit
 		return nil, &Error{Status: http.StatusForbidden, Message: fmt.Sprintf("refusing the system account %s (uid %d)", req.Login, u.uid)}
 	}
 	ids := siteLogIDs{rootUID: 0, rootGID: 0, uid: u.uid, gid: u.gid, serviceGID: s.serviceGID(), takeOver: os.Geteuid() == 0}
-	resp, err := ensureSiteLogTree(filepath.Clean(s.cfg.LogDir), req.Login, ids, req.Files)
+	resp, err := siteLogTree(filepath.Clean(s.cfg.LogDir), req.Login, ids, req.Files, req.Adopt)
 	// What was made gets the label the policy expects (httpd_log_t), not the
 	// var_log_t it inherits under /var/log; even when a later step failed.
 	s.restorecon(ctx, resp.Created...)
@@ -133,6 +133,13 @@ func (s *Server) ensureSiteLogs(ctx context.Context, req *SiteLogsRequest) (*Sit
 // sets owners and modes back on what is there. The response lists what was
 // made even when it fails halfway.
 func ensureSiteLogTree(logDir, login string, ids siteLogIDs, files []string) (*SiteLogsResponse, error) {
+	return siteLogTree(logDir, login, ids, files, false)
+}
+
+// siteLogTree is ensureSiteLogTree that, with adopt, also hands what an
+// earlier account by the login left in its directory to this one
+// (adoptSiteLogs) — and makes no directory that is not there.
+func siteLogTree(logDir, login string, ids siteLogIDs, files []string, adopt bool) (*SiteLogsResponse, error) {
 	sitesPath := filepath.Join(logDir, "sites")
 	resp := &SiteLogsResponse{Dir: filepath.Join(sitesPath, login), Created: []string{}}
 	sites, err := openSiteLogRoot(logDir, ids, resp)
@@ -140,6 +147,12 @@ func ensureSiteLogTree(logDir, login string, ids siteLogIDs, files []string) (*S
 		return resp, err
 	}
 	defer unix.Close(sites) //nolint:errcheck // a directory opened for reading
+	if adopt {
+		var st unix.Stat_t
+		if err := unix.Fstatat(sites, login, &st, unix.AT_SYMLINK_NOFOLLOW); errors.Is(err, unix.ENOENT) {
+			return resp, nil
+		}
+	}
 	dir, err := siteLogDir(sites, resp.Dir, ids.rootUID, ids.gid, siteLogsLoginMode, resp)
 	if err != nil {
 		return resp, err
@@ -151,6 +164,11 @@ func ensureSiteLogTree(logDir, login string, ids siteLogIDs, files []string) (*S
 			uid, mode = ids.uid, siteLogAccountMode
 		}
 		if err := siteLogFile(dir, filepath.Join(resp.Dir, name), uid, ids.gid, mode, resp); err != nil {
+			return resp, err
+		}
+	}
+	if adopt {
+		if err := adoptSiteLogs(dir, resp.Dir, ids, resp); err != nil {
 			return resp, err
 		}
 	}

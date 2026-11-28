@@ -305,6 +305,9 @@ func (s *Server) registerDB() {
 		OperationID: "databases-create", Method: http.MethodPost, Path: "/databases", Summary: "Create a database and its account", Tags: []string{"db"}, Security: secured, DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *databaseInput) (*databaseOutput, error) {
 		p := principalFrom(ctx)
+		if namesOtherAccount(p, in.Body.User) {
+			return nil, errForOtherAccount()
+		}
 		inst, err := s.dbInstance(ctx)
 		if err != nil {
 			return nil, huma.Error422UnprocessableEntity(err.Error())

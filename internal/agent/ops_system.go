@@ -63,6 +63,25 @@ func (s *Server) ensureUnixUser(ctx context.Context, req *EnsureUnixUserRequest)
 			}
 		}
 	}
+	// A new client account gets an id no account had before (unixids.go).
+	if !req.System && req.PrimaryGroup == "" {
+		var unknown user.UnknownUserError
+		if _, err := lookupAccount(req.Login); errors.As(err, &unknown) {
+			unixIDMu.Lock()
+			defer unixIDMu.Unlock()
+			id := s.newClientID()
+			if id == 0 {
+				s.log.Warn("no unused id left for a new account: useradd chooses", "login", req.Login)
+			}
+			resp, err := ensureUnixUserWith(ctx, s.profile, req, id)
+			if err == nil && resp.Created && id > 0 {
+				if werr := writeUnixIDMark(s.unixIDMarkPath(), id); werr != nil {
+					s.log.Warn("the highest id given to an account is not kept", "id", id, "err", werr)
+				}
+			}
+			return resp, err
+		}
+	}
 	return EnsureUnixUser(ctx, s.profile, req)
 }
 

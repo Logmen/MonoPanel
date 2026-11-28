@@ -105,9 +105,12 @@ type webmailInput struct {
 }
 
 // ownerFor resolves who a new object belongs to: an administrator names the
-// account, a user always gets their own.
+// account, a user gets their own — naming another one is refused.
 func (s *Server) ownerFor(ctx context.Context, login string) (*store.User, error) {
 	p := principalFrom(ctx)
+	if namesOtherAccount(p, login) {
+		return nil, errForOtherAccount()
+	}
 	var owner *store.User
 	var err error
 	switch {
@@ -259,6 +262,9 @@ func (s *Server) registerMail() {
 		OperationID: "mail-domains-create", Method: http.MethodPost, Path: "/mail/domains", Summary: "Add a mail domain (generates a DKIM key)", Tags: []string{"mail"}, Security: secured, DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *mailDomainInput) (*mailDomainOutput, error) {
 		p := principalFrom(ctx)
+		if namesOtherAccount(p, in.Body.User) {
+			return nil, errForOtherAccount()
+		}
 		c := s.loadMailConfig(ctx)
 		if !c.Installed {
 			return nil, huma.Error422UnprocessableEntity("mail server is not installed")

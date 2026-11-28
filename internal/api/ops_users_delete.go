@@ -279,17 +279,33 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 		case res.HomeRemoved:
 			jc.Logf("unix user %s removed with %s (%d processes stopped)", u.Login, home, res.Killed)
 		default:
-			jc.Logf("unix user %s removed; files kept in %s (%d processes stopped)", u.Login, home, res.Killed)
+			jc.Logf("unix user %s removed (%d processes stopped)", u.Login, res.Killed)
+		}
+		// What is kept is root's (the agent's retireKept): the account's
+		// uid and gid go to no later account, and one made again under the
+		// login gets the files back.
+		if !p.Purge {
+			if res.HomeRetired {
+				jc.Logf("files kept in %s, now root's (root:root, mode 0700): an account made again as %s gets them back, or remove them with rm -rf as root", home, u.Login)
+			} else {
+				jc.Logf("files, if any, kept in %s", home)
+			}
+			if res.Note != "" {
+				jc.Logf("warning: %s", res.Note)
+			}
 		}
 		// The site logs are not in the home: a purge takes them along, or a
 		// later account by the same name would find them in its directory.
-		if p.Purge {
+		switch {
+		case p.Purge:
 			if res, err := s.agent.RemoveSiteLogs(ctx, &agent.RemoveSiteLogsRequest{Login: u.Login}); err != nil {
 				jc.Logf("warning: site logs in %s not removed: %v", s.siteLogDir(u.Login), err)
 			} else if res.Removed {
 				jc.Logf("site logs removed: %s", s.siteLogDir(u.Login))
 			}
-		} else {
+		case res.LogsRetired:
+			jc.Logf("site logs kept in %s, now root's", s.siteLogDir(u.Login))
+		default:
 			jc.Logf("site logs, if any, kept in %s", s.siteLogDir(u.Login))
 		}
 	}

@@ -325,6 +325,7 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	s.refreshSFTPHomes(ctx)
 	// After the SFTP homes are root's again: folders move in.
 	s.refreshShareMounts(ctx)
+	s.refreshShareFolderModes(ctx)
 	s.refreshCLIGroup(ctx)
 	s.moveAppEnvOutOfUnits(ctx)
 	s.refreshComposerWrapper(ctx)

@@ -62,7 +62,7 @@ func (s *Server) registerUsers() {
 	}, func(ctx context.Context, in *loginInputPath) (*userOutput, error) {
 		p := principalFrom(ctx)
 		if p.Role != store.RoleAdmin && p.Login != in.Login {
-			return nil, huma.Error403Forbidden("not your account")
+			return nil, errForOtherAccount()
 		}
 		u, err := s.db.GetUserByLogin(ctx, in.Login)
 		if errors.Is(err, store.ErrNotFound) {
@@ -451,6 +451,25 @@ func (s *Server) provisionUser(ctx context.Context, p userProvisionPayload, logf
 	if p.Shell {
 		if err := s.moveUserShares(ctx, p.UserID, true, logf); err != nil {
 			return fmt.Errorf("shared folders: %w", err)
+		}
+	}
+	// A new account made over the home an earlier one by its login left —
+	// root's since its removal without --purge (an older panel left it to
+	// the old numeric owner) — gets the whole tree; the layout below then
+	// gives the home itself its owner and mode. Its site logs, if any were
+	// kept, come back the same way.
+	if u.Created && u.HomeKept {
+		ch, err := s.agent.Chown(ctx, &agent.ChownRequest{Path: home, Owner: p.Login, Group: p.Login, Recursive: true})
+		if err != nil {
+			return fmt.Errorf("the kept home %s: %w", home, err)
+		}
+		logf("the home %s kept from an earlier account %s is this account's again: %d objects handed over", home, p.Login, ch.Changed)
+	}
+	if u.Created {
+		if res, err := s.agent.EnsureSiteLogs(ctx, &agent.SiteLogsRequest{Login: p.Login, Adopt: true}); err != nil {
+			logf("warning: the site logs kept from an earlier account %s in %s: %v", p.Login, s.siteLogDir(p.Login), err)
+		} else if res.Changed > 0 {
+			logf("the site logs kept from an earlier account %s in %s are this account's again: %d set back", p.Login, res.Dir, res.Changed)
 		}
 	}
 	data := filepath.Join(home, "data")

@@ -104,14 +104,18 @@ func (s *Server) revokeForgedMigrationTokens(ctx context.Context) {
 }
 
 // tokenOwner resolves which account a token belongs to. A normal user always
-// gets their own; an administrator may name another account. Root on the local
+// gets their own (naming it is as good as not naming it, naming another one
+// is refused); an administrator may name another account. Root on the local
 // socket has no account at all, so it must name one — unless the panel has a
 // single administrator, which is the usual case and is then used implicitly.
 func (s *Server) tokenOwner(ctx context.Context, p *principal, login string) (*store.User, error) {
+	if namesOtherAccount(p, login) {
+		return nil, errForOtherAccount()
+	}
+	if p.Role != store.RoleAdmin {
+		login = ""
+	}
 	if login != "" {
-		if p.Role != store.RoleAdmin {
-			return nil, huma.Error403Forbidden("only administrators can act for another account")
-		}
 		u, err := s.db.GetUserByLogin(ctx, login)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, huma.Error422UnprocessableEntity("no such account: " + login)

@@ -168,7 +168,7 @@ func (s *Server) applyShareAt(ctx context.Context, sh *store.Share, pl *sharePla
 	// The folder belongs to the site owner; setgid keeps the owner's group on
 	// new files. The guest and the owner get rwx, inherited by everything
 	// created inside, and the web group keeps reading as everywhere in the site.
-	if _, err := s.agent.EnsureDirs(ctx, &agent.EnsureDirsRequest{Dirs: []agent.DirSpec{{Path: target, Mode: 0o2770, Owner: sh.OwnerLogin, Group: sh.OwnerLogin}}}); err != nil {
+	if err := s.ensureShareFolder(ctx, sh, target); err != nil {
 		return nil, fail(fmt.Errorf("folder: %w", err))
 	}
 	entries := []string{"u:" + sh.Login + ":rwx", "u:" + sh.OwnerLogin + ":rwx", "g:" + s.cfg.WebGroup + ":r-x"}
@@ -185,6 +185,17 @@ func (s *Server) applyShareAt(ctx context.Context, sh *store.Share, pl *sharePla
 	}
 	s.shareActive(ctx, sh)
 	return &apitypes.ShareStatus{Share: sh, Mounted: true, Where: pl.where, MountPoint: here.mount, Target: target}, nil
+}
+
+// shareFolderMode is a shared folder's mode: setgid keeps the site owner's
+// group on what the guest makes there.
+const shareFolderMode = 0o2770
+
+// ensureShareFolder makes the shared folder target, or gives it back its
+// owner and its mode.
+func (s *Server) ensureShareFolder(ctx context.Context, sh *store.Share, target string) error {
+	_, err := s.agent.EnsureDirs(ctx, &agent.EnsureDirsRequest{Dirs: []agent.DirSpec{{Path: target, Mode: shareFolderMode, Owner: sh.OwnerLogin, Group: sh.OwnerLogin}}})
+	return err
 }
 
 // shareActive records that the folder is mounted where it belongs.
@@ -462,6 +473,40 @@ func (s *Server) refreshShareMounts(ctx context.Context) {
 			continue
 		}
 		s.log.Info("shared folder applied", "guest", sh.Login, "name", sh.Name, "mount_point", st.MountPoint)
+	}
+}
+
+// settingShareFolderModes marks the one pass that gave the shared folders
+// of an older panel their setgid bit.
+const settingShareFolderModes = "shares.folder_modes"
+
+// refreshShareFolderModes gives every shared folder its mode, 2770, once
+// after an upgrade: up to 0.9.13 the agent dropped the setgid bit (the folder
+// came out 0770, and a guest's files took the guest's group), and a folder
+// bound already is not applied again at the start. Folders made from now on
+// get the bit, and so does every apply (mp site fix among them). A folder
+// that fails keeps the flag unset: the next start tries again.
+func (s *Server) refreshShareFolderModes(ctx context.Context) {
+	if v, _ := s.db.GetSetting(ctx, settingShareFolderModes); v != "" {
+		return
+	}
+	shares, err := s.db.ListShares(ctx, 0)
+	if err != nil {
+		return
+	}
+	ok := true
+	for _, sh := range shares {
+		pl, err := s.sharePlace(ctx, sh)
+		if err != nil || sh.Status == "failed" {
+			continue
+		}
+		if err := s.ensureShareFolder(ctx, sh, pl.target); err != nil {
+			ok = false
+			s.log.Warn("shared folder: its setgid mode not set back; the next start tries again", "guest", sh.Login, "name", sh.Name, "folder", pl.target, "err", err)
+		}
+	}
+	if ok {
+		s.db.SetSetting(ctx, settingShareFolderModes, "1") //nolint:errcheck // retried at the next start
 	}
 }
 

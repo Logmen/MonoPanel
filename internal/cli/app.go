@@ -34,7 +34,7 @@ func appOwner(cmd *cobra.Command, login string) (string, error) {
 func appCmd() *cobra.Command {
 	c := &cobra.Command{Use: "app", Short: T("app-сервисы пользователей: gunicorn, node, боты (systemd-юнит от имени пользователя)", "users' app services: gunicorn, node, bots (a systemd unit running as the user)")}
 	var login string
-	c.PersistentFlags().StringVar(&login, "user", "", T("логин владельца (по умолчанию свой аккаунт; root на сервере указывает всегда; list без него у администратора — все аккаунты)", "the owner's login (your own account by default; root on the server always gives it; without it list shows every account to an administrator)"))
+	c.PersistentFlags().StringVar(&login, "user", "", T("логин владельца (по умолчанию свой аккаунт, чужой — только для администратора; root на сервере указывает всегда; list без него у администратора — все аккаунты)", "the owner's login (your own account by default, another one's for an administrator only; root on the server always gives it; without it list shows every account to an administrator)"))
 
 	list := &cobra.Command{Use: "list", Short: T("список app-сервисов (администратор без --user видит сервисы всех аккаунтов)", "list app services (an administrator without --user sees every account's)"), RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := newClient()

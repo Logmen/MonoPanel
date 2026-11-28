@@ -120,6 +120,10 @@ type Agent struct {
 	StatWritten bool
 	// ReadFile answers agent.ReadFile for these paths.
 	ReadFile map[string]string
+	// KeptHomes are homes useradd -m finds there already, kept by the
+	// removal of an earlier account without --purge: the user made over
+	// one is answered HomeKept.
+	KeptHomes map[string]bool
 	// ModTime answers agent.Stat for these paths as regular files, last
 	// written then, of the size of their ReadFile content.
 	ModTime map[string]time.Time
@@ -294,6 +298,7 @@ func Start(t *testing.T) *Agent {
 		Stat:         map[string]bool{},
 		StatLinks:    map[string]string{},
 		ReadFile:     map[string]string{},
+		KeptHomes:    map[string]bool{},
 		ToolOutput:   map[string]string{},
 		StreamOutput: map[string]string{},
 		DirEntries:   map[string][]string{},
@@ -766,9 +771,15 @@ func (a *Agent) respond(path string, body []byte) any {
 		if home == "" {
 			home = "/var/www/" + req.Login
 		}
-		return agent.EnsureUnixUserResponse{UID: 1500, GID: 1500, Home: home, Created: true}
+		return agent.EnsureUnixUserResponse{UID: 1500, GID: 1500, Home: home, Created: true, HomeKept: req.CreateHome && a.KeptHomes[home]}
 
 	case "/v1/user/remove":
+		// Like the agent: what a removal without the purge keeps is root's.
+		var req agent.RemoveUnixUserRequest
+		json.Unmarshal(body, &req) //nolint:errcheck // test double
+		if !req.RemoveHome {
+			return agent.RemoveUnixUserResponse{Removed: true, HomeRetired: true, LogsRetired: true}
+		}
 		return agent.RemoveUnixUserResponse{Removed: true, HomeRemoved: true}
 
 	case "/v1/service":

@@ -151,7 +151,7 @@ func siteCmd() *cobra.Command {
 		}
 		return followJob(cmd, cl, res.JobID)
 	}}
-	add.Flags().StringVar(&req.User, "user", "", T("владелец (логин); обязателен для администратора", "owner (login); required for an administrator"))
+	add.Flags().StringVar(&req.User, "user", "", T("владелец (логин); обязателен для администратора, обычная учётная запись может указать только себя", "owner (login); required for an administrator, an ordinary account may name only itself"))
 	add.Flags().StringVar(&req.PHPVersion, "php", "", T("версия PHP (по умолчанию новейшая установленная)", "PHP version (the newest installed by default)"))
 	add.Flags().StringVar(&req.Mode, "mode", "fpm", T("fpm (nginx → php-fpm), apache (nginx → Apache → php-fpm) или proxy (nginx → backend)", "fpm (nginx → php-fpm), apache (nginx → Apache → php-fpm) or proxy (nginx → backend)"))
 	add.Flags().StringVar(&req.Backend, "backend", "", T("для proxy: http://127.0.0.1:3000 или http://unix:/run/app.sock:", "for proxy: http://127.0.0.1:3000 or http://unix:/run/app.sock:"))

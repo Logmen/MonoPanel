@@ -313,6 +313,9 @@ func (s *Server) registerSites() {
 	}, func(ctx context.Context, in *createSiteInput) (*siteJobOutput, error) {
 		p := principalFrom(ctx)
 		b := in.Body
+		if namesOtherAccount(p, b.User) {
+			return nil, errForOtherAccount()
+		}
 		var owner *store.User
 		var err error
 		switch {
