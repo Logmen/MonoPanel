@@ -133,6 +133,99 @@ func portCovers(spec string, p int) bool {
 
 func protoTCP(proto string) bool { return proto == "" || proto == "tcp" || proto == "any" }
 
+// ruleProto is the protocol a rule matches: one with no port is rendered
+// without a protocol (ruleLine) and matches all of them, whatever was stored
+// for it (0.9.13 stored the clients' default, tcp).
+func ruleProto(r *store.FirewallRule) string {
+	switch {
+	case r.Port == "":
+		return "any"
+	case r.Proto == "":
+		return "tcp"
+	}
+	return r.Proto
+}
+
+// portsOverlap reports whether two port specs ("" every port, "N", "N-M")
+// share a port; portsCover whether a takes in every port of b.
+func portsOverlap(a, b string) bool {
+	if a == "" || b == "" {
+		return true
+	}
+	alo, ahi, okA := portRange(a)
+	blo, bhi, okB := portRange(b)
+	return okA && okB && alo <= bhi && blo <= ahi
+}
+
+func portsCover(a, b string) bool {
+	switch {
+	case a == "":
+		return true
+	case b == "":
+		return false
+	}
+	alo, ahi, okA := portRange(a)
+	blo, bhi, okB := portRange(b)
+	return okA && okB && alo <= blo && bhi <= ahi
+}
+
+// sourceContains reports whether source a takes in every address of b.
+func sourceContains(a, b string) bool {
+	pa, okA := sourcePrefix(a)
+	pb, okB := sourcePrefix(b)
+	return okA && okB && pa.Addr().BitLen() == pb.Addr().BitLen() && pa.Bits() <= pb.Bits() && pa.Contains(pb.Addr())
+}
+
+// denyLetIn lists the allows with a source among rules (the live ones) that
+// the chain checks before d, a deny with a source, and that let in a part of
+// what d denies: their sources, ports and protocols overlap. whole are those
+// of them that make d no block at all: for a ban — a deny on every port, what
+// the panel lists as banned — an allow whose source takes in all of the
+// ban's (the address still gets in on the allow's ports), for a deny on
+// ports one that takes in all of its ports and protocols as well.
+func denyLetIn(d *store.FirewallRule, rules []*store.FirewallRule) (some, whole []*store.FirewallRule) {
+	dp := ruleProto(d)
+	for _, a := range rules {
+		if a.Kind != "allow" || a.Source == "" {
+			continue
+		}
+		ap := ruleProto(a)
+		if !sourcesOverlap(a.Source, d.Source) || !portsOverlap(a.Port, d.Port) || (ap != "any" && dp != "any" && ap != dp) {
+			continue
+		}
+		some = append(some, a)
+		if sourceContains(a.Source, d.Source) && (d.Port == "" || (portsCover(a.Port, d.Port) && (ap == "any" || ap == dp))) {
+			whole = append(whole, a)
+		}
+	}
+	return some, whole
+}
+
+// firewallExcepted lists the live denies with a source that allows with a
+// source, checked before them, let a part of through — the documented deny
+// of a network around an explicit exception, or a ban that an allow added
+// later took the edge off — so that a deny or a ban the status lists is not
+// read as one that blocks everything it names.
+func firewallExcepted(rules []*store.FirewallRule) []apitypes.ExceptedDeny {
+	out := []apitypes.ExceptedDeny{}
+	live := liveRules(rules)
+	for _, d := range live {
+		if d.Kind != "deny" || d.Source == "" {
+			continue
+		}
+		some, _ := denyLetIn(d, live)
+		if len(some) == 0 {
+			continue
+		}
+		e := apitypes.ExceptedDeny{ID: d.ID, Allows: make([]int64, 0, len(some))}
+		for _, a := range some {
+			e.Allows = append(e.Allows, a.ID)
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
 // sourceHas reports whether an IP or CIDR source contains ip.
 func sourceHas(source, ip string) bool {
 	addr := net.ParseIP(ip)
@@ -218,7 +311,7 @@ func firewallRestricted(rules []*store.FirewallRule, protected []int) []apitypes
 		closed := false
 		var sources []string
 		for _, r := range rules {
-			if !protoTCP(r.Proto) || !portCovers(r.Port, port) {
+			if !protoTCP(ruleProto(r)) || !portCovers(r.Port, port) {
 				continue
 			}
 			switch {
@@ -294,7 +387,7 @@ func (s *Server) firewallLockout(rules []*store.FirewallRule, protected []int, c
 		var closedBy *store.FirewallRule
 		allows := 0
 		for _, r := range rules {
-			if !protoTCP(r.Proto) || !portCovers(r.Port, port) {
+			if !protoTCP(ruleProto(r)) || !portCovers(r.Port, port) {
 				continue
 			}
 			switch {

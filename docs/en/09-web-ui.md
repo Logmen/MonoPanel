@@ -275,9 +275,13 @@ ports: Enable stops it and replaces it with the panel's table. Below are the fai
 and their bans; an address is unbanned with a click, and an address can also be banned or
 unbanned by hand. A ban is a deny rule of the panel's firewall, so your own address cannot
 be banned, nor loopback (which the chain accepts before any rule), nor an address an allow
-rule with a source covers: such allows are checked before every deny, and the address would
-get in while listed as banned — delete that rule first. fail2ban, if missing, is installed
-from here too. Under them are the trusted addresses: fail2ban does not ban those (a manual
+rule with a source lets in whole: such allows are checked before every deny, and the address
+would get in while listed as banned — delete that rule first. The same goes for a deny rule
+with a source added in the form. A network an allow lets only a part of in (a network denied
+around an explicit exception) can be banned or denied: its row in the table is marked with
+the allows that let their part through. An allow from every address (0.0.0.0/0, ::/0) needs
+a port, and a rule with a source and no port matches every protocol. fail2ban, if missing,
+is installed from here too. Under them are the trusted addresses: fail2ban does not ban those (a manual
 ban still blocks them) — the office and the administrators' addresses go there; the list
 is kept even before fail2ban is installed.
 

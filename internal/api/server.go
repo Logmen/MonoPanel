@@ -128,6 +128,19 @@ type Server struct {
 	// change. Taken before webmailMu, never under it nor under a site's
 	// lock; a render takes seconds (the agent's checks and reloads).
 	mailRenderMu sync.Mutex
+	// firewallMu lets one load of the panel's firewall table run at a time,
+	// from its read of the stored rules to its last step: a rule change
+	// holds it across its lockout guard, the load of the set it makes and
+	// its store (changeFirewall); every other load (applyFirewall — the
+	// firewall's buttons, mail, phpMyAdmin, HTTP/3, the panel's port), the
+	// disable and the start-up repair of the boot file hold it too. Without
+	// it two changes at once each loaded the set they had read before the
+	// other's store: four parallel allows stored four rules and loaded one,
+	// four parallel deletes emptied the list and left three loaded, and two
+	// deletes of the last two exceptions of a deny each saw the other's
+	// left and shut SSH. A leaf: nothing else is taken under it. A load
+	// takes seconds (packages, the agent's nft -c and nft -f).
+	firewallMu sync.Mutex
 	// restoreMu keeps an in-place restore and the removal of the home or
 	// the tree it writes into from both going ahead: the removal of an
 	// account or a site holds it from its look for such restores to its

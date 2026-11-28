@@ -428,6 +428,9 @@ type FirewallStatus struct {
 	// Skipped are stored rules the table leaves out: nft would refuse them
 	// (and with them the whole table), or they match every packet.
 	Skipped []SkippedRule `json:"skipped" doc:"Stored rules the table leaves out, with the reason (rules older versions accepted: a port above 65535, a reversed range, neither port nor source); delete and add them again"`
+	// Excepted are the denies with a source (bans among them) that allows
+	// with a source, checked before every deny, let a part of through.
+	Excepted []ExceptedDeny `json:"excepted" doc:"Deny rules with a source (bans among them) that allow rules with a source let a part of through: allows with a source are checked before every deny, so where their sources, ports and protocols overlap the deny's, that traffic still gets in"`
 	// Trusted is here as well as in Fail2ban: the list is kept while fail2ban
 	// is not installed and applies once it is, and fail2ban is absent then.
 	Trusted  []string        `json:"trusted" doc:"Addresses and networks fail2ban never bans (ignoreip), besides loopback; kept and shown also while fail2ban is not installed (mp firewall trust). A manual ban still blocks them"`
@@ -448,6 +451,13 @@ type ServicePort struct {
 type SkippedRule struct {
 	ID      int64  `json:"id"`
 	Problem string `json:"problem"`
+}
+
+// ExceptedDeny is a deny with a source and the allows with a source that let
+// a part of what it denies in.
+type ExceptedDeny struct {
+	ID     int64   `json:"id" doc:"The deny rule"`
+	Allows []int64 `json:"allows" doc:"The allow rules with a source checked before it that let a part of what it denies in"`
 }
 
 // FirewalldStatus is what a running firewalld filters with: its default zone

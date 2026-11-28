@@ -217,6 +217,46 @@ func servicePortsLine(ports []apitypes.ServicePort) string {
 	return strings.Join(parts, " · ")
 }
 
+// ruleBrief names what a rule matches: "198.51.100.0/24 tcp 54322", "203.0.113.7
+// every port".
+func ruleBrief(r *store.FirewallRule) string {
+	parts := []string{}
+	if r.Source != "" {
+		parts = append(parts, r.Source)
+	}
+	if r.Port != "" {
+		parts = append(parts, r.Proto+" "+r.Port)
+	} else {
+		parts = append(parts, T("все порты", "every port"))
+	}
+	return strings.Join(parts, " ")
+}
+
+// exceptedLines words the status's denies with a source that allows with a
+// source, checked before them, let a part of through. only, when not 0,
+// keeps the lines that name that rule (the deny or one of its allows).
+func exceptedLines(st *apitypes.FirewallStatus, only int64) []string {
+	byID := map[int64]*store.FirewallRule{}
+	for _, r := range st.Rules {
+		byID[r.ID] = r
+	}
+	var out []string
+	for _, e := range st.Excepted {
+		d, ok := byID[e.ID]
+		if !ok || (only != 0 && e.ID != only && !slices.Contains(e.Allows, only)) {
+			continue
+		}
+		allows := make([]string, 0, len(e.Allows))
+		for _, id := range e.Allows {
+			if a, ok := byID[id]; ok {
+				allows = append(allows, fmt.Sprintf("#%d (%s)", id, ruleBrief(a)))
+			}
+		}
+		out = append(out, fmt.Sprintf(T("  deny #%d (%s) действует не на всё: allow %s проверяется раньше и пропускает своё", "  deny #%d (%s) does not hold for all of it: allow %s is checked before it and lets its part in"), d.ID, ruleBrief(d), strings.Join(allows, ", ")))
+	}
+	return out
+}
+
 // listOrDash joins a list with spaces, "—" for an empty one.
 func listOrDash(list []string) string {
 	if len(list) == 0 {
@@ -276,6 +316,9 @@ func firewallCmd() *cobra.Command {
 		for _, sk := range st.Skipped {
 			fmt.Printf(T("  правило #%d не попадает в таблицу: %s (mp firewall rm %d и добавьте заново)\n", "  rule #%d is left out of the table: %s (mp firewall rm %d and add it again)\n"), sk.ID, sk.Problem, sk.ID)
 		}
+		for _, l := range exceptedLines(st, 0) {
+			fmt.Println(l)
+		}
 		for _, r := range st.Restricted {
 			only := T("никого — deny без allow с источником", "no one — a deny with no per-source allow")
 			if len(r.Sources) > 0 {
@@ -331,6 +374,21 @@ func firewallCmd() *cobra.Command {
 			return printStatus(st)
 		}})
 	}
+	// ruleAdded says the rule is in, and what the status says of it: allows
+	// with a source are checked before every deny, so a deny with a source
+	// that such an allow overlaps holds for a part of what it names only.
+	ruleAdded := func(ctx context.Context, cl *client.Client, r *store.FirewallRule) error {
+		fmt.Printf(T("правило #%d добавлено\n", "rule #%d added\n"), r.ID)
+		if r.Source == "" {
+			return nil
+		}
+		if st, err := cl.Firewall(ctx); err == nil {
+			for _, l := range exceptedLines(st, r.ID) {
+				fmt.Println(l)
+			}
+		}
+		return nil
+	}
 	var rule apitypes.FirewallRuleRequest
 	allow := &cobra.Command{Use: "allow", Short: T("открыть порт, адрес или порт для адреса (--port, --source или оба)", "open a port, an address or a port for an address (--port, --source or both)"), RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := newClient()
@@ -345,8 +403,7 @@ func firewallCmd() *cobra.Command {
 		if g.json {
 			return printJSON(r)
 		}
-		fmt.Printf(T("правило #%d добавлено\n", "rule #%d added\n"), r.ID)
-		return nil
+		return ruleAdded(cmd.Context(), cl, r)
 	}}
 	allow.Flags().StringVar(&rule.Port, "port", "", T("порт или диапазон N-M (1-65535)", "port or range N-M (1-65535)"))
 	allow.Flags().StringVar(&rule.Proto, "proto", "tcp", T("tcp, udp или any", "tcp, udp or any"))
@@ -390,8 +447,7 @@ refused, so you cannot lock yourself out.`), RunE: func(cmd *cobra.Command, _ []
 		if g.json {
 			return printJSON(r)
 		}
-		fmt.Printf(T("правило #%d добавлено\n", "rule #%d added\n"), r.ID)
-		return nil
+		return ruleAdded(cmd.Context(), cl, r)
 	}}
 	denyCmd.Flags().StringVar(&deny.Port, "port", "", T("порт или диапазон N-M (1-65535)", "port or range N-M (1-65535)"))
 	denyCmd.Flags().StringVar(&deny.Proto, "proto", "any", T("tcp, udp или any", "tcp, udp or any"))

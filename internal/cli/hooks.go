@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"monopanel/internal/apitypes"
 )
@@ -86,12 +88,41 @@ func webhookCmd() *cobra.Command {
 		return nil
 	}}
 	// Ids before 0.9.14 begin with "-" once in 64, which cobra reads as a
-	// flag: say how to give such an id instead of only "unknown flag".
+	// flag: say how to give such an id instead of only "unknown flag" — when
+	// the flag it did not know is shaped like one and no id came before it,
+	// not for a misspelt flag.
 	for _, sub := range []*cobra.Command{rm, test} {
 		sub.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
+			if !dashHookID(err) || len(c.Flags().Args()) > 0 {
+				return err
+			}
 			return fmt.Errorf("%w\n%s", err, fmt.Sprintf(T("id, который начинается с «-», пишется после --: mp webhook %s -- <id>", "an id that begins with \"-\" goes after --: mp webhook %s -- <id>"), c.Name()))
 		})
 	}
 	c.AddCommand(add, list, rm, test)
 	return c
+}
+
+// dashHookID reports whether the flag pflag did not know was a webhook id of
+// 0.9.13 and older read as one: those are 8 base64url characters (6 random
+// bytes), the first of them "-" — "-Xabcdef" reads as the shorthands
+// "Xabcdef", "--abcdef" as the flag "abcdef".
+func dashHookID(err error) bool {
+	var ne *pflag.NotExistError
+	if !errors.As(err, &ne) {
+		return false
+	}
+	tok := "--" + ne.GetSpecifiedName()
+	if sh := ne.GetSpecifiedShortnames(); sh != "" {
+		tok = "-" + sh
+	}
+	if len(tok) != 8 {
+		return false
+	}
+	for _, r := range tok {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
 }

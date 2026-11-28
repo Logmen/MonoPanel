@@ -564,6 +564,9 @@ func openFirewall(m *model, a *area) screen {
 		for _, sk := range st.Skipped {
 			info = append(info, styleErr.Render(fmt.Sprintf(T("правило #%d не попадает в таблицу: %s — удалите и добавьте заново", "rule #%d is left out of the table: %s — delete it and add it again"), sk.ID, sk.Problem)))
 		}
+		for _, l := range exceptedNotes(st) {
+			info = append(info, styleWarn.Render(l))
+		}
 		for _, r := range st.Restricted {
 			only := T("никого", "no one")
 			if len(r.Sources) > 0 {
@@ -627,6 +630,37 @@ func servicePorts(ports []apitypes.ServicePort) string {
 	return strings.Join(parts, " · ")
 }
 
+// exceptedNotes words the denies with a source that allows with a source,
+// checked before them, let a part of through.
+func exceptedNotes(st *apitypes.FirewallStatus) []string {
+	byID := map[int64]*store.FirewallRule{}
+	for _, r := range st.Rules {
+		byID[r.ID] = r
+	}
+	brief := func(r *store.FirewallRule) string {
+		where := T("все порты", "every port")
+		if r.Port != "" {
+			where = r.Proto + " " + r.Port
+		}
+		return strings.TrimSpace(r.Source + " " + where)
+	}
+	var out []string
+	for _, e := range st.Excepted {
+		d, ok := byID[e.ID]
+		if !ok {
+			continue
+		}
+		allows := make([]string, 0, len(e.Allows))
+		for _, id := range e.Allows {
+			if a, ok := byID[id]; ok {
+				allows = append(allows, fmt.Sprintf("#%d (%s)", id, brief(a)))
+			}
+		}
+		out = append(out, fmt.Sprintf(T("deny #%d (%s) действует не на всё: allow %s проверяется раньше и пропускает своё", "deny #%d (%s) does not hold for all of it: allow %s is checked before it and lets its part in"), d.ID, brief(d), strings.Join(allows, ", ")))
+	}
+	return out
+}
+
 func joinOrDash(list []string) string {
 	if len(list) == 0 {
 		return "—"
@@ -647,6 +681,14 @@ func firewallRulesScreen(m *model) screen {
 		for _, sk := range st.Skipped {
 			skipped[sk.ID] = sk.Problem
 		}
+		excepted := map[int64]string{}
+		for _, e := range st.Excepted {
+			refs := make([]string, 0, len(e.Allows))
+			for _, id := range e.Allows {
+				refs = append(refs, "#"+strconv.FormatInt(id, 10))
+			}
+			excepted[e.ID] = strings.Join(refs, ", ")
+		}
 		for _, r := range st.Rules {
 			tn := toneOK
 			if r.Kind == "deny" {
@@ -655,6 +697,12 @@ func firewallRulesScreen(m *model) screen {
 			comment := r.Comment
 			if p, ok := skipped[r.ID]; ok {
 				tn, comment = toneMuted, T("не в таблице: ", "not in the table: ")+p
+			} else if ids, ok := excepted[r.ID]; ok {
+				note := fmt.Sprintf(T("часть пропускает allow %s", "partly let through by allow %s"), ids)
+				if comment != "" {
+					note += " · " + comment
+				}
+				comment = note
 			}
 			res.rows = append(res.rows, row{cells: []string{strconv.FormatInt(r.ID, 10), r.Kind, r.Proto, r.Port, r.Source, comment}, tones: []tone{toneMuted, tn},
 				vals: map[string]string{"id": strconv.FormatInt(r.ID, 10)}})

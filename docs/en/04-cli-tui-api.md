@@ -158,8 +158,10 @@ mp app list | show | start | stop | restart | logs [-n 100] | rm <name>   # cron
 mp files ls|get|put|mkdir|touch|rm|mv|chmod|extract|size --user <login> <path…>   # through the helper, as the client; touch --force empties a file
 
 mp firewall status | enable | disable | apply   # status: the open ports, mail, webmail and phpMyAdmin ones too; when off, what filters (firewalld)
-mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]   # port 1-65535 or N-M (N<=M); --port, --source or both are required
-mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr>   # ban: not your own address, not loopback, not under an allow with a source
+mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]   # port 1-65535 or N-M (N<=M); --port, --source or both are required;
+                                     # with no port any protocol (so no --proto udp), an allow from 0.0.0.0/0 or ::/0 only with a port
+mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr>   # ban (and a deny with a source): not your own address, not loopback, not one an
+                                     # allow with a source lets in whole; a part is fine, and status names that allow
 
 mp mail install [--hostname …] [--no-pop3] | status | apply   # details in 06-mail.md
 mp mail settings [--hostname …] [--max-size MB] [--pop3 true|false] [--port25 true|false] [--dkim true|false]   # --dkim true after an install without DKIM: then mp mail install again (06 §12)
@@ -189,7 +191,7 @@ mp metrics [--range 1h|6h|24h|7d|30d]
 mp job list [--status …] [--limit …] | show <id> | wait <id>
 mp audit [-n 50] [--actor <login>] [--action auth.|token.|site.]   # audit log: sign-ins, tokens, changes; --action is a literal prefix (% and _ are plain characters)
 mp token create [--name …] [--scopes …] [--expires <days>] [--user <login>]
-mp token list [--user …] | revoke <id>   # token ids are never given again; token.revoke in the audit log names the token and its account
+mp token list [--user …] | revoke <id>   # from 0.9.14 on, token ids are never given again; token.revoke in the audit log names the token and its account
 mp webhook add --url … [--events job.failed,backup.run.*] [--secret …|--secret-stdin]   # the secret is printed only when the panel generated it
 mp webhook list | test <id> | rm <id>   # an id from before 0.9.14 that begins with "-": mp webhook rm -- <id>
 mp completion bash|zsh|fish|powershell   # shell completion script

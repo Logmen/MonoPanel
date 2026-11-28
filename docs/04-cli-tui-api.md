@@ -158,8 +158,10 @@ mp app list | show | start | stop | restart | logs [-n 100] | rm <name>   # у c
 mp files ls|get|put|mkdir|touch|rm|mv|chmod|extract|size --user <login> <путь…>   # через helper от имени клиента; touch --force опустошает файл
 
 mp firewall status | enable | disable | apply   # status: открытые порты, в т.ч. почты, webmail, phpMyAdmin; выключен — что фильтрует (firewalld)
-mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]   # порт 1-65535 или N-M (N<=M); нужен --port, --source или оба
-mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr>   # ban: не свой адрес, не loopback, не под allow с источником
+mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]   # порт 1-65535 или N-M (N<=M); нужен --port, --source или оба;
+                                     # без порта — любой протокол (--proto udp тогда не принимается), allow от 0.0.0.0/0 или ::/0 — только с портом
+mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr>   # ban (и deny с источником): не свой адрес, не loopback, не тот,
+                                     # что allow с источником пропускает целиком; часть — можно, status называет такой allow
 
 mp mail install [--hostname …] [--no-pop3] | status | apply   # подробно — 06-mail.md
 mp mail settings [--hostname …] [--max-size МБ] [--pop3 true|false] [--port25 true|false] [--dkim true|false]   # --dkim true после установки без DKIM: затем ещё раз mp mail install (06 §12)
@@ -189,7 +191,7 @@ mp metrics [--range 1h|6h|24h|7d|30d]
 mp job list [--status …] [--limit …] | show <id> | wait <id>
 mp audit [-n 50] [--actor <login>] [--action auth.|token.|site.]   # журнал действий: входы, токены, изменения; --action — начало имени как есть (% и _ — просто символы)
 mp token create [--name …] [--scopes …] [--expires <дней>] [--user <login>]
-mp token list [--user …] | revoke <id>   # id токена не выдаётся повторно; token.revoke в журнале называет токен и его аккаунт
+mp token list [--user …] | revoke <id>   # начиная с 0.9.14 id токена не выдаётся повторно; token.revoke в журнале называет токен и его аккаунт
 mp webhook add --url … [--events job.failed,backup.run.*] [--secret …|--secret-stdin]   # секрет печатается, только если его сгенерировала панель
 mp webhook list | test <id> | rm <id>   # id до 0.9.14, начинающийся с «-»: mp webhook rm -- <id>
 mp completion bash|zsh|fish|powershell   # скрипт автодополнения
