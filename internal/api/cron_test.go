@@ -358,6 +358,23 @@ func TestCronLineFitsDebianCron(t *testing.T) {
 		t.Fatalf("crontab:\n%s", tab)
 	}
 
+	// The 1000 characters 0.9.13 took for a command: a client that sends the
+	// whole job back (the web UI's edit form did) with only the schedule or
+	// the switch changed is not refused by the schema, and a changed command
+	// that long is refused by the handler, which counts bytes.
+	long := &store.CronJob{UserID: u.ID, Schedule: every, Command: strings.Repeat("b", 1000)}
+	if err := f.db.CreateCronJob(f.ctx, long); err != nil {
+		t.Fatal(err)
+	}
+	path = "/users/alex/cron/" + itoa(long.ID)
+	f.call(http.MethodPatch, path, map[string]any{"schedule": "@hourly", "command": long.Command, "comment": "", "enabled": false}, http.StatusOK, nil)
+	if code, detail := fwCall(f, http.MethodPatch, path, map[string]any{"command": strings.Repeat("c", 1000)}); code != http.StatusUnprocessableEntity || !strings.Contains(detail, "command: at most 998 bytes") {
+		t.Fatalf("a changed command of 1000 bytes: %d %s", code, detail)
+	}
+	if code, out := f.do(http.MethodPatch, path, map[string]any{"command": strings.Repeat("c", 1001)}); code != http.StatusUnprocessableEntity {
+		t.Fatalf("over the schema's limit: %d %s", code, out)
+	}
+
 	// The jobs another server hands over are held to it as well.
 	if err := validateCronJob(every, strings.Repeat("a", 990), "abcde"); err == nil {
 		t.Fatal("an imported job one byte over the line passed")

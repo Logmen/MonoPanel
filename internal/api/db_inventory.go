@@ -226,8 +226,13 @@ func (s *Server) dbRecordsCheck(ctx context.Context) *apitypes.Check {
 	for _, db := range dbs {
 		known[db.Name] = true
 		if _, ok := inv.sizes[db.Name]; !ok {
-			problems = append(problems, fmt.Sprintf("database %s of %s is in the panel, but MySQL has no such database (dropped outside the panel?): mp db rm %s removes the record and its accounts, mp db create %s --user %s makes it again, empty and with a new password",
-				db.Name, db.Login, db.Name, strings.TrimPrefix(db.Name, db.Login+"_"), db.Login))
+			p := fmt.Sprintf("database %s of %s is in the panel, but MySQL has no such database (dropped outside the panel?): mp db rm %s removes the record and its accounts", db.Name, db.Login, db.Name)
+			// mp db create makes <login>_<name>: a database named otherwise
+			// (a migrated one keeps its source's name) it cannot make again.
+			if short, ok := strings.CutPrefix(db.Name, db.Login+"_"); ok && short != "" {
+				p += fmt.Sprintf(", mp db create %s --user %s makes it again, empty and with a new password", short, db.Login)
+			}
+			problems = append(problems, p)
 		}
 		for _, acc := range inv.unrecorded(db.Name, recorded) {
 			problems = append(problems, fmt.Sprintf("MySQL account %s holds privileges on database %s, but the panel has no record of it, so mp db passwd, mp db rm and the purge of %s leave it alone: mp db adopt %s %s records it", acc, db.Name, db.Login, db.Name, acc))
@@ -309,7 +314,9 @@ func allLoopback(list string) bool {
 // the start-up refresh of an update rewrites it without a restart, and MySQL
 // runs with the old settings until its next one. It returns the file, when
 // it changed and since when MySQL runs; changed is zero when nothing is due
-// or the panel cannot tell.
+// or the panel cannot tell. The file's time is a fair witness because the
+// agent writes only a file whose content differs, and a write that mysqld
+// --validate-config refuses is put back with its old times as well.
 func (s *Server) dbConfigPending(ctx context.Context, inst *store.DBInstance) (conf string, changed, since time.Time) {
 	conf = osprofile.DB(s.profile, inst.Engine).ConfFile
 	st, err := s.agent.Stat(ctx, conf)
@@ -358,7 +365,8 @@ func (s *Server) registerDBAccounts() {
 		Security: secured, Metadata: adminOnly,
 	}, func(ctx context.Context, in *dbAdoptInput) (*databaseOutput, error) {
 		p := principalFrom(ctx)
-		if _, err := s.dbInstance(ctx); err != nil {
+		inst, err := s.dbInstance(ctx)
+		if err != nil {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
 		db, err := s.loadDatabaseFor(ctx, in.Name)
@@ -381,7 +389,7 @@ func (s *Server) registerDBAccounts() {
 				}
 			}
 		}
-		plugin, err := s.adoptableAccount(ctx, db, all, user, host)
+		plugin, err := s.adoptableAccount(ctx, inst, db, all, user, host)
 		if err != nil {
 			return nil, err
 		}
@@ -402,12 +410,15 @@ func (s *Server) registerDBAccounts() {
 // adoptableAccount checks in MySQL that the account exists and that what it
 // may do stays within databases of this one's owner: once recorded, the
 // owner can set its password, and an account with privileges elsewhere —
-// on another account's database, on the whole server, through a role —
-// would hand those over. It returns the plugin to record: the account's own,
-// or caching_sha2_password for one that signs in some other way (auth_socket
-// after a migration that stopped half-way), which mp db passwd then gives a
-// password with.
-func (s *Server) adoptableAccount(ctx context.Context, db *store.Database, all []*store.Database, user, host string) (string, error) {
+// on another account's database, on the whole server, through a role, or
+// as another account by PROXY (inert while check_proxy_users is off, which
+// an administrator may turn on) — would hand those over. It returns the
+// plugin to record: the account's own, or for one that signs in some other
+// way (auth_socket after a migration that stopped half-way) the one
+// createDatabase would give it — mysql_native_password for an owner with
+// sites on PHP below 7.4 once the server has it on, caching_sha2_password
+// otherwise — which mp db passwd then gives a password with.
+func (s *Server) adoptableAccount(ctx context.Context, inst *store.DBInstance, db *store.Database, all []*store.Database, user, host string) (string, error) {
 	u, h := sqlEscaper.Replace(user), sqlEscaper.Replace(host)
 	grantee := sqlEscaper.Replace("'" + user + "'@'" + host + "'")
 	where := fmt.Sprintf("User = '%s' AND Host = '%s'", u, h)
@@ -418,7 +429,8 @@ func (s *Server) adoptableAccount(ctx context.Context, db *store.Database, all [
 		"SELECT 'db', Db FROM mysql.tables_priv WHERE %[1]s;\n"+
 		"SELECT 'db', Db FROM mysql.columns_priv WHERE %[1]s;\n"+
 		"SELECT 'db', Db FROM mysql.procs_priv WHERE %[1]s;\n"+
-		"SELECT 'role', CONCAT(FROM_USER, '@', FROM_HOST) FROM mysql.role_edges WHERE TO_USER = '%[3]s' AND TO_HOST = '%[4]s';\n",
+		"SELECT 'role', CONCAT(FROM_USER, '@', FROM_HOST) FROM mysql.role_edges WHERE TO_USER = '%[3]s' AND TO_HOST = '%[4]s';\n"+
+		"SELECT 'proxy', CONCAT(Proxied_user, '@', Proxied_host) FROM mysql.proxies_priv WHERE %[1]s;\n",
 		where, grantee, u, h)
 	out, err := s.mysqlExec(ctx, sql)
 	if err != nil {
@@ -432,7 +444,7 @@ func (s *Server) adoptableAccount(ctx context.Context, db *store.Database, all [
 	}
 	account := user + "@" + host
 	plugin, onThis := "", false
-	var global, roles, elsewhere []string
+	var global, roles, proxies, elsewhere []string
 	for _, line := range strings.Split(out, "\n") {
 		kind, value, ok := strings.Cut(strings.TrimRight(line, "\r"), "\t")
 		if !ok {
@@ -446,6 +458,8 @@ func (s *Server) adoptableAccount(ctx context.Context, db *store.Database, all [
 			global = append(global, value)
 		case "role":
 			roles = append(roles, value)
+		case "proxy":
+			proxies = append(proxies, value)
 		case "db":
 			name := grantPatternName(value)
 			switch {
@@ -463,6 +477,8 @@ func (s *Server) adoptableAccount(ctx context.Context, db *store.Database, all [
 		return "", huma.Error422UnprocessableEntity(fmt.Sprintf("account %s holds privileges on the whole server (%s): the panel does not take it on as a database's account", account, strings.Join(sortedUnique(global), ", ")))
 	case len(roles) > 0:
 		return "", huma.Error422UnprocessableEntity(fmt.Sprintf("account %s has roles granted (%s): the panel does not take it on as a database's account", account, strings.Join(roles, ", ")))
+	case len(proxies) > 0:
+		return "", huma.Error422UnprocessableEntity(fmt.Sprintf("account %s may act as other accounts (PROXY on %s): the panel does not take it on as a database's account", account, strings.Join(sortedUnique(proxies), ", ")))
 	case len(elsewhere) > 0:
 		return "", huma.Error422UnprocessableEntity(fmt.Sprintf("account %s also holds privileges on %s, which is not a database of %s in the panel: recorded, it would let %s set the password of an account with access there", account, strings.Join(sortedUnique(elsewhere), ", "), db.Login, db.Login))
 	case !onThis:
@@ -471,6 +487,11 @@ func (s *Server) adoptableAccount(ctx context.Context, db *store.Database, all [
 	switch plugin {
 	case "caching_sha2_password", "mysql_native_password", "sha256_password":
 		return plugin, nil
+	}
+	// Not without the plugin on: mp db passwd would fail on it, and turning
+	// it on restarts MySQL, which is not adopting's to do.
+	if inst.NativePassword && s.ownerNeedsLegacyAuth(ctx, db.UserID) {
+		return "mysql_native_password", nil
 	}
 	return "caching_sha2_password", nil
 }

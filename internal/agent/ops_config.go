@@ -309,6 +309,11 @@ type fileEntry struct {
 	oldMode    uint32
 	oldUID     int
 	oldGID     int
+	// oldTimes are the file's access and modification times: a rollback
+	// leaves the file as it found it, so that what judges a file by its
+	// time — mp doctor's "restart due" for MySQL's, which compares it with
+	// the start of the server — does not see a change that never was.
+	oldTimes []unix.Timespec
 }
 
 // fileTx writes a set of files and can put every one back. Each file is
@@ -352,7 +357,7 @@ func (t *fileTx) write(f FileSpec, content []byte, follow int) (bool, error) {
 	}
 	// Permission bits only, as before: the agent makes no set-id file, not
 	// even when it puts one back.
-	e := fileEntry{path: f.Path, dir: w, name: name, existed: existed, oldContent: old, oldMode: st.Mode & 0o777, oldUID: int(st.Uid), oldGID: int(st.Gid)}
+	e := fileEntry{path: f.Path, dir: w, name: name, existed: existed, oldContent: old, oldMode: st.Mode & 0o777, oldUID: int(st.Uid), oldGID: int(st.Gid), oldTimes: []unix.Timespec{st.Atim, st.Mtim}}
 	uid, gid := -1, -1
 	if f.Owner != "" {
 		if uid, err = lookupUID(f.Owner); err != nil {
@@ -381,7 +386,7 @@ func (t *fileTx) rollback() {
 	for i := len(t.entries) - 1; i >= 0; i-- {
 		e := t.entries[i]
 		if e.existed {
-			_ = writeFileAt(e.dir.fd, e.dir.resolved, e.name, e.oldContent, e.oldMode, e.oldUID, e.oldGID)
+			_ = writeFileTimesAt(e.dir.fd, e.dir.resolved, e.name, e.oldContent, e.oldMode, e.oldUID, e.oldGID, e.oldTimes)
 		} else {
 			_ = unix.Unlinkat(e.dir.fd, e.name, 0)
 		}

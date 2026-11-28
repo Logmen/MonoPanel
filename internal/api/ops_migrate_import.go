@@ -793,6 +793,10 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 			sql = fmt.Sprintf("CREATE USER '%s'@'%s' %s;\n", acc.Name, acc.Host, a.clause(legacy))
 		}
 		grant := fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO '%s'@'%s';\n", grantDB(d.Name), acc.Name, acc.Host)
+		// The plan refused accounts MySQL had; one made since — by hand,
+		// between the plan and this run — fails the CREATE below, and is
+		// not the move's to record.
+		there := !created[key] && s.mysqlAccountExists(ctx, acc.Name, acc.Host)
 		_, err := s.mysqlExec(ctx, sql+grant)
 		if passwordPolicyRefused(err) && acc != loader && !created[key] {
 			if hashed, ok, herr := a.hashedClause(legacy); herr != nil {
@@ -804,9 +808,9 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 			}
 		}
 		if err != nil {
-			// The CREATE may have run before the GRANT failed: the plan
-			// refused accounts MySQL had, so one there now is the move's.
-			if !created[key] && s.mysqlAccountExists(ctx, acc.Name, acc.Host) {
+			// The CREATE may have run before the GRANT failed: one there now
+			// that was not there before is the move's.
+			if !created[key] && !there && s.mysqlAccountExists(ctx, acc.Name, acc.Host) {
 				record(acc.Name, acc.Host, a.effectivePlugin(legacy))
 			}
 			return fmt.Errorf("account %s@%s: %w", acc.Name, acc.Host, err)
@@ -825,6 +829,13 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 		// making to load the dump as.
 		name = importAccountPrefix + randomHex(4)
 		if _, err := s.mysqlExec(ctx, fmt.Sprintf("CREATE USER '%s'@'localhost' %s;\nGRANT ALL PRIVILEGES ON %s.* TO '%s'@'localhost';\n", name, loaderAuth, grantDB(d.Name), name)); err != nil {
+			// Its name is made up just now: one MySQL has after the CREATE
+			// ran and the GRANT failed is the move's, and recorded it goes
+			// with mp db rm and the purge — without privileges, mp doctor
+			// would never name it.
+			if s.mysqlAccountExists(ctx, name, "localhost") {
+				record(name, "localhost", importAccountAuth().effectivePlugin(legacy))
+			}
 			return fmt.Errorf("an account to load the dump as: %w", err)
 		}
 		// With the plugin keepImportAccount gives it: mp db passwd renders

@@ -387,7 +387,7 @@ type CronRequest struct {
 // CronUpdateRequest edits a cron job.
 type CronUpdateRequest struct {
 	Schedule string  `json:"schedule,omitempty" maxLength:"64" doc:"As in cron-create"`
-	Command  string  `json:"command,omitempty" maxLength:"998" doc:"One line, without control characters; as in cron-create, at most 998 bytes together with the comment"`
+	Command  string  `json:"command,omitempty" maxLength:"1000" doc:"One line, without control characters; a new or changed command is held to cron-create's limit, at most 998 bytes together with the comment. Up to 1000 characters pass the schema: older versions stored that much, and such a job sent back unchanged — rescheduled or switched off — is not refused"`
 	Comment  *string `json:"comment,omitempty" maxLength:"120" doc:"One line, without control characters; empty removes it"`
 	Enabled  *bool   `json:"enabled,omitempty"`
 }

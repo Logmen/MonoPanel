@@ -598,6 +598,48 @@ func TestCMSForceDropsOnlyItsOwnDatabase(t *testing.T) {
 	}
 }
 
+// A schema or a localhost account MySQL has under <login>_<cms> with no
+// record in the panel — made by hand, or left over — is not the installer's:
+// createDatabase refuses to take it over, so the installer picks the next
+// free name rather than failing at its database step after the preset and
+// the emptied docroot, as every retry did with the same name (finding 8.1's
+// review).
+func TestCMSInstallSkipsNamesMySQLHasWithoutRecord(t *testing.T) {
+	f := cmsFixture(t, map[string][]byte{"https://wordpress.org/latest.tar.gz": tarGz(t, map[string]string{"wordpress/index.php": "<?php", "wordpress/wp-config-sample.php": "<?php"})})
+	site := f.createSite(map[string]any{"domain": "wp.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	m := newFakeMySQL(f, func(sql string) *agent.ToolResponse {
+		switch {
+		case strings.Contains(sql, "SCHEMA_NAME = 'alex_wordpress';"):
+			return &agent.ToolResponse{Output: "schema\n"}
+		case strings.Contains(sql, "SCHEMA_NAME = 'alex_wordpress2';"):
+			return &agent.ToolResponse{Output: "account\n"}
+		}
+		return nil
+	})
+	res, job := f.installCMS(t, site.Domain, map[string]any{"cms": "wordpress"})
+	if job.Status != store.JobDone || res.Database != "alex_wordpress3" {
+		t.Fatalf("install: %s %s, database %q", job.Status, job.Error, res.Database)
+	}
+	for _, sql := range strings.Split(m.ran(), "\n") {
+		if (strings.Contains(sql, "`alex_wordpress`") || strings.Contains(sql, "'alex_wordpress'@") || strings.Contains(sql, "'alex_wordpress2'@")) && !strings.HasPrefix(sql, "SELECT ") {
+			t.Fatalf("what MySQL had without a record was touched: %s", sql)
+		}
+	}
+	for _, name := range []string{"alex_wordpress", "alex_wordpress2"} {
+		if db, err := f.db.GetDatabaseByName(f.ctx, name); err == nil {
+			t.Fatalf("%s was recorded: %+v", name, db)
+		}
+	}
+	if stored, _ := f.db.GetSiteByDomain(f.ctx, site.Domain); stored.CMSDatabase != "alex_wordpress3" {
+		t.Fatalf("site's CMS database: %q", stored.CMSDatabase)
+	}
+
+	// An explicit mp db create of the name is still refused, not adopted.
+	if status, out := f.do(http.MethodPost, "/databases", map[string]any{"name": "wordpress", "user": "alex"}); status != http.StatusConflict {
+		t.Fatalf("an explicit create of an unrecorded schema: %d %s", status, out)
+	}
+}
+
 // A CMS needs PHP, a database server and a docroot: proxy sites and
 // unknown CMS names are refused up front.
 func TestCMSInstallRefusals(t *testing.T) {

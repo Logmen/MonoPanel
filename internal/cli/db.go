@@ -94,6 +94,7 @@ func dbCmd() *cobra.Command {
 		}
 		rows := make([][]string, 0, len(list))
 		missing, unrecorded := 0, 0
+		var recreate []string
 		for _, d := range list {
 			users := make([]string, 0, len(d.Users)+len(d.Unrecorded))
 			for _, u := range d.Users {
@@ -107,12 +108,22 @@ func dbCmd() *cobra.Command {
 			if d.Missing {
 				size = T("нет в MySQL", "not in MySQL")
 				missing++
+				// mp db create makes <login>_<name>: a database named
+				// otherwise (a migrated one keeps its source's name) it
+				// cannot make again.
+				if short, ok := strings.CutPrefix(d.Name, d.Login+"_"); ok && short != "" {
+					recreate = append(recreate, "mp db create "+short+" --user "+d.Login)
+				}
 			}
 			rows = append(rows, []string{d.Name, d.Login, strings.Join(users, ","), size, d.Collation})
 		}
 		table([]string{"DATABASE", "OWNER", "ACCOUNTS", "SIZE", "COLLATION"}, rows)
 		if missing > 0 {
-			fmt.Println(T("«нет в MySQL»: база удалена мимо панели; mp db rm <база> убирает запись, mp db create — создаёт её заново, пустой", "\"not in MySQL\": the database was dropped outside the panel; mp db rm <database> removes the record, mp db create makes it again, empty"))
+			msg := T("«нет в MySQL»: база удалена мимо панели; mp db rm <база> убирает запись", "\"not in MySQL\": the database was dropped outside the panel; mp db rm <database> removes the record")
+			if len(recreate) > 0 {
+				msg += T("; создать заново, пустой: ", "; to make it again, empty: ") + strings.Join(recreate, ", ")
+			}
+			fmt.Println(msg)
 		}
 		if unrecorded > 0 {
 			fmt.Println(T("«?»: у учётки MySQL есть права на базу, но в панели её нет — mp db passwd, rm и удаление владельца её не трогают; записать: mp db adopt <база> <учётка@хост>", "\"?\": a MySQL account holds privileges on the database without a record in the panel — mp db passwd, rm and the owner's purge leave it alone; record it: mp db adopt <database> <account@host>"))

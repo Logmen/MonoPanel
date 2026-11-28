@@ -19,7 +19,8 @@
   let error = $state('');
   let ask = $state<Ask | null>(null);
   let form = $state({ owner: '', schedule: '*/5 * * * *', command: '', comment: '', enabled: true });
-  let edit = $state<{ id: number; login: string; schedule: string; command: string; comment: string; enabled: boolean } | null>(null);
+  type CronEdit = { id: number; login: string; schedule: string; command: string; comment: string; enabled: boolean };
+  let edit = $state<(CronEdit & { was: CronEdit }) | null>(null);
   const fail = (e: unknown) => { error = errText(e); notify(error, 'err'); };
   const whose = (j: any): string => j.login || login;
   async function reload() { try { items = login ? await api(`/users/${login}/cron`) : await api('/cron'); } catch (e) { fail(e); } }
@@ -35,7 +36,15 @@
   }
   async function save(e: Event) {
     e.preventDefault(); if (!edit) return; error = '';
-    const body = { schedule: edit.schedule.trim(), command: edit.command.trim(), comment: edit.comment.trim(), enabled: edit.enabled };
+    // What changed only: the API measures the crontab line when the command
+    // or the comment change or the job goes on, and a job an older version
+    // stored longer than that may still be rescheduled or switched off.
+    const w = edit.was, body: any = {};
+    if (edit.schedule.trim() !== w.schedule) body.schedule = edit.schedule.trim();
+    if (edit.command.trim() !== w.command) body.command = edit.command.trim();
+    if (edit.comment.trim() !== w.comment) body.comment = edit.comment.trim();
+    if (edit.enabled !== w.enabled) body.enabled = edit.enabled;
+    if (!Object.keys(body).length) { edit = null; return; }
     try { await api(`/users/${edit.login}/cron/${edit.id}`, { method: 'PATCH', json: body }); edit = null; notify(t('users.cronSaved')); await reload(); } catch (e) { fail(e); }
   }
   async function toggle(j: any) { error = ''; try { await api(`/users/${whose(j)}/cron/${j.id}`, { method: 'PATCH', json: { enabled: !j.enabled } }); notify(t(j.enabled ? 'users.cronOff' : 'users.cronOn', { id: j.id })); await reload(); } catch (e) { fail(e); } }
@@ -79,7 +88,7 @@
             <td data-label={t('users.schedule')} class="font-mono">{j.schedule}{#if !j.enabled}<span class="tag tag-muted ml-1.5">{t('common.off')}</span>{/if}</td>
             <td data-label={t('users.command')} class="font-mono text-xs break-all">{j.command}</td>
             <td data-label={t('users.comment')} class="text-xs text-muted">{j.comment || ''}</td>
-            <td data-label=""><div class="row-actions"><button class="btn btn-sm" onclick={() => (edit = { id: j.id, login: whose(j), schedule: j.schedule, command: j.command, comment: j.comment || '', enabled: j.enabled })} title={t('users.cronEdit')}><Icon name="pencil" size={13} /></button><button class="btn btn-sm" onclick={() => toggle(j)} title={j.enabled ? t('users.cronDisable') : t('users.cronEnable')}><Icon name={j.enabled ? 'stop' : 'play'} size={13} /></button><button class="btn btn-danger btn-sm" onclick={() => (ask = askRm(j))} title={t('users.delete')}><Icon name="trash" size={13} /></button></div></td>
+            <td data-label=""><div class="row-actions"><button class="btn btn-sm" onclick={() => { const was = { id: j.id, login: whose(j), schedule: j.schedule, command: j.command, comment: j.comment || '', enabled: j.enabled }; edit = { ...was, was }; }} title={t('users.cronEdit')}><Icon name="pencil" size={13} /></button><button class="btn btn-sm" onclick={() => toggle(j)} title={j.enabled ? t('users.cronDisable') : t('users.cronEnable')}><Icon name={j.enabled ? 'stop' : 'play'} size={13} /></button><button class="btn btn-danger btn-sm" onclick={() => (ask = askRm(j))} title={t('users.delete')}><Icon name="trash" size={13} /></button></div></td>
           </tr>
         {/if}
       {/each}

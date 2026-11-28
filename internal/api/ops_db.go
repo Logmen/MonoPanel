@@ -560,7 +560,14 @@ func (s *Server) registerDB() {
 			sql += fmt.Sprintf("ALTER USER '%s'@'%s' IDENTIFIED WITH %s BY '%s';\n", u.Name, u.Host, u.AuthPlugin, sqlEscaper.Replace(password))
 		}
 		if sql == "" {
-			return nil, huma.Error422UnprocessableEntity("database " + db.Name + " has no account the panel has a record of: mp doctor names MySQL accounts that hold privileges on it, and mp db adopt " + db.Name + " <name@host> records one")
+			msg := "database " + db.Name + " has no account the panel has a record of: "
+			// mp doctor and mp db adopt are the administrators'.
+			if p != nil && p.Role == store.RoleAdmin {
+				msg += "mp doctor names MySQL accounts that hold privileges on it, and mp db adopt " + db.Name + " <name@host> records one"
+			} else {
+				msg += "ask the administrator to record its MySQL account with it (mp doctor names it, mp db adopt records it)"
+			}
+			return nil, huma.Error422UnprocessableEntity(msg)
 		}
 		if _, err := s.mysqlExec(ctx, sql+"FLUSH PRIVILEGES;\n"); err != nil {
 			return nil, s.mysqlPasswordErr(ctx, err)

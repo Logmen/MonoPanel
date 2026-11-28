@@ -300,6 +300,7 @@ func TestDoctorHoldsDatabaseRecordsAgainstMySQL(t *testing.T) {
 	alex := f.alexWithPassword()
 	panelDB(t, f, alex, "alex_sitemanager", 0, "alex_sitemanager")
 	panelDB(t, f, alex, "alex_gone", 0)
+	panelDB(t, f, alex, "oldsite", 0) // migrated: the source's name, no alex_
 	answer := inventoryAnswer(map[string]int64{"alex_sitemanager": 153 << 20, "alex_tdb2": 0, "roundcubemail": 0},
 		[3]string{`alex\\_sitemanager`, "alex_sitemanager", "localhost"}, [3]string{"alex_sitemanager", "bitrix0", "localhost"})
 	m := newFakeMySQL(f, func(sql string) *agent.ToolResponse {
@@ -324,11 +325,16 @@ func TestDoctorHoldsDatabaseRecordsAgainstMySQL(t *testing.T) {
 		"mp db adopt alex_sitemanager bitrix0@localhost",
 		"database alex_gone of alex is in the panel, but MySQL has no such database",
 		"mp db create gone --user alex",
+		"database oldsite of alex is in the panel, but MySQL has no such database (dropped outside the panel?): mp db rm oldsite removes the record and its accounts;",
 		"MySQL database alex_tdb2 is named like the databases of alex, but the panel has no record of it",
 	} {
 		if c.Status != "warn" || !strings.Contains(c.Detail, want) {
 			t.Errorf("lacks %q: %+v", want, c)
 		}
+	}
+	// mp db create would make alex_oldsite, another database.
+	if strings.Contains(c.Detail, "mp db create oldsite") {
+		t.Errorf("offers to make a migrated database again under another name: %s", c.Detail)
 	}
 	if strings.Contains(c.Detail, "roundcubemail") || strings.Contains(c.Detail, "mysql.sys") {
 		t.Errorf("names what is not the panel's: %s", c.Detail)
@@ -337,7 +343,7 @@ func TestDoctorHoldsDatabaseRecordsAgainstMySQL(t *testing.T) {
 		t.Fatalf("the doctor changed MySQL:\n%s", all)
 	}
 
-	answer = inventoryAnswer(map[string]int64{"alex_sitemanager": 0, "alex_gone": 0}, [3]string{`alex\\_sitemanager`, "alex_sitemanager", "localhost"})
+	answer = inventoryAnswer(map[string]int64{"alex_sitemanager": 0, "alex_gone": 0, "oldsite": 0}, [3]string{`alex\\_sitemanager`, "alex_sitemanager", "localhost"})
 	if c := line(); c.Status != "ok" {
 		t.Fatalf("all in step: %+v", c)
 	}
@@ -353,12 +359,15 @@ func TestDatabaseAdoptRecordsAnAccountMySQLHas(t *testing.T) {
 	alex := f.alexWithPassword()
 	site := panelDB(t, f, alex, "alex_sitemanager", 0)
 	panelDB(t, f, alex, "alex_blog", 0, "alex_blog")
+	panelDB(t, f, alex, "alex_bare", 0)
 	bob := f.userWithPassword("bob", "bob-password-1", 1601)
 	panelDB(t, f, bob, "bob_shop", 0, "bob_shop")
 	accounts := map[string]string{
 		"bitrix0":   "plugin\tcaching_sha2_password\ndb\talex\\\\_sitemanager\n",
 		"two":       "plugin\tmysql_native_password\ndb\talex_sitemanager\ndb\talex\\\\_blog\n",
 		"socket":    "plugin\tauth_socket\ndb\talex\\\\_sitemanager\n",
+		"socket2":   "plugin\tauth_socket\ndb\talex\\\\_sitemanager\n",
+		"proxy":     "plugin\tcaching_sha2_password\ndb\talex_sitemanager\nproxy\troot@localhost\n",
 		"wide":      "plugin\tcaching_sha2_password\nglobal\tSELECT\nglobal\tSELECT\ndb\talex_sitemanager\n",
 		"shared":    "plugin\tcaching_sha2_password\ndb\talex_sitemanager\ndb\tbob\\\\_shop\n",
 		"role":      "plugin\tcaching_sha2_password\ndb\talex_sitemanager\nrole\tapp_rw@%\n",
@@ -376,6 +385,10 @@ func TestDatabaseAdoptRecordsAnAccountMySQLHas(t *testing.T) {
 		t.Helper()
 		status, out := f.do(http.MethodPost, "/databases/alex_sitemanager/accounts", map[string]any{"account": account})
 		return status, string(out)
+	}
+	// passwd of a database without a recorded account says where to go.
+	if status, out := f.do(http.MethodPost, "/databases/alex_sitemanager/password", map[string]any{}); status != http.StatusUnprocessableEntity || !strings.Contains(string(out), "mp db adopt alex_sitemanager <name@host> records one") {
+		t.Fatalf("passwd without an account, as an administrator: %d %s", status, out)
 	}
 	var res apitypes.DatabaseResponse
 	f.call(http.MethodPost, "/databases/alex_sitemanager/accounts", map[string]any{"account": "bitrix0@localhost"}, http.StatusOK, &res)
@@ -402,10 +415,31 @@ func TestDatabaseAdoptRecordsAnAccountMySQLHas(t *testing.T) {
 	if plugins["two"] != "mysql_native_password" || plugins["socket"] != "caching_sha2_password" {
 		t.Fatalf("recorded plugins: %v", plugins)
 	}
+	// An owner with a site on PHP below 7.4, on a server with
+	// mysql_native_password on: the auth_socket account gets the plugin
+	// createDatabase would give it.
+	if err := f.db.CreateSite(f.ctx, &store.Site{UserID: alex.ID, Domain: "old.example.com", PHPVersion: "7.2", SSL: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := f.db.GetDBInstance(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst.NativePassword = true
+	if err := f.db.UpsertDBInstance(f.ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	f.call(http.MethodPost, "/databases/alex_sitemanager/accounts", map[string]any{"account": "socket2@localhost"}, http.StatusOK, &res)
+	for _, u := range res.Database.Users {
+		if u.Name == "socket2" && u.AuthPlugin != "mysql_native_password" {
+			t.Fatalf("an auth_socket account of a legacy owner: %+v", u)
+		}
+	}
 	for account, want := range map[string]string{
 		"wide@localhost":        "holds privileges on the whole server (SELECT)",
 		"shared@localhost":      "also holds privileges on bob_shop, which is not a database of alex in the panel",
 		"role@localhost":        "has roles granted (app_rw@%)",
+		"proxy@localhost":       "may act as other accounts (PROXY on root@localhost)",
 		"elsewhere@localhost":   "also holds privileges on other_db",
 		"nothere@localhost":     "holds no privileges on database alex_sitemanager",
 		"root@localhost":        "MySQL's own or a temporary one of phpMyAdmin",
@@ -418,7 +452,7 @@ func TestDatabaseAdoptRecordsAnAccountMySQLHas(t *testing.T) {
 			t.Errorf("%s: %d %s", account, status, out)
 		}
 	}
-	if db, _ := f.db.GetDatabaseByName(f.ctx, site.Name); len(db.Users) != 3 {
+	if db, _ := f.db.GetDatabaseByName(f.ctx, site.Name); len(db.Users) != 4 {
 		t.Fatalf("refused accounts were recorded: %+v", db.Users)
 	}
 
@@ -438,6 +472,11 @@ func TestDatabaseAdoptRecordsAnAccountMySQLHas(t *testing.T) {
 	f.loginAs("alex", "alex-password")
 	if status, out := f.do(http.MethodPost, "/databases/alex_blog/accounts", map[string]any{"account": "two@localhost"}); status != http.StatusForbidden {
 		t.Fatalf("an ordinary account adopting: %d %s", status, out)
+	}
+	// So the owner's passwd sends it to the administrator, not to commands
+	// it cannot run.
+	if status, out := f.do(http.MethodPost, "/databases/alex_bare/password", map[string]any{}); status != http.StatusUnprocessableEntity || !strings.Contains(string(out), "ask the administrator to record its MySQL account with it") || strings.Contains(string(out), "mp db adopt alex_bare") {
+		t.Fatalf("passwd without an account, as the owner: %d %s", status, out)
 	}
 }
 
@@ -558,28 +597,39 @@ func TestMySQLKeptOnTheLoopback(t *testing.T) {
 // ALL on the database that mp db passwd, rm and the owner's purge never
 // touched (bitrix0 on new.qaj.kz, finding 9.1).
 func TestMigrationRecordsEachAccountAsItIsMade(t *testing.T) {
+	const (
+		never  = iota // MySQL has no evil_ro
+		made          // the failing statement made it (its GRANT failed)
+		before        // someone made it between the plan and the run
+	)
 	for _, c := range []struct {
 		name, fail string
-		half       bool // MySQL made the account before the statement failed
+		ro         int
 		want       []string
 	}{
-		{"a later account fails", "CREATE USER 'evil_ro'@'localhost'", false, []string{"evil_u"}},
-		{"its grant fails after the CREATE", "CREATE USER 'evil_ro'@'localhost'", true, []string{"evil_ro", "evil_u"}},
-		{"the password back after the load fails", "ALTER USER 'evil_u'@'localhost' IDENTIFIED WITH", false, []string{"evil_ro", "evil_u"}},
+		{"a later account fails", "CREATE USER 'evil_ro'@'localhost'", never, []string{"evil_u"}},
+		{"its grant fails after the CREATE", "CREATE USER 'evil_ro'@'localhost'", made, []string{"evil_ro", "evil_u"}},
+		{"its CREATE fails, the account made meanwhile", "CREATE USER 'evil_ro'@'localhost'", before, []string{"evil_u"}},
+		{"the password back after the load fails", "ALTER USER 'evil_u'@'localhost' IDENTIFIED WITH", never, []string{"evil_ro", "evil_u"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newMigrationTarget(t)
 			src := newFakeMonoPanel(t)
 			src.plan, src.state = evilBundle(t, false, false), evilBundle(t, false, true)
 			src.dump = "CREATE TABLE t (id int);\n"
+			var mu sync.Mutex
+			has := c.ro == before
 			f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
 				if req.Name != "mysql" {
 					return nil
 				}
+				mu.Lock()
+				defer mu.Unlock()
 				switch {
 				case strings.Contains(req.Stdin, c.fail) && !strings.Contains(req.Stdin, "auth_socket"):
+					has = has || c.ro == made
 					return &agent.ToolResponse{ExitCode: 1, Output: "ERROR 1396 (HY000) at line 1: Operation failed\n"}
-				case c.half && strings.HasPrefix(req.Stdin, "SELECT 'account' FROM mysql.user WHERE User = 'evil_ro'"):
+				case has && strings.HasPrefix(req.Stdin, "SELECT 'account' FROM mysql.user WHERE User = 'evil_ro'"):
 					return &agent.ToolResponse{Output: "account\n"}
 				}
 				return nil
@@ -605,6 +655,56 @@ func TestMigrationRecordsEachAccountAsItIsMade(t *testing.T) {
 			}
 		})
 	}
+
+	// The account of the panel's making a database without one of its own is
+	// loaded as: made, then its GRANT fails — recorded, so mp db rm and the
+	// purge drop it (without privileges, mp doctor would never name it).
+	t.Run("the import account's grant fails after the CREATE", func(t *testing.T) {
+		f := newMigrationTarget(t)
+		src := newFakeMonoPanel(t)
+		bundle := func(secrets bool) *apitypes.MigrationBundle {
+			b := evilBundle(t, false, secrets)
+			b.Databases = []*store.Database{{Name: "evil_noacc", Charset: "utf8mb4", Collation: "utf8mb4_0900_ai_ci", Users: []*store.DBUser{{Name: "evil_x", Host: "%"}}}}
+			return b
+		}
+		src.plan, src.state = bundle(false), bundle(true)
+		src.dump = "CREATE TABLE t (id int);\n"
+		var mu sync.Mutex
+		made := ""
+		f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
+			if req.Name != "mysql" {
+				return nil
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if rest, ok := strings.CutPrefix(req.Stdin, "CREATE USER '"+importAccountPrefix); ok {
+				made, _, _ = strings.Cut(rest, "'")
+				made = importAccountPrefix + made
+				return &agent.ToolResponse{ExitCode: 1, Output: "ERROR 1044 (42000) at line 2: Access denied\n"}
+			}
+			if made != "" && strings.HasPrefix(req.Stdin, "SELECT 'account' FROM mysql.user WHERE User = '"+made+"'") {
+				return &agent.ToolResponse{Output: "account\n"}
+			}
+			return nil
+		}
+		var ref struct {
+			JobID int64 `json:"job_id"`
+		}
+		f.call(http.MethodPost, "/migrate/run", src.request(), http.StatusAccepted, &ref)
+		job := f.waitJob(ref.JobID)
+		if !strings.Contains(job.Log, "an account to load the dump as") {
+			t.Fatalf("the import account did not fail: %s %s\n%s", job.Status, job.Error, job.Log)
+		}
+		db, err := f.db.GetDatabaseByName(f.ctx, "evil_noacc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if made == "" || len(db.Users) != 1 || db.Users[0].Name != made || db.Users[0].AuthPlugin != "caching_sha2_password" {
+			t.Fatalf("recorded %+v, made %q", db.Users, made)
+		}
+	})
 }
 
 // What validate_password asks for, read from the server's variables.
