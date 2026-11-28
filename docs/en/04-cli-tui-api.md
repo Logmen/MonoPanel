@@ -209,6 +209,7 @@ mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]
                                      # with no port any protocol (so no --proto udp), an allow from 0.0.0.0/0 or ::/0 only with a port
 mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr>   # ban (and a deny with a source): not your own address, not loopback, not one an
                                      # allow with a source lets in whole; a part is fine, and status names that allow
+                                     # from 0.9.14 on, a rule id is never given again (nor, going by the audit log, one of a rule deleted before)
 
 mp mail install [--hostname …] [--no-pop3] | status | apply   # details in 06-mail.md
 mp mail settings [--hostname …] [--max-size MB] [--pop3 true|false] [--port25 true|false] [--dkim true|false]   # --dkim true after an install without DKIM: then mp mail install again (06 §12)

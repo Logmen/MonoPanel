@@ -207,6 +207,7 @@ mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]
                                      # без порта — любой протокол (--proto udp тогда не принимается), allow от 0.0.0.0/0 или ::/0 — только с портом
 mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr>   # ban (и deny с источником): не свой адрес, не loopback, не тот,
                                      # что allow с источником пропускает целиком; часть — можно, status называет такой allow
+                                     # начиная с 0.9.14 id правила не выдаётся повторно (и id правил, удалённых раньше, — по журналу аудита)
 
 mp mail install [--hostname …] [--no-pop3] | status | apply   # подробно — 06-mail.md
 mp mail settings [--hostname …] [--max-size МБ] [--pop3 true|false] [--port25 true|false] [--dkim true|false]   # --dkim true после установки без DKIM: затем ещё раз mp mail install (06 §12)
