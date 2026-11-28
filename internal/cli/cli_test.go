@@ -142,9 +142,7 @@ func mp(t *testing.T, stdinText string, args ...string) (string, error) {
 	out, errOut := make(chan string), make(chan string)
 	go func() { b, _ := io.ReadAll(outR); out <- string(b) }()
 	go func() { b, _ := io.ReadAll(errR); errOut <- string(b) }()
-	root := newRoot()
-	root.SetArgs(args)
-	runErr := root.ExecuteContext(context.Background())
+	runErr := execute(context.Background(), newRoot(), args)
 	outW.Close()
 	errW.Close()
 	stdout, stderr := <-out, <-errOut

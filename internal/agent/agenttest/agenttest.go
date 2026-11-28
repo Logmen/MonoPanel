@@ -774,10 +774,7 @@ func (a *Agent) respond(path string, body []byte) any {
 	case "/v1/service":
 		var req agent.ServiceRequest
 		json.Unmarshal(body, &req) //nolint:errcheck // test double
-		unit := req.Unit
-		if unit != "" && !strings.Contains(unit, ".") {
-			unit += ".service"
-		}
+		unit := systemd.UnitName(req.Unit)
 		// Like the agent: templates' instances, targets and root shells
 		// only report their state.
 		if err := agent.CheckService(unit, req.Action); err != nil {
@@ -1109,9 +1106,7 @@ func (a *Agent) startInstance(unit string) {
 	if !strings.Contains(unit, "@") {
 		return
 	}
-	if !strings.Contains(unit, ".") {
-		unit += ".service"
-	}
+	unit = systemd.UnitName(unit)
 	st := a.instance(unit)
 	st.active = a.instanceConfigured(unit)
 }

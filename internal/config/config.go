@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/goccy/go-yaml"
+
+	"monopanel/internal/systemd"
 )
 
 const (
@@ -249,11 +251,7 @@ func (c Config) Path() string { return c.path }
 // Update.APIUnit: monopanel-api.socket for monopanel-api.service (systemd
 // hands a service the sockets of the unit with its name).
 func (c Config) APISocketUnit() string {
-	unit := c.Update.APIUnit
-	if unit != "" && !strings.Contains(unit, ".") {
-		unit += ".service"
-	}
-	return strings.TrimSuffix(unit, ".service") + ".socket"
+	return strings.TrimSuffix(systemd.UnitName(c.Update.APIUnit), ".service") + ".socket"
 }
 
 // DBPath is the SQLite database file.

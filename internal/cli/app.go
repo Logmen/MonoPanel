@@ -107,12 +107,14 @@ func appCmd() *cobra.Command {
 			return printJSON(res)
 		}
 		fmt.Printf(T("app %s/%s: юнит %s, %s\n", "app %s/%s: unit %s, %s\n"), res.App.Login, res.App.Name, unitOf(res), stateOf(res))
-		return nil
+		return appFailed(res)
 	}}
-	add.Flags().StringVar(&req.Command, "command", "", T("команда: абсолютный путь и аргументы", "command: absolute path and arguments"))
+	add.Flags().StringVar(&req.Command, "command", "", appCommandHelp())
 	add.Flags().StringVar(&req.WorkDir, "workdir", "", T("рабочий каталог (по умолчанию ~/data)", "working directory (defaults to ~/data)"))
 	add.Flags().StringVar(&req.EnvFile, "env-file", "", T("EnvironmentFile внутри домашнего каталога", "EnvironmentFile inside the home directory"))
-	add.Flags().StringSliceVar(&req.Env, "env", nil, T("переменная KEY=value (можно несколько раз)", "variable KEY=value (can be repeated)"))
+	// StringArray: a value is taken whole, commas and all
+	// (ALLOWED_HOSTS=a.com,b.com); a slice flag would split it at them.
+	add.Flags().StringArrayVar(&req.Env, "env", nil, T("переменная KEY=value, значение целиком, с запятыми (можно несколько раз)", "variable KEY=value, the value whole, commas and all (can be repeated)"))
 	add.Flags().BoolVar(&addEnvStdin, "env-stdin", false, T("прочитать переменные KEY=value из stdin, по одной в строке (не видны в ps)", "read the KEY=value variables from stdin, one per line (kept out of ps)"))
 	add.Flags().StringVar(&req.Description, "description", "", T("описание", "description"))
 	add.Flags().StringVar(&req.Restart, "restart", "", T("always (по умолчанию), on-failure или no", "always (default), on-failure or no"))
@@ -168,12 +170,12 @@ func appCmd() *cobra.Command {
 			return printJSON(res)
 		}
 		fmt.Printf("app %s/%s: %s\n", res.App.Login, res.App.Name, stateOf(res))
-		return nil
+		return appFailed(res)
 	}}
-	set.Flags().StringVar(&upd.Command, "command", "", T("новая команда", "new command"))
+	set.Flags().StringVar(&upd.Command, "command", "", T("новая ", "new ")+appCommandHelp())
 	set.Flags().StringVar(&updWorkDir, "workdir", "", T("рабочий каталог", "working directory"))
 	set.Flags().StringVar(&updEnvFile, "env-file", "", T("EnvironmentFile (пустая строка — убрать)", "EnvironmentFile (an empty string removes it)"))
-	set.Flags().StringSliceVar(&updEnv, "env", nil, T("заменить список переменных KEY=value", "replace the list of KEY=value variables"))
+	set.Flags().StringArrayVar(&updEnv, "env", nil, T("заменить список переменных KEY=value (значение целиком, с запятыми; можно несколько раз)", "replace the list of KEY=value variables (each value whole, commas and all; can be repeated)"))
 	set.Flags().BoolVar(&updEnvStdin, "env-stdin", false, T("заменить список переменными KEY=value из stdin, по одной в строке (не видны в ps)", "replace the list with KEY=value variables from stdin, one per line (kept out of ps)"))
 	set.Flags().StringVar(&updDesc, "description", "", T("описание", "description"))
 	set.Flags().StringVar(&upd.Restart, "restart", "", T("always, on-failure или no", "always, on-failure or no"))
@@ -216,7 +218,7 @@ func appCmd() *cobra.Command {
 				return printJSON(res)
 			}
 			fmt.Printf("app %s/%s: %s\n", res.App.Login, res.App.Name, stateOf(res))
-			return nil
+			return appFailed(res)
 		}})
 	}
 
@@ -258,11 +260,32 @@ func appCmd() *cobra.Command {
 	return c
 }
 
+// appCommandHelp is the --command help of app add and set: what of systemd's
+// command line syntax applies.
+func appCommandHelp() string {
+	return T("команда: абсолютный путь и аргументы; знак процента — как есть, ${VAR} и $VAR — переменные app-сервиса и env-файла, $$ — знак доллара",
+		"command: absolute path and arguments; a percent sign is taken as it is, ${VAR} and $VAR are the app's and the env file's variables, $$ is a dollar sign")
+}
+
 func unitOf(a *apitypes.AppStatus) string {
 	if a.Service != nil && a.Service.Unit != "" {
 		return a.Service.Unit
 	}
 	return a.App.Unit()
+}
+
+// appFailed is the error of an app the panel started that did not stay
+// running (the API says why in last_error): the app is saved, the command
+// is not — exit 1, as when the start itself fails.
+func appFailed(a *apitypes.AppStatus) error {
+	if a.App.Status != "failed" {
+		return nil
+	}
+	msg := a.App.LastError
+	if msg == "" {
+		msg = T("сервис не запустился", "the service did not start")
+	}
+	return &exitError{code: 1, msg: msg}
 }
 
 func stateOf(a *apitypes.AppStatus) string {

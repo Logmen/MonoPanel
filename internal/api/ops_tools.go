@@ -140,7 +140,7 @@ func (s *Server) toolComponents(ctx context.Context) []apitypes.StackComponent {
 	sx := osprofile.Sphinx(s.profile)
 	c = apitypes.StackComponent{Name: "sphinx", Kind: "tool", Removable: true}
 	if sx.Engine == "sphinx3" {
-		if st, err := s.agent.Stat(ctx, sx.InstallDir+"/bin/"+sphinxDaemon); err == nil && len(st.Entries) == 1 && st.Entries[0].Exists {
+		if s.sphinx3Installed(ctx, sx) {
 			c.Installed = true
 			v, _ := s.db.GetSetting(ctx, settingSphinx)
 			c.Version = "sphinx " + v
@@ -156,6 +156,47 @@ func (s *Server) toolComponents(ctx context.Context) []apitypes.StackComponent {
 		}
 	}
 	return append(out, c, s.valkeyComponent(ctx))
+}
+
+// sphinx3Installed tells whether the tarball build of Sphinx 3 (EL) is in
+// place: its daemon is in the install directory.
+func (s *Server) sphinx3Installed(ctx context.Context, sx osprofile.SphinxLayout) bool {
+	st, err := s.agent.Stat(ctx, sx.InstallDir+"/bin/"+sphinxDaemon)
+	return err == nil && len(st.Entries) == 1 && st.Entries[0].Exists
+}
+
+// toolUnits are the services the panel installs beside the stack that sites
+// depend on: memcached and Sphinx where they are installed, as the Stack
+// page tells it (toolComponents), and the accounts' Valkey instances (the
+// sessions of their sites, their caches). The doctor checks them like
+// nginx and php-fpm, mp status and the Services page list them.
+func (s *Server) toolUnits(ctx context.Context) []string {
+	mc := osprofile.Memcached(s.profile)
+	sx := osprofile.Sphinx(s.profile)
+	pkgs := []string{mc.Package}
+	if sx.Engine != "sphinx3" && len(sx.Packages) > 0 {
+		pkgs = append(pkgs, sx.Packages[0])
+	}
+	var units []string
+	if q, err := s.agent.Pkg(ctx, "query", pkgs...); err == nil {
+		if _, ok := q.Installed[mc.Package]; ok {
+			units = append(units, mc.Service)
+		}
+		if len(pkgs) > 1 {
+			if _, ok := q.Installed[pkgs[1]]; ok {
+				units = append(units, sx.Service)
+			}
+		}
+	}
+	if sx.Engine == "sphinx3" && s.sphinx3Installed(ctx, sx) {
+		units = append(units, sx.Service)
+	}
+	if list, err := s.db.ListValkey(ctx, 0); err == nil {
+		for _, v := range list {
+			units = append(units, v.Unit())
+		}
+	}
+	return units
 }
 
 // installSphinx sets the search server up for 1C-Bitrix: the package (on EL

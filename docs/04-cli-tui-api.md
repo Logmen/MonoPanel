@@ -74,7 +74,9 @@ mp cms install <domain> wordpress|joomla|opencart|bitrix [--title …] [--admin-
 
 mp php list [--available]            # PACKAGE — установленная сейчас версия пакета FPM, как в mp stack list
 mp php install <версия> | remove <версия>
-mp php ext list <версия> | enable <версия> <расширение> | disable <версия> <расширение>   # opcache с 8.5 встроен в PHP: всегда включён, не переключается
+mp php ext list <версия> | enable <версия> <расширение> | disable <версия> <расширение>   # встроенные в PHP — opcache с 8.5, sodium
+                                     # с 7.3 на Debian и Ubuntu (пакета phpX.Y-sodium там нет), sockets с 8.5 на EL — всегда
+                                     # включены и не переключаются
 mp php ini [set key=value … | unset key …]   # PHP-параметры для всех сайтов
 
 mp stack list                        # у apache — «запущено N из M»: по Apache на аккаунт с сайтами в этом режиме; UPDATE — что
@@ -155,6 +157,12 @@ mp app add <name> --command … [--workdir …] [--env KEY=…|--env-stdin] [--e
 mp app set <name> [--command …] [--workdir …] [--env …|--env-stdin] [--env-file …] [--restart …] [--description …]
            [--enable|--disable]
 mp app list | show | start | stop | restart | logs [-n 100] | rm <name>   # у cron, app и valkey: [--user <login>], без него — свой аккаунт
+                                     # --env берёт значение целиком, с запятыми (--env ALLOWED_HOSTS=a.com,b.com — одна переменная;
+                                     # несколько — флаг несколько раз). Команда выполняется как написана: % — просто знак (date +%F),
+                                     # ${VAR} в слове и $VAR отдельным словом — переменные app-сервиса и его env-файла, $$ — знак $.
+                                     # add, set, start и restart смотрят на сервис ещё полторы секунды: если он сразу остановился
+                                     # (команда не запускается, сразу выходит), состояние — failed с причиной, код выхода 1.
+                                     # rm и user rm сбрасывают запись systemd об упавшем юните (reset-failed)
 mp files ls|get|put|mkdir|touch|rm|mv|chmod|extract|size --user <login> <путь…>   # через helper от имени клиента; touch --force опустошает файл
 
 mp firewall status | enable | disable | apply
@@ -184,7 +192,10 @@ mp service status [unit] | start | stop | reload | restart | reload-or-restart |
                                      # monopanel-update и monopanel-pkg-* (запуски самой панели) — только status; mount-юниты ниже
                                      # веб-корня не запускаются, не перечитываются и не включаются (управляйте ими через systemctl)
 mp service status|stop|start monopanel-apache@<логин>   # Apache аккаунта
-mp logs <unit> [-n 100]              # журнал юнита через агент: mp logs monopanel-apache@<логин>
+                                     # status <unit> печатает поля юнита (с --json — JSON); юнита, которого на сервере нет
+                                     # (load state not-found), — ошибка, код выхода 1 (с --json — JSON и код 0)
+mp logs <unit> [-n 100]              # журнал юнита через агент: mp logs monopanel-apache@<логин>; имя без типа юнита — .service,
+                                     # как у systemctl (php8.4-fpm — php8.4-fpm.service); на EL юниты — mysqld, php84-php-fpm
 mp metrics [--range 1h|6h|24h|7d|30d]
 mp job list [--status …] [--limit …] | show <id> | wait <id>
 mp audit [-n 50] [--actor <login>] [--action auth.|token.|site.]   # журнал действий: входы, токены, изменения
@@ -197,7 +208,7 @@ mp completion bash|zsh|fish|powershell   # скрипт автодополнен
 
 Соглашения:
 - Команды, за которыми стоит задача, по умолчанию ждут её завершения и печатают прогресс и лог (`--no-wait` — вернуть номер задачи сразу).
-- Коды выхода: 0 — ok, 1 — ошибка (в том числе неизвестная команда или флаг и нехватка аргументов), 2 — неверный ввод (значение отклонила команда или API с 400/422, на stdin пусто, на вопрос нет ответа), 3 — задача завершилась с ошибкой (так же — `mp doctor` с проваленной проверкой и `mp migrate plan`, когда переезд пока невозможен), 4 — нет прав (сокет закрыт, API ответил 401/403, `--local` не от root). `mp --json doctor` завершается с 0 и при проваленной проверке: её статус — в JSON.
+- Коды выхода: 0 — ok, 1 — ошибка (в том числе неизвестная команда или флаг, лишний аргумент и нехватка аргументов: `mp service list` — неизвестная команда группы, `mp cron list alex` — лишний аргумент, аккаунт задаётся `--user`), 2 — неверный ввод (значение отклонила команда или API с 400/422, на stdin пусто, на вопрос нет ответа), 3 — задача завершилась с ошибкой (так же — `mp doctor` с проваленной проверкой и `mp migrate plan`, когда переезд пока невозможен), 4 — нет прав (сокет закрыт, API ответил 401/403, `--local` не от root). `mp --json doctor` завершается с 0 и при проваленной проверке: её статус — в JSON.
 - `--json` печатает один JSON-объект (или массив), без прогресса и подсказок.
 - Секрет не обязательно писать в командную строку, где его видно в `ps` и в истории: у каждого пароля, токена, секрета webhook, учётных данных DNS-провайдера и переменных репозитория бэкапов и app-сервиса есть пара `--…-stdin` (`--password-stdin`, `--token-stdin`, `--secret-stdin`, `--cred-stdin`, `--env-stdin`). Значение берётся из первой строки stdin, а в терминале спрашивается без эха; списки `KEY=VALUE` идут по строке на значение, до пустой строки или конца — после строки с паролем, если команда читает и его. Свой API-токен для `--server` передаётся в `MP_TOKEN`.
 - `--user <login>` — чей объект. Администратор называет аккаунт (у `site add`, `db create`, `mail domain add`, `mail webmail` и `files` — обязательно), обычный аккаунт работает со своим. У `cron`, `app` и `valkey` без `--user` — свой аккаунт, а `list` администратора показывает все; у root на сокете аккаунта панели нет, и кроме `list` он указывает `--user` всегда.
@@ -207,6 +218,7 @@ mp completion bash|zsh|fish|powershell   # скрипт автодополнен
 - Автодополнение печатает `mp completion <shell>`; в пакет оно пока не входит.
 - Свои директивы nginx (`mp site nginx --set`) агент проверяет как сгенерированные: `fastcgi_pass` — только на сокет пула сайта, без `fastcgi_param PHP_VALUE/PHP_ADMIN_VALUE`; `proxy_method` — только слово, `uwsgi_modifier1` — только 0, `include` — без `/etc/nginx/default.d` и с шаблоном только в имени файла (подробно — [03 §3](03-web-stack.md#3-шаблон-nginx-режим-a-сокращённо)). Отклоняются и логи глубже `sites/<логин>/` или прямо в `sites/` (`access_log`, `error_log`), и location, который проксирует на Apache аккаунта без `include monopanel/apache/<логин>.conf;` — Apache ответил бы на его запросы 403 ([03 §3](03-web-stack.md#3-шаблон-nginx-режим-a-сокращённо)). Такой отказ API возвращает как 422 «the panel does not take these directives (nothing was changed)» — до записи и без `nginx -t`; «nginx rejected the configuration» значит, что директивы записались, `nginx -t` их не принял, и прежняя версия восстановлена.
 - Строку `api socket` в `mp doctor` даёт API, о своём хосте (она же — в `--json`, на дашборде, в TUI). `mp doctor` предупреждает строкой `[WARN] api socket`, если API слушает порт сам, хотя `monopanel-api.socket` мог бы его держать (сокет упал, его остановили или он слушает не там, где `web.listen`; включён он или нет — неважно: юнит API запускает его вместе с собой), — пока API перезапускается, порт может занять любой локальный аккаунт. Причину ищут в `journalctl -u monopanel-api -u monopanel-api.socket`, сокет возвращает `mp setup`. Предупреждает и тогда, когда API работает на порту, который ему передал сокет, а сам сокет с тех пор остановлен («Остановить» на странице «Службы» или `systemctl restart monopanel-api.socket` вручную, пока API работает, — такой сокет systemd снова не запускает): как только API остановится или упадёт, порт никто не держит; сокет возвращают `mp setup` или `systemctl restart monopanel-api`. Чтобы API слушал порт сам намеренно, сокет маскируют: `systemctl mask monopanel-api.socket` — строка тогда ok, и `mp setup` его не трогает; вернуть — `systemctl unmask monopanel-api.socket`, затем `mp setup`. При установке без пакета `mp setup` пишет юнит сокета в `/etc/systemd/system`: перед `systemctl mask` этот файл удаляют. Для порта ниже `net.ipv4.ip_unprivileged_port_start` сокет нарочно выключен, и предупреждения нет. Для API, который такой строки не даёт, `mp doctor` считает её сам. Подробности проверок `mp doctor` печатает в одну строку, без управляющих последовательностей.
+- Строки `service <юнит>` в `mp doctor` — nginx, Apache аккаунтов, php-fpm каждой ветки, сервер БД, fail2ban, firewall, почта, а также memcached и Sphinx, если они установлены, и каждый экземпляр Valkey аккаунта (`monopanel-valkey-<логин>-<назначение>.service`): остановленный — провал. Те же юниты (memcached, Sphinx, Valkey) — в строке «Службы» `mp status`, на дашборде и на странице «Службы». Проверки конфигурации называются по тому, что проверяют: `config nginx`, `config monopanel-apache@<логин>.service`, `config <юнит php-fpm ветки>` (`config php8.4-fpm.service`, на EL — `config php84-php-fpm.service`: у веток Remi один и тот же бинарник `php-fpm`).
 - Строки `mp doctor` об обновлении до 0.9.0, стеке и других механизмах 0.9.0 (тексты сервера — на английском):
   - `service apache2.service` — общий Apache 0.8.19 ещё работает (и где стоит переезд сайтов на Apache аккаунтов: задание в очереди, неудачи и время следующей попытки) или выключен, но включён в автозагрузку: при следующей загрузке он стартовал бы с общей конфигурацией 0.8.19 — `systemctl disable apache2`; остановленный, пока на нём ещё есть непереехавшие сайты, — провал: они отвечают 502, нужен `systemctl start apache2.service`;
   - `apache move` — переезд на Apache аккаунтов не закончен: какие сайты ещё обслуживает общий `apache2.service` и у каких аккаунтов свой Apache появится с первым переехавшим сайтом (до тех пор он не проверяется);

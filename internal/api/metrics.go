@@ -22,6 +22,7 @@ import (
 	"monopanel/internal/apitypes"
 	"monopanel/internal/buildinfo"
 	"monopanel/internal/store"
+	"monopanel/internal/systemd"
 	"monopanel/internal/updater"
 )
 
@@ -284,13 +285,15 @@ func (s *Server) registerMetrics() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "system-logs", Method: http.MethodGet, Path: "/system/logs/{unit}", Summary: "Journal of a service (admin)", Tags: []string{"system"}, Security: secured, Metadata: adminOnly,
 	}, func(ctx context.Context, in *serviceLogsInput) (*logsOutput, error) {
-		unit := in.Unit
-		if !strings.Contains(unit, ".") {
-			unit += ".service"
+		// As systemctl takes it: php8.4-fpm is php8.4-fpm.service, a dot
+		// alone makes no unit type.
+		unit := systemd.UnitName(in.Unit)
+		if !systemd.ValidUnitName(unit) {
+			return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("%q is not a unit name: letters, digits and _ . @ : - with a type such as .service (nginx, php8.4-fpm, monopanel-apache@<login>)", in.Unit))
 		}
 		res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "journalctl", Args: []string{"-u", unit, "-n", strconv.Itoa(in.Lines), "--no-pager", "-o", "short-iso"}, TimeoutSeconds: 30})
 		if err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+			return nil, agentStatus(err.Error(), err)
 		}
 		return &logsOutput{Body: apitypes.LogTail{Path: "journal:" + unit, Lines: lastLines(res.Output, in.Lines)}}, nil
 	})
@@ -414,7 +417,14 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 
 	web := s.profile.Web()
 	units := []string{web.NginxService}
-	validators := [][]string{web.NginxCheckArgv}
+	// Each configuration check is named after what it checks: the binary
+	// alone does not tell Remi's branches apart, every one of them is
+	// .../sbin/php-fpm.
+	type validator struct {
+		name string
+		argv []string
+	}
+	validators := []validator{{"config " + path.Base(web.NginxCheckArgv[0]), web.NginxCheckArgv}}
 	// The accounts' Apaches: each its unit and apache2 -t on its httpd.conf
 	// (whose runtime directory apache2 -t wants to see) — but those an
 	// unfinished move has not reached yet, which have neither (apacheDoctor
@@ -428,7 +438,7 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 		inst := apacheInstanceOf(login)
 		units = append(units, unit)
 		if err := s.ensureApacheRunDir(actx, inst); err == nil {
-			validators = append(validators, inst.check)
+			validators = append(validators, validator{"config " + unit, inst.check})
 		}
 	}
 	if s.apacheInstalled(actx) {
@@ -441,7 +451,7 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 			if v.Status == store.PHPInstalled {
 				units = append(units, v.FPMService)
 				if l := phpLayout(s, v.Version); l != nil {
-					validators = append(validators, l.FPMCheckArgv)
+					validators = append(validators, validator{"config " + l.FPMService, l.FPMCheckArgv})
 				}
 			}
 		}
@@ -456,6 +466,11 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 		units = append(units, nftUnit)
 	}
 	units = append(units, mailUnits(s.loadMailConfig(actx))...)
+	// What the panel installed beside the stack and sites depend on —
+	// memcached, Sphinx, the accounts' Valkey instances — goes through the
+	// same check: a stopped cache or search is a failure like a stopped
+	// php-fpm.
+	units = append(units, s.toolUnits(actx)...)
 	for _, u := range units {
 		st, err := s.agent.Service(actx, u, "status")
 		switch {
@@ -471,13 +486,10 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 			add(check("service "+u, "fail", st.Status.ActiveState+" ("+st.Status.SubState+")"))
 		}
 	}
-	for _, v := range validators {
-		name := "config " + path.Base(v[0])
-		if login, ok := confcheck.ApacheInstanceCheckLogin(v); ok {
-			name = "config " + confcheck.ApacheInstanceUnit(login)
-		}
+	for _, val := range validators {
+		name := val.name
 		vctx, vcancel := context.WithTimeout(actx, s.doctorCheckLimit)
-		_, err := s.agent.ApplyConfigSet(vctx, &agent.ApplyConfigSetRequest{Validate: [][]string{v}, Origin: "doctor"})
+		_, err := s.agent.ApplyConfigSet(vctx, &agent.ApplyConfigSetRequest{Validate: [][]string{val.argv}, Origin: "doctor"})
 		vcancel()
 		switch {
 		case err == nil:

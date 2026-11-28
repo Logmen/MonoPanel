@@ -88,27 +88,26 @@ func (s *Server) phpModules(ctx context.Context, version string) ([]apitypes.PHP
 		name := strings.TrimSuffix(e.Name, ".ini")
 		out = append(out, apitypes.PHPExtension{Name: name, Enabled: enabled[name], Critical: criticalExtensions[name], Installed: true})
 	}
-	out = withBuiltInExtensions(out, version)
+	out = withBuiltInExtensions(out, osprofile.PHP(s.profile, version))
 	out = s.withOfferedExtensions(out, version)
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
 
-// builtInExtension says whether a branch has the extension compiled in:
+// withBuiltInExtensions marks what the branch has compiled in
+// (PHPLayout.BuiltInExtensions) as built in and on, and lists it where no
+// ini names it. Which ones those are depends on where the branch comes from:
 // from PHP 8.5 opcache is part of PHP itself, always loaded, and its ini
 // holds settings only (no zend_extension line on Remi), so the ini alone
-// would show it switched off and a toggle would only restart FPM.
-func builtInExtension(version, name string) bool {
-	return name == "opcache" && !versionLess(version, "8.5")
-}
-
-// withBuiltInExtensions marks what the branch has compiled in as built in
-// and on, and lists it where no ini names it.
-func withBuiltInExtensions(list []apitypes.PHPExtension, version string) []apitypes.PHPExtension {
-	for _, name := range []string{"opcache"} {
-		if !builtInExtension(version, name) {
-			continue
-		}
+// would show it switched off and a toggle would only restart FPM; Debian's
+// packaging has sodium in php<v>-common from 7.3, with neither an ini nor a
+// php<v>-sodium package to install, and Remi has sockets in its php-common
+// from 8.5, while Debian's 8.5 still loads it from sockets.ini.
+func withBuiltInExtensions(list []apitypes.PHPExtension, layout *osprofile.PHPLayout) []apitypes.PHPExtension {
+	if layout == nil {
+		return list
+	}
+	for _, name := range layout.BuiltInExtensions {
 		found := false
 		for i := range list {
 			if list[i].Name == name {
@@ -300,7 +299,7 @@ func (s *Server) phpModulesEL(ctx context.Context, version string) ([]apitypes.P
 		}
 		out = append(out, apitypes.PHPExtension{Name: name, Enabled: enabled, Critical: criticalExtensions[name], Installed: true})
 	}
-	out = withBuiltInExtensions(out, version)
+	out = withBuiltInExtensions(out, osprofile.PHP(s.profile, version))
 	out = s.withOfferedExtensions(out, version)
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil

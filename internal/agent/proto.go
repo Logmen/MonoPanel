@@ -144,7 +144,7 @@ type EnsureUnixUserResponse struct {
 // ServiceRequest acts on a systemd unit.
 type ServiceRequest struct {
 	Unit   string `json:"unit"`
-	Action string `json:"action"` // start stop reload restart reload-or-restart enable disable status daemon-reload
+	Action string `json:"action"` // start stop reload restart reload-or-restart enable disable status daemon-reload reset-failed
 }
 
 // ServiceResponse returns the unit state after the action.

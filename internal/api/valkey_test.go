@@ -174,8 +174,11 @@ func TestValkeyInstances(t *testing.T) {
 	if !slices.Contains(removed, "/etc/systemd/system/monopanel-valkey-alex-cache.service") || !slices.Contains(removed, "/var/lib/monopanel-valkey/alex-cache") {
 		t.Fatalf("the unit and the snapshots must go: %v", removed)
 	}
-	if act := f.agent.UnitAction("monopanel-valkey-alex-cache.service"); act != "disable" {
-		t.Fatalf("cache not stopped: %q", act)
+	// Stopped and disabled, and its failed record, if any, reset last.
+	acts := f.agent.ServiceActions()
+	stop, reset := slices.Index(acts, "monopanel-valkey-alex-cache.service stop"), slices.Index(acts, "monopanel-valkey-alex-cache.service reset-failed")
+	if stop < 0 || reset < stop || !slices.Contains(acts, "monopanel-valkey-alex-cache.service disable") {
+		t.Fatalf("cache not stopped: %q", acts)
 	}
 	f.call(http.MethodDelete, "/users/alex/valkey/cache", nil, http.StatusNotFound, nil)
 }

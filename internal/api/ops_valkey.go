@@ -172,7 +172,8 @@ func (s *Server) applyValkey(ctx context.Context, v *store.ValkeyInstance, l *os
 }
 
 // removeValkey stops the instance and deletes its unit and snapshots: the
-// sessions instance keeps the data of logged-in visitors.
+// sessions instance keeps the data of logged-in visitors. A failed one's
+// record in systemd goes last, as an app's does (removeApp).
 func (s *Server) removeValkey(ctx context.Context, v *store.ValkeyInstance) error {
 	unit := v.Unit()
 	s.agent.Service(ctx, unit, "stop")    //nolint:errcheck // may not be running
@@ -183,8 +184,11 @@ func (s *Server) removeValkey(ctx context.Context, v *store.ValkeyInstance) erro
 	if _, err := s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: []string{path.Join(valkeyStateDir, v.Name())}, Recursive: true}); err != nil {
 		return err
 	}
-	_, err := s.agent.Service(ctx, "", "daemon-reload")
-	return err
+	if _, err := s.agent.Service(ctx, "", "daemon-reload"); err != nil {
+		return err
+	}
+	s.agent.Service(ctx, unit, "reset-failed") //nolint:errcheck // nothing to reset when it had not failed
+	return nil
 }
 
 func (s *Server) valkeyStatus(ctx context.Context, v *store.ValkeyInstance) *apitypes.ValkeyStatus {

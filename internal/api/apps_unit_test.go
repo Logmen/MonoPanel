@@ -15,6 +15,7 @@ const appUnitPath = "/etc/systemd/system/monopanel-app-alex-bot.service"
 func appFixture(t *testing.T) *siteFixture {
 	t.Helper()
 	f := newSiteFixture(t)
+	f.s.appSettle = 0 // no app of the fake stops after its start
 	u, err := f.db.GetUserByLogin(f.ctx, "alex")
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +93,7 @@ func TestAppUnitCarriesEveryField(t *testing.T) {
 		"Description=MonoPanel app alex/bot — app.example.org backend\n",
 		// the account's own env file is read as the account, not by
 		// systemd as root
-		"ExecStart=/usr/bin/monopanel app-exec --env-file /var/www/alex/data/.env -- /usr/bin/python3 -m http.server 3000\n",
+		"ExecStart=/usr/bin/monopanel app-exec --env-file /var/www/alex/data/.env --expand -- /usr/bin/python3 -m http.server 3000\n",
 		"WorkingDirectory=/var/www/alex/data\n",
 		// the panel's root-only file; the account's own, read later by
 		// app-exec, wins, as its file always won over Environment= lines

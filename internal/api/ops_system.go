@@ -38,7 +38,9 @@ func (s *Server) knownUnits() []string {
 			}
 		}
 	}
-	return units
+	// memcached, Sphinx and the accounts' Valkey instances, which sites
+	// depend on: a stopped one shows on the dashboard and in mp status.
+	return append(units, s.toolUnits(context.Background())...)
 }
 
 func (s *Server) registerSystem() {

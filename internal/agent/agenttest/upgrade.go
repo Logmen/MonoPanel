@@ -10,6 +10,7 @@ import (
 
 	"monopanel/internal/agent"
 	"monopanel/internal/osprofile"
+	"monopanel/internal/systemd"
 )
 
 // Refusal is a check NewBinaryRefuses fails with Output once "upgrade"
@@ -51,9 +52,7 @@ func (a *Agent) failedRestart(body []byte) string {
 		return ""
 	}
 	for _, u := range append(append([]string{}, req.Reload...), req.Restart...) {
-		if !strings.Contains(u, ".") {
-			u += ".service"
-		}
+		u = systemd.UnitName(u)
 		out, ok := a.RestartFails[u]
 		if !ok {
 			continue
@@ -389,9 +388,7 @@ func (a *Agent) upgrade(pkgs []string) any {
 // restarted forgets that a unit runs a replaced binary once a restart (or a
 // stop) ended its process; a reload keeps the old binary. The caller holds mu.
 func (a *Agent) restarted(unit, action string) {
-	if !strings.Contains(unit, ".") {
-		unit += ".service"
-	}
+	unit = systemd.UnitName(unit)
 	switch action {
 	case "restart", "stop":
 		delete(a.BinaryReplaced, unit)

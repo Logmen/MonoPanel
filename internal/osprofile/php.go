@@ -31,6 +31,11 @@ type PHPLayout struct {
 	// branches lack some extensions).
 	CorePackages  []string `json:"core_packages"`
 	ExtraPackages []string `json:"extra_packages"`
+	// BuiltInExtensions are compiled into this branch's PHP: always loaded,
+	// no package of their own and no ini that switches them (opcache from
+	// 8.5; on Debian and Ubuntu sodium from 7.3, on Remi sockets from 8.5).
+	// The extension list shows them on and refuses to switch them.
+	BuiltInExtensions []string `json:"built_in_extensions,omitempty"`
 	// RepoPackages are the packages of the repository itself (used to detect
 	// whether the version is installed): the FPM package.
 	FPMPackage string `json:"fpm_package"`
@@ -127,7 +132,11 @@ func suryLayout(v string) PHPLayout {
 				continue
 			}
 		case "sodium":
-			if versionLess(v, "7.2") {
+			// Sury builds php<v>-sodium for 7.0–7.2 only (the PECL
+			// libsodium before 7.2, the bundled one in 7.2): from 7.3
+			// sodium is compiled into php<v>-common, and the name is in no
+			// repository.
+			if versionLess(v, "7.0") || !versionLess(v, "7.3") {
 				continue
 			}
 		case "imap":
@@ -136,6 +145,12 @@ func suryLayout(v string) PHPLayout {
 			}
 		}
 		l.ExtraPackages = append(l.ExtraPackages, "php"+v+"-"+e)
+	}
+	if !versionLess(v, "7.3") {
+		l.BuiltInExtensions = append(l.BuiltInExtensions, "sodium")
+	}
+	if !versionLess(v, "8.5") {
+		l.BuiltInExtensions = append(l.BuiltInExtensions, "opcache")
 	}
 	return l
 }
@@ -159,6 +174,12 @@ func remiLayout(v string) PHPLayout {
 	l.FPMCheckArgv = []string{l.FPMBinary, "-t", "-y", l.FPMConf}
 	l.CorePackages = []string{short + "-php-fpm", short + "-php-cli", short + "-php-mysqlnd", short + "-php-mbstring", short + "-php-intl", short + "-php-gd", short + "-php-pecl-zip", short + "-php-xml", short + "-php-soap", short + "-php-bcmath", short + "-php-opcache", short + "-php-pdo", short + "-php-process"}
 	l.ExtraPackages = []string{short + "-php-gmp", short + "-php-pecl-imagick", short + "-php-pecl-redis6", short + "-php-pecl-apcu", short + "-php-pecl-igbinary", short + "-php-pecl-memcached", short + "-php-pecl-memcache", short + "-php-ldap", short + "-php-sodium"}
+	if !versionLess(v, "8.5") {
+		// Remi compiles both into php<XY>-php-common from 8.5 (it provides
+		// php85-php-sockets and php85-php-opcache): no .so, and php.d has no
+		// ini for sockets at all and one of settings alone for opcache.
+		l.BuiltInExtensions = []string{"opcache", "sockets"}
+	}
 	return l
 }
 
