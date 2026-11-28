@@ -373,3 +373,56 @@ func TestRevokedTokenTakesItsBox(t *testing.T) {
 		t.Error("the Settings page no longer drops the box of a revoked token")
 	}
 }
+
+// A site whose certificate expired says so on the SSL page, as an error: an
+// imported certificate nobody renews read as "awaiting certificate", as if
+// an order were under way.
+func TestSiteWithAnExpiredCertificateSaysSo(t *testing.T) {
+	b, err := os.ReadFile("src/routes/ssl/+page.svelte")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := markup(string(b))
+	for _, want := range []string{"c?.status === 'expired' ? 'tag-err' : 'tag-warn'", "c?.status === 'expired' ? t('common.expired') : t('ssl.awaitingCert')"} {
+		if !strings.Contains(src, want) {
+			t.Errorf("the Sites block of the SSL page lacks %s", want)
+		}
+	}
+}
+
+// The restore dialog takes one path a line, as mp backup restore takes one
+// path an --include: a ticked file whose name holds a comma (a,b.txt) stays
+// whole, where splitting on commas made two paths of it and refused one.
+func TestRestorePathsAreOneALine(t *testing.T) {
+	b, err := os.ReadFile("src/routes/backups/+page.svelte")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	if !strings.Contains(src, "rest.include.split('\\n')") || strings.Contains(src, "split(/[\\n,]+/)") {
+		t.Error("the restore paths are not split on line breaks alone")
+	}
+	for _, want := range []string{": [...includes, p]).join('\\n');", "rest.include = [...includes, p].join('\\n');"} {
+		if !strings.Contains(src, want) {
+			t.Errorf("the ticked or added paths are not joined with line breaks: %s", want)
+		}
+	}
+}
+
+// An alias's recipients are listed once on the mail page, as in the CLI and
+// the TUI: a row 0.9.13 saved may repeat one (box@d, box@d).
+func TestAliasRecipientsListedOnce(t *testing.T) {
+	b, err := os.ReadFile("src/routes/mail/+page.svelte")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	for _, want := range []string{"if (seen.has(k)) return false;", "{recipientList(a.destination).join(', ')}", "destinations: recipientList(a.destination).join('\\n')"} {
+		if !strings.Contains(src, want) {
+			t.Errorf("the mail page lacks %s", want)
+		}
+	}
+	if strings.Contains(src, "{addressList(a.destination)") {
+		t.Error("the alias table splits the stored recipients itself again")
+	}
+}

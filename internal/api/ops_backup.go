@@ -188,6 +188,9 @@ func (s *Server) registerBackups() {
 		if err := resticrepo.Check(b.Repository, s.cfg.WWWRoot, s.cfg.ConfigDir); err != nil {
 			return nil, huma.Error422UnprocessableEntity("the repository " + strconv.Quote(b.Repository) + " is not allowed: " + err.Error())
 		}
+		if err := resticrepo.CheckNew(b.Repository, s.cfg.DataDir); err != nil {
+			return nil, huma.Error422UnprocessableEntity("the repository " + strconv.Quote(b.Repository) + " is not allowed: " + err.Error())
+		}
 		keep := func(v *int, def int) int {
 			if v == nil {
 				return def

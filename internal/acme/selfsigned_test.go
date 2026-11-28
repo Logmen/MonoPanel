@@ -65,10 +65,12 @@ func TestParsedNamesOnce(t *testing.T) {
 	}
 }
 
-// The panel's own self-signed certificate is made again when the host's
-// names or addresses are no longer the ones it carries (an address moved),
-// or its key does not go with it; the same names in another order, or a
-// certificate the panel did not make, stay.
+// The panel's own self-signed certificate is made again when one of the
+// host's names or addresses is missing from it (an address moved, one more),
+// or its key does not go with it; the same names in another order, a name it
+// carries that the host gave up (a VIP that went to the other node: every
+// certificate made again is a new fingerprint), or a certificate the panel
+// did not make, stay.
 func TestSelfSignedStale(t *testing.T) {
 	dir := t.TempDir()
 	cp, kp := filepath.Join(dir, "panel.crt"), filepath.Join(dir, "panel.key")
@@ -90,7 +92,8 @@ func TestSelfSignedStale(t *testing.T) {
 		{[]string{"2001:db8:0:0::163", "10.14.16.163", "New.Qaj.Example.", "localhost", "127.0.0.1"}, false},
 		{[]string{"new.qaj.example", "10.14.16.162", "2001:db8::163"}, true},                 // the address moved
 		{[]string{"new.qaj.example", "10.14.16.163", "10.14.16.162", "2001:db8::163"}, true}, // one more
-		{[]string{"new.qaj.example", "2001:db8::163"}, true},                                 // one given up
+		{[]string{"new.qaj.example", "2001:db8::163"}, false},                                // one given up
+		{[]string{"new.qaj.example"}, false},                                                 // all given up
 		{[]string{"panel.qaj.example", "10.14.16.163", "2001:db8::163"}, true},               // another hostname
 	} {
 		if got := SelfSignedFileStale(cp, kp, tc.names); got != tc.stale {

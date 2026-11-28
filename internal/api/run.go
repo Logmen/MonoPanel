@@ -98,6 +98,8 @@ func (s *Server) Listen(ctx context.Context) (_ *Listeners, err error) {
 func (s *Server) Serve(ctx context.Context, l *Listeners) error {
 	// Before the first request: a forged migration token must not get one.
 	s.revokeForgedMigrationTokens(ctx)
+	// Once: the names certificates of OpenSSL 4 listed twice.
+	s.repairCertNames(ctx)
 	tlsSrv := &http.Server{
 		Addr:              s.cfg.Web.Listen,
 		Handler:           s.Handler(),

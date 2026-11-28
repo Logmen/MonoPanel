@@ -498,7 +498,9 @@ func Run(ctx context.Context, opts Options, out io.Writer) (*Result, error) {
 		return nil, err
 	}
 	switch {
-	case remade:
+	case remade && !api.PanelServesIssued(cfg):
+		// Said only when it is what the panel serves: behind an issued
+		// certificate the fallback changes nothing anybody sees.
 		step(T("самоподписанный сертификат выпущен заново для нынешних имён и адресов хоста (отпечаток сменился): %s", "self-signed certificate made again for the host's current names and addresses (its fingerprint changed): %s"), certPath)
 	case created:
 		step(T("самоподписанный сертификат: %s", "self-signed certificate: %s"), certPath)

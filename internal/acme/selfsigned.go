@@ -107,10 +107,14 @@ func WriteSelfSigned(certPath, keyPath string, names []string) error {
 
 // SelfSignedStale says whether a certificate and its key (PEM) are a
 // self-signed certificate of the panel's own (SelfSignedOrg) that has to be
-// made again: its names are not the ones a new one for names would carry —
-// the host got another address (an IP moved, mp site move-ip) or another
-// name — or the key does not go with it. A certificate of anybody else's,
-// or one that does not parse, is left alone (false).
+// made again: a name or an address of names is missing from it — the host
+// got another address (an IP moved, mp site move-ip) or another name — or
+// the key does not go with it. A name it carries that names no longer has
+// is no reason: an address that went to the other node (a keepalived VIP)
+// or with a tunnel comes back, and every certificate made again is a new
+// fingerprint, which the browsers that accepted the old one warn about. A
+// certificate of anybody else's, or one that does not parse, is left alone
+// (false).
 func SelfSignedStale(certPEM, keyPEM []byte, names []string) bool {
 	block, _ := pem.Decode(certPEM)
 	if block == nil || block.Type != "CERTIFICATE" {
@@ -124,10 +128,7 @@ func SelfSignedStale(certPEM, keyPEM []byte, names []string) bool {
 		return true
 	}
 	dns, ips := selfSignedNames(names)
-	if !sameSet(dns, normalizedDNS(leaf.DNSNames)) {
-		return true
-	}
-	return !sameSet(ipStrings(ips), ipStrings(leaf.IPAddresses))
+	return !subset(dns, normalizedDNS(leaf.DNSNames)) || !subset(ipStrings(ips), ipStrings(leaf.IPAddresses))
 }
 
 // SelfSignedFileStale is SelfSignedStale for the files of a pair; files
@@ -160,9 +161,12 @@ func ipStrings(ips []net.IP) []string {
 	return out
 }
 
-func sameSet(a, b []string) bool {
-	a, b = slices.Clone(a), slices.Clone(b)
-	slices.Sort(a)
-	slices.Sort(b)
-	return slices.Equal(slices.Compact(a), slices.Compact(b))
+// subset reports whether every one of a is in b.
+func subset(a, b []string) bool {
+	for _, n := range a {
+		if !slices.Contains(b, n) {
+			return false
+		}
+	}
+	return true
 }

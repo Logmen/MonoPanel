@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -18,8 +19,15 @@ import (
 // certHolder serves the panel's own TLS certificate and hot-swaps it: an
 // issued certificate for web.hostname wins over the self-signed fallback.
 type certHolder struct {
-	cfg  config.Config
-	log  *slog.Logger
+	cfg config.Config
+	log *slog.Logger
+	// mu makes a Reload one step: it may write the self-signed fallback
+	// over its files, the key and then the certificate, and it is called
+	// from the 12-hour tick, mp site move-ip, certificate jobs and requests,
+	// possibly at once. Two at once would rename their keys and certificates
+	// into place in turn (A's key, B's key, B's certificate, A's
+	// certificate), leaving a pair that does not go together.
+	mu   sync.Mutex
 	cur  atomic.Pointer[tls.Certificate]
 	info atomic.Pointer[apitypes.TLSInfo]
 	// files are the certificate and key files served now.
@@ -37,6 +45,8 @@ func newCertHolder(cfg config.Config, log *slog.Logger) *certHolder {
 // Reload picks the best certificate available right now: the one of the
 // panel's own name, else one that covers it (a wildcard), else self-signed.
 func (h *certHolder) Reload() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if name := acme.NormalizeName(h.cfg.Web.Hostname); name != "" {
 		dir := filepath.Join(h.cfg.DataDir, "certs", name)
 		if h.load(filepath.Join(dir, "fullchain.pem"), filepath.Join(dir, "privkey.pem")) {
@@ -55,12 +65,13 @@ func (h *certHolder) Reload() error {
 	} else if created {
 		h.log.Info("generated self-signed certificate", "cert", certPath)
 	} else if acme.SelfSignedFileStale(certPath, keyPath, names) {
-		// The host's addresses or name are no longer the ones the panel's
-		// own certificate names (new.qaj.kz, 2026-11: after mp site move-ip
-		// it named the address the host had given up, and https://<the new
-		// one>:8443 failed the name check even for a client that trusts
-		// it): it is made again. Nobody else's certificate is touched, and
-		// one that cannot be written keeps being served.
+		// One of the host's addresses or its name is missing from the
+		// panel's own certificate (new.qaj.kz, 2026-11: after mp site
+		// move-ip it named the address the host had given up, not the new
+		// one, and https://<the new one>:8443 failed the name check even
+		// for a client that trusts it): it is made again. Nobody else's
+		// certificate is touched, and one that cannot be written keeps
+		// being served.
 		if err := acme.WriteSelfSigned(certPath, keyPath, names); err != nil {
 			h.log.Warn("self-signed certificate: the host's names changed, but it could not be made again", "cert", certPath, "err", err)
 		} else {
@@ -77,17 +88,42 @@ func (h *certHolder) Reload() error {
 
 // load serves an issued certificate's files if they hold a valid one.
 func (h *certHolder) load(certPath, keyPath string) bool {
+	cert := validPair(certPath, keyPath)
+	if cert == nil {
+		return false
+	}
+	h.set(cert, "acme", certPath, keyPath)
+	return true
+}
+
+// validPair is the pair of the files if they hold a certificate and its key
+// and the certificate has not run out; nil otherwise.
+func validPair(certPath, keyPath string) *tls.Certificate {
 	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
-		return false
+		return nil
 	}
 	leaf, err := x509.ParseCertificate(cert.Certificate[0])
 	if err != nil || !time.Now().Before(leaf.NotAfter) {
-		return false
+		return nil
 	}
 	cert.Leaf = leaf
-	h.set(&cert, "acme", certPath, keyPath)
-	return true
+	return &cert
+}
+
+// PanelServesIssued says whether the panel serves a certificate issued for
+// its hostname rather than the self-signed fallback: the first one Reload
+// looks for, under the hostname's own name, is in place and valid (mp
+// setup, which says that the fallback was made again only when it is the
+// one served). A wildcard that covers the name is in the panel's database
+// and not looked for here.
+func PanelServesIssued(cfg config.Config) bool {
+	name := acme.NormalizeName(cfg.Web.Hostname)
+	if name == "" {
+		return false
+	}
+	dir := filepath.Join(cfg.DataDir, "certs", name)
+	return validPair(filepath.Join(dir, "fullchain.pem"), filepath.Join(dir, "privkey.pem")) != nil
 }
 
 // Files are the certificate and key files the panel serves now.

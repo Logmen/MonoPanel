@@ -200,6 +200,31 @@ func (s *Server) mailFollowsCert(ctx context.Context, c *store.Certificate) {
 	}
 }
 
+// settingCertNamesOnce marks the one pass that listed each name of the
+// stored certificates once.
+const settingCertNamesOnce = "certs.names_once"
+
+// repairCertNames lists each name of every stored certificate once, once
+// after an upgrade: up to 0.9.13 a record took the names of a certificate as
+// they were, and one OpenSSL 4 made (it copies the CN into the SAN it is
+// given) listed its first name twice. Imports and renewals read each name
+// once now (acme.ParseCertificatePEM). A pass that fails leaves the flag
+// unset: the next start tries again.
+func (s *Server) repairCertNames(ctx context.Context) {
+	if v, _ := s.db.GetSetting(ctx, settingCertNamesOnce); v != "" {
+		return
+	}
+	changed, err := s.db.CertNamesOnce(ctx)
+	if err != nil {
+		s.log.Warn("certificates: the names listed twice are not repaired; the next start tries again", "err", err)
+		return
+	}
+	for _, name := range changed {
+		s.log.Info("certificate: each of its names is listed once now", "cert", name)
+	}
+	s.db.SetSetting(ctx, settingCertNamesOnce, "1") //nolint:errcheck // retried at the next start
+}
+
 // certCovers says whether a certificate's names cover name: carry it (a
 // wildcard record's own name as well) or cover it by a wildcard.
 func certCovers(names []string, name string) bool {

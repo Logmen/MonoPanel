@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net"
 	"strings"
 	"time"
 )
@@ -168,6 +169,84 @@ func (d *DB) ListCertificatesForRenewal(ctx context.Context, before time.Time) (
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// CertNamesOnce lists each name of every stored certificate once: two
+// spellings of a name (case, a trailing dot, an address written out) are
+// one, and the first of them stays where it is. A certificate OpenSSL 4 made
+// carries its first name twice — it copies the CN into the SAN it is given —
+// and up to 0.9.13 the record listed it twice (mp ssl list, the Web UI, the
+// names a renewal ordered). It returns the names of the records it changed.
+// A record is written only while its names are still the ones read: one
+// a renewal saved meanwhile keeps what the renewal wrote.
+func (d *DB) CertNamesOnce(ctx context.Context) ([]string, error) {
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+	type fix struct {
+		id        int64
+		name, was string
+		names     []string
+	}
+	// Read to the end before anything is written: the transaction is on
+	// one connection.
+	fixes, err := func() ([]fix, error) {
+		rows, err := tx.QueryContext(ctx, `SELECT id, name, names FROM certificates ORDER BY id`)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []fix
+		for rows.Next() {
+			var f fix
+			if err := rows.Scan(&f.id, &f.name, &f.was); err != nil {
+				return nil, err
+			}
+			var names []string
+			if json.Unmarshal([]byte(f.was), &names) != nil {
+				continue
+			}
+			if f.names = namesOnce(names); len(f.names) < len(names) {
+				out = append(out, f)
+			}
+		}
+		return out, rows.Err()
+	}()
+	if err != nil {
+		return nil, err
+	}
+	var changed []string
+	for _, f := range fixes {
+		raw, _ := json.Marshal(f.names)
+		res, err := tx.ExecContext(ctx, `UPDATE certificates SET names=? WHERE id=? AND names=?`, string(raw), f.id, f.was)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			changed = append(changed, f.name)
+		}
+	}
+	return changed, tx.Commit()
+}
+
+// namesOnce is names with each name once, the first spelling of it kept.
+func namesOnce(names []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		key := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(n), "."))
+		if ip := net.ParseIP(key); ip != nil {
+			key = ip.String()
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, n)
+	}
+	return out
 }
 
 // SetCertificateStatus records the outcome of an issue attempt.

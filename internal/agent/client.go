@@ -297,6 +297,12 @@ func (c *Client) RemoveUnit(ctx context.Context, req *RemoveUnitRequest) (*Remov
 	return &r, c.call(ctx, "/v1/units/remove", req, &r)
 }
 
+// KeptFiles lists what the web root holds that no account owns.
+func (c *Client) KeptFiles(ctx context.Context) (*KeptFilesResponse, error) {
+	var r KeptFilesResponse
+	return &r, c.call(ctx, "/v1/users/kept", &KeptFilesRequest{}, &r)
+}
+
 // ListDir lists an allow-listed configuration directory.
 func (c *Client) ListDir(ctx context.Context, path string) (*ListDirResponse, error) {
 	var r ListDirResponse

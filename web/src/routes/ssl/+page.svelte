@@ -313,7 +313,8 @@
         {@const miss = uncovered(s, c)}
         <tr class="rise" style="--i:{i}">
           <td data-label={t('ssl.colSite')} class="font-mono font-medium"><a href="/sites/{s.domain}">{s.domain}</a>{#if s.aliases?.length}<div class="text-xs text-muted">{s.aliases.join(', ')}</div>{/if}</td>
-          <td data-label="SSL"><span class="tag {s.ssl === 'auto' ? (c?.status === 'valid' ? 'tag-ok' : 'tag-warn') : 'tag-muted'}">{s.ssl === 'auto' ? (c?.status === 'valid' ? 'https' : t('ssl.awaitingCert')) : t('ssl.noHttps')}</span></td>
+          <!-- An expired certificate is not an order under way: an imported one nobody renews stays expired. -->
+          <td data-label="SSL"><span class="tag {s.ssl === 'auto' ? (c?.status === 'valid' ? 'tag-ok' : c?.status === 'expired' ? 'tag-err' : 'tag-warn') : 'tag-muted'}">{s.ssl === 'auto' ? (c?.status === 'valid' ? 'https' : c?.status === 'expired' ? t('common.expired') : t('ssl.awaitingCert')) : t('ssl.noHttps')}</span></td>
           <!-- One block: on a phone the cell is a flex row, and loose parts would squeeze the name into a column. -->
           <td data-label={t('ssl.colCert')}>{#if c}<div class="min-w-0"><span class="font-mono text-xs">{c.name}</span> {@render certStatus(c, false)}{#if miss.length}<div class="text-xs text-warn">{t('ssl.notCovered', { names: miss.join(', ') })}</div>{/if}</div>{:else}<span class="text-muted">—</span>{/if}</td>
           <td data-label={t('ssl.colIssuer')} class="text-muted">{c?.issuer || '—'}</td>

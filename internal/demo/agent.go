@@ -173,6 +173,11 @@ func (a *Agent) Handler() http.Handler {
 	r.Post("/v1/file/read", handle(a.readFile))
 	r.Post("/v1/user/password", handle(a.setUnixPassword))
 	r.Post("/v1/user/remove", handle(a.removeUnixUser))
+	// The pretend accounts' homes are made and removed in its maps: none
+	// is kept.
+	r.Post("/v1/users/kept", handle(func(context.Context, *agent.KeptFilesRequest) (*agent.KeptFilesResponse, error) {
+		return &agent.KeptFilesResponse{Entries: []agent.KeptFile{}}, nil
+	}))
 	r.Post("/v1/runas", handle(a.runAsUser))
 	r.Post("/v1/service", handle(a.service))
 	r.Post("/v1/pkg", handle(a.pkg))
