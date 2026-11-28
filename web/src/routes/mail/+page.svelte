@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, ApiError } from '$lib/api';
+  import { api, ApiError, bytes } from '$lib/api';
   import { auth, notify } from '$lib/state.svelte';
   import PageHead from '$lib/components/PageHead.svelte';
   import Skeleton from '$lib/components/Skeleton.svelte';
@@ -448,13 +448,14 @@
       <button class="btn btn-primary">{t('mail.createBox')}</button>
     </form>
     <div class="card overflow-x-auto p-0 rise">
-      <table class="tbl"><thead><tr><th>{t('mail.address')}</th><th>{t('common.name')}</th><th>{t('mail.quota')}</th><th>{t('mail.state')}</th><th></th></tr></thead>
+      <table class="tbl"><thead><tr><th>{t('mail.address')}</th><th>{t('common.name')}</th><th>{t('mail.quota')}</th><th>{t('mail.used')}</th><th>{t('mail.state')}</th><th></th></tr></thead>
         <tbody>
           {#each boxes as b, i}
             <tr class="rise" style="--i:{i}">
               <td data-label={t('mail.address')} class="font-mono font-medium">{b.address}</td>
               <td data-label={t('common.name')}>{b.name || '—'}</td>
               <td data-label={t('mail.quota')} class="tabular-nums">{b.quota_mb ? t('mail.mb', { n: b.quota_mb }) : t('mail.noLimit')}</td>
+              <td data-label={t('mail.used')} class="tabular-nums text-muted">{bytes(b.size_bytes)}</td>
               <td data-label={t('mail.state')}><span class={b.active ? 'text-ok' : 'text-muted'}>{b.active ? t('mail.boxActive') : t('mail.boxDisabled')}</span></td>
               <td data-label=""><div class="row-actions">
                 <button class="btn btn-sm" onclick={() => editBox(b)} title={t('mail.editBox')}><Icon name="pencil" size={13} /></button>
@@ -464,7 +465,7 @@
               </div></td>
             </tr>
           {/each}
-          {#if !boxes.length}<Empty text={t('mail.noBoxes')} cols={5} />{/if}
+          {#if !boxes.length}<Empty text={t('mail.noBoxes')} cols={6} />{/if}
         </tbody></table>
     </div>
   {:else}
@@ -508,6 +509,7 @@
           <div class="font-mono text-xs break-all select-all">{r.value}</div>
           {#if r.found && r.status !== 'ok'}<div class="text-xs text-muted mt-1 break-all">{t('mail.dnsNow', { found: r.found })}</div>{/if}
           {#if r.note}<div class="text-xs text-muted mt-1">{r.note}</div>{/if}
+          {#if r.warning}<div class="text-xs text-warn mt-1">{r.warning}</div>{/if}
         </div>
       {/each}
     </div>

@@ -152,6 +152,14 @@ func mailCmd() *cobra.Command {
 	return c
 }
 
+// mailName is a domain or an address the way the panel keeps it — lower case,
+// without the trailing dot — for what a command says it did: the API takes
+// every spelling it accepts when a domain is added, and answers a deletion
+// with no body to take the name from.
+func mailName(s string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(s), "."))
+}
+
 func until(st *apitypes.MailStatus) string {
 	if st.CertUntil == nil {
 		return ""
@@ -266,7 +274,7 @@ func mailDomainCmd() *cobra.Command {
 		if err := cl.DeleteMailDomain(cmd.Context(), args[0]); err != nil {
 			return err
 		}
-		fmt.Printf(T("домен %s удалён\n", "domain %s deleted\n"), args[0])
+		fmt.Printf(T("домен %s удалён\n", "domain %s deleted\n"), mailName(args[0]))
 		return nil
 	}}
 
@@ -282,7 +290,10 @@ func mailDomainCmd() *cobra.Command {
 		if g.json {
 			return printJSON(d)
 		}
-		fmt.Printf(T("новый селектор %s; обновите TXT-запись %s._domainkey.%s\n", "new selector %s; update the TXT record %s._domainkey.%s\n"), d.DKIMSelector, d.DKIMSelector, d.Name)
+		// Every key has a selector of its own: the record of the previous one
+		// stays valid for the mail signed before the rotation.
+		fmt.Printf(T("новый ключ, селектор %s: опубликуйте TXT-запись %s._domainkey.%s (mp mail domain dns %s); запись прежнего селектора можно убрать через несколько дней, когда дойдут письма, подписанные старым ключом\n",
+			"new key, selector %s: publish the TXT record %s._domainkey.%s (mp mail domain dns %s); the previous selector's record can go in a few days, once the mail signed with the old key has been delivered\n"), d.DKIMSelector, d.DKIMSelector, d.Name, d.Name)
 		return nil
 	}}
 
@@ -307,6 +318,13 @@ func mailDomainCmd() *cobra.Command {
 		for _, r := range res.Records {
 			if r.Status != "ok" && r.Found != "" {
 				fmt.Printf(T("\n%s %s: сейчас %q\n", "\n%s %s: currently %q\n"), r.Type, r.Name, r.Found)
+			}
+		}
+		// What to know about a record whatever its status: an MX that works
+		// under another name, DMARC reports to an address that is not here.
+		for _, r := range res.Records {
+			if r.Warning != "" {
+				fmt.Printf("\n! %s %s: %s\n", r.Type, r.Name, r.Warning)
 			}
 		}
 		if res.OK {
@@ -346,9 +364,9 @@ func mailboxCmd() *cobra.Command {
 			if !b.Active {
 				state = T("выключен", "disabled")
 			}
-			rows = append(rows, []string{b.Address, b.Name, quota, state})
+			rows = append(rows, []string{b.Address, b.Name, quota, humanBytes(uint64(max(b.SizeBytes, 0))), state})
 		}
-		table([]string{T("АДРЕС", "ADDRESS"), T("ИМЯ", "NAME"), T("КВОТА", "QUOTA"), T("СОСТОЯНИЕ", "STATE")}, rows)
+		table([]string{T("АДРЕС", "ADDRESS"), T("ИМЯ", "NAME"), T("КВОТА", "QUOTA"), T("ЗАНЯТО", "USED"), T("СОСТОЯНИЕ", "STATE")}, rows)
 		return nil
 	}}
 
@@ -421,10 +439,14 @@ func mailboxCmd() *cobra.Command {
 		if g.json {
 			return printJSON(res)
 		}
+		address := mailName(args[0])
+		if res.Mailbox != nil {
+			address = res.Mailbox.Address
+		}
 		if res.Password != "" {
-			fmt.Printf(T("новый пароль %s: %s\n", "new password for %s: %s\n"), args[0], res.Password)
+			fmt.Printf(T("новый пароль %s: %s\n", "new password for %s: %s\n"), address, res.Password)
 		} else {
-			fmt.Printf(T("ящик %s изменён\n", "mailbox %s updated\n"), args[0])
+			fmt.Printf(T("ящик %s изменён\n", "mailbox %s updated\n"), address)
 		}
 		return nil
 	}}
@@ -443,7 +465,7 @@ func mailboxCmd() *cobra.Command {
 		if err := cl.DeleteMailbox(cmd.Context(), args[0], purge); err != nil {
 			return err
 		}
-		fmt.Printf(T("ящик %s удалён\n", "mailbox %s deleted\n"), args[0])
+		fmt.Printf(T("ящик %s удалён\n", "mailbox %s deleted\n"), mailName(args[0]))
 		return nil
 	}}
 	rm.Flags().BoolVar(&purge, "purge", false, T("удалить и письма с диска", "also delete the messages from disk"))
@@ -477,21 +499,24 @@ func mailAliasCmd() *cobra.Command {
 		return nil
 	}}
 
-	add := &cobra.Command{Use: "add <info@example.com> <dest> [dest...]", Short: T("создать алиас (@example.com — catch-all)", "create an alias (@example.com — catch-all)"), Args: cobra.MinimumNArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
-		cl, err := newClient()
-		if err != nil {
-			return err
-		}
-		a, err := cl.CreateMailAlias(cmd.Context(), apitypes.MailAliasRequest{Address: args[0], Destinations: args[1:]})
-		if err != nil {
-			return err
-		}
-		if g.json {
-			return printJSON(a)
-		}
-		fmt.Printf("%s → %s\n", a.Address, strings.Join(a.Destinations(), ", "))
-		return nil
-	}}
+	add := &cobra.Command{Use: "add <info@example.com> <dest> [dest...]", Short: T("создать алиас (@example.com — catch-all)", "create an alias (@example.com — catch-all)"),
+		Long: T("Создать алиас или заменить его адреса пересылки. Адрес вида @example.com — catch-all: он забирает почту на адреса домена, которых нет ни среди ящиков, ни среди алиасов. Адреса пересылки — полные адреса user@example.com; повтор сворачивается в один.",
+			"Create an alias or replace its destinations. An address like @example.com is a catch-all: it takes the mail for the domain's addresses that are neither a mailbox nor an alias. Destinations are full addresses, user@example.com; a repeat is folded into one."),
+		Args: cobra.MinimumNArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+			cl, err := newClient()
+			if err != nil {
+				return err
+			}
+			a, err := cl.CreateMailAlias(cmd.Context(), apitypes.MailAliasRequest{Address: args[0], Destinations: args[1:]})
+			if err != nil {
+				return err
+			}
+			if g.json {
+				return printJSON(a)
+			}
+			fmt.Printf("%s → %s\n", a.Address, strings.Join(a.Destinations(), ", "))
+			return nil
+		}}
 
 	rm := &cobra.Command{Use: "rm <info@example.com>", Short: T("удалить алиас", "delete an alias"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient()
@@ -501,7 +526,7 @@ func mailAliasCmd() *cobra.Command {
 		if err := cl.DeleteMailAlias(cmd.Context(), args[0]); err != nil {
 			return err
 		}
-		fmt.Printf(T("алиас %s удалён\n", "alias %s deleted\n"), args[0])
+		fmt.Printf(T("алиас %s удалён\n", "alias %s deleted\n"), mailName(args[0]))
 		return nil
 	}}
 

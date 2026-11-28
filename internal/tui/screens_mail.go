@@ -94,7 +94,7 @@ func mailDomainActs() []*act {
 		{path: "mail domain set", key: "s", args: n, prefill: same("active", "lenient", "send-only"), change: true},
 		// K, not k: k moves the cursor on lists and menus.
 		{path: "mail domain dkim", key: "K", args: n, note: func(map[string]string) string {
-			return T("Письма будут подписываться новым ключом: обновите TXT-запись DKIM в DNS.", "Mail is signed with the new key from now on: update the DKIM TXT record in DNS.")
+			return T("Письма будут подписываться новым ключом с новым селектором: опубликуйте его TXT-запись DKIM в DNS (запись прежнего пусть побудет ещё несколько дней).", "Mail is signed with the new key from now on, under a new selector: publish its DKIM TXT record in DNS (leave the previous one for a few days).")
 		}},
 		{path: "mail domain dns", key: "n", args: n, quick: true},
 		{path: "mail domain rm", key: "d", args: n},
@@ -205,7 +205,7 @@ func aliasesScreen(m *model, domain string) screen {
 		if err != nil {
 			return nil, err
 		}
-		res := &result{info: []string{styleMuted.Render(T("@домен — catch-all: вся почта на несуществующие адреса домена.", "@domain is a catch-all: all mail for the domain's addresses that do not exist."))}}
+		res := &result{info: []string{styleMuted.Render(T("@домен — catch-all: почта на адреса домена, которых нет ни среди ящиков, ни среди алиасов.", "@domain is a catch-all: the mail for the domain's addresses that are neither a mailbox nor an alias."))}}
 		for _, a := range list {
 			res.rows = append(res.rows, row{cells: []string{a.Address, strings.Join(a.Destinations(), ", ")}, vals: map[string]string{"address": a.Address}})
 		}

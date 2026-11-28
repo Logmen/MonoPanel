@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -263,7 +266,7 @@ func (s *Server) registerMail() {
 		if !c.Installed {
 			return nil, huma.Error422UnprocessableEntity("mail server is not installed")
 		}
-		name := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(in.Body.Name), "."))
+		name := normMailDomain(in.Body.Name)
 		if !mailDomainOK(name) {
 			return nil, huma.Error422UnprocessableEntity("domain must look like example.com")
 		}
@@ -303,7 +306,7 @@ func (s *Server) registerMail() {
 			if err != nil {
 				return nil, err
 			}
-			d.DKIMSelector, d.DKIMPublic, d.DKIMKeyEnc = "mp"+timeSelector(), pub, enc
+			d.DKIMSelector, d.DKIMPublic, d.DKIMKeyEnc = newDKIMSelector("", time.Now()), pub, enc
 		}
 		if err := s.db.CreateMailDomain(ctx, d); err != nil {
 			if errors.Is(err, store.ErrExists) {
@@ -323,7 +326,7 @@ func (s *Server) registerMail() {
 		OperationID: "mail-domains-delete", Method: http.MethodDelete, Path: "/mail/domains/{name}", Summary: "Remove a mail domain with its mailboxes", Tags: []string{"mail"}, Security: secured, DefaultStatus: http.StatusNoContent,
 	}, func(ctx context.Context, in *mailNameInput) (*struct{}, error) {
 		p := principalFrom(ctx)
-		d, err := s.mailDomainFor(ctx, strings.ToLower(in.Name))
+		d, err := s.mailDomainFor(ctx, in.Name)
 		if err != nil {
 			return nil, huma.Error404NotFound(err.Error())
 		}
@@ -348,7 +351,7 @@ func (s *Server) registerMail() {
 		OperationID: "mail-domains-update", Method: http.MethodPatch, Path: "/mail/domains/{name}", Summary: "Change a mail domain (state, lenient checks)", Tags: []string{"mail"}, Security: secured,
 	}, func(ctx context.Context, in *mailDomainPatchInput) (*mailDomainOutput, error) {
 		p := principalFrom(ctx)
-		d, err := s.mailDomainFor(ctx, strings.ToLower(in.Name))
+		d, err := s.mailDomainFor(ctx, in.Name)
 		if err != nil {
 			return nil, huma.Error404NotFound(err.Error())
 		}
@@ -393,7 +396,7 @@ func (s *Server) registerMail() {
 		OperationID: "mail-domain-dkim", Method: http.MethodPost, Path: "/mail/domains/{name}/dkim", Summary: "Generate a new DKIM key for the domain", Tags: []string{"mail"}, Security: secured,
 	}, func(ctx context.Context, in *mailNameInput) (*mailDomainOutput, error) {
 		p := principalFrom(ctx)
-		d, err := s.mailDomainFor(ctx, strings.ToLower(in.Name))
+		d, err := s.mailDomainFor(ctx, in.Name)
 		if err != nil {
 			return nil, huma.Error404NotFound(err.Error())
 		}
@@ -408,27 +411,32 @@ func (s *Server) registerMail() {
 		if err != nil {
 			return nil, err
 		}
+		// The new key has a selector of its own (newDKIMSelector): the old
+		// one's record stays valid in DNS for the mail signed before.
 		old := d.DKIMSelector
-		d.DKIMSelector, d.DKIMPublic, d.DKIMKeyEnc = "mp"+timeSelector(), pub, enc
+		d.DKIMSelector, d.DKIMPublic, d.DKIMKeyEnc = newDKIMSelector(old, time.Now()), pub, enc
 		if err := s.db.UpdateMailDomain(ctx, d); err != nil {
 			return nil, err
-		}
-		// A selector that is no file name (see mapToken) names no key the
-		// panel wrote: a new key replaces it, and nothing is removed for it.
-		if old != "" && mapToken(old) && mapToken(d.Name) {
-			s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: []string{fmt.Sprintf("%s/keys/%s/%s.private", dkimDir, d.Name, old)}}) //nolint:errcheck // старый ключ уже не нужен
 		}
 		if err := s.applyMail(ctx, nil); err != nil {
 			return nil, huma.Error502BadGateway(err.Error())
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.domain.dkim", Target: d.Name, IP: requestInfo(ctx).IP})
+		// The old key file goes once opendkim signs with the new one: removed
+		// before, it left the KeyTable naming a file that was not there, and
+		// a failed apply the domain without a key. A selector that is no file
+		// name (see mapToken) names no key the panel wrote: nothing is
+		// removed for it.
+		if old != "" && old != d.DKIMSelector && mapToken(old) && mapToken(d.Name) {
+			s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: []string{fmt.Sprintf("%s/keys/%s/%s.private", dkimDir, d.Name, old)}}) //nolint:errcheck // старый ключ уже не нужен
+		}
+		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.domain.dkim", Target: d.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"selector": d.DKIMSelector, "previous": old}})
 		return &mailDomainOutput{Status: http.StatusOK, Body: d}, nil
 	})
 
 	huma.Register(s.api, huma.Operation{
 		OperationID: "mail-domain-dns", Method: http.MethodGet, Path: "/mail/domains/{name}/dns", Summary: "DNS records the domain needs, checked live", Tags: []string{"mail"}, Security: secured,
 	}, func(ctx context.Context, in *mailNameInput) (*mailDNSOutput, error) {
-		d, err := s.mailDomainFor(ctx, strings.ToLower(in.Name))
+		d, err := s.mailDomainFor(ctx, in.Name)
 		if err != nil {
 			return nil, huma.Error404NotFound(err.Error())
 		}
@@ -441,7 +449,7 @@ func (s *Server) registerMail() {
 		p := principalFrom(ctx)
 		var domainID, uid int64
 		if in.Domain != "" {
-			d, err := s.mailDomainFor(ctx, strings.ToLower(in.Domain))
+			d, err := s.mailDomainFor(ctx, in.Domain)
 			if err != nil {
 				return nil, huma.Error404NotFound(err.Error())
 			}
@@ -453,6 +461,7 @@ func (s *Server) registerMail() {
 		if err != nil {
 			return nil, err
 		}
+		s.refreshMailboxSizes(ctx, list)
 		return &mailboxesOutput{Body: list}, nil
 	})
 
@@ -476,6 +485,14 @@ func (s *Server) registerMail() {
 		}
 		if !mailboxNameOK(in.Body.Name) {
 			return nil, huma.Error422UnprocessableEntity(badMailboxName)
+		}
+		// The reverse of the check in mail-aliases-create: postfix resolves
+		// the aliases before the mailboxes, so a mailbox under an alias's
+		// address would never get a message of its own.
+		if _, err := s.db.GetMailAlias(ctx, d.ID, local); err == nil {
+			return nil, huma.Error409Conflict(fmt.Sprintf("an alias with this address already exists and would take all of the mailbox's mail; delete it first (mp mail alias rm %s@%s)", local, d.Name))
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
 		}
 		password, generated := in.Body.Password, false
 		if password == "" {
@@ -595,7 +612,7 @@ func (s *Server) registerMail() {
 		p := principalFrom(ctx)
 		var domainID, uid int64
 		if in.Domain != "" {
-			d, err := s.mailDomainFor(ctx, strings.ToLower(in.Domain))
+			d, err := s.mailDomainFor(ctx, in.Domain)
 			if err != nil {
 				return nil, huma.Error404NotFound(err.Error())
 			}
@@ -625,16 +642,9 @@ func (s *Server) registerMail() {
 		if d.SendOnly {
 			return nil, huma.Error422UnprocessableEntity(sendOnlyRefusal(d.Name))
 		}
-		dests := []string{}
-		for _, to := range in.Body.Destinations {
-			to = strings.ToLower(strings.TrimSpace(to))
-			if to == "" {
-				continue
-			}
-			if _, _, err := splitAddress(to); err != nil {
-				return nil, huma.Error422UnprocessableEntity("recipient " + to + ": " + err.Error())
-			}
-			dests = append(dests, to)
+		dests, bad, err := aliasRecipients(in.Body.Destinations)
+		if err != nil {
+			return nil, huma.Error422UnprocessableEntity("recipient " + bad + ": " + err.Error())
 		}
 		if len(dests) == 0 {
 			return nil, huma.Error422UnprocessableEntity("at least one recipient is required")
@@ -726,6 +736,72 @@ func (s *Server) mailboxFor(ctx context.Context, address string) (*store.Mailbox
 		return nil, errors.New("mailbox not found")
 	}
 	return b, err
+}
+
+// refreshMailboxSizes measures the Maildirs of the mailboxes listed and saves
+// what changed, as the list of databases refreshes their sizes: size_bytes is
+// what the mailbox takes on disk, measured when it is listed. The measuring
+// has a few seconds in all, four Maildirs at a time; a mailbox not measured in
+// time shows the size measured last.
+func (s *Server) refreshMailboxSizes(ctx context.Context, list []*store.Mailbox) {
+	if len(list) == 0 {
+		return
+	}
+	actx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	sizes := make([]int64, len(list))
+	measured := make([]bool, len(list))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, b := range list {
+		// The Maildir is the domain and the local part as path components:
+		// one that came in another way (see mapToken) is not measured.
+		if !mapToken(b.Domain) || !mapToken(b.LocalPart) || b.Address != b.LocalPart+"@"+b.Domain {
+			continue
+		}
+		wg.Add(1)
+		go func(i int, dir string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-actx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			sizes[i], measured[i] = s.maildirBytes(actx, dir)
+		}(i, mailBase+"/"+b.Domain+"/"+b.LocalPart)
+	}
+	wg.Wait()
+	for i, b := range list {
+		if measured[i] && sizes[i] != b.SizeBytes {
+			b.SizeBytes = sizes[i]
+			s.db.SetMailboxSize(ctx, b.ID, sizes[i]) //nolint:errcheck // size refresh is informational
+		}
+	}
+}
+
+// duTotalRe is the total du -sb prints: bytes, a tab, the directory.
+var duTotalRe = regexp.MustCompile(`(?m)^(\d+)\t`)
+
+// maildirBytes is the size of a Maildir in bytes and whether it was
+// measured. One that does not exist yet is empty: dovecot makes it with the
+// first message or sign-in. A message dovecot moves while du walks the
+// directory makes du complain and exit 1, with the total still printed.
+func (s *Server) maildirBytes(ctx context.Context, dir string) (int64, bool) {
+	res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "du", Args: []string{"-sb", dir}, TimeoutSeconds: 5})
+	var ae *agent.Error
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+		return 0, true
+	}
+	if err != nil {
+		return 0, false
+	}
+	m := duTotalRe.FindAllStringSubmatch(res.Output, -1)
+	if len(m) == 0 {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(m[len(m)-1][1], 10, 64)
+	return n, err == nil
 }
 
 // mailboxNameOK: the display name of a mailbox is one line of text. It is in

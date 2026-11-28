@@ -997,7 +997,7 @@ type MailboxResponse struct {
 // MailAliasRequest creates or changes an alias.
 type MailAliasRequest struct {
 	Address      string   `json:"address" doc:"info@example.com or @example.com (catch-all)"`
-	Destinations []string `json:"destinations" minItems:"1" maxItems:"32"`
+	Destinations []string `json:"destinations" minItems:"1" maxItems:"32" doc:"Full addresses (user@example.com); a repeat is folded into the first"`
 }
 
 // MailDNS is what the domain needs in DNS and what is published now.
@@ -1018,6 +1018,11 @@ type MailDNSRecord struct {
 	Status   string `json:"status" doc:"ok | missing | mismatch | unknown"`
 	Required bool   `json:"required"`
 	Note     string `json:"note,omitempty"`
+	// Warning is what to know or fix about the record whatever its status:
+	// an MX that reaches this server under another name works (ok), and so
+	// does a DMARC record whose reports go to an address this server
+	// refuses.
+	Warning string `json:"warning,omitempty" doc:"What to know or fix about the record, whatever its status"`
 }
 
 // WebmailRequest installs Roundcube as a site of the panel.

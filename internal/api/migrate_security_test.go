@@ -188,6 +188,9 @@ func evilBundle(t *testing.T, bad, secrets bool) *apitypes.MigrationBundle {
 		b.MailAliases = append(b.MailAliases,
 			&store.MailAlias{DomainID: 1, Source: "x victim.example.org\n@victim.example.org", Destination: "info@evil.example.org", Active: true},
 			&store.MailAlias{DomainID: 1, Source: "root", Destination: "root", Active: true},
+			// "The same name at another domain" in postfix's reading: the
+			// API takes full addresses only, and so does a migration.
+			&store.MailAlias{DomainID: 1, Source: "fwd", Destination: "@victim.example.org", Active: true},
 		)
 		b.Certificates = append(b.Certificates,
 			apitypes.MigrationCert{Name: "../../tls/x", Names: []string{"good.example.org"}, Files: true},
@@ -291,6 +294,7 @@ func TestMigrationPlanRefusesMaliciousMonoPanelBundle(t *testing.T) {
 		{"mail", "admin@victim.example.org", "does not match its local part and domain (admin@evil.example.org)"},
 		{"mail", "", "address must look like user@example.com"},
 		{"mail", "", "recipient root: address must look like user@example.com"},
+		{"mail", "", "recipient @victim.example.org: a recipient must be a full address like user@example.com"},
 		{"cert", "../../tls/x", "not a valid hostname"},
 	} {
 		if !issueWith(plan.Conflicts, want.kind, want.target, want.text) {

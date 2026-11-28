@@ -219,7 +219,9 @@ func TestMailboxAndAliasReachTheMaps(t *testing.T) {
 	f.call(http.MethodPost, "/mail/aliases", map[string]any{"address": "info@example.com", "destinations": []string{"ivan@example.com"}}, http.StatusCreated, nil)
 	f.call(http.MethodPost, "/mail/aliases", map[string]any{"address": "@example.com", "destinations": []string{"ivan@example.com"}}, http.StatusCreated, nil)
 	aliases, _ := f.agent.File("/etc/postfix/monopanel/aliases")
-	for _, want := range []string{"info@example.com ivan@example.com", "@example.com ivan@example.com"} {
+	// With the catch-all the mailbox maps to itself: postfix resolves the
+	// aliases first, and "@example.com" would take its mail otherwise.
+	for _, want := range []string{"info@example.com ivan@example.com", "@example.com ivan@example.com", "\nivan@example.com ivan@example.com\n"} {
 		if !strings.Contains(aliases, want) {
 			t.Errorf("карта алиасов без %q:\n%s", want, aliases)
 		}

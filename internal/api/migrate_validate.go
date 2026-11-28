@@ -1401,17 +1401,13 @@ func (s *Server) vetMail(ctx context.Context, v *migrateVet, b *apitypes.Migrati
 			addr = "@" + d.Name
 		}
 		local, _, err := splitAddress(addr)
-		dests := []string{}
+		var dests []string
 		if err == nil {
-			for _, to := range strings.Split(a.Destination, ",") {
-				if to = strings.ToLower(strings.TrimSpace(to)); to == "" {
-					continue
-				}
-				if _, _, derr := splitAddress(to); derr != nil {
-					err = fmt.Errorf("recipient %s: %w", shown(to), derr)
-					break
-				}
-				dests = append(dests, to)
+			// The recipients as the API takes them (aliasRecipients): full
+			// addresses, each once.
+			var bad string
+			if dests, bad, err = aliasRecipients(strings.Split(a.Destination, ",")); err != nil {
+				err = fmt.Errorf("recipient %s: %w", shown(bad), err)
 			}
 		}
 		switch {

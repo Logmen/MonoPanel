@@ -1795,3 +1795,18 @@ func TestEndsPanel(t *testing.T) {
 		}
 	}
 }
+
+// What a mail command says it did names the domain or the address the way the
+// panel keeps it, whatever spelling it was given (the API takes any).
+func TestMailName(t *testing.T) {
+	for in, want := range map[string]string{
+		"TMLD.EXAMPLE.NET":      "tmld.example.net",
+		" tmld.example.net. ":   "tmld.example.net",
+		"Box@TMLD.Example.NET.": "box@tmld.example.net",
+		"@example.com":          "@example.com",
+	} {
+		if got := mailName(in); got != want {
+			t.Errorf("mailName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

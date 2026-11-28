@@ -274,10 +274,14 @@ func (s *Server) startMailPolicy(ctx context.Context, logf func(string, ...any))
 // settingMailPolicy remembers that this version's mail configuration — the
 // policy's unit and file, main.cf and master.cf with the policy before
 // opendkim, TrustedHosts without the mail domains — is in place:
-// mailPolicyGeneration, once a mail.apply went through.
+// mailPolicyGeneration, once a mail.apply went through. Generation 2 (0.9.14)
+// is the maps in which each mailbox of a domain with a catch-all maps to
+// itself, so the catch-all no longer takes its mail, and a mailbox that
+// shares its address with an alias of 0.9.13 keeps its own: a host upgraded
+// from 0.9.13 gets them at the first start, without an administrator.
 const (
 	settingMailPolicy    = "mail.policy"
-	mailPolicyGeneration = 1
+	mailPolicyGeneration = 2
 )
 
 // mailPolicyMove is that bookkeeping: the generation in place and the
