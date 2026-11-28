@@ -224,7 +224,7 @@ func mailDomainCmd() *cobra.Command {
 		fmt.Println(T("что прописать в DNS: mp mail domain dns", "what to publish in DNS: mp mail domain dns"), d.Name)
 		return nil
 	}}
-	add.Flags().StringVar(&req.User, "user", "", T("владелец (обязателен для администратора)", "owner (required for an administrator)"))
+	add.Flags().StringVar(&req.User, "user", "", T("владелец (обязателен для администратора; обычная учётная запись может указать только себя)", "owner (required for an administrator; an ordinary account may name only itself)"))
 	add.Flags().BoolVar(&noDKIM, "no-dkim", false, T("не выпускать ключ DKIM", "do not issue a DKIM key"))
 	add.Flags().BoolVar(&req.Lenient, "lenient", false, T("домен-приёмник: принимать письма и от криво настроенных отправителей", "lenient domain: accept mail even from badly configured senders"))
 	add.Flags().BoolVar(&req.SendOnly, "send-only", false, T("только отправка: почту домена принимает другой сервер (MX у почтового провайдера), здесь — подпись DKIM и отправка писем сайтов", "send only: another server receives the domain's mail (MX at your mail provider); this one signs (DKIM) and sends the sites' mail"))
@@ -567,7 +567,7 @@ func webmailCmd() *cobra.Command {
 		}
 		return followJob(cmd, cl, res.JobID)
 	}}
-	c.Flags().StringVar(&req.User, "user", "", T("владелец сайта (обязателен для администратора)", "site owner (required for an administrator)"))
+	c.Flags().StringVar(&req.User, "user", "", T("владелец сайта (обязателен для администратора; обычная учётная запись может указать только себя)", "site owner (required for an administrator; an ordinary account may name only itself)"))
 	c.Flags().StringVar(&req.PHPVersion, "php", "", T("версия PHP (по умолчанию самая новая установленная)", "PHP version (defaults to the newest installed)"))
 	c.Flags().IntVar(&req.Port, "port", 0, T("открыть вебпочту ещё и на этом порту почтового хоста (например 2096) — без своей записи в DNS", "also serve webmail on this port of the mail host (e.g. 2096) — no DNS record of its own"))
 	return c

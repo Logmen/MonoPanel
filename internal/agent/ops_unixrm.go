@@ -59,6 +59,12 @@ func (s *Server) removeUnixUser(ctx context.Context, req *RemoveUnixUserRequest)
 			return nil, &Error{Status: http.StatusConflict, Message: "removing " + home + " is not allowed: " + m + " is mounted there; remove the shared folders of " + req.Login + " first (or unmount it)"}
 		}
 	}
+	// The ids the account had, for what its removal keeps (retireKept).
+	oldUID, oldGID := -1, -1
+	if u != nil {
+		oldUID, _ = strconv.Atoi(u.Uid)
+		oldGID, _ = strconv.Atoi(u.Gid)
+	}
 	if u != nil {
 		uid, _ := strconv.Atoi(u.Uid)
 		resp.Killed = killProcessesOf(uid)
@@ -72,6 +78,23 @@ func (s *Server) removeUnixUser(ctx context.Context, req *RemoveUnixUserRequest)
 		}
 		runArgv(ctx, nil, "groupdel", req.Login) //nolint:errcheck // usually gone with the user
 		resp.Removed = true
+		// Its ids go to no later account, wherever its files are (a home
+		// moved elsewhere and symlinked back, files in /tmp): an account an
+		// older panel made could be above every id the mark has.
+		if id := max(oldUID, oldGID); id > 0 {
+			unixIDMu.Lock()
+			if err := writeUnixIDMark(s.unixIDMarkPath(), id); err != nil {
+				s.log.Warn("the ids of a removed account are not kept", "login", req.Login, "id", id, "err", err)
+			}
+			unixIDMu.Unlock()
+		}
+	}
+	if !req.RemoveHome {
+		kept := filepath.Join(root, req.Login)
+		if u != nil {
+			kept = filepath.Clean(u.HomeDir)
+		}
+		s.retireKept(ctx, req.Login, kept, oldUID, oldGID, resp)
 	}
 	if req.RemoveHome && home != "" && home != "." {
 		// A directory of the web root itself: its entry is in a root-owned
@@ -94,6 +117,74 @@ func (s *Server) removeUnixUser(ctx context.Context, req *RemoveUnixUserRequest)
 		}
 	}
 	return resp, nil
+}
+
+// retireKept hands what a removal without --purge keeps to root: the home,
+// root:root 0700 with the account's files in it root's, and the account's
+// site logs. Its uid and gid are free now and go to no other account
+// (unixids.go), but a numeric owner in a kept tree would still be the owner
+// of whoever got the number some other way; and an account made again under
+// the login gets the tree back (internal/api provisionUser). Only the
+// account's own home, a directory of the web root, and not one in the
+// restore area. When the account was gone already (a removal run again) its
+// ids are those of the home's data directory, unless a user has that uid.
+//
+// It never fails the removal: the unix user is gone by now, and a removal
+// stopped here would leave the account half-removed, with every retry
+// stopping at the same place (a home moved elsewhere and symlinked back, an
+// immutable file). What was left as it was is said in resp.Note, for the job
+// log; the ids are the account's alone all the same.
+func (s *Server) retireKept(ctx context.Context, login, home string, uid, gid int, resp *RemoveUnixUserResponse) {
+	root := filepath.Clean(s.cfg.WWWRoot)
+	if filepath.Dir(home) == root && !s.inRestoreArea(home) {
+		s.retireKeptHome(ctx, root, home, uid, gid, resp)
+	}
+	logs := filepath.Join(filepath.Clean(s.cfg.LogDir), "sites", login)
+	retired, err := retireSiteLogTree(ctx, filepath.Clean(s.cfg.LogDir), login, 0, 0, 0)
+	resp.LogsRetired = retired
+	switch {
+	case err != nil && retired:
+		resp.addNote("not every kept site log in " + logs + " is root's: " + err.Error())
+	case err != nil:
+		resp.addNote("the kept site logs in " + logs + " are left as they were: " + err.Error())
+	}
+}
+
+// retireKeptHome is the home's part of retireKept.
+func (s *Server) retireKeptHome(ctx context.Context, root, home string, uid, gid int, resp *RemoveUnixUserResponse) {
+	if uid < 0 && gid < 0 {
+		uid, gid = keptHomeIDs(home)
+	}
+	// Nothing of another account is walked into: a shared folder still
+	// mounted below the home (its removal normally unmounts them first)
+	// leaves the tree as it is, the home closed all the same.
+	walk := true
+	g, release, err := s.holdShareGuard()
+	if err != nil {
+		resp.addNote("the kept home " + home + " is left as it was: " + err.Error())
+		return
+	}
+	if m, ok := g.holding(home); ok {
+		walk = false
+		resp.addNote("a shared folder's mount point is below " + home + " (" + m + "): only the home itself was closed")
+	} else if m, ok := mountedBelow(home); ok {
+		walk = false
+		resp.addNote(m + " is mounted below " + home + ": only the home itself was closed")
+	}
+	retired, changed, err := retireHome(ctx, root, home, uid, gid, 0, 0, walk)
+	release()
+	resp.HomeRetired = retired
+	switch {
+	case errors.Is(err, errSymlinkInPath):
+		resp.addNote(home + " is a symlink or not a directory: it is left as it is, and so is what it points to")
+	case err != nil && retired:
+		resp.addNote("the kept home " + home + " is closed (root:root, mode 0700), but some of the removed account's files in it keep its numeric owner: " + err.Error())
+	case err != nil:
+		resp.addNote("the kept home " + home + " is left as it was: " + err.Error())
+	}
+	if retired {
+		s.log.Info("kept home handed to root", "home", home, "changed", changed, "err", err)
+	}
 }
 
 // killProcessesOf sends SIGTERM to every process of uid, waits briefly and

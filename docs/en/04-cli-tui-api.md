@@ -46,7 +46,7 @@ mp config templates                  # the built-in configuration templates and 
 mp user add <login> [--password …|--password-stdin|--generate] [--email …] [--role user|admin] [--shell] [--quota MB]   # the quota is only stored for now
 mp user set <login> [--password …|--password-stdin|--generate] [--current-password …|--current-password-stdin] [--email …] [--shell|--sftp-only] [--status active|suspended]   # one's own password is changed with the current one (asked on a terminal)
 mp user list | show <login> | totp-reset <login>
-mp user rm <login> [--purge] [--yes]
+mp user rm <login> [--purge] [--yes]   # without --purge the home and the site logs stay, but become root's (root:root, 0700)
 mp user share list <login> | add <login> --site <domain> --path <folder> [--name …] [--no-php] [--entry] | entry <login> <name> [--off] | rm <login> <name>   # a folder of another account's site over SFTP; entry — the session starts inside it; IN HOME — the path in the home, --json adds mount_point and the status (share.status, share.last_error: why the agent did not bind the folder)
 mp totp status | setup [--qr] | enable <code> | disable [--password-stdin]   # 2FA of your own account; set it up again after disable
 
@@ -201,7 +201,7 @@ mp app list | show | start | stop | restart | logs [-n 100] | rm <name>   # cron
                                      # add, set, start and restart watch the service for another second and
                                      # a half: one that stopped right away (the command does not run, exits at once) is failed, with
                                      # why, and the exit code is 1. rm and user rm reset systemd's record of a failed unit (reset-failed)
-mp files ls|get|put|mkdir|touch|rm|mv|chmod|extract|size --user <login> <path…>   # through the helper, as the client; touch --force empties a file
+mp files ls|get|put|mkdir|touch|rm|mv|chmod|extract|size --user <login> <path…>   # through the helper, as the client; touch --force empties a file; chmod takes setuid/setgid/sticky too (2770, 1777); size of a missing path is an error
 
 mp firewall status | enable | disable | apply   # status: the open ports, mail, webmail and phpMyAdmin ones too; when off, what filters (firewalld)
 mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]   # port 1-65535 or N-M (N<=M); --port, --source or both are required;
@@ -253,7 +253,7 @@ Conventions:
 - `--json` prints a single JSON object (or array), without progress or hints.
 - An object that is not there exits 1 by id and by name alike (`mp ssl show 9999` and `mp ssl show nosuch.example.com` both say "certificate not found: …"); a name that fits several objects exits 2 with their ids.
 - A secret need not go on the command line, where `ps` and the shell history show it: every password, token, webhook secret, DNS provider credential and the variables of a backup repository and of an app service have a `--…-stdin` twin (`--password-stdin`, `--token-stdin`, `--secret-stdin`, `--cred-stdin`, `--env-stdin`). The value is the first line of stdin, and a terminal asks for it without echo; `KEY=VALUE` lists come one per line up to an empty line or the end — after the password line when the command reads one too. Your own API token for `--server` goes in `MP_TOKEN`.
-- `--user <login>` says whose object it is. An administrator names the account (required for `site add`, `db create`, `mail domain add`, `mail webmail` and `files`), an ordinary account works with its own. For `cron`, `app` and `valkey`, no `--user` means your own account, and an administrator's `list` shows everyone's; root on the socket has no panel account and names one every time except for `list`.
+- `--user <login>` says whose object it is. An administrator names the account (required for `site add`, `db create`, `mail domain add`, `mail webmail` and `files`), an ordinary account works with its own: its own login in `--user` is the same as none, and another one (whether such an account exists or not) gets the same refusal everywhere — 403 "only administrators can act for another account", exit code 4; nothing is made for anybody. Up to 0.9.13 `site add`, `db create` and `mail domain add` made the object for the caller without a word, `cron`, `app` and `valkey` answered 404, and `token create --user <one's own login>` was refused. For `cron`, `app` and `valkey`, no `--user` means your own account, and an administrator's `list` shows everyone's; root on the socket has no panel account and names one every time except for `list`.
 - Commands that ask for confirmation (`user rm`, `selinux permissive`) take `--yes`; with nobody to answer (stdin closed) they exit with code 2.
 - For `migrate plan|run` the `--token` and `--insecure` flags belong to the source, and for `update settings` `--token` is the release repository's token; so these commands get your own token for `--server` in `MP_TOKEN`, and `migrate plan|run` also gets `MP_INSECURE=1` instead of `--insecure`.
 - The CLI and the TUI speak the language of the terminal locale, the way the web UI follows the browser: a CIS language in `LC_ALL`, `LC_MESSAGES`, `LANG` or `LANGUAGE` gives Russian, anything else, including `C`/`POSIX`, English; `MP_LANG=ru` or `MP_LANG=en` sets it explicitly. The server's own messages are in English.
@@ -402,7 +402,7 @@ The WHMCS module has not been written yet; the API covers its actions as follows
 | WHMCS action | API calls |
 |---|---|
 | `CreateAccount` | `POST /users` → `POST /sites` (+ `POST /databases` according to the package) |
-| `SuspendAccount` / `UnsuspendAccount` | `PATCH /users/{login}` with `status: suspended\|active` (sign-in to the panel, sessions, API tokens and the local socket — SFTP/SSH stays; a suspension ends the account's browser sessions); the 503 placeholder on the sites — `POST /sites/{domain}/suspend` / `unsuspend` |
+| `SuspendAccount` / `UnsuspendAccount` | `PATCH /users/{login}` with `status: suspended\|active` (sign-in to the panel, sessions, API tokens and the local socket — `mp` on the server answers a suspended account 403 "the account … is suspended" with the command that lifts the suspension, not "authentication required"; SFTP/SSH stays; a suspension ends the account's browser sessions); the 503 placeholder on the sites — `POST /sites/{domain}/suspend` / `unsuspend` |
 | `TerminateAccount` | `DELETE /users/{login}?purge=true` |
 | `ChangePassword` | `PATCH /users/{login}` with `password` (the account's browser sessions end, API tokens stay) |
 | `ChangePackage` | `PATCH /sites/{domain}` (PHP branch, `php_ini`, `fpm_max_children`…); the package's quotas and limits are planned |

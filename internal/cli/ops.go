@@ -23,7 +23,7 @@ import (
 func cronCmd() *cobra.Command {
 	c := &cobra.Command{Use: "cron", Short: T("задания cron пользователей", "users' cron jobs")}
 	var login string
-	c.PersistentFlags().StringVar(&login, "user", "", T("логин аккаунта (по умолчанию свой; root на сервере указывает всегда; list без него у администратора — все аккаунты)", "account login (your own by default; root on the server always gives it; without it list shows every account to an administrator)"))
+	c.PersistentFlags().StringVar(&login, "user", "", T("логин аккаунта (по умолчанию свой, чужой — только для администратора; root на сервере указывает всегда; list без него у администратора — все аккаунты)", "account login (your own by default, another one for an administrator only; root on the server always gives it; without it list shows every account to an administrator)"))
 	whose := func() (string, error) {
 		if login != "" {
 			return login, nil

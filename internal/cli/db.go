@@ -75,7 +75,7 @@ func dbCmd() *cobra.Command {
 		fmt.Println("DSN:", res.DSN)
 		return nil
 	}}
-	create.Flags().StringVar(&req.User, "user", "", T("владелец (логин); обязателен для администратора", "owner (login); required for an administrator"))
+	create.Flags().StringVar(&req.User, "user", "", T("владелец (логин); обязателен для администратора, обычная учётная запись может указать только себя", "owner (login); required for an administrator, an ordinary account may name only itself"))
 	create.Flags().StringVar(&req.Password, "password", "", T("пароль (иначе генерируется)", "password (generated if omitted)"))
 	create.Flags().BoolVar(&createPasswordStdin, "password-stdin", false, T("прочитать пароль из stdin", "read the password from stdin"))
 	create.Flags().BoolVar(&req.Remote, "remote", false, T("разрешить подключение и с других хостов (панель пока его не даёт и ответит отказом)", "also allow connections from other hosts (the panel does not offer it yet and refuses)"))

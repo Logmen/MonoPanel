@@ -33,7 +33,7 @@ func valkeyCmd() *cobra.Command {
 	c := &cobra.Command{Use: "valkey", Short: T("Valkey аккаунта: отдельные экземпляры для кеша и для PHP-сессий (unix-сокет, только для владельца)", "the account's Valkey: separate instances for the cache and for PHP sessions (a unix socket, for the owner only)")}
 	var login string
 	var force bool
-	c.PersistentFlags().StringVar(&login, "user", "", T("логин владельца (по умолчанию свой аккаунт; root на сервере указывает всегда; list без него у администратора — все аккаунты)", "the owner's login (your own account by default; root on the server always gives it; without it list shows every account to an administrator)"))
+	c.PersistentFlags().StringVar(&login, "user", "", T("логин владельца (по умолчанию свой аккаунт, чужой — только для администратора; root на сервере указывает всегда; list без него у администратора — все аккаунты)", "the owner's login (your own account by default, another one's for an administrator only; root on the server always gives it; without it list shows every account to an administrator)"))
 
 	list := &cobra.Command{Use: "list", Short: T("экземпляры (администратор без --user видит экземпляры всех аккаунтов)", "list instances (an administrator without --user sees every account's)"), RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := newClient()

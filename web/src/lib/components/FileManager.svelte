@@ -330,7 +330,13 @@
   const chmod = (e: Entry) => request(t('files.permsTitle', { name: e.name }), t('files.permsLabel'), modeOctal(e.mode), (v) =>
     op({ op: 'chmod', path: join(cwd, e.name), mode: v }, t('files.permsChanged')));
   const extract = (e: Entry) => request(t('files.extractTitle', { name: e.name }), t('files.extractLabel'), cwd, (v) =>
-    op({ op: 'extract', path: join(cwd, e.name), dest: clean(v) }, (r) => tn('files.extractedN', r?.value ?? 0)));
+    op({ op: 'extract', path: join(cwd, e.name), dest: clean(v) }, extracted));
+  // Ссылки и особые записи архива панель не создаёт — тост говорит, сколько их пропущено.
+  function extracted(r: any): string {
+    const msg = tn('files.extractedN', r?.extract?.files ?? r?.value ?? 0);
+    const skipped = (r?.extract?.skipped_links ?? 0) + (r?.extract?.skipped_other ?? 0);
+    return skipped ? `${msg}; ${tn('files.extractSkipped', skipped)}` : msg;
+  }
 
   function remove(names: string[]) {
     if (!names.length) return;

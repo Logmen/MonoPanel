@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"monopanel/internal/apitypes"
 )
 
 // fsopCmd is executed by the agent through `monopanel helper` after the
@@ -67,7 +69,7 @@ func fsopCmd() *cobra.Command {
 			if err != nil {
 				continue
 			}
-			it := entry{Name: e.Name(), Size: info.Size(), Mode: fmt.Sprintf("%04o", info.Mode().Perm()), ModTime: info.ModTime().UTC().Format(time.RFC3339), Type: "file"}
+			it := entry{Name: e.Name(), Size: info.Size(), Mode: fmt.Sprintf("%04o", unixMode(info)), ModTime: info.ModTime().UTC().Format(time.RFC3339), Type: "file"}
 			switch {
 			case info.Mode()&os.ModeSymlink != 0:
 				it.Type = "symlink"
@@ -124,7 +126,7 @@ func fsopCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return os.Chmod(p, os.FileMode(mode))
+		return chmodPath(p, uint32(mode))
 	}}
 	read := &cobra.Command{Use: "read <path>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		p, err := inside(args[0])
@@ -178,15 +180,11 @@ func fsopCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(dest, 0o755); err != nil {
-			return err
-		}
-		n, err := extractArchive(arc, dest, strip)
+		res, err := extractArchive(arc, dest, strip)
 		if err != nil {
 			return err
 		}
-		fmt.Println(n)
-		return nil
+		return json.NewEncoder(os.Stdout).Encode(res)
 	}}
 	extract.Flags().IntVar(&strip, "strip", 0, "drop this many leading path components (a distribution's top-level folder)")
 	// run executes a CMS's own command-line installer as the client: only a
@@ -233,20 +231,59 @@ func fsopCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		var total int64
-		filepath.WalkDir(p, func(_ string, d os.DirEntry, err error) error { //nolint:errcheck // best effort; the caller reports the real failure
-			if err == nil && !d.IsDir() {
-				if info, err := d.Info(); err == nil {
-					total += info.Size()
-				}
-			}
-			return nil
-		})
+		total, err := treeSize(p)
+		if err != nil {
+			return err
+		}
 		fmt.Println(total)
 		return nil
 	}}
 	c.AddCommand(list, mkdir, touch, rm, mv, chmod, read, tail, write, extract, run, size)
 	return c
+}
+
+// unixMode is the mode of an entry as chmod takes it, special bits included:
+// os.FileMode keeps setuid, setgid and sticky in bits of their own, and
+// Perm() drops them (the web UI's permissions dialog starts from this).
+func unixMode(info os.FileInfo) uint32 {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return st.Mode & 0o7777
+	}
+	return uint32(info.Mode().Perm())
+}
+
+// chmodPath gives p the raw unix mode, special bits included: os.Chmod takes
+// an os.FileMode and dropped 0o7000 without a word.
+func chmodPath(p string, mode uint32) error {
+	if err := syscall.Chmod(p, mode); err != nil {
+		return &os.PathError{Op: "chmod", Path: p, Err: err}
+	}
+	return nil
+}
+
+// treeSize adds up the sizes of the files at and below p. A p that is not
+// there, or cannot be read, is an error like any other operation's on it;
+// what cannot be read below it is left out.
+func treeSize(p string) (int64, error) {
+	if _, err := os.Lstat(p); err != nil {
+		return 0, err
+	}
+	var total int64
+	err := filepath.WalkDir(p, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			if path == p {
+				return err
+			}
+			return nil
+		}
+		if !d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				total += info.Size()
+			}
+		}
+		return nil
+	})
+	return total, err
 }
 
 // fsopTailMax caps fsop tail: the tail of a log, not the log.
@@ -321,97 +358,213 @@ func stripComponents(name string, n int) string {
 	return strings.Join(parts[n:], "/")
 }
 
-func extractArchive(arc, dest string, strip int) (int, error) {
-	n := 0
+// extractArchive unpacks arc into dest, which it makes. Every entry's name is
+// checked before anything is written: an archive that would write outside
+// dest (../.., an absolute name) is refused whole, and so is one that cannot
+// be read to its end — nothing of it lands on disk. Regular files and
+// directories are made; links (symbolic and hard) and special entries
+// (devices, FIFOs) are counted and left out: the panel makes no link an
+// archive names. A write that fails halfway says how many files were
+// extracted before it.
+func extractArchive(arc, dest string, strip int) (apitypes.FileExtract, error) {
+	var res apitypes.FileExtract
+	var err error
 	switch {
 	case strings.HasSuffix(arc, ".zip"):
-		r, err := zip.OpenReader(arc)
-		if err != nil {
-			return 0, err
-		}
-		defer r.Close() //nolint:errcheck // cleanup
-		for _, f := range r.File {
-			name := stripComponents(f.Name, strip)
-			if name == "" {
-				continue
-			}
-			p, err := safeJoin(dest, name)
-			if err != nil {
-				return n, err
-			}
-			if f.FileInfo().IsDir() {
-				os.MkdirAll(p, 0o755)
-				continue
-			}
-			os.MkdirAll(filepath.Dir(p), 0o755)
-			rc, err := f.Open()
-			if err != nil {
-				return n, err
-			}
-			out, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, f.Mode().Perm()|0o600)
-			if err != nil {
-				rc.Close()
-				return n, err
-			}
-			_, err = io.Copy(out, rc)
-			out.Close()
-			rc.Close()
-			if err != nil {
-				return n, err
-			}
-			n++
-		}
+		err = extractZip(arc, dest, strip, &res)
 	case strings.HasSuffix(arc, ".tar.gz") || strings.HasSuffix(arc, ".tgz") || strings.HasSuffix(arc, ".tar"):
-		f, err := os.Open(arc)
-		if err != nil {
-			return 0, err
-		}
-		defer f.Close()
-		var rd io.Reader = f
-		if !strings.HasSuffix(arc, ".tar") {
-			gz, err := gzip.NewReader(f)
-			if err != nil {
-				return 0, err
-			}
-			defer gz.Close() //nolint:errcheck // cleanup
-			rd = gz
-		}
-		tr := tar.NewReader(rd)
-		for {
-			h, err := tr.Next()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return n, err
-			}
-			name := stripComponents(h.Name, strip)
-			if name == "" {
-				continue
-			}
-			p, err := safeJoin(dest, name)
-			if err != nil {
-				return n, err
-			}
-			switch h.Typeflag {
-			case tar.TypeDir:
-				os.MkdirAll(p, 0o755)
-			case tar.TypeReg:
-				os.MkdirAll(filepath.Dir(p), 0o755)
-				out, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(h.Mode).Perm()|0o600)
-				if err != nil {
-					return n, err
-				}
-				_, err = io.Copy(out, tr)
-				out.Close()
-				if err != nil {
-					return n, err
-				}
-				n++
-			}
-		}
+		err = extractTar(arc, dest, strip, &res)
 	default:
-		return 0, errors.New("unsupported archive (zip, tar, tar.gz)")
+		return res, errors.New("unsupported archive (zip, tar, tar.gz)")
 	}
-	return n, nil
+	if err != nil && res.Files+res.Dirs > 0 {
+		err = fmt.Errorf("%w (%d files and %d directories had been extracted into %s before the error)", err, res.Files, res.Dirs, dest)
+	}
+	return res, err
+}
+
+func extractZip(arc, dest string, strip int, res *apitypes.FileExtract) error {
+	r, err := zip.OpenReader(arc)
+	if err != nil {
+		return err
+	}
+	defer r.Close() //nolint:errcheck // cleanup
+	// The first pass checks every name and reads the data of every file it
+	// would write, as the tar's does: the checksum of a zip entry is only
+	// checked at its end, and a broken entry further down the archive would
+	// otherwise stop it after the ones before were written.
+	for _, f := range r.File {
+		name := stripComponents(f.Name, strip)
+		if name == "" {
+			continue
+		}
+		if _, err := safeJoin(dest, name); err != nil {
+			return err
+		}
+		if f.Mode().IsRegular() {
+			if err := checkZipEntry(f); err != nil {
+				return err
+			}
+		}
+	}
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return err
+	}
+	for _, f := range r.File {
+		name := stripComponents(f.Name, strip)
+		if name == "" {
+			continue
+		}
+		p, _ := safeJoin(dest, name)
+		mode := f.Mode()
+		switch {
+		case mode.IsDir():
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				return err
+			}
+			res.Dirs++
+			continue
+		case mode&os.ModeSymlink != 0:
+			res.SkippedLinks++
+			continue
+		case !mode.IsRegular():
+			res.SkippedOther++
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		err = writeEntry(p, rc, mode.Perm())
+		rc.Close()
+		if err != nil {
+			return err
+		}
+		res.Files++
+	}
+	return nil
+}
+
+// checkZipEntry reads a file of a zip to its end, which checks its
+// checksum, and writes it nowhere.
+func checkZipEntry(f *zip.File) error {
+	rc, err := f.Open()
+	if err != nil {
+		return fmt.Errorf("%s: %w", f.Name, err)
+	}
+	_, err = io.Copy(io.Discard, rc)
+	if cerr := rc.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", f.Name, err)
+	}
+	return nil
+}
+
+// tarReader opens a tar, gzipped by its name or not; close closes both.
+func tarReader(arc string) (*tar.Reader, func(), error) {
+	f, err := os.Open(arc)
+	if err != nil {
+		return nil, nil, err
+	}
+	if strings.HasSuffix(arc, ".tar") {
+		return tar.NewReader(f), func() { f.Close() }, nil
+	}
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return tar.NewReader(gz), func() { gz.Close(); f.Close() }, nil //nolint:errcheck // read-only: nothing to flush
+}
+
+func extractTar(arc, dest string, strip int, res *apitypes.FileExtract) error {
+	// The first pass reads the whole archive, names and data: a bad name or
+	// a broken archive stops it before anything is written.
+	tr, closeTar, err := tarReader(arc)
+	if err != nil {
+		return err
+	}
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			closeTar()
+			return err
+		}
+		if name := stripComponents(h.Name, strip); name != "" {
+			if _, err := safeJoin(dest, name); err != nil {
+				closeTar()
+				return err
+			}
+		}
+	}
+	closeTar()
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return err
+	}
+	tr, closeTar, err = tarReader(arc)
+	if err != nil {
+		return err
+	}
+	defer closeTar()
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		name := stripComponents(h.Name, strip)
+		if name == "" {
+			continue
+		}
+		p, err := safeJoin(dest, name)
+		if err != nil {
+			return err
+		}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				return err
+			}
+			res.Dirs++
+		case tar.TypeReg, tar.TypeGNUSparse:
+			if err := writeEntry(p, tr, os.FileMode(h.Mode).Perm()); err != nil {
+				return err
+			}
+			res.Files++
+		case tar.TypeSymlink, tar.TypeLink:
+			res.SkippedLinks++
+		case tar.TypeXGlobalHeader:
+			// Metadata of the archive itself, not an entry: git archive and
+			// every GitHub release tarball start with one
+			// (pax_global_header).
+		default:
+			// devices, FIFOs and types this reader does not know
+			res.SkippedOther++
+		}
+	}
+}
+
+// writeEntry writes a file of an archive: the permission bits of the entry
+// (never setuid, setgid or sticky), at least readable and writable by the
+// account.
+func writeEntry(p string, r io.Reader, perm os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm|0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, r)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

@@ -46,7 +46,7 @@ type cronUpdateInput struct {
 func (s *Server) loadUserFor(ctx context.Context, login string) (*store.User, error) {
 	p := principalFrom(ctx)
 	if p.Role != store.RoleAdmin && p.Login != login {
-		return nil, huma.Error404NotFound("user not found")
+		return nil, errForOtherAccount()
 	}
 	u, err := s.db.GetUserByLogin(ctx, login)
 	if errors.Is(err, store.ErrNotFound) {

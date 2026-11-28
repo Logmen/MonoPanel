@@ -94,7 +94,7 @@ type UserWithJob struct {
 // CreateTokenRequest mints an API token.
 type CreateTokenRequest struct {
 	Name          string   `json:"name" minLength:"1" maxLength:"64"`
-	User          string   `json:"user,omitempty" pattern:"^[a-z_][a-z0-9_-]{0,31}$" doc:"Account the token acts as; administrators only. Root on the local socket has no account of its own: without this the single administrator is used."`
+	User          string   `json:"user,omitempty" pattern:"^[a-z_][a-z0-9_-]{0,31}$" doc:"Account the token acts as; another account for administrators only (an ordinary account may name only itself). Root on the local socket has no account of its own: without this the single administrator is used."`
 	Scopes        []string `json:"scopes,omitempty"`
 	ExpiresInDays int      `json:"expires_in_days,omitempty" minimum:"0" maximum:"3650"`
 }
@@ -267,7 +267,7 @@ type PHPVersions struct {
 // SiteRequest creates a site. Unset optional fields take panel defaults.
 type SiteRequest struct {
 	Domain          string            `json:"domain" doc:"Primary hostname"`
-	User            string            `json:"user,omitempty" doc:"Owner login (admins only; users create their own)"`
+	User            string            `json:"user,omitempty" doc:"Owner login: an administrator names the account; an ordinary account gets its own, and naming another one is refused (403)"`
 	Aliases         []string          `json:"aliases,omitempty"`
 	WWW             bool              `json:"www,omitempty" doc:"Add www.<domain> alias"`
 	Mode            string            `json:"mode,omitempty" enum:"fpm,apache,proxy"`
@@ -345,7 +345,7 @@ type SiteWithJob struct {
 // DatabaseRequest creates a database with its primary account.
 type DatabaseRequest struct {
 	Name       string `json:"name" pattern:"^[a-z0-9_]{1,24}$" doc:"Suffix; the full name is <login>_<name>"`
-	User       string `json:"user,omitempty" doc:"Owner login (admins only)"`
+	User       string `json:"user,omitempty" doc:"Owner login: an administrator names the account; an ordinary account gets its own, and naming another one is refused (403)"`
 	Password   string `json:"password,omitempty" minLength:"8" maxLength:"128"`
 	LegacyAuth *bool  `json:"legacy_auth,omitempty" doc:"Use mysql_native_password (PHP < 7.4); default: auto by the owner's sites"`
 	Remote     bool   `json:"remote,omitempty" doc:"Also allow connections from other hosts: not supported yet (MySQL listens on localhost only), the request is refused"`
@@ -682,10 +682,24 @@ type FileOpRequest struct {
 	Force bool     `json:"force,omitempty" doc:"For touch: overwrite an existing file with an empty one"`
 }
 
-// FileOpResult reports success and an optional value (size, extracted count).
+// FileOpResult reports success and a value where the operation has one.
 type FileOpResult struct {
-	OK    bool  `json:"ok"`
-	Value int64 `json:"value,omitempty"`
+	OK bool `json:"ok"`
+	// Value is always there for size (0 for an empty directory, a missing
+	// path is an error), extract and an upload.
+	Value *int64 `json:"value,omitempty" doc:"size: bytes at and below the path; extract: files written; upload: bytes written"`
+	// Extract says what an extraction made and what it left out.
+	Extract *FileExtract `json:"extract,omitempty"`
+}
+
+// FileExtract is what an extraction did. An archive with an entry that
+// would land outside the destination, or one that cannot be read to its end,
+// is refused before anything is written.
+type FileExtract struct {
+	Files        int `json:"files" doc:"regular files written"`
+	Dirs         int `json:"dirs" doc:"directory entries of the archive"`
+	SkippedLinks int `json:"skipped_links" doc:"symbolic and hard links in the archive: never created"`
+	SkippedOther int `json:"skipped_other" doc:"devices, FIFOs and other special entries: never created"`
 }
 
 // UserUpdateRequest changes account settings.
@@ -1012,7 +1026,7 @@ type MailInstallRequest struct {
 // MailDomainRequest adds a mail domain.
 type MailDomainRequest struct {
 	Name    string `json:"name" doc:"Domain, e.g. example.com"`
-	User    string `json:"user,omitempty" doc:"Owner (required for administrators)"`
+	User    string `json:"user,omitempty" doc:"Owner (required for administrators; an ordinary account may name only itself)"`
 	DKIM    *bool  `json:"dkim,omitempty" doc:"Generate a DKIM key (default: yes)"`
 	Lenient bool   `json:"lenient,omitempty" doc:"Lenient domain: accept mail even from misconfigured senders"`
 	// SendOnly: the domain's mail is received elsewhere (MX at a mail
@@ -1086,7 +1100,7 @@ type MailDNSRecord struct {
 // WebmailRequest installs Roundcube as a site of the panel.
 type WebmailRequest struct {
 	Domain     string `json:"domain" doc:"Domain of the webmail site, e.g. webmail.example.com"`
-	User       string `json:"user,omitempty" doc:"Site owner (required for administrators)"`
+	User       string `json:"user,omitempty" doc:"Site owner (required for administrators; an ordinary account may name only itself)"`
 	PHPVersion string `json:"php_version,omitempty"`
 	// Port публикует вебпочту ещё и на порту почтового хоста — тогда для неё
 	// не нужны ни своя запись в DNS, ни свой сертификат.

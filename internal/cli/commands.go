@@ -510,7 +510,7 @@ func tokenCmd() *cobra.Command {
 		return nil
 	}}
 	create.Flags().StringVar(&req.Name, "name", "cli", T("название токена", "token name"))
-	create.Flags().StringVar(&req.User, "user", "", T("аккаунт, от имени которого выпустить токен (для администратора; по сокету от root — единственный администратор)", "account to issue the token for (administrators only; as root over the socket, defaults to the only administrator)"))
+	create.Flags().StringVar(&req.User, "user", "", T("аккаунт, от имени которого выпустить токен (чужой — только для администратора, обычная учётная запись может указать только себя; по сокету от root — единственный администратор)", "account to issue the token for (another one for administrators only, an ordinary account may name only itself; as root over the socket, defaults to the only administrator)"))
 	create.Flags().StringVar(&scopes, "scopes", "", T("scope через запятую; migrate:user:<логин> ограничивает токен переездом, остальные — пометки", "comma-separated scopes; migrate:user:<login> limits the token to a migration, any other is just a label"))
 	create.Flags().IntVar(&req.ExpiresInDays, "expires", 0, T("срок в днях (0 = бессрочно)", "lifetime in days (0 = never expires)"))
 	var listUser string
@@ -540,7 +540,7 @@ func tokenCmd() *cobra.Command {
 		table([]string{"ID", "NAME", "SCOPES", "EXPIRES", "LAST USED"}, rows)
 		return nil
 	}}
-	list.Flags().StringVar(&listUser, "user", "", T("аккаунт (для администратора)", "account (administrators only)"))
+	list.Flags().StringVar(&listUser, "user", "", T("аккаунт (чужой — только для администратора; обычная учётная запись может указать только себя)", "account (another one for administrators only; an ordinary account may name only itself)"))
 	revoke := &cobra.Command{Use: "revoke <id>", Short: T("отозвать токен (администратор — любой)", "revoke a token (an administrator can revoke any)"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient()
 		if err != nil {

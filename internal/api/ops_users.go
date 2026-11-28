@@ -62,7 +62,7 @@ func (s *Server) registerUsers() {
 	}, func(ctx context.Context, in *loginInputPath) (*userOutput, error) {
 		p := principalFrom(ctx)
 		if p.Role != store.RoleAdmin && p.Login != in.Login {
-			return nil, huma.Error403Forbidden("not your account")
+			return nil, errForOtherAccount()
 		}
 		u, err := s.db.GetUserByLogin(ctx, in.Login)
 		if errors.Is(err, store.ErrNotFound) {
@@ -452,6 +452,30 @@ func (s *Server) provisionUser(ctx context.Context, p userProvisionPayload, logf
 		if err := s.moveUserShares(ctx, p.UserID, true, logf); err != nil {
 			return fmt.Errorf("shared folders: %w", err)
 		}
+	}
+	// An account made over the home an earlier one by its login left —
+	// root's since its removal without --purge (an older panel left it to
+	// the old numeric owner) — gets the whole tree. The agent judges by the
+	// home itself, not by whether this run made the user: a handover that
+	// failed halfway (an immutable file, a step before it) leaves the home's
+	// top as the removal left it (KeepTop), and the retry, or any later
+	// provision, finds it so and does it again. The layout below then gives
+	// the home itself its owner and mode.
+	if u.HomeKept {
+		ch, err := s.agent.Chown(ctx, &agent.ChownRequest{Path: home, Owner: p.Login, Group: p.Login, Recursive: true, KeepTop: true})
+		if err != nil {
+			return fmt.Errorf("the kept home %s: %w", home, err)
+		}
+		logf("the home %s kept from an earlier account %s is this account's again: %d objects handed over", home, p.Login, ch.Changed)
+	}
+	// Its site logs, if any were kept, come back the same way. The agent
+	// changes only what is not in the account's group yet (an earlier
+	// account's), so every provision may ask: one whose adoption failed is
+	// adopted by the next.
+	if res, err := s.agent.EnsureSiteLogs(ctx, &agent.SiteLogsRequest{Login: p.Login, Adopt: true}); err != nil {
+		logf("warning: the site logs kept from an earlier account %s in %s: %v", p.Login, s.siteLogDir(p.Login), err)
+	} else if res.Changed > 0 {
+		logf("the site logs kept from an earlier account %s in %s are this account's again: %d set back", p.Login, res.Dir, res.Changed)
 	}
 	data := filepath.Join(home, "data")
 	dirs := []agent.DirSpec{

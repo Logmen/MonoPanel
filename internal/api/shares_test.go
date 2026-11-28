@@ -893,3 +893,47 @@ func TestShareRefusedAfterARebootShowsInTheDoctor(t *testing.T) {
 		t.Fatalf("doctor: %+v", c)
 	}
 }
+
+// A shared folder is 2770: setgid keeps the site owner's group on what the
+// guest makes there. Up to 0.9.13 the agent dropped the bit and a folder bound
+// already is not applied again at the start: the first start after the
+// upgrade gives every folder its mode, once.
+func TestRefreshShareFolderModesOnce(t *testing.T) {
+	f := newSiteFixture(t)
+	f.createSite(map[string]any{"domain": "shop.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	var created struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodPost, "/users", map[string]any{"login": "guest", "password": "guest-password-1", "role": "user"}, http.StatusAccepted, &created)
+	f.waitJob(created.JobID)
+	n := len(f.agent.Calls())
+	f.call(http.MethodPost, "/users/guest/shares", map[string]any{"site": "shop.example.com", "path": "kaspy"}, http.StatusCreated, nil)
+	folder := "/var/www/alex/data/www/shop.example.com/kaspy"
+	asked := func(calls []agenttest.Call) bool {
+		for _, c := range calls {
+			var req agent.EnsureDirsRequest
+			if c.Path == "/v1/dirs/ensure" && json.Unmarshal(c.Body, &req) == nil {
+				for _, d := range req.Dirs {
+					if d.Path == folder && d.Mode == 0o2770 && d.Owner == "alex" && d.Group == "alex" {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	if !asked(f.agent.Calls()[n:]) {
+		t.Fatal("the share was made without asking for 2770")
+	}
+	f.db.DeleteSetting(f.ctx, settingShareFolderModes) //nolint:errcheck // as on a host upgraded from 0.9.13
+	n = len(f.agent.Calls())
+	f.s.refreshShareFolderModes(f.ctx)
+	if !asked(f.agent.Calls()[n:]) {
+		t.Fatal("the first start after the upgrade did not give the folder 2770")
+	}
+	n = len(f.agent.Calls())
+	f.s.refreshShareFolderModes(f.ctx)
+	if len(f.agent.Calls()) != n {
+		t.Errorf("the second start asked again: %+v", f.agent.Calls()[n:])
+	}
+}

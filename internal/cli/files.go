@@ -17,7 +17,7 @@ import (
 func filesCmd() *cobra.Command {
 	c := &cobra.Command{Use: "files", Short: T("файлы клиентов (выполняются от имени клиента через helper)", "clients' files (operations run as the client through the helper)")}
 	var user string
-	c.PersistentFlags().StringVar(&user, "user", "", T("владелец файлов (обязателен для администратора)", "owner of the files (required for an administrator)"))
+	c.PersistentFlags().StringVar(&user, "user", "", T("владелец файлов (обязателен для администратора; обычная учётная запись может указать только себя)", "owner of the files (required for an administrator; an ordinary account may name only itself)"))
 	ls := &cobra.Command{Use: "ls [path]", Short: T("список каталога (пути относительно домашнего каталога)", "list a directory (paths are relative to the home directory)"), Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient()
 		if err != nil {
@@ -67,8 +67,11 @@ func filesCmd() *cobra.Command {
 			if g.json {
 				return printJSON(res)
 			}
-			if res.Value != 0 || req.Op == "size" {
-				fmt.Println(res.Value)
+			switch {
+			case res.Extract != nil:
+				fmt.Println(extractSummary(res.Extract))
+			case res.Value != nil:
+				fmt.Println(*res.Value)
 			}
 			return nil
 		}}
@@ -166,4 +169,17 @@ func filesCmd() *cobra.Command {
 	}}
 	c.AddCommand(ls, mkdir, touch, rm, mv, chmod, extract, size, get, put)
 	return c
+}
+
+// extractSummary is the line mp files extract prints: what was made, and the
+// links and special entries of the archive it never makes.
+func extractSummary(x *apitypes.FileExtract) string {
+	line := fmt.Sprintf(T("распаковано файлов: %d, каталогов: %d", "files extracted: %d, directories: %d"), x.Files, x.Dirs)
+	if x.SkippedLinks > 0 {
+		line += fmt.Sprintf(T("; пропущено ссылок: %d (символьные и жёсткие ссылки из архива не создаются)", "; links skipped: %d (symbolic and hard links of an archive are never created)"), x.SkippedLinks)
+	}
+	if x.SkippedOther > 0 {
+		line += fmt.Sprintf(T("; пропущено особых записей: %d (устройства, каналы)", "; special entries skipped: %d (devices, FIFOs)"), x.SkippedOther)
+	}
+	return line
 }

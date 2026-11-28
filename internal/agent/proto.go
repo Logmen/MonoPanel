@@ -139,6 +139,12 @@ type EnsureUnixUserResponse struct {
 	GID     int    `json:"gid"`
 	Home    string `json:"home"`
 	Created bool   `json:"created"`
+	// HomeKept: the home is one an earlier account by the login left, for
+	// the caller to hand over (internal/api provisionUser): the user was made
+	// over a home that was there already, which useradd -m leaves as it finds
+	// it, or the home is still as a removal left it (homeLeftKept) — the
+	// handover of an earlier provision failed halfway.
+	HomeKept bool `json:"home_kept,omitempty"`
 }
 
 // ServiceRequest acts on a systemd unit.
@@ -249,6 +255,12 @@ type EnsureFileResponse struct {
 type SiteLogsRequest struct {
 	Login string   `json:"login"`
 	Files []string `json:"files,omitempty"`
+	// Adopt hands what an earlier account by the login left in its
+	// directory to this one: the directory root:<login> 0751 again, the PHP
+	// error logs (rotated copies too) the account's, the other logs
+	// root:<login>; a log in the account's group already stays as it is. A
+	// missing directory is not made.
+	Adopt bool `json:"adopt,omitempty"`
 }
 
 // SiteLogsResponse names the account's directory and what was made in it or
@@ -473,6 +485,20 @@ type RemoveUnixUserResponse struct {
 	Removed     bool `json:"removed"`
 	Killed      int  `json:"killed"`
 	HomeRemoved bool `json:"home_removed"`
+	// HomeRetired: the home kept (no RemoveHome) is root's now, root:root
+	// 0700, and so are the account's files in it; LogsRetired: its site
+	// logs too. Note says what was left out.
+	HomeRetired bool   `json:"home_retired,omitempty"`
+	LogsRetired bool   `json:"logs_retired,omitempty"`
+	Note        string `json:"note,omitempty"`
+}
+
+// addNote adds what was left out to Note.
+func (r *RemoveUnixUserResponse) addNote(s string) {
+	if r.Note != "" {
+		r.Note += "; "
+	}
+	r.Note += s
 }
 
 // InstallPanelRequest asks the agent to replace the panel itself with a

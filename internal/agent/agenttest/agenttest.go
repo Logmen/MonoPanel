@@ -92,6 +92,9 @@ type Agent struct {
 	// siteLogsGone the logins whose log directory it removed.
 	siteLogs     map[string]map[string]bool
 	siteLogsGone []string
+	// unixUsers are the unix users user/ensure made and user/remove has not
+	// removed since.
+	unixUsers map[string]bool
 
 	// PMALogouts are the sign-out marks of phpMyAdmin's temporary accounts
 	// the next /v1/phpmyadmin sweep answers (and takes away).
@@ -120,6 +123,11 @@ type Agent struct {
 	StatWritten bool
 	// ReadFile answers agent.ReadFile for these paths.
 	ReadFile map[string]string
+	// KeptHomes are homes kept by the removal of an earlier account without
+	// --purge, still as it left them: the user ensured with one is answered
+	// HomeKept, made by the call or not, until the layout (dirs/ensure)
+	// gives the home its owner, as the real agent judges by the home itself.
+	KeptHomes map[string]bool
 	// ModTime answers agent.Stat for these paths as regular files, last
 	// written then, of the size of their ReadFile content.
 	ModTime map[string]time.Time
@@ -297,10 +305,12 @@ func Start(t *testing.T) *Agent {
 		busy:         map[string]bool{},
 		shares:       map[string]string{},
 		siteLogs:     map[string]map[string]bool{},
+		unixUsers:    map[string]bool{},
 		Fail:         map[string]string{},
 		Stat:         map[string]bool{},
 		StatLinks:    map[string]string{},
 		ReadFile:     map[string]string{},
+		KeptHomes:    map[string]bool{},
 		ToolOutput:   map[string]string{},
 		StreamOutput: map[string]string{},
 		DirEntries:   map[string][]string{},
@@ -704,6 +714,9 @@ func (a *Agent) respond(path string, body []byte) any {
 			}
 			a.dirSpecs[d.Path] = d
 			created = append(created, d.Path)
+			if d.Owner != "" {
+				delete(a.KeptHomes, filepath.Clean(d.Path)) // the home is its account's now
+			}
 		}
 		return agent.EnsureDirsResponse{Created: created}
 
@@ -773,9 +786,20 @@ func (a *Agent) respond(path string, body []byte) any {
 		if home == "" {
 			home = "/var/www/" + req.Login
 		}
-		return agent.EnsureUnixUserResponse{UID: 1500, GID: 1500, Home: home, Created: true}
+		// Like the agent: the user is made once, and made again only after
+		// its removal.
+		created := !a.unixUsers[req.Login]
+		a.unixUsers[req.Login] = true
+		return agent.EnsureUnixUserResponse{UID: 1500, GID: 1500, Home: home, Created: created, HomeKept: req.CreateHome && !req.System && a.KeptHomes[home]}
 
 	case "/v1/user/remove":
+		// Like the agent: what a removal without the purge keeps is root's.
+		var req agent.RemoveUnixUserRequest
+		json.Unmarshal(body, &req) //nolint:errcheck // test double
+		delete(a.unixUsers, req.Login)
+		if !req.RemoveHome {
+			return agent.RemoveUnixUserResponse{Removed: true, HomeRetired: true, LogsRetired: true}
+		}
 		return agent.RemoveUnixUserResponse{Removed: true, HomeRemoved: true}
 
 	case "/v1/service":

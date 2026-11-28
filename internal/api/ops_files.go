@@ -19,7 +19,7 @@ import (
 )
 
 type filesListInput struct {
-	User string `query:"user" doc:"owner login (admins; users see their own home)"`
+	User string `query:"user" doc:"owner login (admins; users see their own home, and naming another one is refused)"`
 	Path string `query:"path" default:"/"`
 }
 
@@ -56,8 +56,8 @@ type fileUploadInput struct {
 func (s *Server) filesOwner(ctx context.Context, login string) (*store.User, error) {
 	p := principalFrom(ctx)
 	if p.Role != store.RoleAdmin {
-		if login != "" && login != p.Login {
-			return nil, huma.Error403Forbidden("not your account")
+		if namesOtherAccount(p, login) {
+			return nil, errForOtherAccount()
 		}
 		login = p.Login
 	}
@@ -155,22 +155,43 @@ func (s *Server) registerFiles() {
 		default:
 			return nil, huma.Error422UnprocessableEntity("unknown op")
 		}
-		out, err := s.fsop(ctx, u, nil, args...)
-		if err != nil {
-			return nil, err
-		}
-		res := apitypes.FileOpResult{OK: true}
-		if in.Body.Op == "size" || in.Body.Op == "extract" {
-			res.Value, _ = strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
-		}
-		if in.Body.Op == "extract" {
-			// An archive may carry SELinux labels from another host. Only
-			// inside the account's home: dest is the caller's, and "../.."
-			// would have root relabel the whole file system.
+		// An archive may carry SELinux labels from another host. Only
+		// inside the account's home: dest is the caller's, and "../.."
+		// would have root relabel the whole file system.
+		relabelDest := func() {
 			home := path.Clean(s.homeOf(u))
 			if dest := path.Join(home, in.Body.Dest); dest == home || strings.HasPrefix(dest, home+"/") {
 				s.relabel(ctx, nil, dest, true)
 			}
+		}
+		out, err := s.fsop(ctx, u, nil, args...)
+		if err != nil {
+			// A write that failed halfway left what it had extracted (fsop
+			// says how much): that gets its labels too. A refused archive
+			// wrote nothing.
+			if in.Body.Op == "extract" && strings.Contains(err.Error(), "before the error") {
+				relabelDest()
+			}
+			return nil, err
+		}
+		res := apitypes.FileOpResult{OK: true}
+		switch in.Body.Op {
+		case "size":
+			n, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+			if err != nil {
+				return nil, huma.Error502BadGateway("size: unexpected output of the file helper: " + strings.TrimSpace(string(out)))
+			}
+			res.Value = &n
+		case "extract":
+			var x apitypes.FileExtract
+			if err := json.Unmarshal(out, &x); err != nil {
+				return nil, huma.Error502BadGateway("extract: unexpected output of the file helper: " + err.Error())
+			}
+			n := int64(x.Files)
+			res.Value, res.Extract = &n, &x
+		}
+		if in.Body.Op == "extract" {
+			relabelDest()
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: principalFrom(ctx).Login, Action: "files." + in.Body.Op, Target: u.Login + ":" + in.Body.Path, IP: requestInfo(ctx).IP})
 		return &filesOpOutput{Body: res}, nil
@@ -201,6 +222,7 @@ func (s *Server) registerFiles() {
 			return nil, err
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: principalFrom(ctx).Login, Action: "files.upload", Target: u.Login + ":" + in.Path, IP: requestInfo(ctx).IP, Details: map[string]any{"bytes": len(in.RawBody)}})
-		return &filesOpOutput{Body: apitypes.FileOpResult{OK: true, Value: int64(len(in.RawBody))}}, nil
+		n := int64(len(in.RawBody))
+		return &filesOpOutput{Body: apitypes.FileOpResult{OK: true, Value: &n}}, nil
 	})
 }
