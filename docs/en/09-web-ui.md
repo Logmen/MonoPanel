@@ -255,17 +255,35 @@ in JSON lines.
 ![Firewall: nftables rules and fail2ban](img/firewall.webp)
 
 Firewall rules in nftables on top of a drop policy; SSH, 80, 443 and the panel port are
-always open. Allow rules with a source are checked before deny rules, so a port can be
-closed to everyone except your own network or VPN, and the panel will not accept a rule
-that would lock you out. A rule is allow or deny, a protocol, a port or a range, a source
-and a comment; the closed ports and whom they are open to are shown as tags. The buttons
-at the top apply the firewall again, enable and disable it, and if its nftables table is
-not loaded, the page warns about it. Below are the fail2ban jails and their bans; an
-address is unbanned with a click, and an address can also be banned or unbanned by hand
-(a ban is a deny rule of the panel's firewall, and your own address cannot be banned);
-fail2ban, if missing, is installed from here too. Under them are the trusted addresses:
-fail2ban never bans those — the office and the administrators' addresses go there; the
-list is kept even before fail2ban is installed.
+always open, and while mail, webmail and phpMyAdmin are installed, so are their ports (mail
+25, 110, 143, 465, 587, 993, 995, 4190; webmail 2096; phpMyAdmin 2083), and udp/443 while a
+site has HTTP/3: the page header names them all. Allow rules with a source are checked
+before deny rules, so a port can be closed to everyone except your own network or VPN, and
+the panel will not accept a rule that would lock you out; the rule table lists the rules in
+the order the chain checks them. A rule is allow or deny, a protocol, a port or a range
+(1–65535, N-M with N ≤ M), a source and a comment; it needs a port, a source or both — a rule
+with neither would match every packet, and Add stays unavailable until then. A rule is
+applied before it is stored: if nft refuses it or the table does not load, nothing
+changes — not the rules, not the loaded table, not the file loaded when the server boots.
+Rules that older versions accepted (a port above 65535, a reversed range, an allow with
+neither port nor source) are left out of the table: the page and `mp doctor` name them;
+delete them and add what was meant again. The closed ports and whom they are open to are
+shown as tags. The buttons at the top apply the firewall again, enable and disable it, and
+if its nftables table is not loaded, the page warns about it. While it is off, the header
+says so, and if firewalld filters the server (EL), the page shows its zone, services and
+ports: Enable stops it and replaces it with the panel's table. Below are the fail2ban jails
+and their bans; an address is unbanned with a click, and an address can also be banned or
+unbanned by hand. A ban is a deny rule of the panel's firewall, so your own address cannot
+be banned, nor loopback (which the chain accepts before any rule), nor an address an allow
+rule with a source lets in whole: such allows are checked before every deny, and the address
+would get in while listed as banned — delete that rule first. The same goes for a deny rule
+with a source added in the form. A network an allow lets only a part of in (a network denied
+around an explicit exception) can be banned or denied: its row in the table is marked with
+the allows that let their part through. An allow from every address (0.0.0.0/0, ::/0) needs
+a port, and a rule with a source and no port matches every protocol. fail2ban, if missing,
+is installed from here too. Under them are the trusted addresses: fail2ban does not ban those (a manual
+ban still blocks them) — the office and the administrators' addresses go there; the list
+is kept even before fail2ban is installed.
 
 ## Services
 

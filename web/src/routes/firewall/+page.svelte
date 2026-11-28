@@ -28,14 +28,53 @@
   // Toasts name the result in the person's language; an unknown action falls back to the raw verb.
   const actDone: Record<string, MsgKey> = { apply: 'firewall.applied', enable: 'firewall.enabled', disable: 'firewall.disabled', ban: 'firewall.banned', unban: 'firewall.unbanned' };
   const done = (a: string) => (actDone[a] ? t(actDone[a]) : a);
+  // Порт — как его примет API: N или N-M, 1-65535, N<=M (больше 65535 и
+  // перевёрнутый диапазон nft не берёт, а с ними и всю таблицу).
+  function portOk(p: string): boolean {
+    const m = /^(\d{1,5})(?:-(\d{1,5}))?$/.exec(p.trim());
+    if (!m) return false;
+    const lo = Number(m[1]), hi = m[2] ? Number(m[2]) : lo;
+    return lo >= 1 && hi <= 65535 && lo <= hi;
+  }
+  const portBad = $derived(rule.port.trim() !== '' && !portOk(rule.port));
+  // Без порта и без источника правило совпало бы с любым пакетом — allow
+  // открыл бы весь сервер; API такое не примет.
+  const ruleEmpty = $derived(!rule.port.trim() && !rule.source.trim());
+  // allow от 0.0.0.0/0 или ::/0 без порта — тот же голый accept для целого
+  // семейства адресов, проверяемый раньше всех deny; API его не примет.
+  const ruleOpensAll = $derived(rule.kind === 'allow' && !rule.port.trim() && /\/0$/.test(rule.source.trim()));
+  // Порты служб по службам: «mail 25,110 · webmail 2096 · http3 udp/443».
+  const alsoOpen = $derived.by(() => {
+    const by = new Map<string, string[]>();
+    for (const p of fw?.service_ports ?? []) {
+      const v = p.proto === 'udp' ? `udp/${p.port}` : String(p.port);
+      by.set(p.service, [...(by.get(p.service) ?? []), v]);
+    }
+    return [...by].map(([svc, ports]) => `${svc} ${ports.join(',')}`).join(' · ');
+  });
+  const skipped = $derived(new Map<number, string>((fw?.skipped ?? []).map((s: any) => [s.id, s.problem])));
+  // Deny с источником, часть которого пропускает allow с источником (он
+  // проверяется раньше): номера этих allow по номеру deny.
+  const exceptedIn = (st: any) => new Map<number, string>((st?.excepted ?? []).map((e: any) => [e.id, e.allows.map((id: number) => '#' + id).join(', ')]));
+  const excepted = $derived(exceptedIn(fw));
+  const firewalldWhat = $derived(fw?.firewalld ? t('firewall.firewalldWhat', { zone: fw.firewalld.zone || '?', services: fw.firewalld.services.join(' ') || '—', ports: fw.firewalld.ports.join(' ') || '—' }) : '');
   async function act(a: string) { error = ''; try { fw = await api(`/firewall/${a}`, { method: 'POST' }); notify(`Firewall: ${done(a)}`); } catch (e) { fail(e); } }
   async function addRule(e: Event) {
     e.preventDefault(); error = '';
     try {
       const r: any = await api('/firewall/rules', { method: 'POST', json: rule });
-      notify(t('firewall.ruleAdded', { id: r?.id ?? '' }));
       rule.port = ''; rule.source = ''; rule.comment = '';
       await load();
+      // Allow с источником проверяются раньше всех deny: новый deny, часть
+      // которого такой allow пропускает, или новый allow, пропускающий часть
+      // deny, говорят об этом сразу.
+      let note = '';
+      if (r?.source) {
+        const own = excepted.get(r.id);
+        const denies = (fw?.excepted ?? []).filter((e: any) => e.allows.includes(r.id)).map((e: any) => '#' + e.id).join(', ');
+        note = own ? t('firewall.exceptedNote', { ids: own }) : denies ? t('firewall.exceptedAllow', { ids: denies }) : '';
+      }
+      notify(t('firewall.ruleAdded', { id: r?.id ?? '' }) + (note ? '. ' + note : ''));
     } catch (e) { fail(e); }
   }
   async function rm(id: number) { try { await api(`/firewall/rules/${id}`, { method: 'DELETE' }); await load(); } catch (e) { fail(e); } }
@@ -57,13 +96,29 @@
     action: t('firewall.unban'),
     run: () => doBan('unban', ip)
   });
-  async function doBan(a: string, ip: string) { if (!ip) return; error = ''; try { fw = await api(`/firewall/${a}`, { method: 'POST', json: { ip } }); ban = ''; notify(`${ip}: ${done(a)}`); } catch (e) { fail(e); } }
+  async function doBan(a: string, ip: string) {
+    if (!ip) return; error = '';
+    const had = new Set<number>((fw?.rules ?? []).map((r: any) => r.id));
+    try {
+      const st: any = await api(`/firewall/${a}`, { method: 'POST', json: { ip } });
+      fw = st; ban = '';
+      // Новый бан — в том виде, в каком его сохранил API (адрес приведён к
+      // одной записи): с ним, а не с набранным, и сравниваются доверенные.
+      const added = a === 'ban' ? (st.rules ?? []).find((r: any) => !had.has(r.id) && r.kind === 'deny' && !r.port) : null;
+      const notes = [`${ip}: ${done(a)}`];
+      // Доверие — это ignoreip fail2ban: ручной бан адрес всё равно блокирует.
+      if (added && (st.trusted ?? []).includes(added.source)) notes.push(t('firewall.bannedTrusted'));
+      const ids = added ? exceptedIn(st).get(added.id) : '';
+      if (ids) notes.push(t('firewall.exceptedNote', { ids }));
+      notify(notes.join('. '));
+    } catch (e) { fail(e); }
+  }
   let trustIP = $state('');
   async function doTrust(action: 'trust' | 'untrust', ip: string) { if (!ip) return; error = ''; try { fw = await api('/firewall/' + action, { method: 'POST', json: { ip } }); trustIP = ''; notify(t(action === 'trust' ? 'firewall.trusted' : 'firewall.untrusted')); } catch (e) { fail(e); } }
   async function installF2b() { try { const r: any = await api('/stack/install', { method: 'POST', json: { component: 'fail2ban' } }); job = r.job_id; } catch (e) { fail(e); } }
 </script>
 
-<PageHead title="Firewall" sub={fw ? t('firewall.sub', { ssh: fw.ssh_ports.join(','), panel: fw.panel_port }) : ''}>
+<PageHead title="Firewall" sub={fw ? (fw.enabled ? t('firewall.sub', { ssh: fw.ssh_ports.join(','), panel: fw.panel_port }) + (alsoOpen ? ' · ' + t('firewall.alsoOpen', { list: alsoOpen }) : '') : t('firewall.subOff')) : ''}>
   {#if fw}
     <span class="tag {fw.enabled ? 'tag-ok' : 'tag-warn'}"><span class="dot"></span>{fw.enabled ? t('firewall.enabled') : t('firewall.disabled')}</span>
     {#if fw.enabled && !fw.active}<span class="tag tag-err"><Icon name="alert" size={11} /> {t('firewall.notLoaded')}</span>{/if}
@@ -74,18 +129,20 @@
 {#if error}<p class="text-danger text-sm mb-3">{error}</p>{/if}
 {#if fw}
   {#if fw.enabled && !fw.active}<p class="text-sm text-danger mb-3 flex items-start gap-1.5"><Icon name="alert" size={15} class="shrink-0 mt-0.5" /> {t('firewall.notLoadedHint')}</p>{/if}
+  {#if fw.firewalld}<p class="text-sm mb-3 flex items-start gap-1.5 {fw.enabled ? 'text-danger' : 'text-muted'}"><Icon name={fw.enabled ? 'alert' : 'shield'} size={15} class="shrink-0 mt-0.5" /> {t(fw.enabled ? 'firewall.firewalldToo' : 'firewall.firewalldOff', { what: firewalldWhat })}</p>{/if}
+  {#if skipped.size}<p class="text-sm text-danger mb-3 flex items-start gap-1.5"><Icon name="alert" size={15} class="shrink-0 mt-0.5" /> {t('firewall.skippedHint', { ids: [...skipped.keys()].map((id) => '#' + id).join(', ') })}</p>{/if}
   <form class="card grid md:grid-cols-6 gap-3 items-end mb-4 rise" onsubmit={addRule}>
     <div><label class="label" for="k">{t('firewall.rule')}</label><select id="k" class="input" bind:value={rule.kind}><option value="allow">allow</option><option value="deny">deny</option></select></div>
     <div><label class="label" for="pr">{t('firewall.proto')}</label><select id="pr" class="input" bind:value={rule.proto} onchange={() => (protoTouched = true)}><option value="tcp">tcp</option><option value="udp">udp</option><option value="any">any</option></select></div>
-    <div><label class="label" for="po">{t('firewall.port')}</label><input id="po" class="input font-mono" bind:value={rule.port} placeholder={t('firewall.portPlaceholder')} /></div>
+    <div><label class="label" for="po">{t('firewall.port')}</label><input id="po" class="input font-mono" bind:value={rule.port} placeholder={t('firewall.portPlaceholder')} pattern={'\\d{1,5}(-\\d{1,5})?'} aria-invalid={portBad} title={t('firewall.portInvalid')} />{#if portBad}<p class="text-[11px] text-danger mt-1">{t('firewall.portInvalid')}</p>{/if}</div>
     <div><label class="label" for="s">{t('firewall.source')}</label><input id="s" class="input font-mono" bind:value={rule.source} placeholder="IP / CIDR" /></div>
     <div><label class="label" for="c">{t('firewall.comment')}</label><input id="c" class="input" bind:value={rule.comment} maxlength="120" /></div>
-    <button class="btn btn-primary"><Icon name="plus" size={14} /> {t('common.add')}</button>
+    <button class="btn btn-primary" disabled={ruleEmpty || portBad || ruleOpensAll} title={ruleEmpty ? t('firewall.needPortOrSource') : ruleOpensAll ? t('firewall.opensAll') : ''}><Icon name="plus" size={14} /> {t('common.add')}</button>
     <p class="md:col-span-6 text-xs text-muted m-0">{t('firewall.orderHint')}</p>
   </form>
   <div class="card overflow-x-auto p-0 mb-4 rise" style="--i:1">
     <table class="tbl"><thead><tr><th>ID</th><th>{t('firewall.colKind')}</th><th>Proto</th><th>{t('firewall.port')}</th><th>{t('firewall.source')}</th><th>{t('firewall.comment')}</th><th></th></tr></thead>
-      <tbody>{#each fw.rules as r, i}<tr class="rise" style="--i:{i}"><td data-label="ID" class="text-muted">{r.id}</td><td data-label={t('firewall.colKind')}><span class="tag {r.kind === 'allow' ? 'tag-ok' : 'tag-err'}">{r.kind}</span></td><td data-label="Proto">{r.proto}</td><td data-label={t('firewall.port')} class="font-mono">{#if r.port}{r.port}{:else}<span class="text-muted">{t('firewall.anyPort')}</span>{/if}</td><td data-label={t('firewall.source')} class="font-mono">{#if r.source}{r.source}{:else}<span class="text-muted">{t('firewall.anySource')}</span>{/if}</td><td data-label={t('firewall.comment')} class="text-muted">{r.comment}</td><td data-label="" class="text-right"><button class="btn btn-danger btn-sm" onclick={() => (ask = askRule(r))} title={t('common.delete')}><Icon name="trash" size={13} /></button></td></tr>{/each}
+      <tbody>{#each fw.rules as r, i}<tr class="rise" style="--i:{i}"><td data-label="ID" class="text-muted">{r.id}</td><td data-label={t('firewall.colKind')}><span class="tag {r.kind === 'allow' ? 'tag-ok' : 'tag-err'}">{r.kind}</span></td><td data-label="Proto">{r.proto}</td><td data-label={t('firewall.port')} class="font-mono">{#if r.port}{r.port}{:else}<span class="text-muted">{t('firewall.anyPort')}</span>{/if}</td><td data-label={t('firewall.source')} class="font-mono">{#if r.source}{r.source}{:else}<span class="text-muted">{t('firewall.anySource')}</span>{/if}</td><td data-label={t('firewall.comment')} class="text-muted">{#if skipped.has(r.id)}<span class="tag tag-err" title={skipped.get(r.id)}><Icon name="alert" size={11} /> {t('firewall.skipped', { problem: skipped.get(r.id) ?? '' })}</span> {:else if excepted.has(r.id)}<span class="tag tag-warn" title={t('firewall.exceptedHint')}>{t('firewall.excepted', { ids: excepted.get(r.id) ?? '' })}</span> {/if}{r.comment}</td><td data-label="" class="text-right"><button class="btn btn-danger btn-sm" onclick={() => (ask = askRule(r))} title={t('common.delete')}><Icon name="trash" size={13} /></button></td></tr>{/each}
       {#if !fw.rules.length}<Empty text={t('firewall.noRules')} cols={7} />{/if}</tbody></table>
   </div>
   <div class="card rise" style="--i:2">

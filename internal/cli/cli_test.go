@@ -1793,3 +1793,98 @@ func TestEndsPanel(t *testing.T) {
 		}
 	}
 }
+
+// The firewall status says what is open only for a table that is loaded:
+// on, its policy, ports and the service ports; off, that it is off and what
+// filters instead (firewalld); and it names the rules the table leaves out.
+func TestFirewallStatusLines(t *testing.T) {
+	newFakeAPI(t, map[string]fakeResp{
+		"GET /firewall": {body: map[string]any{"enabled": true, "active": true, "panel_port": 8443, "ssh_ports": []any{22}, "rules": []any{}, "trusted": []any{"198.51.100.78"},
+			"service_ports": []any{map[string]any{"service": "mail", "port": 25, "proto": "tcp"}, map[string]any{"service": "mail", "port": 587, "proto": "tcp"}, map[string]any{"service": "webmail", "port": 2096, "proto": "tcp"}, map[string]any{"service": "http3", "port": 443, "proto": "udp"}},
+			"skipped":       []any{map[string]any{"id": 6, "problem": "port must be 1-65535 (N or N-M with N<=M)"}}}},
+	})
+	out, err := mp(t, "", "firewall", "status")
+	if err != nil || !strings.Contains(out, "firewall: enabled · policy drop · always open: ssh 22, 80, 443, panel 8443") ||
+		!strings.Contains(out, "also open for services: mail 25,587 · webmail 2096 · http3 udp/443") ||
+		!strings.Contains(out, "rule #6 is left out of the table: port must be 1-65535") || !strings.Contains(out, "mp firewall rm 6") ||
+		!strings.Contains(out, "trusted addresses (fail2ban does not ban them): 198.51.100.78") || strings.Contains(out, "never banned") {
+		t.Fatalf("enabled: %v\n%s", err, out)
+	}
+	newFakeAPI(t, map[string]fakeResp{
+		"GET /firewall": {body: map[string]any{"enabled": false, "active": false, "panel_port": 8443, "ssh_ports": []any{22}, "rules": []any{}, "trusted": []any{},
+			"firewalld": map[string]any{"zone": "public", "services": []any{"cockpit", "dhcpv6-client", "ssh"}, "ports": []any{"8443/tcp", "80/tcp"}}}},
+	})
+	out, err = mp(t, "", "firewall", "status")
+	if err != nil || strings.Contains(out, "policy drop") || strings.Contains(out, "always open") || !strings.Contains(out, "firewall (the panel's nftables table): disabled") ||
+		!strings.Contains(out, "filtering is done by firewalld (zone public: services cockpit dhcpv6-client ssh; ports 8443/tcp 80/tcp)") {
+		t.Fatalf("disabled: %v\n%s", err, out)
+	}
+}
+
+// A secret given on stdin is not printed back; a generated one is, once.
+// An id that begins with "-" gets a hint at "--" instead of only "unknown flag".
+func TestWebhookSecretAndDashIDs(t *testing.T) {
+	newFakeAPI(t, map[string]fakeResp{
+		"POST /webhooks": {status: 201, body: map[string]any{"id": "0a1b2c3d", "url": "https://hooks.example.com/x", "events": []any{"job.failed"}}},
+	})
+	out, err := mp(t, "stdin-only-secret\n", "webhook", "add", "--url", "https://hooks.example.com/x", "--events", "job.failed", "--secret-stdin")
+	if err != nil || strings.Contains(out, "stdin-only-secret") || strings.Contains(out, "signing secret") || !strings.Contains(out, "signed with your secret") {
+		t.Fatalf("own secret: %v %q", err, out)
+	}
+	newFakeAPI(t, map[string]fakeResp{
+		"POST /webhooks": {status: 201, body: map[string]any{"id": "0a1b2c3d", "url": "https://hooks.example.com/x", "events": []any{"*"}, "secret": "made-by-the-panel"}},
+	})
+	if out, err = mp(t, "", "webhook", "add", "--url", "https://hooks.example.com/x"); err != nil || !strings.Contains(out, "signing secret (generated, shown once): made-by-the-panel") {
+		t.Fatalf("generated secret: %v %q", err, out)
+	}
+	f := newFakeAPI(t, map[string]fakeResp{"DELETE /webhooks/-Xabcdef": {status: 204}})
+	for _, sub := range []string{"rm", "test"} {
+		if _, err := mp(t, "", "webhook", sub, "-Xabcdef"); err == nil || !strings.Contains(err.Error(), "mp webhook "+sub+" -- <id>") {
+			t.Errorf("webhook %s -Xabcdef: %v", sub, err)
+		}
+	}
+	if _, err := mp(t, "", "webhook", "rm", "--", "-Xabcdef"); err != nil {
+		t.Fatalf("rm -- -Xabcdef: %v", err)
+	}
+	f.call(t, "DELETE", "/webhooks/-Xabcdef")
+	// A misspelt flag is no id: no hint at "--" for it.
+	for _, args := range [][]string{{"webhook", "rm", "--jsn", "abcd1234"}, {"webhook", "test", "-j", "abcd1234"}, {"webhook", "rm", "abcd1234", "-Xabcdef"}} {
+		if _, err := mp(t, "", args...); err == nil || strings.Contains(err.Error(), "-- <id>") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	if _, err := mp(t, "", "webhook", "rm", "--abcdef"); err == nil || !strings.Contains(err.Error(), "mp webhook rm -- <id>") {
+		t.Errorf("webhook rm --abcdef: %v", err)
+	}
+}
+
+// The status says which denies with a source an allow with a source, checked
+// before them, lets a part of through; allow and deny name it for the rule
+// they added.
+func TestFirewallExceptedLines(t *testing.T) {
+	status := map[string]any{"enabled": true, "active": true, "panel_port": 8443, "ssh_ports": []any{22}, "trusted": []any{},
+		"rules": []any{
+			map[string]any{"id": 1, "kind": "allow", "proto": "tcp", "port": "54322", "source": "198.51.100.0/24"},
+			map[string]any{"id": 7, "kind": "deny", "proto": "any", "port": "", "source": "198.51.0.0/16"},
+		},
+		"excepted": []any{map[string]any{"id": 7, "allows": []any{1}}}}
+	newFakeAPI(t, map[string]fakeResp{"GET /firewall": {body: status}})
+	out, err := mp(t, "", "firewall", "status")
+	if err != nil || !strings.Contains(out, "deny #7 (198.51.0.0/16 every port) does not hold for all of it: allow #1 (198.51.100.0/24 tcp 54322) is checked before it") {
+		t.Fatalf("status: %v\n%s", err, out)
+	}
+	newFakeAPI(t, map[string]fakeResp{
+		"POST /firewall/rules": {status: 201, body: map[string]any{"id": 7, "kind": "deny", "proto": "any", "source": "198.51.0.0/16"}},
+		"GET /firewall":        {body: status},
+	})
+	if out, err = mp(t, "", "firewall", "deny", "--source", "198.51.0.0/16"); err != nil || !strings.Contains(out, "rule #7 added") || !strings.Contains(out, "allow #1 (198.51.100.0/24 tcp 54322)") {
+		t.Fatalf("deny: %v\n%s", err, out)
+	}
+	newFakeAPI(t, map[string]fakeResp{
+		"POST /firewall/rules": {status: 201, body: map[string]any{"id": 8, "kind": "allow", "proto": "tcp", "port": "443", "source": "203.0.113.4"}},
+		"GET /firewall":        {body: status},
+	})
+	if out, err = mp(t, "", "firewall", "allow", "--port", "443", "--source", "203.0.113.4"); err != nil || !strings.Contains(out, "rule #8 added") || strings.Contains(out, "deny #7") {
+		t.Fatalf("an allow that excepts nothing: %v\n%s", err, out)
+	}
+}

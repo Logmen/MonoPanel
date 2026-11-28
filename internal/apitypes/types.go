@@ -388,8 +388,8 @@ type CronUpdateRequest struct {
 type FirewallRuleRequest struct {
 	Kind    string `json:"kind" enum:"allow,deny"`
 	Proto   string `json:"proto,omitempty" enum:"tcp,udp,any"`
-	Port    string `json:"port,omitempty" doc:"N or N-M"`
-	Source  string `json:"source,omitempty" doc:"IP or CIDR"`
+	Port    string `json:"port,omitempty" doc:"N or N-M, 1-65535 with N<=M; a rule needs a port or a source"`
+	Source  string `json:"source,omitempty" doc:"IP or CIDR (not loopback); a rule needs a port or a source"`
 	Comment string `json:"comment,omitempty" maxLength:"120"`
 }
 
@@ -421,15 +421,56 @@ type FirewallStatus struct {
 	PanelPort  int                   `json:"panel_port"`
 	SSHPorts   []int                 `json:"ssh_ports"`
 	Rules      []*store.FirewallRule `json:"rules"`
-	Restricted []RestrictedPort      `json:"restricted,omitempty" doc:"always-open ports a source-less deny closes to everyone but the listed sources"`
+	Restricted []RestrictedPort      `json:"restricted,omitempty" doc:"always-open and service ports a source-less deny closes to everyone but the listed sources"`
+	// ServicePorts are open besides SSH, 80, 443 and the panel's port; the
+	// table opens them while their component is there.
+	ServicePorts []ServicePort `json:"service_ports" doc:"Ports the panel's table opens besides SSH, 80, 443 and the panel, while what needs them is installed: mail, webmail, phpmyadmin, http3 (udp/443 while a site serves HTTP/3)"`
+	// Skipped are stored rules the table leaves out: nft would refuse them
+	// (and with them the whole table), or they match every packet.
+	Skipped []SkippedRule `json:"skipped" doc:"Stored rules the table leaves out, with the reason (rules older versions accepted: a port above 65535, a reversed range, neither port nor source); delete and add them again"`
+	// Excepted are the denies with a source (bans among them) that allows
+	// with a source, checked before every deny, let a part of through.
+	Excepted []ExceptedDeny `json:"excepted" doc:"Deny rules with a source (bans among them) that allow rules with a source let a part of through: allows with a source are checked before every deny, so where their sources, ports and protocols overlap the deny's, that traffic still gets in"`
 	// Trusted is here as well as in Fail2ban: the list is kept while fail2ban
 	// is not installed and applies once it is, and fail2ban is absent then.
-	Trusted  []string        `json:"trusted" doc:"Addresses and networks fail2ban never bans (ignoreip), besides loopback; kept and shown also while fail2ban is not installed (mp firewall trust)"`
+	Trusted  []string        `json:"trusted" doc:"Addresses and networks fail2ban never bans (ignoreip), besides loopback; kept and shown also while fail2ban is not installed (mp firewall trust). A manual ban still blocks them"`
 	Fail2ban *Fail2banStatus `json:"fail2ban,omitempty"`
+	// Firewalld is there while firewalld runs: with the panel's table off it
+	// is what filters the host.
+	Firewalld *FirewalldStatus `json:"firewalld,omitempty" doc:"firewalld while it runs (read-only): it filters the host while the panel's table is off; mp firewall enable stops it"`
 }
 
-// RestrictedPort is an always-open port (SSH, 80, 443, the panel) that a deny
-// without a source has closed; only the listed sources still get in.
+// ServicePort is a port the panel opens for one of its components.
+type ServicePort struct {
+	Service string `json:"service" enum:"mail,webmail,phpmyadmin,http3"`
+	Port    int    `json:"port"`
+	Proto   string `json:"proto" enum:"tcp,udp"`
+}
+
+// SkippedRule is a stored rule the table leaves out.
+type SkippedRule struct {
+	ID      int64  `json:"id"`
+	Problem string `json:"problem"`
+}
+
+// ExceptedDeny is a deny with a source and the allows with a source that let
+// a part of what it denies in.
+type ExceptedDeny struct {
+	ID     int64   `json:"id" doc:"The deny rule"`
+	Allows []int64 `json:"allows" doc:"The allow rules with a source checked before it that let a part of what it denies in"`
+}
+
+// FirewalldStatus is what a running firewalld filters with: its default zone
+// with the services and ports open in it now (runtime).
+type FirewalldStatus struct {
+	Zone     string   `json:"zone"`
+	Services []string `json:"services"`
+	Ports    []string `json:"ports"`
+}
+
+// RestrictedPort is an always-open port (SSH, 80, 443, the panel, a service
+// port) that a deny without a source has closed; only the listed sources
+// still get in.
 type RestrictedPort struct {
 	Port    int      `json:"port"`
 	Sources []string `json:"sources"`
@@ -588,7 +629,7 @@ type TOTPStatus struct {
 type Webhook struct {
 	ID        string   `json:"id"`
 	URL       string   `json:"url"`
-	Secret    string   `json:"secret,omitempty"`
+	Secret    string   `json:"secret,omitempty" doc:"The signing secret, in the create response only and only when the panel generated it (shown once)"`
 	Events    []string `json:"events"`
 	CreatedAt string   `json:"created_at"`
 }
@@ -597,7 +638,7 @@ type Webhook struct {
 type WebhookRequest struct {
 	URL    string   `json:"url" format:"uri"`
 	Secret string   `json:"secret,omitempty" maxLength:"128"`
-	Events []string `json:"events,omitempty" doc:"job.done, job.failed, site.apply.done, cert.issue.failed, backup.run.* or *"`
+	Events []string `json:"events,omitempty" doc:"job.done, job.failed, <job type>.done|failed (site.apply.done, cert.issue.failed), a prefix with .* (backup.run.*) or *; a name no job raises is refused; none means *"`
 }
 
 // FileEntry is a directory entry.

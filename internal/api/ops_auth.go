@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"monopanel/internal/termsafe"
 	"net/http"
 	"time"
@@ -63,10 +64,14 @@ func (s *Server) registerAuth() {
 			if in.Body.Code == "" {
 				return nil, huma.Error401Unauthorized("totp_required")
 			}
-			if !s.verifyTOTP(ctx, u.ID, in.Body.Code) {
-				s.db.Audit(ctx, store.AuditEntry{Actor: u.Login, Action: "auth.totp", IP: info.IP, Result: "denied"})
-				s.log.Warn("login denied", "login", u.Login, "ip", info.IP, "reason", "totp")
-				return nil, huma.Error401Unauthorized("invalid one-time code")
+			if err := s.verifyTOTP(ctx, u.ID, in.Body.Code); err != nil {
+				reason, detail := "totp", "invalid one-time code"
+				if errors.Is(err, errTOTPReused) {
+					reason, detail = "totp reused", err.Error()
+				}
+				s.db.Audit(ctx, store.AuditEntry{Actor: u.Login, Action: "auth.totp", IP: info.IP, Result: "denied", Details: map[string]any{"reason": reason}})
+				s.log.Warn("login denied", "login", u.Login, "ip", info.IP, "reason", reason)
+				return nil, huma.Error401Unauthorized(detail)
 			}
 		}
 		id, err := auth.NewToken(32)

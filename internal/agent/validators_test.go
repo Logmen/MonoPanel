@@ -33,6 +33,9 @@ func TestValidatorAllowed(t *testing.T) {
 		{deb, []string{"/usr/bin/fail2ban-client", "-t"}},
 		{deb, []string{"/usr/sbin/postfix", "check"}},
 		{el, []string{"/usr/bin/doveconf", "-n"}},
+		// the panel's own nftables table (ops_firewall.go), on either family
+		{deb, []string{"/usr/sbin/nft", "-c", "-f", "/etc/nftables.d/monopanel.nft"}},
+		{el, []string{"/usr/sbin/nft", "-c", "-f", "/etc/nftables.d/monopanel.nft"}},
 	} {
 		if err := c.s.validatorAllowed(c.argv); err != nil {
 			t.Errorf("%q refused: %v", c.argv, err)
@@ -70,6 +73,9 @@ func TestValidatorAllowed(t *testing.T) {
 		{"/usr/bin/fail2ban-client", "-c", "/tmp", "-t"},
 		{"/usr/sbin/postfix", "-c", "/tmp", "check"},
 		{"/usr/bin/doveconf", "-c", "/tmp/dovecot.conf", "-n"},
+		{"/usr/sbin/nft", "-f", "/etc/nftables.d/monopanel.nft"},
+		{"/usr/sbin/nft", "-c", "-f", "/tmp/evil.nft"},
+		{"/usr/sbin/nft", "-c", "-f", "/etc/nftables.d/monopanel.nft", "-I", "/tmp"},
 		{"usr/sbin/nginx", "-t", "-q"},
 	} {
 		if err := deb.validatorAllowed(argv); err == nil {

@@ -88,19 +88,13 @@ func (d *DB) ListAPITokens(ctx context.Context, userID int64) ([]*APIToken, erro
 	return out, rows.Err()
 }
 
-// DeleteAPIToken revokes a token owned by userID; userID 0 revokes any token
+// DeleteAPIToken revokes a token owned by userID and returns what it was
+// (the audit names the token and its account); userID 0 revokes any token
 // and is reserved for administrators.
-func (d *DB) DeleteAPIToken(ctx context.Context, id, userID int64) error {
-	query, args := `DELETE FROM api_tokens WHERE id=? AND user_id=?`, []any{id, userID}
+func (d *DB) DeleteAPIToken(ctx context.Context, id, userID int64) (*APIToken, error) {
+	query, args := `DELETE FROM api_tokens WHERE id=? AND user_id=? RETURNING `+tokenCols, []any{id, userID}
 	if userID == 0 {
-		query, args = `DELETE FROM api_tokens WHERE id=?`, []any{id}
+		query, args = `DELETE FROM api_tokens WHERE id=? RETURNING `+tokenCols, []any{id}
 	}
-	res, err := d.sql.ExecContext(ctx, query, args...)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return scanToken(d.sql.QueryRowContext(ctx, query, args...))
 }

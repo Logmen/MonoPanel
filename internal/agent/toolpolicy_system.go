@@ -226,18 +226,23 @@ var (
 	firewalldQueryRe = regexp.MustCompile(`^--query-port=([0-9]{1,5})/(tcp|udp)$`)
 )
 
-// planFirewallCmd: firewalld's state, whether a port is open (now and for
-// good), opening the panel's ports (for good and now — no --reload, which
-// would drop everybody else's runtime rules) and closing UDP 443 the panel
-// opened for HTTP/3, on either side (internal/api/firewalld.go,
-// firewall_http3.go). Closing goes no further: SSH never runs on UDP, so the
-// one port the API may close cannot lock anybody out.
+// planFirewallCmd: firewalld's state, what its default zone lets in now
+// (the zone, its services and ports — read-only, for the firewall page),
+// whether a port is open (now and for good), opening the panel's ports (for
+// good and now — no --reload, which would drop everybody else's runtime
+// rules) and closing UDP 443 the panel opened for HTTP/3, on either side
+// (internal/api/firewalld.go, firewall_http3.go). Closing goes no further:
+// SSH never runs on UDP, so the one port the API may close cannot lock
+// anybody out.
 func (s *Server) planFirewallCmd(c *toolCall) (*toolPlan, error) {
 	if err := onlyTool(c); err != nil {
 		return nil, err
 	}
 	a := c.args
 	if equalArgs(a, []string{"--state"}) ||
+		equalArgs(a, []string{"--get-default-zone"}) ||
+		equalArgs(a, []string{"--list-services"}) ||
+		equalArgs(a, []string{"--list-ports"}) ||
 		equalArgs(a, []string{"-q", "--remove-port=443/udp"}) ||
 		equalArgs(a, []string{"-q", "--permanent", "--remove-port=443/udp"}) {
 		return &toolPlan{args: a}, nil

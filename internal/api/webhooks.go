@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -76,21 +79,34 @@ func (s *Server) registerWebhooks() {
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 			return nil, huma.Error422UnprocessableEntity("url must be http(s)://host/path")
 		}
-		id, _ := auth.NewToken(6)
-		secret := in.Body.Secret
-		if secret == "" {
-			secret, _ = auth.NewToken(24)
+		events, err := s.webhookEvents(in.Body.Events)
+		if err != nil {
+			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
-		events := in.Body.Events
-		if len(events) == 0 {
-			events = []string{"*"}
-		}
-		hook := apitypes.Webhook{ID: id, URL: in.Body.URL, Secret: secret, Events: events, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
-		list := append(s.loadWebhooks(ctx), hook)
-		if err := s.saveWebhooks(ctx, list); err != nil {
+		list := s.loadWebhooks(ctx)
+		id, err := newWebhookID(list)
+		if err != nil {
 			return nil, err
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "webhook.create", Target: in.Body.URL, IP: requestInfo(ctx).IP})
+		secret, generated := in.Body.Secret, false
+		if secret == "" {
+			if secret, err = auth.NewToken(24); err != nil {
+				return nil, err
+			}
+			generated = true
+		}
+		hook := apitypes.Webhook{ID: id, URL: in.Body.URL, Secret: secret, Events: events, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+		if err := s.saveWebhooks(ctx, append(list, hook)); err != nil {
+			return nil, err
+		}
+		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "webhook.create", Target: in.Body.URL, IP: requestInfo(ctx).IP, Details: map[string]any{"id": id, "events": events}})
+		// The secret goes back only when the panel made it, as a database's or
+		// a mailbox's password does: one the caller gave (kept out of ps and
+		// the shell history with --secret-stdin) is not echoed to a terminal
+		// or a log.
+		if !generated {
+			hook.Secret = ""
+		}
 		return &webhookOutput{Status: http.StatusCreated, Body: hook}, nil
 	})
 
@@ -131,6 +147,51 @@ func (s *Server) registerWebhooks() {
 		}
 		return nil, huma.Error404NotFound("webhook not found")
 	})
+}
+
+// newWebhookID makes the id of a new webhook: 8 hex digits, which the CLI
+// takes as an argument whatever they are — the base64url ids before 0.9.14
+// began with "-" once in 64, and mp webhook rm|test read such an id as a
+// flag. Not one of the existing ones.
+func newWebhookID(existing []apitypes.Webhook) (string, error) {
+	for {
+		b := make([]byte, 4)
+		if _, err := rand.Read(b); err != nil {
+			return "", err
+		}
+		id := hex.EncodeToString(b)
+		if !slices.ContainsFunc(existing, func(h apitypes.Webhook) bool { return h.ID == id }) {
+			return id, nil
+		}
+	}
+}
+
+// webhookEvents checks the events of a new webhook: each, trimmed, must be
+// one a finished job can raise (webhookLoop: job.done, job.failed,
+// <type>.done, <type>.failed) or a pattern that matches one (prefix.*, *).
+// A misspelled event ("backup.failed" for backup.run.failed) was a
+// subscription that never delivered and never said so. None is "*".
+func (s *Server) webhookEvents(in []string) ([]string, error) {
+	types := s.jobs.Types()
+	known := []string{"job.done", "job.failed"}
+	for _, t := range types {
+		known = append(known, t+".done", t+".failed")
+	}
+	events := []string{}
+	for _, e := range in {
+		e = strings.TrimSpace(e)
+		if e == "" || slices.Contains(events, e) {
+			continue
+		}
+		if !slices.ContainsFunc(known, func(k string) bool { return eventMatches([]string{e}, k) }) {
+			return nil, fmt.Errorf("event %q matches nothing a job raises: use job.done, job.failed, <job type>.done or .failed, a prefix with .* (backup.run.*, site.*) or *; job types: %s", e, strings.Join(types, ", "))
+		}
+		events = append(events, e)
+	}
+	if len(events) == 0 {
+		events = []string{"*"}
+	}
+	return events, nil
 }
 
 func eventMatches(patterns []string, event string) bool {

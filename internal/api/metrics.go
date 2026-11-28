@@ -464,6 +464,10 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	}
 	if f, _ := s.db.GetSetting(actx, settingFirewall); f == "yes" {
 		units = append(units, nftUnit)
+		// The file monopanel-firewall.service loads at boot: 0.9.13 left one
+		// nft refused on disk when a rule's port was out of range.
+		validators = append(validators, validator{"config nft", nftCheckArgv})
+		add(s.firewallRulesCheck(actx))
 	}
 	units = append(units, mailUnits(s.loadMailConfig(actx))...)
 	// What the panel installed beside the stack and sites depend on —
@@ -501,11 +505,15 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 		name := val.name
 		vctx, vcancel := context.WithTimeout(actx, s.doctorCheckLimit)
 		_, err := s.agent.ApplyConfigSet(vctx, &agent.ApplyConfigSetRequest{Validate: [][]string{val.argv}, Origin: "doctor"})
+		// Read before vcancel: once cancelled, vctx.Err() is never nil, and a
+		// check that failed at once read as one that ran out of time — a
+		// broken configuration was a warning about DNS instead of a failure.
+		timedOut := errors.Is(vctx.Err(), context.DeadlineExceeded)
 		vcancel()
 		switch {
 		case err == nil:
 			add(check(name, "ok", "syntax ok"))
-		case vctx.Err() != nil && actx.Err() == nil:
+		case timedOut && actx.Err() == nil:
 			add(check(name, "warn", fmt.Sprintf("the check did not finish in %s (DNS of the hosts it names, such as OCSP responders, may be unreachable): %v", s.doctorCheckLimit, err)))
 		default:
 			add(check(name, "fail", err.Error()))

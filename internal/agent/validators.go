@@ -18,7 +18,9 @@ import (
 // MySQL/Percona check (ops_db.go; mariadbd is the same server under its own
 // name), logrotate on the panel's site rotation (logrotate.go),
 // fail2ban-client -t (fail2ban.go), postfix check and doveconf -n
-// (ops_mail.go), and on Debian apache2ctl -t of the shared apache2.service,
+// (ops_mail.go), nft -c of the panel's own table (ops_firewall.go: a table
+// nft refuses is rolled back instead of waiting for the next boot), and on
+// Debian apache2ctl -t of the shared apache2.service,
 // which an unfinished move from 0.8.19 keeps serving the sites that did not
 // move (stack_upgrade.go). The check of an account's Apache has a login in
 // it (apacheInstanceCheck).
@@ -33,6 +35,7 @@ func (s *Server) panelValidators() [][]string {
 		{"/usr/bin/fail2ban-client", "-t"},
 		{"/usr/sbin/postfix", "check"},
 		{"/usr/bin/doveconf", "-n"},
+		{"/usr/sbin/nft", "-c", "-f", nftRulesPath},
 	}
 	for _, v := range osprofile.PHPVersions(s.profile) {
 		if l := osprofile.PHP(s.profile, v.Version); l != nil {

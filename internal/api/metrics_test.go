@@ -32,3 +32,27 @@ func TestDoctorConfigCheckHasItsOwnLimit(t *testing.T) {
 		t.Errorf("nginx %v, %d checks after it: %+v", nginx, later, d.Checks)
 	}
 }
+
+// A check that fails at once is a failure with the validator's output, not
+// a check that "did not finish" (the doctor read its own cancelled context):
+// a table nft refuses, which monopanel-firewall.service would load at boot.
+func TestDoctorFailedConfigCheckFails(t *testing.T) {
+	f := newSiteFixture(t)
+	if err := f.db.SetSetting(f.ctx, settingFirewall, "yes"); err != nil {
+		t.Fatal(err)
+	}
+	f.agent.CheckFails = map[string]string{"/usr/sbin/nft": "Error: Service out of range", "/usr/sbin/nginx": "nginx: [emerg] unknown directive"}
+	d := f.s.doctor(f.ctx)
+	got := map[string]string{}
+	for _, c := range d.Checks {
+		got[c.Name] = c.Status + " " + c.Detail
+	}
+	for _, name := range []string{"config nft", "config nginx"} {
+		if !strings.HasPrefix(got[name], "fail ") || strings.Contains(got[name], "did not finish") {
+			t.Errorf("%s: %q", name, got[name])
+		}
+	}
+	if !strings.Contains(got["config nft"], "Service out of range") {
+		t.Errorf("config nft: %q", got["config nft"])
+	}
+}

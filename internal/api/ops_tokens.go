@@ -93,12 +93,12 @@ func (s *Server) revokeForgedMigrationTokens(ctx context.Context) {
 			if checkTokenScopes(t.Scopes, u) == nil {
 				continue
 			}
-			if err := s.db.DeleteAPIToken(ctx, t.ID, u.ID); err != nil {
+			if _, err := s.db.DeleteAPIToken(ctx, t.ID, u.ID); err != nil {
 				s.log.Warn("tokens: cannot revoke a migration-scoped token", "account", u.Login, "token", t.ID, "err", err)
 				continue
 			}
 			s.log.Warn("tokens: revoked a migration-scoped token of an account that is not an administrator", "account", u.Login, "token", t.ID, "name", t.Name)
-			s.db.Audit(ctx, store.AuditEntry{Actor: "system", Action: "token.revoke", Target: t.Name, Details: map[string]any{"account": u.Login, "reason": "migration scope on a non-administrator account", "scopes": t.Scopes}})
+			s.db.Audit(ctx, store.AuditEntry{Actor: "system", Action: "token.revoke", Target: t.Name, Details: map[string]any{"id": t.ID, "account": u.Login, "reason": "migration scope on a non-administrator account", "scopes": t.Scopes}})
 		}
 	}
 }
@@ -189,7 +189,7 @@ func (s *Server) registerTokens() {
 		if err := s.db.CreateAPIToken(ctx, rec); err != nil {
 			return nil, err
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "token.create", Target: in.Body.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"account": owner.Login}})
+		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "token.create", Target: in.Body.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"id": rec.ID, "account": owner.Login}})
 		return &createTokenOutput{Status: http.StatusCreated, Body: apitypes.CreateTokenResponse{Token: plain, Record: rec}}, nil
 	})
 
@@ -201,14 +201,21 @@ func (s *Server) registerTokens() {
 		if p.Role == store.RoleAdmin {
 			scope = 0 // any token
 		}
-		err := s.db.DeleteAPIToken(ctx, in.ID, scope)
+		tok, err := s.db.DeleteAPIToken(ctx, in.ID, scope)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, huma.Error404NotFound("token not found")
 		}
 		if err != nil {
 			return nil, err
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "token.revoke", IP: requestInfo(ctx).IP})
+		// Which token and whose, as token.create says: an administrator
+		// revokes any account's, and the id alone named whichever token got
+		// it next before 0.9.14 (ids were reused).
+		details := map[string]any{"id": tok.ID}
+		if owner, err := s.db.GetUserByID(ctx, tok.UserID); err == nil {
+			details["account"] = owner.Login
+		}
+		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "token.revoke", Target: tok.Name, IP: requestInfo(ctx).IP, Details: details})
 		return nil, nil
 	})
 }

@@ -5,8 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/pquerna/otp"
+	"github.com/pquerna/otp/hotp"
 	"github.com/pquerna/otp/totp"
 
 	"monopanel/internal/apitypes"
@@ -35,20 +38,61 @@ func (s *Server) totpEnabled(ctx context.Context, userID int64) bool {
 	return err == nil && enabled
 }
 
-// verifyTOTP checks a code against the user's stored secret.
-func (s *Server) verifyTOTP(ctx context.Context, userID int64, code string) bool {
+// totpPeriod is the time step of the codes (RFC 6238; what authenticator
+// apps use).
+const totpPeriod = 30
+
+// totpStep finds the time step a code belongs to: the current one or one
+// either side, for a phone clock a little off — the window totp.Validate
+// allows. The latest step the code matches wins.
+func totpStep(code, secret string, now time.Time) (int64, bool) {
+	code = strings.ReplaceAll(code, " ", "")
+	cur := now.Unix() / totpPeriod
+	for _, step := range []int64{cur + 1, cur, cur - 1} {
+		ok, err := hotp.ValidateCustom(code, uint64(step), secret, hotp.ValidateOpts{Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1})
+		if err == nil && ok {
+			return step, true
+		}
+	}
+	return 0, false
+}
+
+// errTOTPReused is a right code that was used already.
+var errTOTPReused = errors.New("this one-time code was used already: wait for the next one")
+
+// useTOTP checks a code against a secret and spends it: a code that signed
+// in or confirmed 2FA once is refused afterwards (RFC 6238 §5.2) — without
+// that, a code seen over a shoulder or phished worked again for some 90 s.
+func (s *Server) useTOTP(ctx context.Context, userID int64, secret, code string) error {
+	step, ok := totpStep(code, secret, time.Now())
+	if !ok {
+		return errors.New("invalid one-time code")
+	}
+	claimed, err := s.db.ClaimTOTPStep(ctx, userID, step)
+	if err != nil {
+		return err
+	}
+	if !claimed {
+		return errTOTPReused
+	}
+	return nil
+}
+
+// verifyTOTP checks a sign-in code against the user's stored secret and
+// spends it (useTOTP).
+func (s *Server) verifyTOTP(ctx context.Context, userID int64, code string) error {
 	if s.secrets == nil {
-		return false
+		return errors.New("secret key unavailable")
 	}
 	enc, enabled, err := s.db.TOTP(ctx, userID)
 	if err != nil || !enabled {
-		return false
+		return errors.New("2FA is not on")
 	}
 	secret, err := s.secrets.Decrypt(enc)
 	if err != nil {
-		return false
+		return err
 	}
-	return totp.Validate(strings.ReplaceAll(code, " ", ""), secret)
+	return s.useTOTP(ctx, userID, secret, code)
 }
 
 func (s *Server) registerTOTP() {
@@ -105,7 +149,9 @@ func (s *Server) registerTOTP() {
 		if err != nil {
 			return nil, err
 		}
-		if !totp.Validate(strings.ReplaceAll(in.Body.Code, " ", ""), secret) {
+		if err := s.useTOTP(ctx, p.UserID, secret, in.Body.Code); errors.Is(err, errTOTPReused) {
+			return nil, huma.Error401Unauthorized(err.Error())
+		} else if err != nil {
 			return nil, huma.Error401Unauthorized("invalid code")
 		}
 		if err := s.db.SetTOTP(ctx, p.UserID, enc, true); err != nil {

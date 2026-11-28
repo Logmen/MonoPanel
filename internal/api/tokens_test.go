@@ -47,6 +47,20 @@ func TestTokenForAnotherAccount(t *testing.T) {
 	if len(list) != 0 {
 		t.Fatalf("token survived revocation: %+v", list)
 	}
+	// The revoke says which token and whose, as the create does.
+	entries, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Action: "token.", Limit: 10})
+	if len(entries) != 2 || entries[0].Action != "token.revoke" || entries[0].Target != "for-alex" || entries[0].Details["account"] != "alex" ||
+		entries[0].Details["id"] != float64(created.Record.ID) || entries[1].Details["id"] != float64(created.Record.ID) {
+		t.Fatalf("token audit: %+v", entries)
+	}
+	// The id is not given to the next token.
+	var again struct {
+		Record *store.APIToken `json:"record"`
+	}
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "for-alex-2", "user": "alex"}, http.StatusCreated, &again)
+	if again.Record.ID <= created.Record.ID {
+		t.Fatalf("token id %d given again", again.Record.ID)
+	}
 
 	f.call(http.MethodPost, "/tokens", map[string]any{"name": "ghost", "user": "nobody"}, http.StatusUnprocessableEntity, nil)
 }

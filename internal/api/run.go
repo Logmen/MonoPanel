@@ -320,6 +320,8 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	s.refreshApacheInstances(ctx)
 	s.refreshApacheBackends(ctx)
 	s.refreshFail2ban(ctx)
+	// The table file the next boot loads, where 0.9.13 left one nft refuses.
+	s.refreshFirewallBootFile(ctx)
 	s.refreshSELinuxModule(ctx)
 	s.refreshSELinuxSSH(ctx)
 	s.refreshSFTPHomes(ctx)

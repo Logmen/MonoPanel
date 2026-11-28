@@ -88,6 +88,18 @@ func (r *Runner) Register(typ string, h Handler) {
 	r.handlers[typ] = h
 }
 
+// Types lists the registered job types, sorted.
+func (r *Runner) Types() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]string, 0, len(r.handlers))
+	for t := range r.handlers {
+		out = append(out, t)
+	}
+	slices.Sort(out)
+	return out
+}
+
 // SetLimit gives the jobs of a type a time limit of their own instead of
 // DefaultLimit: a backup or a restore runs restic for hours, a migration
 // copies a whole account. A limit that is not positive leaves the default.
