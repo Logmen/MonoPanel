@@ -139,6 +139,17 @@ func ensureUnixUserWith(ctx context.Context, profile osprofile.Profile, req *Ens
 		}
 		runArgv(ctx, nil, "gpasswd", "-d", req.Login, g) //nolint:errcheck // not a member of the group: nothing to do
 	}
+	// The handover of a kept home to the account made again under its login
+	// may have failed halfway (an immutable file, a refusal): the home is
+	// still as its removal left it, and the next provision does it again,
+	// whatever made the user.
+	if req.CreateHome && !req.System && !homeKept {
+		home := req.Home
+		if home == "" {
+			home = u.HomeDir
+		}
+		homeKept = homeLeftKept(home)
+	}
 	uid, _ := strconv.Atoi(u.Uid)
 	gid, _ := strconv.Atoi(u.Gid)
 	return &EnsureUnixUserResponse{UID: uid, GID: gid, Home: u.HomeDir, Created: created, HomeKept: homeKept}, nil

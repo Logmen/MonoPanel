@@ -296,6 +296,43 @@ func (w *retireWalk) entry(dir int, name, p string) error {
 // keptHomeMode is the mode of a kept home: nobody but root enters it.
 const keptHomeMode = 0o700
 
+// homeLeftKept tells whether home, a directory (not a symlink), is still as
+// a removal left it: root:root keptHomeMode, as retireKept leaves it, or
+// owned by a uid or a gid no user or group has, as older panels left it to
+// the removed account's numbers. A live account's home is root:<login> 0750
+// (SFTP) or <login>:<login> 0710 (shell). The handover to an account made
+// again (internal/api provisionUser) leaves the top as it is until the
+// layout gives it its owner, so a handover that failed halfway is found
+// here by the next provision.
+func homeLeftKept(home string) bool {
+	var st unix.Stat_t
+	if home == "" || unix.Lstat(home, &st) != nil {
+		return false
+	}
+	return keptHomeState(&st, 0, 0, func(uid int) bool {
+		var unknown user.UnknownUserIdError
+		_, err := user.LookupId(strconv.Itoa(uid))
+		return errors.As(err, &unknown)
+	}, func(gid int) bool {
+		var unknown user.UnknownGroupIdError
+		_, err := user.LookupGroupId(strconv.Itoa(gid))
+		return errors.As(err, &unknown)
+	})
+}
+
+// keptHomeState is homeLeftKept on a stat, root being rootUID:rootGID; a
+// lookup that fails for another reason than an unknown id finds no orphan.
+func keptHomeState(st *unix.Stat_t, rootUID, rootGID int, noUser, noGroup func(int) bool) bool {
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return false
+	}
+	uid, gid := int(st.Uid), int(st.Gid)
+	if uid == rootUID && gid == rootGID && st.Mode&0o7777 == keptHomeMode {
+		return true
+	}
+	return (uid != rootUID && noUser(uid)) || (gid != rootGID && noGroup(gid))
+}
+
 // retireHome hands the kept home home, a directory of root, to the ids to:
 // the directory itself to:to with keptHomeMode (whatever it was, the SFTP
 // chroot's root:<login> 0750 or the shell's <login>:<login> 0710), the
@@ -383,9 +420,14 @@ var phpErrorLogRe = regexp.MustCompile(`\.php\.error\.log(\.[0-9]{1,4})?(\.gz)?$
 
 // adoptSiteLogs gives the logs an earlier account by the login left in the
 // opened directory dir to this one: the PHP error logs, rotated copies too,
-// to uid:gid, the servers' to rootUID:gid. Modes stay. A file with several
-// names is left as it is: only root makes entries here, but a second name
-// would hand the file under the other one to the account as well.
+// to uid:gid, the servers' to rootUID:gid. Modes stay. Only a file not in
+// the account's group is the earlier account's (root:root since its removal,
+// or the removed group's number): one in it is this account's already and
+// stays as it is — the nginx master gives its logs to its worker user when
+// it reopens them — so every provision may ask (internal/api provisionUser),
+// and one that failed halfway is done by the next. A file with several names
+// is left as it is: only root makes entries here, but a second name would
+// hand the file under the other one to the account as well.
 func adoptSiteLogs(dir int, p string, ids siteLogIDs, resp *SiteLogsResponse) error {
 	names, err := readDirNames(dir)
 	if err != nil {
@@ -402,15 +444,13 @@ func adoptSiteLogs(dir int, p string, ids siteLogIDs, resp *SiteLogsResponse) er
 		}
 		var st unix.Stat_t
 		err = unix.Fstat(fd, &st)
-		if err == nil && st.Mode&unix.S_IFMT == unix.S_IFREG && st.Nlink == 1 {
+		if err == nil && st.Mode&unix.S_IFMT == unix.S_IFREG && st.Nlink == 1 && int(st.Gid) != ids.gid {
 			uid := ids.rootUID
 			if phpErrorLogRe.MatchString(n) {
 				uid = ids.uid
 			}
-			if int(st.Uid) != uid || int(st.Gid) != ids.gid {
-				if err = unix.Fchownat(fd, "", uid, ids.gid, unix.AT_EMPTY_PATH); err == nil {
-					resp.Changed++
-				}
+			if err = unix.Fchownat(fd, "", uid, ids.gid, unix.AT_EMPTY_PATH); err == nil {
+				resp.Changed++
 			}
 		}
 		unix.Close(fd) //nolint:errcheck // a path descriptor

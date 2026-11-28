@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -113,5 +114,46 @@ func TestSocketTellsASuspendedAccountWhy(t *testing.T) {
 	f.call(http.MethodPatch, "/users/alex", map[string]any{"status": "active"}, http.StatusOK, nil)
 	if msg := f.s.socketRefusal(local); msg != "" {
 		t.Errorf("an active account: %q", msg)
+	}
+}
+
+// The refusal reaches the CLI: a request on the local socket (the uid and
+// pid the kernel vouches for in its context) goes through the
+// authentication middleware. The suspended account gets the 403 that says
+// why; a uid no account has, and an active account's web worker (a site
+// talking to the panel with its owner's rights), keep the plain 401.
+func TestSocketSuspensionThroughTheMiddleware(t *testing.T) {
+	f := newSiteFixture(t)
+	alex := f.alexWithPassword()
+	fakeProc(t, map[int][2]string{
+		1:   {"systemd", "0"},
+		400: {"sshd", "1"},
+		401: {"bash", "400"},
+		402: {"mp", "401"}, // the account on SSH
+		100: {"php-fpm8.4", "1"},
+		200: {"php-fpm8.4", "100"},
+		201: {"mp", "200"}, // its site's PHP running the CLI
+	})
+	get := func(uid uint32, pid int32) (int, string) {
+		t.Helper()
+		ctx := peercred.WithCred(f.ctx, &peercred.Cred{UID: uid, PID: pid})
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/auth/me", nil)
+		rec := httptest.NewRecorder()
+		f.s.Handler().ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	me := uint32(*alex.UnixUID)
+	if code, body := get(me, 402); code != http.StatusOK {
+		t.Fatalf("the active alex on the socket: %d %s", code, body)
+	}
+	if code, body := get(me, 201); code != http.StatusUnauthorized || !strings.Contains(body, "authentication required") {
+		t.Errorf("a web worker of the active alex: %d %s", code, body)
+	}
+	f.call(http.MethodPatch, "/users/alex", map[string]any{"status": "suspended"}, http.StatusOK, nil)
+	if code, body := get(me, 402); code != http.StatusForbidden || !strings.Contains(body, "the account alex is suspended") || !strings.Contains(body, "mp user set alex --status active") {
+		t.Errorf("the suspended alex on the socket: %d %s", code, body)
+	}
+	if code, body := get(4242, 402); code != http.StatusUnauthorized || !strings.Contains(body, "authentication required") {
+		t.Errorf("a uid no account has: %d %s", code, body)
 	}
 }

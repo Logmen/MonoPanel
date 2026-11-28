@@ -5,8 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // A new account never gets an id an earlier one had: useradd's max+1 gave
@@ -211,6 +214,15 @@ func TestSiteLogsRetiredAndAdopted(t *testing.T) {
 	if perm(t, rotated) != 0o660 {
 		t.Errorf("adopt changed a mode: %v", perm(t, rotated))
 	}
+	// Adopted, the logs are in the account's group: asked again (every
+	// provision asks), nothing changes — not even a log whose owner is not
+	// the one adopt gives (the nginx master hands its logs to its worker
+	// user): the account here has a uid the test cannot give anything to.
+	again := myIDs()
+	again.uid = 1 << 30
+	if resp, err := siteLogTree(logDir, "alex", again, nil, true); err != nil || resp.Changed != 0 {
+		t.Errorf("adopt of logs that are the account's already: %+v %v", resp, err)
+	}
 	if resp, err := siteLogTree(logDir, "bob", myIDs(), nil, true); err != nil || len(resp.Created) != 0 {
 		t.Fatalf("adopt for an account without logs: %+v %v", resp, err)
 	}
@@ -219,5 +231,97 @@ func TestSiteLogsRetiredAndAdopted(t *testing.T) {
 	}
 	if ok, err := retireSiteLogTree(context.Background(), logDir, "bob", os.Getuid(), os.Getuid(), to); err != nil || ok {
 		t.Errorf("retiring the logs of an account without any: %v %v", ok, err)
+	}
+}
+
+// A home is found still as a removal left it, by the home itself: root:root
+// 0700 as retireKept leaves it, or the top owned by numbers no user or
+// group has (older panels). A live account's home, SFTP or shell, is not,
+// and neither is a symlink.
+func TestKeptHomeStateFindsAHomeLeftKept(t *testing.T) {
+	known := func(int) bool { return false }
+	gone := func(id int) bool { return id >= 1012 }
+	dir := uint32(unix.S_IFDIR)
+	for _, c := range []struct {
+		name     string
+		mode     uint32
+		uid, gid uint32
+		want     bool
+	}{
+		{"retired", dir | 0o700, 0, 0, true},
+		{"older panel, SFTP", dir | 0o750, 0, 1013, true},
+		{"older panel, shell", dir | 0o710, 1012, 1013, true},
+		{"SFTP home", dir | 0o750, 0, 1005, false},
+		{"shell home", dir | 0o710, 1005, 1005, false},
+		{"root's, not closed", dir | 0o755, 0, 0, false},
+		{"a symlink", unix.S_IFLNK | 0o777, 0, 0, false},
+		{"a symlink to nobody's", unix.S_IFLNK | 0o777, 1012, 1013, false},
+	} {
+		st := unix.Stat_t{Mode: c.mode, Uid: c.uid, Gid: c.gid}
+		if got := keptHomeState(&st, 0, 0, gone, gone); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	// a lookup that fails otherwise finds no orphan
+	if keptHomeState(&unix.Stat_t{Mode: dir | 0o710, Uid: 1012, Gid: 1013}, 0, 0, known, known) {
+		t.Error("an owner the lookups do not call unknown was taken for an orphan")
+	}
+	home := t.TempDir()
+	if homeLeftKept(home) {
+		t.Errorf("the test's own directory was taken for a kept home")
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(home, link); err != nil {
+		t.Fatal(err)
+	}
+	if homeLeftKept(link) || homeLeftKept(filepath.Join(home, "missing")) {
+		t.Error("a symlink or a missing home was taken for a kept home")
+	}
+}
+
+// A removal without --purge finishes whatever the kept home is: a symlink (a
+// home moved elsewhere and linked back) or a file is left as it is, with
+// what it points to, and a home that cannot be handed over (here: the test
+// is not root) is left as it was. The reason goes to the job log (Note);
+// the removal gets no error, so it is not left half-done for every retry to
+// stop at again.
+func TestRetireKeptNeverFailsTheRemoval(t *testing.T) {
+	ctx := context.Background()
+	s := policyServer(t, debian13)
+	root := s.cfg.WWWRoot
+	elsewhere := t.TempDir()
+	if err := os.Chmod(elsewhere, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(root, "rvd")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "rvf"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mkdirs(t, filepath.Join(root, "rvb", "data"))
+	cases := []struct{ login, note string }{
+		{"rvd", root + "/rvd is a symlink or not a directory: it is left as it is"},
+		{"rvf", root + "/rvf is a symlink or not a directory"},
+	}
+	if os.Geteuid() != 0 {
+		cases = append(cases, struct{ login, note string }{"rvb", "the kept home " + root + "/rvb is left as it was"})
+	}
+	for _, c := range cases {
+		resp := &RemoveUnixUserResponse{Removed: true}
+		s.retireKept(ctx, c.login, filepath.Join(root, c.login), 1<<30, 1<<30, resp)
+		if resp.HomeRetired || !strings.Contains(resp.Note, c.note) {
+			t.Errorf("%s: retired %v, note %q", c.login, resp.HomeRetired, resp.Note)
+		}
+	}
+	if perm(t, elsewhere) != 0o750 {
+		t.Errorf("what the symlink points to changed: %v", perm(t, elsewhere))
+	}
+	// Notes add up.
+	resp := &RemoveUnixUserResponse{}
+	resp.addNote("one")
+	resp.addNote("two")
+	if resp.Note != "one; two" {
+		t.Errorf("notes: %q", resp.Note)
 	}
 }

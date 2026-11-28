@@ -389,9 +389,20 @@ func extractZip(arc, dest string, strip int, res *apitypes.FileExtract) error {
 		return err
 	}
 	defer r.Close() //nolint:errcheck // cleanup
+	// The first pass checks every name and reads the data of every file it
+	// would write, as the tar's does: the checksum of a zip entry is only
+	// checked at its end, and a broken entry further down the archive would
+	// otherwise stop it after the ones before were written.
 	for _, f := range r.File {
-		if name := stripComponents(f.Name, strip); name != "" {
-			if _, err := safeJoin(dest, name); err != nil {
+		name := stripComponents(f.Name, strip)
+		if name == "" {
+			continue
+		}
+		if _, err := safeJoin(dest, name); err != nil {
+			return err
+		}
+		if f.Mode().IsRegular() {
+			if err := checkZipEntry(f); err != nil {
 				return err
 			}
 		}
@@ -430,6 +441,23 @@ func extractZip(arc, dest string, strip int, res *apitypes.FileExtract) error {
 			return err
 		}
 		res.Files++
+	}
+	return nil
+}
+
+// checkZipEntry reads a file of a zip to its end, which checks its
+// checksum, and writes it nowhere.
+func checkZipEntry(f *zip.File) error {
+	rc, err := f.Open()
+	if err != nil {
+		return fmt.Errorf("%s: %w", f.Name, err)
+	}
+	_, err = io.Copy(io.Discard, rc)
+	if cerr := rc.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", f.Name, err)
 	}
 	return nil
 }
@@ -512,7 +540,12 @@ func extractTar(arc, dest string, strip int, res *apitypes.FileExtract) error {
 			res.Files++
 		case tar.TypeSymlink, tar.TypeLink:
 			res.SkippedLinks++
+		case tar.TypeXGlobalHeader:
+			// Metadata of the archive itself, not an entry: git archive and
+			// every GitHub release tarball start with one
+			// (pax_global_header).
 		default:
+			// devices, FIFOs and types this reader does not know
 			res.SkippedOther++
 		}
 	}

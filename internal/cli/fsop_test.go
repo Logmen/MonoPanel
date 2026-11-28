@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"os"
@@ -219,6 +221,67 @@ func TestFsopExtractReportsAndRefusesWhole(t *testing.T) {
 	writeTar(t, only, []tarEntry{{name: "l1", link: "/etc/passwd", sym: true}})
 	if res, err := extractArchive(only, filepath.Join(dir, "x0"), 0); err != nil || res.Files != 0 || res.SkippedLinks != 1 {
 		t.Errorf("links only: %+v %v", res, err)
+	}
+
+	// A zip whose second file is broken (its checksum does not match) is
+	// refused whole as well: the first pass reads the data too.
+	broken := filepath.Join(dir, "broken.zip")
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, n := range []string{"a.txt", "b.txt"} {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: n, Method: zip.Store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(strings.Repeat(n[:1], 64))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := bytes.Replace(buf.Bytes(), []byte(strings.Repeat("b", 64)), []byte(strings.Repeat("b", 63)+"x"), 1)
+	if err := os.WriteFile(broken, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(dir, "xb")
+	if _, err := extractArchive(broken, dest, 0); err == nil || !strings.Contains(err.Error(), "b.txt") {
+		t.Errorf("a broken zip: %v, want a refusal naming b.txt", err)
+	}
+	if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+		t.Error("the broken zip left files behind")
+	}
+}
+
+// The pax global header git archive starts every tarball with is metadata,
+// not an entry: it is not reported as a special entry skipped.
+func TestFsopExtractTakesAGlobalHeaderAsMetadata(t *testing.T) {
+	dir := t.TempDir()
+	arc := filepath.Join(dir, "release.tar")
+	f, err := os.Create(arc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(f)
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": "0123456789abcdef"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "app/index.php", Mode: 0o644, Size: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("<?php")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	res, err := extractArchive(arc, filepath.Join(dir, "x"), 0)
+	if err != nil || res.Files != 1 || res.SkippedOther != 0 || res.SkippedLinks != 0 {
+		t.Errorf("a git-archive tarball: %+v %v, want 1 file and nothing skipped", res, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "x", "pax_global_header")); !os.IsNotExist(err) {
+		t.Error("the global header was written as a file")
 	}
 }
 

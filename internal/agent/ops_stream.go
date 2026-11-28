@@ -196,6 +196,12 @@ type ChownRequest struct {
 	// through the opened file, not the name: a name swapped for a symlink
 	// meanwhile changes nothing. Other file types keep their mode.
 	Mode uint32 `json:"mode,omitempty"`
+	// KeepTop leaves the directory itself as it is and changes only what is
+	// below it (with Recursive). The kept home an account made again gets
+	// back (internal/api provisionUser) stays as its removal left it until
+	// the home's layout gives it its owner: a handover that failed halfway
+	// is found still to do by the next provision (homeLeftKept).
+	KeepTop bool `json:"keep_top,omitempty"`
 }
 
 // ChownResponse counts what was touched.
@@ -258,7 +264,9 @@ func (s *Server) chown(ctx context.Context, req *ChownRequest) (*ChownResponse, 
 			return nil, notAllowed("chown of "+p, err.Error())
 		}
 		defer unix.Close(fd) //nolint:errcheck // a directory opened for reading
-		err = w.fd(fd, p)
+		if !req.KeepTop {
+			err = w.fd(fd, p)
+		}
 		if err == nil && req.Recursive {
 			err = w.dir(fd, p)
 		}
@@ -266,6 +274,9 @@ func (s *Server) chown(ctx context.Context, req *ChownRequest) (*ChownResponse, 
 			return &w.resp, &Error{Message: "chown " + p, Output: err.Error()}
 		}
 	default:
+		if req.KeepTop {
+			break // the top is all there is
+		}
 		if err := w.entry(parent, base, p); err != nil {
 			return &w.resp, &Error{Message: "chown " + p, Output: err.Error()}
 		}

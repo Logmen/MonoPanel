@@ -153,3 +153,43 @@ func TestChownKeepsToTheClientsGroup(t *testing.T) {
 		t.Fatalf("chown to bob:%s: %v", g.Name, err)
 	}
 }
+
+// KeepTop hands what is below a directory over and leaves the directory
+// itself as it is: the kept home an account made again gets back stays as
+// its removal left it until the layout gives it its owner, so a handover
+// that fails halfway is found still to do.
+func TestChownKeepTopLeavesTheDirectory(t *testing.T) {
+	ctx := context.Background()
+	s := policyServer(t, debian13)
+	me := withMeAsClient(t, s)
+	if g, err := user.LookupGroupId(strconv.Itoa(os.Getgid())); err != nil || g.Name != me {
+		t.Skip("the test's group is not named after its user")
+	}
+	other := otherGroup(t)
+	home := filepath.Join(s.cfg.WWWRoot, me)
+	data := filepath.Join(home, "data")
+	mkdirs(t, data)
+	f := filepath.Join(data, "a.txt")
+	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{home, data, f} {
+		if err := os.Lchown(p, -1, other); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := s.chown(ctx, &ChownRequest{Path: home, Owner: me, Group: me, Recursive: true, KeepTop: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Changed != 2 || gidOf(t, home) != other || gidOf(t, data) != os.Getgid() || gidOf(t, f) != os.Getgid() {
+		t.Errorf("changed %d; groups: home %d, data %d, file %d", res.Changed, gidOf(t, home), gidOf(t, data), gidOf(t, f))
+	}
+	// a file as the top: nothing to change
+	if err := os.Lchown(f, -1, other); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.chown(ctx, &ChownRequest{Path: f, Owner: me, Group: me, KeepTop: true}); err != nil || res.Changed != 0 || gidOf(t, f) != other {
+		t.Errorf("KeepTop on a file: %+v %v, group %d", res, err, gidOf(t, f))
+	}
+}
