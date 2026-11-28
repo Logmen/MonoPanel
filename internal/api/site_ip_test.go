@@ -470,8 +470,11 @@ func TestSitesMoveIPWaitsForTheAppliesAndNamesTheFailed(t *testing.T) {
 	if err := f.db.SetSiteStatusFrom(f.ctx, site.ID, store.SiteActive, store.SiteError, "nginx -t failed"); err != nil {
 		t.Fatal(err)
 	}
-	// (The fake's Stat finds no file the apply wrote: the block is missing.)
-	if got := f.doctorCheck("drift"); !strings.HasPrefix(got, "warn: ") || !strings.Contains(got, "/etc/nginx/monopanel/sites/one.example.com.conf") {
+	// Its failed apply left no server block.
+	if _, err := f.s.agent.RemovePaths(f.ctx, &agent.RemovePathsRequest{Paths: []string{"/etc/nginx/monopanel/sites/one.example.com.conf"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.doctorCheck("drift"); !strings.HasPrefix(got, "warn: missing generated files: ") || !strings.Contains(got, "/etc/nginx/monopanel/sites/one.example.com.conf") {
 		t.Errorf("doctor: %q", got)
 	}
 }

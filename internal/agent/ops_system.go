@@ -98,7 +98,7 @@ func (s *Server) service(ctx context.Context, req *ServiceRequest) (*ServiceResp
 	case "stop":
 		err = conn.Stop(ctx, unit)
 	case "reload":
-		err = conn.Reload(ctx, unit)
+		err = s.reloadSettled(ctx, conn, unit, func() error { return conn.Reload(ctx, unit) })
 	case "enable":
 		err = conn.Enable(ctx, unit)
 	case "disable":

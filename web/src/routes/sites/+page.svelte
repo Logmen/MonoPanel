@@ -237,7 +237,7 @@
       {#each sites as s, i}
         <tr class="rise" style="--i:{i}">
           <td data-label={t('sites.domain')}><a class="link font-medium" href="/sites/{s.domain}">{s.domain}</a>{#if s.aliases?.length}<div class="text-xs text-muted">{s.aliases.join(', ')}</div>{/if}{#if s.allow_from?.length}<div class="text-[11px] text-muted font-mono flex items-center gap-1 mt-0.5"><Icon name="lock" size={11} /> {s.allow_from.length} IP</div>{/if}</td>
-          <td data-label={t('sites.owner')}>{s.login}</td><td data-label="PHP" class="font-mono">{s.php_version || '—'}</td>
+          <td data-label={t('sites.owner')}>{s.login}</td><td data-label="PHP" class="font-mono">{s.mode === 'proxy' ? '—' : s.php_version || '—'}</td>
           <td data-label={t('sites.mode')} class="text-muted">{s.mode}{#if s.preset}<span class="tag tag-accent ml-1">{s.preset}</span>{/if}{#if s.cms}<div class="text-xs mt-0.5">{t('sites.cmsLine', { cms: (s.cms + ' ' + (s.cms_version ?? '')).trim() })}</div>{/if}</td>
           <td data-label="IP" class="font-mono text-xs">{s.ip || '—'}{#if s.ipv6}<div class="text-muted break-all">{s.ipv6}</div>{/if}</td>
           <td data-label="SSL"><span class="tag {s.certificate_id ? 'tag-ok' : 'tag-muted'}">{s.certificate_id ? 'https' : s.ssl}</span></td>

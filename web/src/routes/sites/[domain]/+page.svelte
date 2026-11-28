@@ -242,8 +242,11 @@
     logBusy = true; logError = '';
     try { log = await api(`/sites/${domain}/logs/${logType}?lines=${logLines}`); } catch (e: any) { log = null; logError = e.text || String(e); } finally { logBusy = false; }
   }
-  const logTypes = ['access', 'error', 'php', 'slow', 'apache-access', 'apache-error'];
-  const tabs: [typeof tab, MsgKey, string][] = [['settings', 'site.tabSettings', 'settings'], ['cms', 'site.tabCms', 'plus'], ['php', 'site.tabPhp', 'code'], ['nginx', 'site.tabNginx', 'file'], ['files', 'site.tabFiles', 'box'], ['logs', 'site.tabLogs', 'terminal']];
+  // The logs a site can have: PHP's with a pool (not a proxy site), Apache's
+  // in Apache mode only (none on EL).
+  const logTypes = $derived(['access', 'error', ...(saved?.mode === 'proxy' ? [] : ['php', 'slow']), ...(saved?.mode === 'apache' ? ['apache-access', 'apache-error'] : [])]);
+  // A proxy site has no pool, so no PHP tab.
+  const tabs = $derived(([['settings', 'site.tabSettings', 'settings'], ['cms', 'site.tabCms', 'plus'], ['php', 'site.tabPhp', 'code'], ['nginx', 'site.tabNginx', 'file'], ['files', 'site.tabFiles', 'box'], ['logs', 'site.tabLogs', 'terminal']] as [typeof tab, MsgKey, string][]).filter(([id]) => id !== 'php' || saved?.mode !== 'proxy'));
 </script>
 
 <PageHead title={domain} mono back="/sites" sub={saved ? t('site.sub', { login: saved.login, ip: saved.ipv6 ? `${saved.ip}, ${saved.ipv6}` : saved.ip, stack: saved.mode === 'proxy' ? 'proxy → ' + saved.backend : 'PHP ' + saved.php_version + ' · ' + saved.mode }) : ''}>
@@ -286,8 +289,8 @@
       {#if admin}<div><label class="label" for="cp">{t('site.certPick')}</label><select id="cp" class="input" bind:value={certPick}><option value="auto">{t('site.certAuto')}</option>{#each fitting as c}<option value={String(c.id)}>{c.name} ({c.names.join(', ')})</option>{/each}</select>
         <div class="text-xs text-muted mt-1">{t('site.certPickHint')}</div></div>{/if}
       <div><label class="label" for="rw">www</label><select id="rw" class="input" bind:value={site.redirect_www}><option value="none">{t('site.wwwAsIs')}</option><option value="to_root">{t('site.wwwToRoot')}</option><option value="to_www">{t('site.wwwToWww')}</option></select></div>
-      <div><label class="label" for="pm">php-fpm pm</label><select id="pm" class="input" bind:value={site.fpm_pm}><option value="ondemand">ondemand</option><option value="dynamic">dynamic</option><option value="static">static</option></select></div>
-      <div><label class="label" for="mc">max_children</label><input id="mc" class="input" type="number" min="1" max="512" required bind:value={site.fpm_max_children} /></div>
+      {#if site.mode !== 'proxy'}<div><label class="label" for="pm">php-fpm pm</label><select id="pm" class="input" bind:value={site.fpm_pm}><option value="ondemand">ondemand</option><option value="dynamic">dynamic</option><option value="static">static</option></select></div>
+      <div><label class="label" for="mc">max_children</label><input id="mc" class="input" type="number" min="1" max="512" required bind:value={site.fpm_max_children} /></div>{/if}
       <div><label class="label" for="mb">client_max_body_size</label><input id="mb" class="input font-mono" required pattern={'[0-9]+[kKmMgG]?'} bind:value={site.client_max_body} /></div>
       <div><label class="label" for="ip4">{t('site.ip')}</label><input id="ip4" class="input font-mono" required={!!saved.ip} bind:value={site.ip} placeholder="203.0.113.10" />
         {#if admin}<div class="text-xs text-muted mt-1">{t('site.ipHint')}</div>{/if}</div>
@@ -300,7 +303,7 @@
         <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={site.http3} /> HTTP/3</label>
         {#if admin}<label class="flex items-center gap-1.5" title={t('site.defaultTLSHint')}><input type="checkbox" bind:checked={site.default_tls} /> {t('site.defaultTLS')}</label>{/if}
         <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={site.static_by_nginx} /> {t('site.staticByNginx')}</label>
-        <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={site.allow_exec} /> {t('site.allowExec')}</label>
+        {#if site.mode !== 'proxy'}<label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={site.allow_exec} /> {t('site.allowExec')}</label>{/if}
         <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={site.security_headers} /> {t('site.securityHeaders')}</label>
       </div>
       <div class="md:col-span-3"><button class="btn btn-primary"><Icon name="save" size={14} /> {t('site.saveApply')}</button></div>
@@ -427,7 +430,8 @@
         </div>
       </div>
       {#if logError}<p class="text-xs text-danger mb-2 break-words">{logError}</p>{/if}
-      {#if log}<div class="text-xs text-muted font-mono mb-1">{log.path} · {bytes(log.size)}</div><pre class="code max-h-[28rem]">{log.lines.join('\n') || t('site.logEmpty')}</pre>{/if}
+      {#if log?.missing}<div class="text-xs text-muted font-mono mb-1">{log.path}</div><p class="text-sm text-muted">{t('site.logMissing')}</p>
+      {:else if log}<div class="text-xs text-muted font-mono mb-1">{log.path} · {bytes(log.size)}</div><pre class="code max-h-[28rem]">{log.lines.join('\n') || t('site.logEmpty')}</pre>{/if}
     </div>
   {/if}
 {/if}

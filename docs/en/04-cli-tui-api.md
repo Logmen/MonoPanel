@@ -64,7 +64,7 @@ mp site apply | fix | suspend | unsuspend <domain>   # fix — owner, permission
 mp site rm <domain> [--purge]                     # --purge takes the site's directory and its logs (/var/log/monopanel/sites/<login>/<domain>.*); without it the logs stay, and the job says where
 mp site logs <domain> [--type access|error|php|slow|apache-access|apache-error] [-n 100]
 mp site nginx <domain> [--set file | --clear | --generated]   # custom directives in server {}: the agent's check, nginx -t, rollback
-mp site php <domain>                 # effective PHP settings and where each one comes from
+mp site php <domain>                 # the PHP settings the panel writes into the pool and where each one comes from
 mp site tls <domain> [--dns <provider>] [--staging] [--email …]   # a certificate for the domain and its aliases; the site switches to HTTPS
 mp site move-ip <new-address> [--from <previous>]  # after the host's IP changes: all sites on the vanished addresses at once; each site under its lock: only the address changes, sites deleted or being deleted are skipped, the webmail's block on its port moves with its site; the job ends once the sites are applied on the new address and fails naming those whose apply did not go through (they have no server block until mp site apply succeeds) — take the old address off the interface after it
 mp selinux [enforcing|permissive] [--yes]

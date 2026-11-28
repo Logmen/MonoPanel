@@ -620,6 +620,11 @@ func siteLogsCmd() *cobra.Command {
 		if g.json {
 			return printJSON(t)
 		}
+		if t.Missing {
+			// Not "0 bytes": nothing has written the log yet.
+			fmt.Fprintf(os.Stderr, T("%s: такого лога пока нет (в него ещё ничего не писали)\n", "%s: no such log yet (nothing has written it)\n"), t.Path)
+			return nil
+		}
 		fmt.Fprintf(os.Stderr, T("%s (%d байт)\n", "%s (%d bytes)\n"), t.Path, t.Size)
 		for _, l := range t.Lines {
 			// Log lines carry what visitors and programs wrote.
@@ -628,7 +633,7 @@ func siteLogsCmd() *cobra.Command {
 		return nil
 	}}
 	c.Flags().IntVarP(&lines, "lines", "n", 100, T("сколько строк", "number of lines"))
-	c.Flags().StringVar(&typ, "type", "access", "access, error, php, slow, apache-access, apache-error")
+	c.Flags().StringVar(&typ, "type", "access", T("access, error, php, slow (php и slow — у сайта с PHP), apache-access, apache-error (у сайта в режиме apache)", "access, error, php, slow (php and slow: a site with PHP), apache-access, apache-error (a site in apache mode)"))
 	return c
 }
 

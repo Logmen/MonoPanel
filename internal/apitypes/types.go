@@ -485,9 +485,10 @@ type Metrics struct {
 
 // LogTail is the tail of a log.
 type LogTail struct {
-	Path  string   `json:"path"`
-	Size  int64    `json:"size,omitempty"`
-	Lines []string `json:"lines"`
+	Path    string   `json:"path"`
+	Size    int64    `json:"size,omitempty"`
+	Lines   []string `json:"lines"`
+	Missing bool     `json:"missing,omitempty" doc:"The log file does not exist (yet): nothing wrote it"`
 }
 
 // Check is one doctor result.
@@ -800,7 +801,9 @@ type PHPValue struct {
 	Source string `json:"source" enum:"default,global,preset,site" doc:"default: the panel; global: set for the whole server; preset: the site's CMS preset; site: set for this site"`
 }
 
-// SitePHP lists the effective PHP settings of a site.
+// SitePHP lists the PHP settings the panel writes into a site's pool, the
+// layers folded (a value PHP cannot read is left out, the layer below
+// applies); a .user.ini in the docroot may still change php_value ones.
 type SitePHP struct {
 	Version  string     `json:"version"`
 	PoolPath string     `json:"pool_path"`

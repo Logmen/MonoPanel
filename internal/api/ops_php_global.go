@@ -123,22 +123,26 @@ var valkeySessionDefaults = []apitypes.PHPValue{
 	{Key: "redis.session.lock_retries", Value: "-1"},
 }
 
-// sitePHPValues are the effective php.ini values of a site with their source.
+// sitePHPValues are the php.ini values the panel writes into a site's pool,
+// each with the layer it came from.
 func (s *Server) sitePHPValues(ctx context.Context, site *store.Site, tls bool) []apitypes.PHPValue {
 	defaults := s.panelIniDefaults(ctx)
 	if site.SessionStore == store.SessionStoreValkey {
 		defaults = append(defaults, valkeySessionDefaults...)
 	}
+	// A stored value PHP cannot read is left out (validIniLayer), the
+	// layer below applies: the pool gets what PHP runs with, and that is
+	// what mp site php shows.
 	return layerValues(defaults,
-		layer{"global", s.globalIni(ctx)},
+		layer{"global", validIniLayer(s.globalIni(ctx))},
 		layer{"preset", presetValues(site, tls)},
-		layer{"site", site.PHPIni},
+		layer{"site", validIniLayer(site.PHPIni)},
 	)
 }
 
 func (s *Server) globalPHP(ctx context.Context) apitypes.GlobalPHP {
 	out := apitypes.GlobalPHP{Allowed: allowedKeysSorted()}
-	out.Values = layerValues(s.panelIniDefaults(ctx), layer{"global", s.globalIni(ctx)})
+	out.Values = layerValues(s.panelIniDefaults(ctx), layer{"global", validIniLayer(s.globalIni(ctx))})
 	return out
 }
 

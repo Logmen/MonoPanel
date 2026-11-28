@@ -1003,11 +1003,12 @@ func (a *Agent) respond(path string, body []byte) any {
 	case "/v1/file/read":
 		var req agent.ReadFileRequest
 		json.Unmarshal(body, &req) //nolint:errcheck // test double
-		c := a.ReadFile[req.Path]
-		if f, ok := a.files[req.Path]; ok {
-			c = f.Content
+		c, ok := a.ReadFile[req.Path]
+		if f, wrote := a.files[req.Path]; wrote {
+			c, ok = f.Content, true
 		}
-		return agent.ReadFileResponse{Content: c, Size: int64(len(c))}
+		// Like the agent: a file that is not there is missing, not empty.
+		return agent.ReadFileResponse{Content: c, Size: int64(len(c)), Missing: !ok}
 
 	case "/v1/chown":
 		var req agent.ChownRequest

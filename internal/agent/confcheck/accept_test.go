@@ -16,7 +16,7 @@ import (
 // (internal/api: stack.go, ops_sites.go, ops_mail.go, ops_php.go, …), and
 // the text the API builds in Go, copied from its call sites.
 
-var presets = []string{"nginx/presets/wordpress.conf.tmpl", "nginx/presets/joomla.conf.tmpl", "nginx/presets/bitrix.conf.tmpl", "nginx/presets/opencart.conf.tmpl"}
+var presets = []string{"nginx/presets/wordpress.conf.tmpl", "nginx/presets/joomla.conf.tmpl", "nginx/presets/bitrix.conf.tmpl", "nginx/presets/opencart.conf.tmpl", render.SiteUpstreamTemplate}
 
 func renderT(t *testing.T, tmpl string, data any) string {
 	t.Helper()

@@ -145,7 +145,11 @@ func siteCmd() *cobra.Command {
 			return err
 		}
 		if !g.json {
-			fmt.Printf(T("сайт %s (пользователь %s, PHP %s, %s) создан\n", "site %s (user %s, PHP %s, %s) created\n"), res.Site.Domain, res.Site.Login, res.Site.PHPVersion, res.Site.Mode)
+			if res.Site.Mode == "proxy" {
+				fmt.Printf(T("сайт %s (пользователь %s, proxy → %s) создан\n", "site %s (user %s, proxy → %s) created\n"), res.Site.Domain, res.Site.Login, res.Site.Backend)
+			} else {
+				fmt.Printf(T("сайт %s (пользователь %s, PHP %s, %s) создан\n", "site %s (user %s, PHP %s, %s) created\n"), res.Site.Domain, res.Site.Login, res.Site.PHPVersion, res.Site.Mode)
+			}
 		} else if g.noWait {
 			return printJSON(res)
 		}
@@ -167,7 +171,9 @@ func siteCmd() *cobra.Command {
 	add.Flags().StringVar(&req.FPMPM, "pm", "", T("ondemand, dynamic или static", "ondemand, dynamic or static"))
 	add.Flags().IntVar(&req.FPMMaxChildren, "max-children", 0, "pm.max_children")
 	add.Flags().StringVar(&req.ClientMaxBody, "max-body", "", T("client_max_body_size, например 128m", "client_max_body_size, for example 128m"))
-	add.Flags().StringSliceVar(&ini, "ini", nil, T("php_value key=value (можно несколько раз)", "php_value key=value (repeatable)"))
+	// An array, not a slice: a value may hold commas (disable_functions,
+	// error_reporting lists), and a slice flag would cut it there.
+	add.Flags().StringArrayVar(&ini, "ini", nil, T("php_value key=value (можно несколько раз)", "php_value key=value (repeatable)"))
 	add.Flags().Bool("http2", true, "HTTP/2")
 	add.Flags().Bool("static-by-nginx", true, T("в режиме apache отдавать статику через nginx", "in apache mode, serve static files through nginx"))
 	add.Flags().BoolVar(&http3, "http3", false, T("включить HTTP/3 (после выпуска сертификата)", "enable HTTP/3 (once the certificate is issued)"))
@@ -198,7 +204,12 @@ func siteCmd() *cobra.Command {
 			if s.CMS != "" {
 				cms = strings.TrimSpace(s.CMS + " " + s.CMSVersion)
 			}
-			rows = append(rows, []string{s.Domain, s.Login, s.PHPVersion, s.Mode, s.Preset, cms, ssl, s.IP, s.Status, firstLine(s.LastError, "")})
+			// A proxy site keeps its PHP version for a switch back, but runs none.
+			php := s.PHPVersion
+			if s.Mode == "proxy" || php == "" {
+				php = "-"
+			}
+			rows = append(rows, []string{s.Domain, s.Login, php, s.Mode, s.Preset, cms, ssl, s.IP, s.Status, firstLine(s.LastError, "")})
 		}
 		table([]string{"DOMAIN", "USER", "PHP", "MODE", "PRESET", "CMS", "SSL", "IP", "STATUS", "ERROR"}, rows)
 		return nil
@@ -317,7 +328,7 @@ func siteCmd() *cobra.Command {
 	set.Flags().StringVar(&upd.FPMPM, "pm", "", T("ondemand, dynamic или static", "ondemand, dynamic or static"))
 	set.Flags().IntVar(&upd.FPMMaxChildren, "max-children", 0, "pm.max_children")
 	set.Flags().StringVar(&upd.ClientMaxBody, "max-body", "", T("client_max_body_size, например 128m", "client_max_body_size, for example 128m"))
-	set.Flags().StringSliceVar(&updIni, "ini", nil, T("php_value key=value (пустое значение удаляет)", "php_value key=value (an empty value removes the key)"))
+	set.Flags().StringArrayVar(&updIni, "ini", nil, T("php_value key=value (можно несколько раз; пустое значение удаляет)", "php_value key=value (repeatable; an empty value removes the key)"))
 	set.Flags().Bool("http2", true, "HTTP/2")
 	set.Flags().Bool("http3", false, "HTTP/3")
 	set.Flags().Bool("default-tls", false, T("клиенты TLS без SNI на адресе сайта (обратный прокси, который ходит по IP) получают его сертификат, а сайт выбирает их Host; один сайт на адрес (администратор)", "TLS clients without SNI on the site's address (a reverse proxy that connects by IP) get its certificate, and their Host picks the site; one site per address (administrators)"))

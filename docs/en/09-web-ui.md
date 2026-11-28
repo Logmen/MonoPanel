@@ -87,9 +87,11 @@ written all at once — or not written at all if the check fails.
 
 On the "CMS" tab the panel installs WordPress, Joomla, OpenCart or 1C-Bitrix (edition and
 solution) into the site — how that works is in [03](03-web-stack.md#10-cms-installation);
-the CMS administrator's password is shown once. "PHP" lists the effective settings with
-the source of each (panel, global, preset, site) and the site's overrides; saving
-restarts the pool. "nginx" holds your own directives inside `server {}`, checked with
+the CMS administrator's password is shown once. "PHP" lists the settings the panel writes
+into the pool with the source of each (panel, global, preset, site) and the site's
+overrides; saving restarts the pool; a proxy site, which has no pool, has no such tab.
+"Logs" offers only the logs the site can have (Apache's in apache mode, PHP's unless it is a
+proxy site) and calls a log nothing has written yet so, not "0 bytes". "nginx" holds your own directives inside `server {}`, checked with
 `nginx -t` and rolled back on error (an administrator changes and removes them), and the
 generated server block to read. Directives the panel does not take (`fastcgi_pass` to
 anything but the site's pool, `fastcgi_param PHP_VALUE` and others —

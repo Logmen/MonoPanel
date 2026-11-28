@@ -314,11 +314,16 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// then the sites switch to it, before the jails list its files.
 	s.refreshSELinuxSiteLogs(ctx)
 	s.moveSiteLogs(ctx)
+	// Once: the logs that sites purged before 0.9.8 left in the tree.
+	s.sweepPurgedSiteLogs(ctx)
 	// Sites of 0.8.19 in Apache mode move off the shared Apache to their
 	// accounts' own; an account's Apache that ran before its backend secret
 	// demands it, once (queued after the move, the same lock).
 	s.refreshApacheInstances(ctx)
 	s.refreshApacheBackends(ctx)
+	// The sites whose files an older version rendered differently: after
+	// the moves above, which apply what they move themselves.
+	s.refreshSiteConfigs(ctx)
 	s.refreshFail2ban(ctx)
 	// The table file the next boot loads, where 0.9.13 left one nft refuses.
 	s.refreshFirewallBootFile(ctx)

@@ -83,7 +83,7 @@ func siteNginxCmd() *cobra.Command {
 }
 
 func sitePHPCmd() *cobra.Command {
-	c := &cobra.Command{Use: "php <domain>", Short: T("эффективные PHP-параметры сайта: панель → глобально → пресет → сайт (для сайта: mp site set --ini, для всех: mp php ini set)", "the site's effective PHP settings: panel → global → preset → site (for the site: mp site set --ini, for all sites: mp php ini set)"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "php <domain>", Short: T("PHP-параметры, которые панель пишет в пул сайта: панель → глобально → пресет → сайт (для сайта: mp site set --ini, для всех: mp php ini set; .user.ini в docroot может переопределить php_value)", "the PHP settings the panel writes into the site's pool: panel → global → preset → site (for the site: mp site set --ini, for all sites: mp php ini set; a .user.ini in the docroot may override php_value ones)"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient()
 		if err != nil {
 			return err

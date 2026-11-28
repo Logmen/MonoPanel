@@ -751,7 +751,8 @@ func (s *Server) phpIniFiles(ctx context.Context, layout *osprofile.PHPLayout, c
 	if tz == "" {
 		tz = "UTC"
 	}
-	global := s.globalIni(ctx)
+	// A stored value PHP cannot read stays out here as in the pools.
+	global := validIniLayer(s.globalIni(ctx))
 	if v := global["date.timezone"]; v != "" {
 		tz = v
 	}

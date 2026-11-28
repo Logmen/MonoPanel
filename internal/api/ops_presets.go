@@ -84,7 +84,7 @@ func (s *Server) renderSiteNginx(tmpl string, rs render.Site) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return s.render.RenderSet(tmpl, rs, extra...)
+	return s.render.RenderSet(tmpl, rs, append(extra, render.SiteUpstreamTemplate)...)
 }
 
 type presetsOutput struct {

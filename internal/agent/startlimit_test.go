@@ -29,6 +29,8 @@ type fakeSystemd struct {
 	result map[string]string
 	// afterJob runs after each job: a test changes the host there.
 	afterJob func(action, unit string)
+	// mainPID is each unit's main process (MainPID), 0 when none.
+	mainPID map[string]uint32
 }
 
 // withFakeSystemd has the agent talk to a fake systemd for one test.
@@ -84,8 +86,10 @@ func (f *fakeSystemd) ReloadOrRestart(_ context.Context, unit string) error {
 func (f *fakeSystemd) Enable(_ context.Context, unit string) error  { return f.job("enable", unit) }
 func (f *fakeSystemd) Disable(_ context.Context, unit string) error { return f.job("disable", unit) }
 func (f *fakeSystemd) DaemonReload(context.Context) error           { return nil }
-func (f *fakeSystemd) MainPID(context.Context, string) (uint32, error) {
-	return 0, nil
+func (f *fakeSystemd) MainPID(_ context.Context, unit string) (uint32, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mainPID[unit], nil
 }
 func (f *fakeSystemd) PIDFile(context.Context, string) (string, error) { return "", nil }
 func (f *fakeSystemd) Close()                                          {}

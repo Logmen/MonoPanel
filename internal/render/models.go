@@ -49,7 +49,8 @@ type Site struct {
 	ApacheBackend     string
 	ApacheBackendConf string // the header nginx proves itself to the owner's Apache with: monopanel/apache/<login>.conf, root's
 	FPMSocket         string
-	ProxyTimeout      int
+	ProxyTimeout      int // Apache's ProxyTimeout to the pool, in seconds
+	RequestTimeout    int // how long nginx waits for PHP (FastCGI, or the account's Apache), in seconds: the pool's request_terminate_timeout
 	Backend           string
 	AllowFrom         []string // IPs/CIDRs allowed to open the site; empty = everyone
 	HSTS              bool     // send Strict-Transport-Security (TLS + forced HTTPS)
@@ -59,6 +60,20 @@ type Site struct {
 	RateLimit         int      // requests per second from one address on dynamic pages; 0 = no limit
 	NoPHPPaths        []string // docroot-relative folders where PHP is never executed (shared folders of other accounts)
 }
+
+// UpstreamTimeout is RequestTimeout, or the 300 s every site waited before
+// 0.9.14 when a caller leaves it unset: never 0, which nginx would take for
+// no time at all.
+func (s Site) UpstreamTimeout() int {
+	if s.RequestTimeout > 0 {
+		return s.RequestTimeout
+	}
+	return 300
+}
+
+// SiteUpstreamTemplate defines the blocks a site's server block passes PHP
+// requests with (fastcgi, proxy-apache): read with nginx/site.conf.tmpl.
+const SiteUpstreamTemplate = "nginx/site-upstream.tmpl"
 
 // Plain is the site as seen by its :80 server: no TLS-only headers.
 func (s Site) Plain() Site {
