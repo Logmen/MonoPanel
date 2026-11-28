@@ -100,6 +100,23 @@ func TestPanelConfigReadsTheFile(t *testing.T) {
 	}
 }
 
+// audit_file is the file the running API mirrors the audit log to, as the
+// audit page names it: the default, another path, or none — empty then.
+func TestPanelConfigNamesTheAuditFile(t *testing.T) {
+	for _, c := range []struct{ set, want string }{
+		{"", "/var/log/monopanel/audit.log"},
+		{"/srv/log/panel-audit.log", "/srv/log/panel-audit.log"},
+		{"none", ""},
+	} {
+		f, _ := newConfigFixture(t, func(cfg *config.Config) { cfg.Log.AuditFile = c.set })
+		var pc apitypes.PanelConfig
+		f.call(http.MethodGet, "/system/config", nil, http.StatusOK, &pc)
+		if pc.AuditFile != c.want {
+			t.Errorf("log.audit_file %q: audit_file %q, want %q", c.set, pc.AuditFile, c.want)
+		}
+	}
+}
+
 // PUT /system/config hands the agent the keys that change, and only those;
 // it answers with the file as it is now and records who changed what.
 func TestPanelConfigSetWritesThroughTheAgent(t *testing.T) {

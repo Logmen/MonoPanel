@@ -329,11 +329,25 @@ func mailDomainCmd() *cobra.Command {
 			return printJSON(res)
 		}
 		rows := make([][]string, 0, len(res.Records))
+		// Behind NAT the A and PTR records name no address: the public one
+		// they need is the provider's to tell.
+		public := T("<публичный адрес сервера>", "<the server's public address>")
 		for _, r := range res.Records {
 			mark := map[string]string{"ok": "✓", "missing": T("нет", "missing"), "mismatch": "≠", "unknown": "?"}[r.Status]
-			rows = append(rows, []string{mark, r.Type, r.Name, r.Value})
+			name, value := r.Name, r.Value
+			if name == "" {
+				name = public
+			}
+			if value == "" {
+				value = public
+			}
+			rows = append(rows, []string{mark, r.Type, name, value})
 		}
 		table([]string{"", T("ТИП", "TYPE"), T("ИМЯ", "NAME"), T("ЗНАЧЕНИЕ", "VALUE")}, rows)
+		if res.BehindNAT {
+			fmt.Println(T("\nу сервера только частные адреса, он за NAT: записям A и PTR нужен публичный адрес, который провайдер пробрасывает на него; панель его не видит и не проверяет",
+				"\nthe server has private addresses only, it is behind NAT: the A and PTR records need the public address the provider forwards to it; the panel does not see it and does not check it"))
+		}
 		for _, r := range res.Records {
 			if r.Status != "ok" && r.Found != "" {
 				fmt.Printf(T("\n%s %s: сейчас %q\n", "\n%s %s: currently %q\n"), r.Type, r.Name, r.Found)

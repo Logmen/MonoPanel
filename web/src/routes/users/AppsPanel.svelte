@@ -116,7 +116,7 @@
   {@const owner = login || form.owner}
   <form class="grid md:grid-cols-4 gap-2 items-end mb-1" onsubmit={add}>
     {#if all}<div><label class="label" for="{uid}-o">{t('users.owner')}</label><select id="{uid}-o" class="input" bind:value={form.owner} required>{#each owners as a}<option value={a.login}>{a.login}</option>{/each}</select></div>{/if}
-    <div><label class="label" for="{uid}-n">{t('common.name')}</label><input id="{uid}-n" class="input font-mono" bind:value={form.name} pattern="[a-z0-9][a-z0-9_\-]{'{'}0,31{'}'}" placeholder="api" required /></div>
+    <div><label class="label" for="{uid}-n">{t('common.name')}</label><input id="{uid}-n" class="input font-mono" bind:value={form.name} pattern="[a-z0-9][a-z0-9_\-]{'{'}0,31{'}'}" title={t('common.nameHint')} placeholder="api" required /></div>
     <div class="md:col-span-2"><label class="label" for="{uid}-c">{t('users.commandAbs')}</label><input id="{uid}-c" class="input font-mono" bind:value={form.command} placeholder="{homeOf(owner)}/data/venv/bin/gunicorn --bind 127.0.0.1:5000 app:app" maxlength="1000" required /></div>
     <div><label class="label" for="{uid}-w">{t('users.appWorkdir')}</label><input id="{uid}-w" class="input font-mono" bind:value={form.workdir} placeholder="{homeOf(owner)}/data" /></div>
     <div><label class="label" for="{uid}-d">{t('users.appDescription')}</label><input id="{uid}-d" class="input" bind:value={form.description} maxlength="120" /></div>
@@ -138,7 +138,7 @@
           {#if all}<td data-label={t('users.owner')} class="font-mono">{whose(a)}</td>{/if}
           <td data-label={t('common.name')}><span class="font-mono">{a.app.name}</span>{#if a.app.description}<div class="text-xs text-muted">{a.app.description}</div>{/if}</td>
           <td data-label={t('users.colState')}><span class="tag {st === 'active' ? 'tag-ok' : st === 'failed' ? 'tag-err' : 'tag-muted'}">{#if st === 'active'}<span class="dot dot-live"></span>{/if}{st || '—'}{a.service ? '/' + a.service.sub_state : ''}</span>{#if !a.app.enabled}<span class="tag tag-muted ml-1">{t('users.autostartOff')}</span>{/if}</td>
-          <td data-label={t('users.command')} class="font-mono text-xs max-w-md"><div class="truncate" title={a.app.command}>{a.app.command}</div>{#if a.app.last_error}<div class="text-danger break-words mt-0.5" title={a.app.last_error}>{firstLine(a.app.last_error)}</div>{/if}</td>
+          <td data-label={t('users.command')} class="font-mono text-xs max-w-md"><div class="line-clamp-1 break-all" title={a.app.command}>{a.app.command}</div>{#if a.app.last_error}<div class="text-danger wrap-anywhere mt-0.5" title={a.app.last_error}>{firstLine(a.app.last_error)}</div>{/if}</td>
           <td data-label=""><div class="row-actions">
             <button class="btn btn-sm" onclick={() => details(a)} title={t('users.appDetails')}><Icon name="eye" size={13} /></button>
             <button class="btn btn-sm" onclick={() => startEdit(a.app, whose(a))} title={t('users.appEdit')}><Icon name="pencil" size={13} /></button>

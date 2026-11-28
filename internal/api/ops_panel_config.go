@@ -108,6 +108,7 @@ func (s *Server) panelConfigView(file config.Config) apitypes.PanelConfig {
 		JobsWorkers:    file.Jobs.Workers,
 		DataDir:        file.DataDir,
 		TemplatesDir:   file.TemplatesDir,
+		AuditFile:      s.cfg.Log.AuditFile, // the file this process writes to; another in the file takes over at the restart
 		KeyPinned:      key != "",
 		RestartPending: !reflect.DeepEqual(file, s.cfg),
 		// While a move waits for the restart, the clients still reach the

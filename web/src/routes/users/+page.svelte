@@ -119,7 +119,7 @@
 {#if error}<p class="text-danger text-sm mb-3">{error}</p>{/if}
 {#if admin && showForm}
   <form class="card grid sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3 items-end mb-4 rise" onsubmit={create}>
-    <div><label class="label" for="nu-l">{t('users.login')}</label><input id="nu-l" class="input font-mono" bind:value={form.login} pattern="[a-z_][a-z0-9_\-]{'{'}0,31{'}'}" required /></div>
+    <div><label class="label" for="nu-l">{t('users.login')}</label><input id="nu-l" class="input font-mono" bind:value={form.login} pattern="[a-z_][a-z0-9_\-]{'{'}0,31{'}'}" title={t('common.loginHint')} required /></div>
     <div class="lg:col-span-2"><label class="label" for="nu-p">{t('users.password')}</label><div class="flex gap-1.5"><input id="nu-p" class="input" type={formPwShown ? 'text' : 'password'} bind:value={form.password} placeholder={t('users.passwordPlaceholder')} minlength="8" autocomplete="new-password" /><button type="button" class="btn" onclick={() => { form.password = genPassword(); formPwShown = true; }} title={t('users.generate')}><Icon name="refresh" size={14} /></button><button type="button" class="btn" onclick={() => (formPwShown = !formPwShown)} title={t('users.showPassword')} aria-pressed={formPwShown}><Icon name="eye" size={14} /></button></div></div>
     <div><label class="label" for="nu-e">E-mail</label><input id="nu-e" class="input" type="email" bind:value={form.email} /></div>
     <div><label class="label" for="nu-r">{t('users.role')}</label><select id="nu-r" class="input" bind:value={form.role}><option value="user">user</option><option value="admin">admin</option></select></div>

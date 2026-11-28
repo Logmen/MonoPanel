@@ -522,6 +522,51 @@ func TestUserDeleteRemovesEverythingOwned(t *testing.T) {
 	}
 }
 
+// The mail of an account's domains lives under mailBase, not in its home: the
+// removal takes it without purge as well, and its last line counts the mail
+// domains beside the sites and databases, as the web UI's dialog and mp user
+// rm now say.
+func TestUserDeleteWithoutPurgeTakesTheMailAndSaysSo(t *testing.T) {
+	f := newSiteFixture(t)
+	owner, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	domain := &store.MailDomain{UserID: owner.ID, Name: "owned.example.net", Active: true}
+	if err := f.db.CreateMailDomain(f.ctx, domain); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.CreateMailbox(f.ctx, &store.Mailbox{DomainID: domain.ID, LocalPart: "box", Address: "box@owned.example.net", Active: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	var ref struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodDelete, "/users/alex", nil, http.StatusAccepted, &ref)
+	job := f.waitJob(ref.JobID)
+	if job.Status != store.JobDone {
+		t.Fatalf("user.delete failed: %s", job.Error)
+	}
+	if want := "user alex deleted (0 sites, 0 databases, 1 mail domains, 0 apps)"; job.Message != want {
+		t.Errorf("last line %q, want %q", job.Message, want)
+	}
+	removed := strings.Join(f.agent.Removed(), " ")
+	for _, p := range []string{mailBase + "/owned.example.net", dkimDir + "/keys/owned.example.net"} {
+		if !strings.Contains(removed, p) {
+			t.Errorf("%s stays after the account went without purge (removed: %s)", p, removed)
+		}
+	}
+	if _, err := f.db.GetMailDomain(f.ctx, "owned.example.net"); err == nil {
+		t.Error("the mail domain row survived its account")
+	}
+	for _, c := range f.agent.Calls() {
+		if c.Path == "/v1/user/remove" && strings.Contains(string(c.Body), `"remove_home":true`) {
+			t.Errorf("a removal without purge took the home: %s", c.Body)
+		}
+	}
+}
+
 func TestUserDeleteRefusesSelfAndLastAdmin(t *testing.T) {
 	f := newSiteFixture(t)
 	f.call(http.MethodDelete, "/users/admin", nil, http.StatusUnprocessableEntity, nil)

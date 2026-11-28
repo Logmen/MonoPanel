@@ -18,7 +18,7 @@ import (
 
 type userDeleteInput struct {
 	Login string `path:"login" pattern:"^[a-z_][a-z0-9_-]{0,31}$"`
-	Purge bool   `query:"purge" doc:"Also delete the home directory with every site and file"`
+	Purge bool   `query:"purge" doc:"Also delete the home directory with every site and file; the mail of the account's domains goes without it too"`
 }
 
 type userDeletePayload struct {
@@ -36,7 +36,7 @@ type userDeletePayload struct {
 
 func (s *Server) registerUserDelete() {
 	huma.Register(s.api, huma.Operation{
-		OperationID: "users-delete", Method: http.MethodDelete, Path: "/users/{login}", Summary: "Delete a user (async): sites, databases, cron, app services, certificates and the unix account; purge=true removes the home too",
+		OperationID: "users-delete", Method: http.MethodDelete, Path: "/users/{login}", Summary: "Delete a user (async): sites, databases, mail domains with their mailboxes, stored mail and DKIM keys, cron, app services, Valkey instances, certificates and the unix account; purge=true removes the home too",
 		Tags: []string{"users"}, Security: secured, Metadata: adminOnly, DefaultStatus: http.StatusAccepted,
 	}, func(ctx context.Context, in *userDeleteInput) (*jobRefOutput, error) {
 		p := principalFrom(ctx)
@@ -211,6 +211,9 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 	jc.Progress(50, "mail")
 	// Домены каскадно уйдут вместе с аккаунтом, но письма на диске и карты
 	// postfix сами не исчезнут — их надо убрать до удаления строк.
+	// Without purge too: the mail is not in the home but under mailBase, and
+	// the domain it was received for is gone with the account. The web
+	// UI's dialog, mp user rm and the job's last line say so.
 	mailDomains, err := s.db.ListMailDomains(ctx, u.ID)
 	if err != nil {
 		return fail(err)
@@ -334,6 +337,6 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 	// Its sites gone, perhaps the last with HTTP/3: their QUIC sockets and
 	// udp/443 go too.
 	s.syncHTTP3(ctx, jc.Logf)
-	jc.Progress(100, fmt.Sprintf("user %s deleted (%d sites, %d databases, %d apps)", u.Login, len(sites), len(dbs), len(apps)))
+	jc.Progress(100, fmt.Sprintf("user %s deleted (%d sites, %d databases, %d mail domains, %d apps)", u.Login, len(sites), len(dbs), len(mailDomains), len(apps)))
 	return nil
 }

@@ -39,14 +39,15 @@ mp update check | apply [--version v0.9.13]    # apply installs a version whose 
 mp update settings [--repo owner/name] [--channel stable|beta] [--check-hours 24] [--auto-apply] [--api …]
                    [--token …|--token-stdin|--clear-token]   # --repo "-" turns updates off
 mp update trust [--key <fork key>] [--restart] | --clear | --off   # root on the server only; no flags — which key checks the signature
-mp config show [--local]             # name, HTTPS address, logging, job workers, directories
+mp config show [--local]             # name, HTTPS address, logging, job workers, directories, the audit log file (log.audit_file)
 mp config set <key> <value> [--restart] [--local]       # web.hostname, web.listen, log.level, log.format, jobs.workers
 mp config templates                  # the built-in configuration templates and their overrides
 
 mp user add <login> [--password …|--password-stdin|--generate] [--email …] [--role user|admin] [--shell] [--quota MB]   # the quota is only stored for now
 mp user set <login> [--password …|--password-stdin|--generate] [--current-password …|--current-password-stdin] [--email …] [--shell|--sftp-only] [--status active|suspended]   # one's own password is changed with the current one (asked on a terminal)
 mp user list | show <login> | totp-reset <login>
-mp user rm <login> [--purge] [--yes]   # without --purge the home and the site logs stay, but become root's (root:root, 0700)
+mp user rm <login> [--purge] [--yes]   # with the sites, databases, mail domains (mailboxes and mail — without --purge too), cron, app services, Valkey;
+                                     # --purge — the home too; without --purge the home and the site logs stay, but become root's (root:root, 0700)
 mp user share list <login> | add <login> --site <domain> --path <folder> [--name …] [--no-php] [--entry] | entry <login> <name> [--off] | rm <login> <name>   # a folder of another account's site over SFTP; entry — the session starts inside it; IN HOME — the path in the home, --json adds mount_point and the status (share.status, share.last_error: why the agent did not bind the folder)
 mp totp status | setup [--qr] | enable <code> | disable [--password-stdin]   # 2FA of your own account; set it up again after disable
 

@@ -46,18 +46,10 @@ func newDKIMSelector(old string, now time.Time) string {
 	return stamp + rest + "b"
 }
 
-// mailLookup resolves a record for the DNS check of a mail domain: in public
-// DNS (publicMailLookup) unless a test answers itself (SetMailLookup).
-func (s *Server) mailLookup(ctx context.Context, name string, qtype uint16) ([]string, error) {
-	if s.mailResolver != nil {
-		return s.mailResolver(ctx, name, qtype)
-	}
-	return publicMailLookup(ctx, name, qtype)
-}
-
-// publicMailLookup asks public resolvers, not the host's: what matters is the
+// publicRecords asks public resolvers, not the host's: what matters is the
 // record the rest of the world sees, and /etc/hosts must not answer for it.
-func publicMailLookup(ctx context.Context, name string, qtype uint16) ([]string, error) {
+// It is the Server's recordLookup, which tests and the demo replace.
+func publicRecords(ctx context.Context, name string, qtype uint16) ([]string, error) {
 	fqdn := dns.Fqdn(name)
 	var lastErr error
 	for _, server := range []string{"1.1.1.1:53", "8.8.8.8:53"} {
@@ -103,11 +95,37 @@ func dkimValue(txt string) string {
 	return ""
 }
 
+// cgnatPrefix is the shared address space of carrier-grade NAT (RFC 6598):
+// not private by RFC 1918, and still no address the internet reaches.
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+// publicIPv4s keeps the addresses the internet can reach: a record in public
+// DNS may name these and no other — not a private network's (RFC 1918), not
+// carrier NAT's, not a loopback or link-local one.
+func publicIPv4s(ips []string) []string {
+	var out []string
+	for _, ip := range ips {
+		a, err := netip.ParseAddr(ip)
+		if err != nil || !a.Is4() || !a.IsGlobalUnicast() || a.IsPrivate() || cgnatPrefix.Contains(a) {
+			continue
+		}
+		out = append(out, a.String())
+	}
+	return out
+}
+
 // mailDNS builds the records the domain needs and compares them with what is
-// published right now.
+// published right now. The records name the server's public addresses, the
+// ones sites and certificates use (hostIPs) less the private ones: a private
+// NIC beside the public one — a back-end network, a VPN — is nobody's to
+// reach from outside. A server with private addresses only is behind NAT:
+// the address its records need is the public one its provider forwards to it,
+// which the panel does not see, so it names none and checks none.
 func (s *Server) mailDNS(ctx context.Context, d *store.MailDomain) apitypes.MailDNS {
 	c := s.loadMailConfig(ctx)
-	out := apitypes.MailDNS{Domain: d.Name, Hostname: c.Hostname, IPv4: s.hostIPs(), OK: true}
+	own := s.hostIPs()
+	out := apitypes.MailDNS{Domain: d.Name, Hostname: c.Hostname, IPv4: publicIPv4s(own), OK: true}
+	out.BehindNAT = len(out.IPv4) == 0 && len(own) > 0
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
@@ -121,17 +139,24 @@ func (s *Server) mailDNS(ctx context.Context, d *store.MailDomain) apitypes.Mail
 	// A-запись почтового хоста: без неё не выпустить сертификат и не принять почту.
 	hostRec := apitypes.MailDNSRecord{Name: c.Hostname, Type: "A", Value: strings.Join(out.IPv4, ", "), Status: "unknown", Required: true,
 		Note: "the server name must point to this address"}
-	if addrs, err := s.mailLookup(ctx, c.Hostname, dns.TypeA); err == nil {
+	if out.BehindNAT {
+		hostRec.Note = fmt.Sprintf("this server has private addresses only (%s), it is behind NAT: point the name to the public address that is forwarded to it", strings.Join(own, ", "))
+	}
+	if addrs, err := s.recordLookup(ctx, c.Hostname, dns.TypeA); err == nil {
 		hostRec.Found = strings.Join(addrs, ", ")
 		hostRec.Status = "missing"
 		for _, a := range addrs {
-			for _, ip := range out.IPv4 {
-				if a == ip {
-					hostRec.Status = "ok"
-				}
+			if slices.Contains(out.IPv4, a) {
+				hostRec.Status = "ok"
 			}
 		}
-		if hostRec.Status == "missing" && len(addrs) > 0 {
+		switch {
+		case hostRec.Status == "ok" || len(addrs) == 0:
+		case out.BehindNAT:
+			// Whether the address is the one forwarded here, only the
+			// provider knows.
+			hostRec.Status = "unknown"
+		default:
 			hostRec.Status = "mismatch"
 		}
 	}
@@ -141,13 +166,13 @@ func (s *Server) mailDNS(ctx context.Context, d *store.MailDomain) apitypes.Mail
 		add(s.sendOnlyMX(ctx, d.Name, c.Hostname))
 		add(s.sendOnlySPF(ctx, d.Name, c.Hostname, out.IPv4))
 		s.addDKIMAndDMARC(ctx, d, add)
-		add(s.mailPTR(ctx, c.Hostname, out.IPv4))
+		add(s.mailPTR(ctx, c.Hostname, out.IPv4, out.BehindNAT))
 		return out
 	}
 
 	mx := apitypes.MailDNSRecord{Name: d.Name, Type: "MX", Value: "10 " + c.Hostname, Status: "unknown", Required: true,
 		Note: "where the domain's mail is delivered"}
-	if answers, err := s.mailLookup(ctx, d.Name, dns.TypeMX); err == nil {
+	if answers, err := s.recordLookup(ctx, d.Name, dns.TypeMX); err == nil {
 		mx.Found = strings.Join(answers, "; ")
 		mx.Status = "missing"
 		var others []string
@@ -178,7 +203,7 @@ func (s *Server) mailDNS(ctx context.Context, d *store.MailDomain) apitypes.Mail
 	spfValue := fmt.Sprintf("v=spf1 mx a:%s -all", c.Hostname)
 	spf := apitypes.MailDNSRecord{Name: d.Name, Type: "TXT", Value: spfValue, Status: "unknown", Required: true,
 		Note: "who may send mail on behalf of the domain"}
-	if answers, err := s.mailLookup(ctx, d.Name, dns.TypeTXT); err == nil {
+	if answers, err := s.recordLookup(ctx, d.Name, dns.TypeTXT); err == nil {
 		spf.Status = "missing"
 		for _, a := range answers {
 			if !strings.HasPrefix(strings.ToLower(a), "v=spf1") {
@@ -194,7 +219,7 @@ func (s *Server) mailDNS(ctx context.Context, d *store.MailDomain) apitypes.Mail
 	add(spf)
 
 	s.addDKIMAndDMARC(ctx, d, add)
-	add(s.mailPTR(ctx, c.Hostname, out.IPv4))
+	add(s.mailPTR(ctx, c.Hostname, out.IPv4, out.BehindNAT))
 	return out
 }
 
@@ -206,7 +231,7 @@ func (s *Server) addDKIMAndDMARC(ctx context.Context, d *store.MailDomain, add f
 		value := "v=DKIM1; h=sha256; k=rsa; p=" + d.DKIMPublic
 		rec := apitypes.MailDNSRecord{Name: name, Type: "TXT", Value: value, Status: "unknown", Required: true,
 			Note: "message signing; the value is long, but many DNS panels split it themselves"}
-		if answers, err := s.mailLookup(ctx, name, dns.TypeTXT); err == nil {
+		if answers, err := s.recordLookup(ctx, name, dns.TypeTXT); err == nil {
 			rec.Status = "missing"
 			for _, a := range answers {
 				if !strings.Contains(a, "p=") {
@@ -241,7 +266,7 @@ func (s *Server) addDKIMAndDMARC(ctx context.Context, d *store.MailDomain, add f
 	default:
 		suggestion = fmt.Sprintf("%s does not exist here, so the suggested record asks for no reports: create it (a mailbox, or mp mail alias add %s <your address>) and add rua=mailto:%s to the record to get them", postmaster, postmaster, postmaster)
 	}
-	if answers, err := s.mailLookup(ctx, "_dmarc."+d.Name, dns.TypeTXT); err == nil {
+	if answers, err := s.recordLookup(ctx, "_dmarc."+d.Name, dns.TypeTXT); err == nil {
 		dmarc.Status = "missing"
 		for _, a := range answers {
 			if strings.HasPrefix(strings.ToLower(a), "v=dmarc1") {
@@ -333,7 +358,7 @@ func (s *Server) mxHere(ctx context.Context, hosts, ipv4 []string) string {
 	}
 	for _, h := range hosts {
 		for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA} {
-			addrs, err := s.mailLookup(ctx, h, qtype)
+			addrs, err := s.recordLookup(ctx, h, qtype)
 			if err != nil {
 				continue
 			}
@@ -347,13 +372,18 @@ func (s *Server) mxHere(ctx context.Context, hosts, ipv4 []string) string {
 	return ""
 }
 
-// mailPTR checks the reverse record of the server's first address.
-func (s *Server) mailPTR(ctx context.Context, hostname string, ipv4 []string) apitypes.MailDNSRecord {
+// mailPTR checks the reverse record of the server's first public address.
+// Behind NAT the reverse record is the public address's, which the panel does
+// not know: it says so and looks nothing up.
+func (s *Server) mailPTR(ctx context.Context, hostname string, ipv4 []string, nat bool) apitypes.MailDNSRecord {
 	ptr := apitypes.MailDNSRecord{Name: strings.Join(ipv4, ", "), Type: "PTR", Value: hostname, Status: "unknown",
 		Note: "the reverse zone is set up by the hosting provider; without PTR, mail ends up in spam more often"}
+	if nat {
+		ptr.Note = "the server is behind NAT: the reverse record belongs to its public address, the hosting provider sets it up; without PTR, mail ends up in spam more often"
+	}
 	if len(ipv4) > 0 {
 		if rev, err := dns.ReverseAddr(ipv4[0]); err == nil {
-			if answers, err := s.mailLookup(ctx, rev, dns.TypePTR); err == nil {
+			if answers, err := s.recordLookup(ctx, rev, dns.TypePTR); err == nil {
 				ptr.Status = "missing"
 				for _, a := range answers {
 					ptr.Found = a
@@ -375,7 +405,7 @@ func (s *Server) mailPTR(ctx context.Context, hostname string, ipv4 []string) ap
 func (s *Server) sendOnlyMX(ctx context.Context, domain, hostname string) apitypes.MailDNSRecord {
 	rec := apitypes.MailDNSRecord{Name: domain, Type: "MX", Value: "your mail provider's servers, not " + hostname, Status: "unknown",
 		Note: "the domain is send-only here: its mail is received by another server"}
-	answers, err := s.mailLookup(ctx, domain, dns.TypeMX)
+	answers, err := s.recordLookup(ctx, domain, dns.TypeMX)
 	if err != nil {
 		return rec
 	}
@@ -403,7 +433,7 @@ func (s *Server) sendOnlySPF(ctx context.Context, domain, hostname string, ipv4 
 	mech := "a:" + hostname
 	rec := apitypes.MailDNSRecord{Name: domain, Type: "TXT", Value: "v=spf1 " + mech + " ~all", Status: "unknown", Required: true,
 		Note: "add " + mech + " to the SPF record of your mail provider instead of replacing it"}
-	answers, err := s.mailLookup(ctx, domain, dns.TypeTXT)
+	answers, err := s.recordLookup(ctx, domain, dns.TypeTXT)
 	if err != nil {
 		return rec
 	}

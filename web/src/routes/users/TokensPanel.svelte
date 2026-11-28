@@ -18,10 +18,17 @@
   let error = $state('');
   let ask = $state<Ask | null>(null);
   let form = $state({ name: '', scopes: '', days: 0 });
-  let created = $state<{ name: string; token: string } | null>(null);
+  // The token just issued, shown once; it goes with the token, revoked here
+  // or gone from the list otherwise, as on the Settings page.
+  let created = $state<{ id?: number; name: string; token: string } | null>(null);
   let busy = $state(false);
   const fail = (e: unknown) => { error = errText(e); notify(error, 'err'); };
-  async function reload() { try { items = admin ? await api(`/tokens?user=${encodeURIComponent(login)}`) : await api('/tokens'); } catch (e) { fail(e); } }
+  async function reload() {
+    try {
+      items = admin ? await api(`/tokens?user=${encodeURIComponent(login)}`) : await api('/tokens');
+      if (created?.id !== undefined && !items?.some((tk) => tk.id === created?.id)) created = null;
+    } catch (e) { fail(e); }
+  }
   $effect(() => { void nonce; untrack(reload); });
   async function create(e: Event) {
     e.preventDefault(); if (busy) return;
@@ -33,12 +40,20 @@
     if (admin) body.user = login;
     try {
       const r: any = await api('/tokens', { method: 'POST', json: body });
-      created = { name: r.record?.name ?? body.name, token: r.token };
+      created = { id: r.record?.id, name: r.record?.name ?? body.name, token: r.token };
       form = { name: '', scopes: '', days: 0 };
       await reload();
     } catch (e) { fail(e); } finally { busy = false; }
   }
-  async function revoke(id: number) { error = ''; try { await api(`/tokens/${id}`, { method: 'DELETE' }); notify(t('users.tokenRevoked')); await reload(); } catch (e) { fail(e); } }
+  async function revoke(id: number) {
+    error = '';
+    try {
+      await api(`/tokens/${id}`, { method: 'DELETE' });
+      if (created?.id === id) created = null;
+      notify(t('users.tokenRevoked'));
+      await reload();
+    } catch (e) { fail(e); }
+  }
   const askRevoke = (tk: any): Ask => ({ title: t('users.askTokenTitle', { name: tk.name }), note: t('users.askTokenNote'), danger: true, action: t('users.askTokenAction'), run: () => revoke(tk.id) });
   const expired = (tk: any) => !!tk.expires_at && new Date(tk.expires_at).getTime() < Date.now();
   async function copy() { if (created && (await copyText(created.token))) notify(t('users.tokenCopied')); }

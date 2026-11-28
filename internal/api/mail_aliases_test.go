@@ -231,7 +231,7 @@ func TestAliasRecipients(t *testing.T) {
 // to that spelling.
 func TestMailDomainNameInAnySpelling(t *testing.T) {
 	f := newMailFixture(t)
-	f.s.SetMailLookup(func(context.Context, string, uint16) ([]string, error) { return nil, nil })
+	f.s.SetRecordLookup(func(context.Context, string, uint16) ([]string, error) { return nil, nil })
 	var d store.MailDomain
 	f.call(http.MethodPost, "/mail/domains", map[string]any{"name": " TMLD.Example.NET. ", "user": "alex"}, http.StatusCreated, &d)
 	if d.Name != "tmld.example.net" {

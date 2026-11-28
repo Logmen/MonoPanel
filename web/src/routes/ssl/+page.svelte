@@ -226,7 +226,7 @@
 </script>
 
 {#snippet certStatus(c: any, full: boolean)}
-  <span class="tag {statusTag(c.status)}">{c.status}</span>{#if isStaging(c)} <span class="tag tag-warn">staging</span>{/if}
+  <span class="tag {statusTag(c.status)}">{c.status}</span>{#if isStaging(c)}{' '}<span class="tag tag-warn">staging</span>{/if}
   {#if c.last_error}<div class="text-xs text-danger {full ? 'break-words' : 'max-w-xs truncate'}" title={c.last_error}>{c.last_error}</div>{/if}
 {/snippet}
 {#snippet pemLabel(id: string, label: string, add: boolean, set: (text: string) => void)}
@@ -374,7 +374,7 @@
       {#each spare as c, i (c.id)}
         <tr class="rise" style="--i:{i}">
           <td data-label={t('common.name')} class="font-mono font-medium">{c.name}</td>
-          <td data-label="SAN" class="text-xs text-muted max-w-xs truncate" title={c.names.join(', ')}>{c.names.join(', ')}</td>
+          <td data-label="SAN" class="text-xs text-muted max-w-xs" title={c.names.join(', ')}><span class="line-clamp-1 break-all">{c.names.join(', ')}</span></td>
           <td data-label={t('common.status')}><div class="min-w-0">{@render certStatus(c, false)}</div></td>
           <td data-label={t('ssl.colIssuer')} class="text-muted">{c.issuer || '—'}</td>
           <td data-label={t('ssl.colExpires')} class="text-xs">{#if c.not_after}<span class="tag {expiryTag(c.not_after)}">{daysLeft(c.not_after)}</span>{:else}—{/if}</td>
@@ -401,7 +401,7 @@
         <tr class="rise" style="--i:{i}">
           <td data-label={t('common.name')} class="font-mono font-medium">{p.name}</td>
           <td data-label={t('ssl.type')} class="font-mono text-xs">{p.type}</td>
-          <td data-label={t('ssl.colProviderCerts')} class="font-mono text-xs text-muted max-w-xs truncate" title={used.join(', ')}>{used.join(', ') || '—'}</td>
+          <td data-label={t('ssl.colProviderCerts')} class="font-mono text-xs text-muted max-w-xs" title={used.join(', ')}><span class="line-clamp-1 break-all">{used.join(', ') || '—'}</span></td>
           <td data-label={t('ssl.colAdded')} class="text-xs text-muted">{when(p.created_at)}</td>
           <td data-label=""><div class="row-actions"><button class="btn btn-danger btn-sm" title={t('common.delete')} aria-label={t('common.delete')} onclick={() => (ask = askDelProvider(p))}><Icon name="trash" size={13} /></button></div></td>
         </tr>

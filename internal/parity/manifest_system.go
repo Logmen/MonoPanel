@@ -24,7 +24,8 @@ func init() {
 		op("update-check", cli("update check"), web(settings)),
 		op("update-apply", cli("update apply"), web(settings)),
 		op("update-settings", cli("update settings"), web(settings)),
-		op("system-config-get", cli("config show"), web(settings)),
+		// The audit page names the file the log is mirrored to (log.audit_file).
+		op("system-config-get", cli("config show"), web(settings), web("routes/audit/")),
 		op("system-config-set", cli("config set"), web(settings),
 			field("hostname", arg("key")),
 			field("listen", arg("key")),

@@ -30,7 +30,8 @@ export const audit = frag({
     'audit.shown': 'Entries: {n}.',
     'audit.shownLimit': 'The latest {n} are shown; for older ones raise the number.',
     'audit.shownDenied': 'Refusals among them: {n}.',
-    'audit.file': 'The same log is written to /var/log/monopanel/audit.log as JSON lines; refused sign-ins are also in the journal: journalctl -u monopanel-api.'
+    'audit.file': 'The same log is written to {file} as JSON lines; refused sign-ins are also in the journal: journalctl -u monopanel-api.',
+    'audit.fileOff': 'The copy of this log in a file is off (log.audit_file: none): the log is in the panel database only; refused sign-ins are also in the journal: journalctl -u monopanel-api.'
   },
   ru: {
     'audit.title': 'Журнал действий',
@@ -61,6 +62,7 @@ export const audit = frag({
     'audit.shown': 'Записей: {n}.',
     'audit.shownLimit': 'Показаны последние {n}; более старые — увеличьте число.',
     'audit.shownDenied': 'Из них отказов: {n}.',
-    'audit.file': 'Тот же журнал пишется в /var/log/monopanel/audit.log строками JSON; отказы во входе есть и в системном журнале: journalctl -u monopanel-api.'
+    'audit.file': 'Тот же журнал пишется в {file} строками JSON; отказы во входе есть и в системном журнале: journalctl -u monopanel-api.',
+    'audit.fileOff': 'Копия журнала в файле выключена (log.audit_file: none): журнал есть только в базе панели; отказы во входе есть и в системном журнале: journalctl -u monopanel-api.'
   }
 });

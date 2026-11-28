@@ -155,6 +155,13 @@ func TestConfirmLikeTheWeb(t *testing.T) {
 		{path: "user set", args: []string{"bob"}, flags: map[string]string{"sftp-only": "true"}, note: "SSH login is closed"},
 		{path: "user set", args: []string{"bob"}, flags: map[string]string{"status": "active"}, note: "use the panel again"},
 		{path: "user totp-reset", args: []string{"bob"}, note: "2FA"},
+		// The mail goes with the account, the box ticked or not; the home is
+		// the account's own, not one under /var/www made up from the login.
+		{path: "user rm", args: []string{"bob"}, vals: map[string]string{"home": "/srv/www/bob"}, note: "mail domains with their mailboxes and mail"},
+		{path: "user rm", args: []string{"bob"}, vals: map[string]string{"home": "/srv/www/bob"}, note: "the files stay in /srv/www/bob"},
+		{path: "user rm", args: []string{"bob"}, flags: map[string]string{"purge": "true"}, vals: map[string]string{"home": "/srv/www/bob"}, note: "mailboxes and mail"},
+		{path: "user rm", args: []string{"bob"}, flags: map[string]string{"purge": "true"}, vals: map[string]string{"home": "/srv/www/bob"}, note: "home directory /srv/www/bob with all its files"},
+		{path: "user rm", args: []string{"bob"}, note: "the files stay in /var/www/bob"},
 		{path: "app stop", args: []string{"bot"}, note: "proxy mode"},
 		{path: "token revoke", args: []string{"7"}, note: "401"},
 	}

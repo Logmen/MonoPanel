@@ -270,7 +270,7 @@
 
   {#if tab === 'settings'}
     <form class="card grid md:grid-cols-3 gap-3 rise" onsubmit={save}>
-      <div class="md:col-span-3 text-xs text-muted font-mono break-all">docroot /var/www/{site.login}/data/www/{domain}{site.docroot ? '/' + site.docroot : ''}</div>
+      <div class="md:col-span-3 text-xs text-muted font-mono break-all">docroot {saved.home || '/var/www/' + site.login}/data/www/{domain}{site.docroot ? '/' + site.docroot : ''}</div>
       <div><label class="label" for="al">{t('site.aliases')}</label><input id="al" class="input" bind:value={aliases} placeholder="www.example.com, shop.example.com" /></div>
       <div><label class="label" for="mode">{t('site.mode')}</label><select id="mode" class="input" bind:value={site.mode}><option value="fpm">nginx + php-fpm</option><option value="apache">nginx + Apache</option><option value="proxy">proxy → backend</option></select></div>
       {#if site.mode === 'proxy'}<div><label class="label" for="be">Backend</label><input id="be" class="input font-mono" bind:value={site.backend} placeholder="http://127.0.0.1:3000" required /></div>{:else}
@@ -291,7 +291,7 @@
       <div><label class="label" for="rw">www</label><select id="rw" class="input" bind:value={site.redirect_www}><option value="none">{t('site.wwwAsIs')}</option><option value="to_root">{t('site.wwwToRoot')}</option><option value="to_www">{t('site.wwwToWww')}</option></select></div>
       {#if site.mode !== 'proxy'}<div><label class="label" for="pm">php-fpm pm</label><select id="pm" class="input" bind:value={site.fpm_pm}><option value="ondemand">ondemand</option><option value="dynamic">dynamic</option><option value="static">static</option></select></div>
       <div><label class="label" for="mc">max_children</label><input id="mc" class="input" type="number" min="1" max="512" required bind:value={site.fpm_max_children} /></div>{/if}
-      <div><label class="label" for="mb">client_max_body_size</label><input id="mb" class="input font-mono" required pattern={'[0-9]+[kKmMgG]?'} bind:value={site.client_max_body} /></div>
+      <div><label class="label" for="mb">client_max_body_size</label><input id="mb" class="input font-mono" required pattern={'[0-9]+[kKmMgG]?'} title={t('common.sizeHint')} bind:value={site.client_max_body} /></div>
       <div><label class="label" for="ip4">{t('site.ip')}</label><input id="ip4" class="input font-mono" required={!!saved.ip} bind:value={site.ip} placeholder="203.0.113.10" />
         {#if admin}<div class="text-xs text-muted mt-1">{t('site.ipHint')}</div>{/if}</div>
       <div><label class="label" for="ip6">{t('site.ipv6')}</label><input id="ip6" class="input font-mono" bind:value={site.ipv6} placeholder="2001:db8::10" /></div>

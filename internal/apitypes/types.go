@@ -1074,11 +1074,15 @@ type MailAliasRequest struct {
 
 // MailDNS is what the domain needs in DNS and what is published now.
 type MailDNS struct {
-	Domain   string          `json:"domain"`
-	Hostname string          `json:"hostname"`
-	IPv4     []string        `json:"ipv4,omitempty"`
-	Records  []MailDNSRecord `json:"records"`
-	OK       bool            `json:"ok"`
+	Domain   string   `json:"domain"`
+	Hostname string   `json:"hostname"`
+	IPv4     []string `json:"ipv4,omitempty" doc:"The server's public IPv4 addresses the records name (its private ones are left out)"`
+	// BehindNAT: the server has private IPv4 addresses only, so the address
+	// its records need is the public one its provider forwards to it, which
+	// the panel cannot see: the A and PTR records name none.
+	BehindNAT bool            `json:"behind_nat,omitempty" doc:"The server has private addresses only: the A and PTR records need the public address forwarded to it"`
+	Records   []MailDNSRecord `json:"records"`
+	OK        bool            `json:"ok"`
 }
 
 // MailDNSRecord is one required record with the live answer.
@@ -1279,7 +1283,10 @@ type PanelConfig struct {
 	// Read-only context.
 	DataDir      string `json:"data_dir"`
 	TemplatesDir string `json:"templates_dir"`
-	KeyPinned    bool   `json:"key_pinned" doc:"A release key is set (change it with mp update trust on the server)"`
+	// AuditFile is where the audit log is mirrored as JSON lines (log.audit_file
+	// as the running monopanel-api has it): empty when switched off with "none".
+	AuditFile string `json:"audit_file" doc:"log.audit_file in effect: the JSON-lines copy of the audit log; empty when switched off (none)"`
+	KeyPinned bool   `json:"key_pinned" doc:"A release key is set (change it with mp update trust on the server)"`
 	// RestartPending: the file differs from what the running API process
 	// loaded, so the change takes effect after monopanel-api restarts.
 	RestartPending bool `json:"restart_pending"`

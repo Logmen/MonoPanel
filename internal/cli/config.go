@@ -255,6 +255,15 @@ func configValue(pc *apitypes.PanelConfig, key string) string {
 	return ""
 }
 
+// auditFileText is log.audit_file for people: the file, or that there is
+// none (the audit log is in the database alone then).
+func auditFileText(path string) string {
+	if path == "" {
+		return T("копия в файл выключена (log.audit_file: none), журнал только в базе: mp audit", "the file copy is off (log.audit_file: none), the log is in the database only: mp audit")
+	}
+	return fmt.Sprintf(T("%s (строки JSON; mp audit читает журнал из базы)", "%s (JSON lines; mp audit reads the log from the database)"), path)
+}
+
 func printPanelConfig(pc *apitypes.PanelConfig) {
 	fmt.Println(T("# файл:", "# file:"), pc.Path)
 	host := pc.Hostname
@@ -263,6 +272,7 @@ func printPanelConfig(pc *apitypes.PanelConfig) {
 	}
 	table([]string{"KEY", "VALUE"}, [][]string{{"web.hostname", host}, {"web.listen", pc.Listen}, {"log.level", pc.LogLevel}, {"log.format", pc.LogFormat}, {"jobs.workers", strconv.Itoa(pc.JobsWorkers)}})
 	fmt.Printf(T("\nданные:   %s\nшаблоны:  %s (mp config templates)\n", "\ndata:      %s\ntemplates: %s (mp config templates)\n"), pc.DataDir, pc.TemplatesDir)
+	fmt.Println(T("аудит:   ", "audit:    "), auditFileText(pc.AuditFile))
 	if pc.KeyPinned {
 		fmt.Println(T("релизы:   подпись проверяется (ключ меняет только root на сервере: mp update trust)", "releases:  signatures are checked (only root on the server changes the key: mp update trust)"))
 	} else {
@@ -618,5 +628,5 @@ func restoreconFile(ctx context.Context, path string) {
 func panelConfigOf(cfg config.Config, restartPending bool) apitypes.PanelConfig {
 	_, source := updater.ReleaseKey(cfg.Update.PublicKey)
 	return apitypes.PanelConfig{Path: cfg.Path(), Hostname: cfg.Web.Hostname, Listen: cfg.Web.Listen, LogLevel: cfg.Log.Level, LogFormat: cfg.Log.Format, JobsWorkers: cfg.Jobs.Workers,
-		DataDir: cfg.DataDir, TemplatesDir: cfg.TemplatesDir, KeyPinned: source != "", RestartPending: restartPending}
+		DataDir: cfg.DataDir, TemplatesDir: cfg.TemplatesDir, AuditFile: cfg.Log.AuditFile, KeyPinned: source != "", RestartPending: restartPending}
 }

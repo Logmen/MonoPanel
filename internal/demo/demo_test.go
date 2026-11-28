@@ -123,6 +123,28 @@ func TestPrepareAndServe(t *testing.T) {
 			t.Fatalf("mail must look healthy but for its certificate: %v", mail.Warnings)
 		}
 	}
+	// The mail DNS check names the pretend server's address, as the sites
+	// do, and reads the demo world's DNS: neither the workstation's own
+	// addresses nor answers of resolvers outside. The mail server's name is
+	// not published there (MailHostname); the domain's MX is not either.
+	var mdns struct {
+		IPv4    []string `json:"ipv4"`
+		Records []struct {
+			Name, Type, Value, Found, Status string
+		} `json:"records"`
+	}
+	if code := get("/api/v1/mail/domains/example.com/dns", &mdns); code != http.StatusOK || strings.Join(mdns.IPv4, ",") != SiteIP || len(mdns.Records) < 2 ||
+		mdns.Records[0].Type != "A" || mdns.Records[0].Name != MailHostname || mdns.Records[0].Value != SiteIP || mdns.Records[0].Found != "" || mdns.Records[0].Status != "missing" ||
+		mdns.Records[1].Type != "MX" || mdns.Records[1].Status != "missing" {
+		t.Fatalf("mail DNS: %d %+v", code, mdns)
+	}
+	// A site names its owner's home, under the demo's www_root.
+	var site struct {
+		Home string `json:"home"`
+	}
+	if get("/api/v1/sites/example.com", &site); site.Home != filepath.Join(o.WWW, "alex") {
+		t.Fatalf("home of the site's owner: %q", site.Home)
+	}
 	res, err = http.Post(base+"/api/v1/system/update/apply", "application/json", strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)

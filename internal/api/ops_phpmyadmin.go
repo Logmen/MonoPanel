@@ -147,7 +147,13 @@ func (s *Server) pmaHost(ctx context.Context) string {
 			return host
 		}
 	}
-	if ips := localIPv4s(); len(ips) > 0 {
+	// A link to open from a browser: a public address before a private one
+	// (a back-end network, a VPN), which only some can reach.
+	ips := s.hostIPs()
+	if pub := publicIPv4s(ips); len(pub) > 0 {
+		return pub[0]
+	}
+	if len(ips) > 0 {
 		return ips[0]
 	}
 	return "localhost"
