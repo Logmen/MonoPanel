@@ -407,9 +407,10 @@ func TestFirewallRuleChangeIsTransactional(t *testing.T) {
 }
 
 // Rules 0.9.13 and older accepted — a port nft refuses, a reversed range, an
-// allow with neither port nor source — are left out of the table instead of
-// keeping it from loading or opening every port; the status and the doctor
-// name them, and the rest of the table applies.
+// allow with neither port nor source, an allow from every address of a
+// family on every port — are left out of the table instead of keeping it
+// from loading or opening every port; the status and the doctor name them,
+// and the rest of the table applies.
 func TestFirewallSkipsInvalidStoredRules(t *testing.T) {
 	f := newSiteFixture(t)
 	f.login()
@@ -418,6 +419,11 @@ func TestFirewallSkipsInvalidStoredRules(t *testing.T) {
 		{Kind: "allow", Proto: "tcp", Port: "54339-54330", Enabled: true},
 		{Kind: "allow", Proto: "tcp", Enabled: true},
 		{Kind: "allow", Proto: "tcp", Port: "8081", Source: "198.51.100.4", Enabled: true},
+		{Kind: "allow", Proto: "tcp", Source: "0.0.0.0/0", Enabled: true},
+		{Kind: "allow", Proto: "any", Source: "::/0", Enabled: true},
+		// With a port, every address is the port's allow; a deny of every
+		// address is no accept.
+		{Kind: "allow", Proto: "tcp", Port: "8082", Source: "0.0.0.0/0", Enabled: true},
 	} {
 		if err := f.db.CreateFirewallRule(f.ctx, r); err != nil {
 			t.Fatal(err)
@@ -427,11 +433,11 @@ func TestFirewallSkipsInvalidStoredRules(t *testing.T) {
 		t.Fatalf("enable with old bad rules: %d %q", code, detail)
 	}
 	text, _ := f.agent.File(nftRulesPath)
-	if strings.Contains(text, "70000") || strings.Contains(text, "54339") || !strings.Contains(text, "ip saddr 198.51.100.4 tcp dport 8081 accept") {
+	if strings.Contains(text, "70000") || strings.Contains(text, "54339") || !strings.Contains(text, "ip saddr 198.51.100.4 tcp dport 8081 accept") || !strings.Contains(text, "ip saddr 0.0.0.0/0 tcp dport 8082 accept") {
 		t.Fatalf("table:\n%s", text)
 	}
 	for _, line := range strings.Split(text, "\n") {
-		if strings.TrimSpace(line) == "accept" {
+		if l := strings.TrimSpace(line); l == "accept" || l == "ip saddr 0.0.0.0/0 accept" || l == "ip6 saddr ::/0 accept" {
 			t.Fatalf("a bare accept in the chain:\n%s", text)
 		}
 	}
@@ -442,14 +448,18 @@ func TestFirewallSkipsInvalidStoredRules(t *testing.T) {
 		} `json:"skipped"`
 	}
 	f.call(http.MethodGet, "/firewall", nil, http.StatusOK, &st)
-	if len(st.Skipped) != 3 || !strings.Contains(st.Skipped[2].Problem, "port or a source") {
+	problems := map[int64]string{}
+	for _, sk := range st.Skipped {
+		problems[sk.ID] = sk.Problem
+	}
+	if len(st.Skipped) != 5 || !strings.Contains(problems[3], "port or a source") || !strings.Contains(problems[5], "0.0.0.0/0 is every address") || !strings.Contains(problems[6], "::/0 is every address") {
 		t.Fatalf("skipped = %+v", st.Skipped)
 	}
 	d := f.s.doctor(f.ctx)
 	found := false
 	for _, c := range d.Checks {
 		if c.Name == "firewall rules" {
-			found = c.Status == "warn" && strings.Contains(c.Detail, "#1") && strings.Contains(c.Detail, "mp firewall rm")
+			found = c.Status == "warn" && strings.Contains(c.Detail, "#1") && strings.Contains(c.Detail, "#5") && strings.Contains(c.Detail, "#6") && !strings.Contains(c.Detail, "#7") && strings.Contains(c.Detail, "mp firewall rm")
 		}
 	}
 	if !found {

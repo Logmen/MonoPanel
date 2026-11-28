@@ -71,11 +71,11 @@ func TestFirewallRuleIDsNotReused(t *testing.T) {
 	}
 }
 
-// A database of 0.9.13 — firewall_rules without AUTOINCREMENT — upgrades
-// with every rule as it was, ids included; the next rule's id is above
-// every rule there is and every id the audit log names, a rule deleted
-// before the upgrade too.
-func TestMigrationFirewallRuleIDsOnUpgrade(t *testing.T) {
+// openAs0913 opens a database whose firewall_rules is as 0.9.13 left it —
+// no AUTOINCREMENT — with the rows and audit entries the statements add, and
+// upgrades it.
+func openAs0913(t *testing.T, stmts ...string) *DB {
+	t.Helper()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "panel.db")
 	db, err := Open(ctx, path)
@@ -83,18 +83,12 @@ func TestMigrationFirewallRuleIDsOnUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Back to the schema before 0027.
-	for _, stmt := range []string{
+	for _, stmt := range append([]string{
 		`DELETE FROM schema_migrations WHERE version >= 27`,
 		`DROP TABLE firewall_rules`,
 		`DELETE FROM sqlite_sequence WHERE name = 'firewall_rules'`,
 		`CREATE TABLE firewall_rules (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, proto TEXT NOT NULL DEFAULT 'tcp', port TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', comment TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL)`,
-		`INSERT INTO firewall_rules(id, kind, proto, port, source, comment, enabled, created_at) VALUES(2, 'allow', 'tcp', '2222', '', 'ssh', 1, '2026-01-01T00:00:00Z')`,
-		`INSERT INTO firewall_rules(id, kind, proto, port, source, comment, enabled, created_at) VALUES(4, 'deny', 'tcp', '', '198.51.100.0/24', 'banned by alex', 0, '2026-01-02T00:00:00Z')`,
-		// #9 was deleted under 0.9.13, the newest rule then; #7 too.
-		`INSERT INTO audit_log(ts, actor, action, target) VALUES('2026-01-03T00:00:00Z', 'alex', 'firewall.rule.delete', '9')`,
-		`INSERT INTO audit_log(ts, actor, action, target) VALUES('2026-01-03T00:00:00Z', 'alex', 'firewall.rule.delete', '7')`,
-		`INSERT INTO audit_log(ts, actor, action, target, details) VALUES('2026-01-03T00:00:00Z', 'alex', 'firewall.rule', 'tcp dport 8080 accept', 'not json')`,
-	} {
+	}, stmts...) {
 		if _, err := db.SQL().ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}
@@ -104,7 +98,24 @@ func TestMigrationFirewallRuleIDsOnUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// A database of 0.9.13 — firewall_rules without AUTOINCREMENT — upgrades
+// with every rule as it was, ids included; the next rule's id is above
+// every rule there is and every id the audit log names, a rule deleted
+// before the upgrade too.
+func TestMigrationFirewallRuleIDsOnUpgrade(t *testing.T) {
+	ctx := context.Background()
+	db := openAs0913(t,
+		`INSERT INTO firewall_rules(id, kind, proto, port, source, comment, enabled, created_at) VALUES(2, 'allow', 'tcp', '2222', '', 'ssh', 1, '2026-01-01T00:00:00Z')`,
+		`INSERT INTO firewall_rules(id, kind, proto, port, source, comment, enabled, created_at) VALUES(4, 'deny', 'tcp', '', '198.51.100.0/24', 'banned by alex', 0, '2026-01-02T00:00:00Z')`,
+		// #9 was deleted under 0.9.13, the newest rule then; #7 too.
+		`INSERT INTO audit_log(ts, actor, action, target) VALUES('2026-01-03T00:00:00Z', 'alex', 'firewall.rule.delete', '9')`,
+		`INSERT INTO audit_log(ts, actor, action, target) VALUES('2026-01-03T00:00:00Z', 'alex', 'firewall.rule.delete', '7')`,
+		`INSERT INTO audit_log(ts, actor, action, target, details) VALUES('2026-01-03T00:00:00Z', 'alex', 'firewall.rule', 'tcp dport 8080 accept', 'not json')`,
+	)
 	rules, err := db.ListFirewallRules(ctx)
 	if err != nil || len(rules) != 2 {
 		t.Fatalf("rules after the upgrade: %+v %v", rules, err)
@@ -132,5 +143,28 @@ func TestMigrationFirewallRuleIDsOnUpgrade(t *testing.T) {
 	}
 	if again.ID <= next.ID {
 		t.Fatalf("id %d given again (deleted %d)", again.ID, next.ID)
+	}
+}
+
+// A ban that an unban took away under 0.9.13, the newest rule then, is named
+// by its address alone in the audit log: the count of the adds and bans
+// there still starts the ids above it.
+func TestMigrationFirewallRuleIDsAfterUnbanOf0913(t *testing.T) {
+	ctx := context.Background()
+	db := openAs0913(t,
+		`INSERT INTO firewall_rules(id, kind, proto, port, source, comment, enabled, created_at) VALUES(1, 'allow', 'tcp', '2222', '', '', 1, '2026-01-01T00:00:00Z')`,
+		`INSERT INTO firewall_rules(id, kind, proto, port, source, comment, enabled, created_at) VALUES(2, 'allow', 'tcp', '8080', '198.51.100.4', '', 1, '2026-01-01T00:00:00Z')`,
+		`INSERT INTO audit_log(ts, actor, action, target) VALUES('2026-01-01T00:00:00Z', 'alex', 'firewall.rule', 'tcp dport 2222 accept')`,
+		`INSERT INTO audit_log(ts, actor, action, target) VALUES('2026-01-01T00:00:00Z', 'alex', 'firewall.rule', 'ip saddr 198.51.100.4 tcp dport 8080 accept')`,
+		// #3, the ban, and its unban.
+		`INSERT INTO audit_log(ts, actor, action, target) VALUES('2026-01-02T00:00:00Z', 'alex', 'firewall.ban', '203.0.113.9')`,
+		`INSERT INTO audit_log(ts, actor, action, target) VALUES('2026-01-03T00:00:00Z', 'alex', 'firewall.unban', '203.0.113.9')`,
+	)
+	next := &FirewallRule{Kind: "deny", Proto: "any", Source: "192.0.2.7", Enabled: true}
+	if err := db.CreateFirewallRule(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if next.ID <= 3 {
+		t.Fatalf("id %d given again after the upgrade (the unbanned ban of 0.9.13 was #3)", next.ID)
 	}
 }

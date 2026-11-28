@@ -8,6 +8,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import Confirm, { type Ask } from '$lib/components/Confirm.svelte';
   import { t, type MsgKey } from '$lib/i18n/index.svelte';
+  import { canonicalAddr } from '$lib/addr';
   let fw = $state<any>(null);
   let error = $state('');
   let job = $state<number | null>(null);
@@ -98,17 +99,19 @@
   });
   async function doBan(a: string, ip: string) {
     if (!ip) return; error = '';
-    const had = new Set<number>((fw?.rules ?? []).map((r: any) => r.id));
     try {
       const st: any = await api(`/firewall/${a}`, { method: 'POST', json: { ip } });
       fw = st; ban = '';
-      // Новый бан — в том виде, в каком его сохранил API (адрес приведён к
-      // одной записи): с ним, а не с набранным, и сравниваются доверенные.
-      const added = a === 'ban' ? (st.rules ?? []).find((r: any) => !had.has(r.id) && r.kind === 'deny' && !r.port) : null;
+      // Адрес — в том виде, в каком его хранит и сравнивает API, как у mp.
+      // Бан — deny без порта с этим источником (0.9.13 хранил его как
+      // набрали), новый или прежний, а не правило, которое появилось в
+      // списке: его мог добавить и другой администратор.
+      const src = a === 'ban' ? canonicalAddr(ip) : null;
+      const banRule = src ? (st.rules ?? []).find((r: any) => r.kind === 'deny' && !r.port && canonicalAddr(r.source ?? '') === src) : null;
       const notes = [`${ip}: ${done(a)}`];
       // Доверие — это ignoreip fail2ban: ручной бан адрес всё равно блокирует.
-      if (added && (st.trusted ?? []).includes(added.source)) notes.push(t('firewall.bannedTrusted'));
-      const ids = added ? exceptedIn(st).get(added.id) : '';
+      if (src && (st.trusted ?? []).includes(src)) notes.push(t('firewall.bannedTrusted'));
+      const ids = banRule ? exceptedIn(st).get(banRule.id) : '';
       if (ids) notes.push(t('firewall.exceptedNote', { ids }));
       notify(notes.join('. '));
     } catch (e) { fail(e); }

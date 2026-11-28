@@ -54,7 +54,9 @@ func portRange(spec string) (lo, hi int, ok bool) {
 // it can). Rules that 0.9.13 and older accepted may be like that: a port nft
 // refuses, which kept every later apply from loading, or neither a port nor a
 // source — a bare "accept" that matches every packet and so switches policy
-// drop off. The table leaves such rules out rather than reading something
+// drop off — or an allow from every address of a family (0.0.0.0/0, ::/0)
+// on every port, the same bare accept for that family, checked before every
+// deny and ban. The table leaves such rules out rather than reading something
 // into them; the status (skipped) and mp doctor name them.
 func ruleProblem(r *store.FirewallRule) string {
 	switch {
@@ -73,6 +75,9 @@ func ruleProblem(r *store.FirewallRule) string {
 	if r.Source != "" {
 		if _, ok := normalizeSource(r.Source); !ok {
 			return "source must be an IP or CIDR"
+		}
+		if p, ok := sourcePrefix(r.Source); ok && p.Bits() == 0 && r.Kind == "allow" && r.Port == "" {
+			return fmt.Sprintf("source %s is every address: an allow from it on every port matches every packet of that family and would open the whole firewall to everyone; give a port", r.Source)
 		}
 	}
 	return ""
