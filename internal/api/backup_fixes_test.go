@@ -122,6 +122,18 @@ func TestBackupTargetCreateChecks(t *testing.T) {
 	}
 	create(map[string]any{"name": "s3", "type": "s3", "repository": "s3:https://s3.example.com/bucket"}, http.StatusCreated)
 	create(map[string]any{"name": "tbk2", "type": "sftp", "repository": "sftp:backup@203.0.113.7:/srv/restic"}, http.StatusCreated)
+	// What the panel sets itself is not taken from the extra environment,
+	// which would win: a RESTIC_REPOSITORY there sent the runs into the
+	// data directory past the checks above.
+	for k, v := range map[string]string{"RESTIC_REPOSITORY": filepath.Join(f.s.cfg.DataDir, "bypass"), "RESTIC_PASSWORD": "other", "RESTIC_CACHE_DIR": "/tmp/c"} {
+		if status, raw := f.do(http.MethodPost, "/backups/targets", map[string]any{"name": "tbk-env", "type": "local", "repository": "/var/backups/tbk-env", "env": map[string]string{k: v}}); status != http.StatusUnprocessableEntity || !strings.Contains(string(raw), "env "+k+": the panel ") {
+			t.Errorf("env %s: %d %s", k, status, raw)
+		}
+	}
+	if _, err := f.db.GetBackupTarget(f.ctx, "tbk-env"); err == nil {
+		t.Error("a target with the panel's own variables in its environment was registered")
+	}
+	create(map[string]any{"name": "s3-env", "type": "s3", "repository": "s3:https://s3.example.com/b2", "env": map[string]string{"AWS_ACCESS_KEY_ID": "id", "RESTIC_COMPRESSION": "max"}}, http.StatusCreated)
 }
 
 // A target an older panel registered in the panel's data directory, which a

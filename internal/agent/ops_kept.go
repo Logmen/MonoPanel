@@ -17,34 +17,80 @@ const KeptFilesMax = 100
 
 // keptFiles lists what the web root holds that no account owns, two levels
 // deep as the id allocator looks (newClientID): the homes a removal without
-// --purge kept (homeLeftKept), and entries whose owner or group is a number
-// no user or group has — homes and files an older panel left under the ids
-// of the accounts it removed, which it then handed to the next account made.
-// What lies in a kept home, or in a directory nobody owns, is not listed: it
-// goes back, or goes, with it. Only the names of such entries leave the agent, nothing of a live
-// account's files.
+// --purge kept (homeLeftKept), entries whose owner or group is a number no
+// user or group has — homes and files an older panel left under the ids of
+// the accounts it removed — and the homes of logins nobody has that belong
+// to another account: up to 0.9.13 useradd gave a removed account's numbers
+// to the next account made, which got the kept home with them. What lies in
+// such a home, or in a directory nobody owns, is not listed: it goes back,
+// or goes, with it. Only the names of such entries leave the agent, nothing
+// of a live account's files.
 func (s *Server) keptFiles(ctx context.Context, _ *KeptFilesRequest) (*KeptFilesResponse, error) {
-	unknownUser := func(uid int) bool {
-		var unknown user.UnknownUserIdError
-		_, err := user.LookupId(strconv.Itoa(uid))
-		return errors.As(err, &unknown)
+	ids := keptIDs{
+		noUser: func(uid int) bool {
+			var unknown user.UnknownUserIdError
+			_, err := user.LookupId(strconv.Itoa(uid))
+			return errors.As(err, &unknown)
+		},
+		noGroup: func(gid int) bool {
+			var unknown user.UnknownGroupIdError
+			_, err := user.LookupGroupId(strconv.Itoa(gid))
+			return errors.As(err, &unknown)
+		},
+		hasUser: func(login string) bool {
+			// a lookup that fails otherwise than on an unknown login finds
+			// the login taken: nothing is said of its home
+			var unknown user.UnknownUserError
+			_, err := user.Lookup(login)
+			return !errors.As(err, &unknown)
+		},
+		userAccount: func(uid int) string {
+			u, err := user.LookupId(strconv.Itoa(uid))
+			if err != nil || s.checkPanelAccount(u) != nil {
+				return ""
+			}
+			return u.Username
+		},
+		groupAccount: func(gid int) string {
+			// an account's own group is named and numbered as the account
+			g, err := user.LookupGroupId(strconv.Itoa(gid))
+			if err != nil {
+				return ""
+			}
+			u, err := user.Lookup(g.Name)
+			if err != nil || u.Gid != g.Gid || s.checkPanelAccount(u) != nil {
+				return ""
+			}
+			return u.Username
+		},
 	}
-	unknownGroup := func(gid int) bool {
-		var unknown user.UnknownGroupIdError
-		_, err := user.LookupGroupId(strconv.Itoa(gid))
-		return errors.As(err, &unknown)
-	}
-	entries, more, err := keptEntries(ctx, filepath.Clean(s.cfg.WWWRoot), 0, 0, unknownUser, unknownGroup, KeptFilesMax)
+	entries, more, err := keptEntries(ctx, filepath.Clean(s.cfg.WWWRoot), ids, KeptFilesMax)
 	if err != nil {
 		return nil, err
 	}
 	return &KeptFilesResponse{Entries: entries, More: more}, nil
 }
 
-// keptEntries is keptFiles on root, root being rootUID:rootGID and noUser,
-// noGroup telling the numbers nobody has. A web root that is not there holds
-// nothing; an entry that cannot be read is passed over.
-func keptEntries(ctx context.Context, root string, rootUID, rootGID int, noUser, noGroup func(int) bool, limit int) ([]KeptFile, int, error) {
+// keptIDs tells keptEntries whose the numbers of an entry are.
+type keptIDs struct {
+	// rootUID and rootGID are root's (the test's own user in tests).
+	rootUID, rootGID int
+	// noUser and noGroup tell the numbers no user or group has.
+	noUser, noGroup func(int) bool
+	// hasUser tells whether there is a user by the login.
+	hasUser func(login string) bool
+	// userAccount and groupAccount are the login of the panel account
+	// (checkPanelAccount) whose uid, or whose own group's gid, the number
+	// is; "" for none.
+	userAccount, groupAccount func(int) string
+}
+
+// keptEntries is keptFiles on root. A web root that is not there holds
+// nothing; an entry that cannot be read is passed over. The web root itself
+// is reached as the agent reaches the system's directories (openDirTrusted:
+// a /var/www an administrator moved elsewhere is a symlink of root's), and
+// from there on no symlink is followed.
+func keptEntries(ctx context.Context, root string, ids keptIDs, limit int) ([]KeptFile, int, error) {
 	out := []KeptFile{}
 	more := 0
 	add := func(e KeptFile) {
@@ -56,18 +102,42 @@ func keptEntries(ctx context.Context, root string, rootUID, rootGID int, noUser,
 	}
 	entry := func(p string, st *unix.Stat_t) KeptFile {
 		uid, gid := int(st.Uid), int(st.Gid)
-		return KeptFile{Path: p, UID: uid, GID: gid, NoUser: uid != rootUID && noUser(uid), NoGroup: gid != rootGID && noGroup(gid), Mode: st.Mode & 0o7777, IsDir: st.Mode&unix.S_IFMT == unix.S_IFDIR}
+		return KeptFile{Path: p, UID: uid, GID: gid, NoUser: uid != ids.rootUID && ids.noUser(uid), NoGroup: gid != ids.rootGID && ids.noGroup(gid), Mode: st.Mode & 0o7777, IsDir: st.Mode&unix.S_IFMT == unix.S_IFDIR}
 	}
 	orphan := func(st *unix.Stat_t) bool {
 		e := entry("", st)
 		return e.NoUser || e.NoGroup
 	}
-	names, err := namesIn(root)
+	// otherAccount is the account other than login whose numbers the
+	// directory st, named login, has: the home a removal kept, which the
+	// account got with the removed one's numbers.
+	otherAccount := func(login string, st *unix.Stat_t) string {
+		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+			return ""
+		}
+		a := ""
+		if uid := int(st.Uid); uid != ids.rootUID {
+			a = ids.userAccount(uid)
+		}
+		if gid := int(st.Gid); (a == "" || a == login) && gid != ids.rootGID {
+			a = ids.groupAccount(gid)
+		}
+		if a == "" || a == login || ids.hasUser(login) {
+			return ""
+		}
+		return a
+	}
+	top, err := openDirTrusted(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return out, 0, nil
 	}
 	if err != nil {
 		return nil, 0, err
+	}
+	defer unix.Close(top) //nolint:errcheck // a directory opened for reading
+	names, err := readDirNames(top)
+	if err != nil {
+		return nil, 0, &os.PathError{Op: "readdir", Path: root, Err: err}
 	}
 	slices.Sort(names)
 	for _, n := range names {
@@ -76,12 +146,12 @@ func keptEntries(ctx context.Context, root string, rootUID, rootGID int, noUser,
 		}
 		p := filepath.Join(root, n)
 		var st unix.Stat_t
-		if unix.Lstat(p, &st) != nil {
+		if unix.Fstatat(top, n, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
 			continue
 		}
 		// A home is <www_root>/<login>: .shares, .restore and lost+found,
 		// root's 0700 or not, are none.
-		if nameRe.MatchString(n) && keptHomeState(&st, rootUID, rootGID, noUser, noGroup) {
+		if nameRe.MatchString(n) && keptHomeState(&st, ids.rootUID, ids.rootGID, ids.noUser, ids.noGroup) {
 			e := entry(p, &st)
 			e.Home = true
 			add(e)
@@ -92,32 +162,34 @@ func keptEntries(ctx context.Context, root string, rootUID, rootGID int, noUser,
 			add(entry(p, &st))
 			continue
 		}
+		if nameRe.MatchString(n) {
+			if a := otherAccount(n, &st); a != "" {
+				e := entry(p, &st)
+				e.Home, e.Account = true, a
+				add(e)
+				continue
+			}
+		}
 		if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 			continue
 		}
-		below, err := namesIn(p)
+		dir, err := unix.Openat(top, n, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
+			continue
+		}
+		below, err := readDirNames(dir)
+		if err != nil {
+			unix.Close(dir) //nolint:errcheck // a directory opened for reading
 			continue
 		}
 		slices.Sort(below)
 		for _, b := range below {
-			q := filepath.Join(p, b)
 			var bst unix.Stat_t
-			if unix.Lstat(q, &bst) == nil && orphan(&bst) {
-				add(entry(q, &bst))
+			if unix.Fstatat(dir, b, &bst, unix.AT_SYMLINK_NOFOLLOW) == nil && orphan(&bst) {
+				add(entry(filepath.Join(p, b), &bst))
 			}
 		}
+		unix.Close(dir) //nolint:errcheck // a directory opened for reading
 	}
 	return out, more, nil
-}
-
-// namesIn are the names in the directory p, which is opened without
-// following a symlink.
-func namesIn(p string) ([]string, error) {
-	fd, err := unix.Open(p, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: p, Err: err}
-	}
-	defer unix.Close(fd) //nolint:errcheck // a directory opened for reading
-	return readDirNames(fd)
 }

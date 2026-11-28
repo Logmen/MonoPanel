@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"monopanel/internal/acme"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/config"
+	"monopanel/internal/store"
 )
 
 // certHolder serves the panel's own TLS certificate and hot-swaps it: an
@@ -59,7 +61,7 @@ func (h *certHolder) Reload() error {
 		}
 	}
 	certPath, keyPath := h.cfg.TLSCertPath(), h.cfg.TLSKeyPath()
-	names := LocalNames(h.cfg.Web.Hostname)
+	names := PanelNames(h.cfg)
 	if created, err := acme.EnsureSelfSigned(certPath, keyPath, names); err != nil {
 		return err
 	} else if created {
@@ -112,18 +114,25 @@ func validPair(certPath, keyPath string) *tls.Certificate {
 }
 
 // PanelServesIssued says whether the panel serves a certificate issued for
-// its hostname rather than the self-signed fallback: the first one Reload
-// looks for, under the hostname's own name, is in place and valid (mp
-// setup, which says that the fallback was made again only when it is the
-// one served). A wildcard that covers the name is in the panel's database
-// and not looked for here.
-func PanelServesIssued(cfg config.Config) bool {
+// its hostname rather than the self-signed fallback, as Reload picks it: a
+// valid one under the hostname's own name, else one in db that covers it (a
+// wildcard of an administrator's: systemCertIn) and whose files hold a valid
+// pair. mp setup says that the fallback was made again only when it is the
+// one served; db nil looks at the first alone.
+func PanelServesIssued(ctx context.Context, cfg config.Config, db *store.DB) bool {
 	name := acme.NormalizeName(cfg.Web.Hostname)
 	if name == "" {
 		return false
 	}
 	dir := filepath.Join(cfg.DataDir, "certs", name)
-	return validPair(filepath.Join(dir, "fullchain.pem"), filepath.Join(dir, "privkey.pem")) != nil
+	if validPair(filepath.Join(dir, "fullchain.pem"), filepath.Join(dir, "privkey.pem")) != nil {
+		return true
+	}
+	if db == nil {
+		return false
+	}
+	c := systemCertIn(ctx, db, name)
+	return c != nil && validPair(c.CertPath, c.KeyPath) != nil
 }
 
 // Files are the certificate and key files the panel serves now.

@@ -24,6 +24,7 @@ import (
 	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/config"
 	"monopanel/internal/mailpolicy"
+	"monopanel/internal/store"
 	"monopanel/internal/systemd"
 )
 
@@ -127,6 +128,61 @@ func TestSelfSignedMadeAgainForTheHostsNames(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(cfg.Web.TLSCert); string(b) != string(adminCert) {
 		t.Error("an administrator's certificate was replaced")
+	}
+}
+
+// mp setup says that the self-signed certificate was made again (its
+// fingerprint changed) only when the panel serves it: not behind a valid
+// certificate of the hostname's own name, nor behind an administrator's
+// wildcard in the database that covers the hostname, which the API serves
+// the same way.
+func TestSelfSignedRemadeLineOnlyWhenServed(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.Web.Hostname = "panel.wild.example.com"
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() }) //nolint:errcheck // a test database
+	if line := selfSignedRemadeLine(ctx, cfg, db, "/var/lib/monopanel/tls/panel.crt"); !strings.Contains(line, "/var/lib/monopanel/tls/panel.crt") {
+		t.Fatalf("the fallback is served, and setup says nothing: %q", line)
+	}
+	dir := t.TempDir()
+	cp, kp := filepath.Join(dir, "w.pem"), filepath.Join(dir, "wk.pem")
+	cert, key := foreignCert(t, "*.wild.example.com")
+	if err := os.WriteFile(cp, cert, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kp, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(24 * time.Hour)
+	if err := db.UpsertCertificate(ctx, &store.Certificate{Name: "wild.example.com", Names: []string{"*.wild.example.com"}, Kind: store.CertKindCustom, Status: store.CertValid,
+		CertPath: cp, KeyPath: kp, NotAfter: &until}); err != nil {
+		t.Fatal(err)
+	}
+	if line := selfSignedRemadeLine(ctx, cfg, db, "/var/lib/monopanel/tls/panel.crt"); line != "" {
+		t.Errorf("behind a covering wildcard: %q", line)
+	}
+	cfg.Web.Hostname = "panel.example.com"
+	if line := selfSignedRemadeLine(ctx, cfg, db, "x"); line == "" {
+		t.Error("a wildcard that does not cover the hostname hides the line")
+	}
+	own := filepath.Join(cfg.DataDir, "certs", "panel.example.com")
+	if err := os.MkdirAll(own, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cert, key = foreignCert(t, "panel.example.com")
+	if err := os.WriteFile(filepath.Join(own, "fullchain.pem"), cert, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(own, "privkey.pem"), key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if line := selfSignedRemadeLine(ctx, cfg, db, "x"); line != "" {
+		t.Errorf("behind the hostname's own certificate: %q", line)
 	}
 }
 

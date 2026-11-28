@@ -154,6 +154,8 @@ type KeptFilesRequest struct{}
 // KeptFile is an entry of the web root, at most two levels deep (where the
 // id allocator looks), that no account owns: a home as a removal left it
 // (Home), or an entry whose owner or group is a number no user or group has.
+// A home named like a login nobody has whose numbers are another account's
+// is one too (Home, Account).
 type KeptFile struct {
 	Path string `json:"path"`
 	UID  int    `json:"uid"`
@@ -169,6 +171,11 @@ type KeptFile struct {
 	// number nobody has (older panels) — which an account made under that
 	// login takes back. What lies in it is not listed.
 	Home bool `json:"home,omitempty"`
+	// Account: the home of a login no user has, its owner or group being
+	// the numbers of this other account — a home kept when up to 0.9.13
+	// useradd gave the removed account's numbers to the next account made,
+	// and with them the home.
+	Account string `json:"account,omitempty"`
 }
 
 // KeptFilesResponse lists them, the first KeptFilesMax; More counts the

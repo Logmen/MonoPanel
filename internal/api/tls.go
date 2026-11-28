@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"monopanel/internal/acme"
+	"monopanel/internal/config"
 )
 
 // EnsureSelfSigned creates the panel's fallback certificate (see acme.EnsureSelfSigned).
@@ -24,13 +25,37 @@ func CertFingerprint(certPath string) (string, error) {
 	return info.Fingerprint, nil
 }
 
+// PanelNames are the names and addresses the panel's self-signed
+// certificate carries: web.hostname, the address web.listen binds when it
+// names one, and the host's (LocalNames). The listen address goes in
+// whatever its interface: a panel bound to its WireGuard address (wg0,
+// which LocalNames leaves out) is opened at that address and nowhere else.
+func PanelNames(cfg config.Config) []string {
+	return LocalNames(cfg.Web.Hostname, listenAddr(cfg.Web.Listen))
+}
+
+// listenAddr is the IP address of web.listen ("10.8.0.1:8443"), "" when it
+// binds every address (":8443", "0.0.0.0:8443", "[::]:8443") or names none.
+func listenAddr(listen string) string {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return ""
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.IsUnspecified() {
+		return ""
+	}
+	return ip.String()
+}
+
 // LocalNames returns the host's names and addresses for the self-signed cert.
 // Temporary IPv6 addresses (privacy extensions, which Ubuntu turns on) are
 // left out: nobody reaches the panel at one, and they change every day —
 // the certificate is made again whenever one of these is missing from it
 // (acme.SelfSignedStale), so each one would bring a new fingerprint. So are
 // the addresses of virtual interfaces (virtualIface): a container's bridge
-// or a tunnel comes and goes, and nobody opens the panel at it.
+// or a tunnel comes and goes, and nobody opens the panel at it (unless the
+// panel listens on it: PanelNames).
 func LocalNames(extra ...string) []string {
 	names := []string{}
 	for _, e := range extra {
@@ -86,11 +111,20 @@ func hostAddrs(ifaces []ifaceAddrs, temporary map[string]bool) []string {
 
 // virtualIfacePrefixes start the names of interfaces that come and go with
 // what runs on the host: Docker's bridges (docker0, br-<id> of a compose
-// project) and veth pairs, Podman's and libvirt's bridges, tunnels and VPNs
-// (tun, tap, WireGuard), and loopback. An address of one is no name of the
-// host's: each time it appeared the panel's certificate was made again, and
-// browsers that had accepted it warned again.
-var virtualIfacePrefixes = []string{"lo", "docker", "br-", "veth", "virbr", "podman", "tun", "tap", "wg"}
+// project) and veth pairs, the bridges of Podman, libvirt, LXC, LXD and
+// Incus, the networks of Kubernetes and k3s (cni0, flannel.1, Calico's
+// cali*, vxlan.calico, Cilium's, kube-ipvs0 with every service address),
+// tunnels and VPNs (tun and Calico's tunl0, tap, WireGuard, Tailscale,
+// ZeroTier). An address of one is no name of the host's: each time it
+// appeared the panel's certificate was made again, and browsers that had
+// accepted it warned again. Loopback is not here: its own addresses are left
+// out as loopback, and another one bound to lo (a load balancer's VIP, a
+// routed /32) is the host's like any other.
+var virtualIfacePrefixes = []string{
+	"docker", "br-", "veth", "virbr", "podman", "lxcbr", "lxdbr", "incusbr",
+	"cni", "flannel", "cali", "vxlan", "cilium", "kube-ipvs",
+	"tun", "tap", "wg", "tailscale", "zt",
+}
 
 func virtualIface(name string) bool {
 	for _, p := range virtualIfacePrefixes {

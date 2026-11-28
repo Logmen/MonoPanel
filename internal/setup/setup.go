@@ -493,16 +493,11 @@ func Run(ctx context.Context, opts Options, out io.Writer) (*Result, error) {
 	}
 
 	certPath, keyPath := cfg.TLSCertPath(), cfg.TLSKeyPath()
-	created, remade, err := ensureSelfSigned(cfg, certPath, keyPath, api.LocalNames(cfg.Web.Hostname))
+	created, remade, err := ensureSelfSigned(cfg, certPath, keyPath, api.PanelNames(cfg))
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case remade && !api.PanelServesIssued(cfg):
-		// Said only when it is what the panel serves: behind an issued
-		// certificate the fallback changes nothing anybody sees.
-		step(T("самоподписанный сертификат выпущен заново для нынешних имён и адресов хоста (отпечаток сменился): %s", "self-signed certificate made again for the host's current names and addresses (its fingerprint changed): %s"), certPath)
-	case created:
+	if created {
 		step(T("самоподписанный сертификат: %s", "self-signed certificate: %s"), certPath)
 	}
 	for _, p := range []string{certPath, keyPath} {
@@ -519,6 +514,13 @@ func Run(ctx context.Context, opts Options, out io.Writer) (*Result, error) {
 	db, err := store.Open(ctx, cfg.DBPath())
 	if err != nil {
 		return nil, err
+	}
+	// Whether the remade fallback is what the panel serves is known only
+	// with the database: a wildcard that covers the hostname is there.
+	if remade {
+		if line := selfSignedRemadeLine(ctx, cfg, db, certPath); line != "" {
+			step("%s", line)
+		}
 	}
 	login := opts.AdminLogin
 	if login == "" {
@@ -666,7 +668,7 @@ func Run(ctx context.Context, opts Options, out io.Writer) (*Result, error) {
 		port = "8443"
 	}
 	seen := map[string]bool{}
-	for _, n := range api.LocalNames(cfg.Web.Hostname) {
+	for _, n := range api.PanelNames(cfg) {
 		if n == "localhost" || n == "127.0.0.1" || seen[n] {
 			continue
 		}
@@ -959,6 +961,18 @@ func chownDir(fd int, dir string, uid, gid int, skip string) error {
 		}
 	}
 	return nil
+}
+
+// selfSignedRemadeLine is what mp setup says of the self-signed certificate
+// it made again: that its fingerprint changed — only when the panel serves
+// it (api.PanelServesIssued, as certHolder.Reload picks: behind a certificate
+// of the hostname's own name, or one in db that covers it, the fallback
+// changes nothing anybody sees), "" otherwise.
+func selfSignedRemadeLine(ctx context.Context, cfg config.Config, db *store.DB, certPath string) string {
+	if api.PanelServesIssued(ctx, cfg, db) {
+		return ""
+	}
+	return fmt.Sprintf(T("самоподписанный сертификат выпущен заново для нынешних имён и адресов хоста (отпечаток сменился): %s", "self-signed certificate made again for the host's current names and addresses (its fingerprint changed): %s"), certPath)
 }
 
 // ensureSelfSigned makes the panel's self-signed certificate when there is

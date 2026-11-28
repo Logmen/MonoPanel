@@ -371,21 +371,81 @@ func TestHostAddrsLeaveVirtualInterfacesOut(t *testing.T) {
 		{name: "wg0", addrs: []net.Addr{ipn("10.8.0.1/24")}},
 		{name: "tun0", addrs: []net.Addr{ipn("10.9.0.1/24")}},
 		{name: "tap0", addrs: []net.Addr{ipn("10.10.0.1/24")}},
+		{name: "lxdbr0", addrs: []net.Addr{ipn("10.11.0.1/24")}},
+		{name: "incusbr0", addrs: []net.Addr{ipn("10.12.0.1/24")}},
+		{name: "lxcbr0", addrs: []net.Addr{ipn("10.0.3.1/24")}},
+		{name: "cni0", addrs: []net.Addr{ipn("10.42.0.1/24")}},
+		{name: "flannel.1", addrs: []net.Addr{ipn("10.42.0.0/32")}},
+		{name: "cali1a2b3c4d5e6", addrs: []net.Addr{ipn("10.43.0.1/32")}},
+		{name: "vxlan.calico", addrs: []net.Addr{ipn("10.44.0.1/32")}},
+		{name: "tunl0", addrs: []net.Addr{ipn("10.45.0.1/32")}},
+		{name: "cilium_host", addrs: []net.Addr{ipn("10.46.0.1/32")}},
+		{name: "kube-ipvs0", addrs: []net.Addr{ipn("10.96.0.1/32"), ipn("10.96.0.10/32")}},
+		{name: "tailscale0", addrs: []net.Addr{ipn("100.64.0.7/32")}},
+		{name: "ztabcdef12", addrs: []net.Addr{ipn("10.147.17.5/24")}},
+		// a VIP bound to lo (LVS-DR, a routed /32) is the host's
+		{name: "lo", addrs: []net.Addr{ipn("192.0.2.80/32")}},
 	}
 	got := hostAddrs(ifaces, map[string]bool{"2001:db8::99": true})
-	if want := []string{"203.0.113.10", "2001:db8::10", "198.51.100.7"}; !slices.Equal(got, want) {
+	if want := []string{"203.0.113.10", "2001:db8::10", "198.51.100.7", "192.0.2.80"}; !slices.Equal(got, want) {
 		t.Errorf("addresses %v, want %v", got, want)
 	}
 }
 
 // mp setup says the self-signed certificate was made again only when the
-// panel serves it: behind a valid certificate of the hostname's own name it
-// changes nothing anybody sees.
+// panel serves it: behind a valid certificate of the hostname's own name, or
+// an administrator's wildcard in the database that covers it, it changes
+// nothing anybody sees.
 func TestPanelServesIssued(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) { c.Web.Hostname = "panel.wild.example.com" })
+	if PanelServesIssued(f.ctx, f.s.cfg, f.db) {
+		t.Fatal("no certificate at all")
+	}
+	// An account's wildcard does not serve the panel, nor does one whose
+	// key is not there.
+	uid, gid := 1501, 1501
+	bob := &store.User{Login: "bob", Role: store.RoleUser, Status: store.UserActive, UnixUID: &uid, UnixGID: &gid, Home: "/var/www/bob"}
+	if err := f.db.CreateUser(f.ctx, bob); err != nil {
+		t.Fatal(err)
+	}
+	wdir := t.TempDir()
+	wcert, wkey := testCert(t, "*.wild.example.com")
+	wc, wk := filepath.Join(wdir, "w.pem"), filepath.Join(wdir, "wk.pem")
+	_ = os.WriteFile(wc, []byte(wcert), 0o600)
+	_ = os.WriteFile(wk, []byte(wkey), 0o600)
+	until := time.Now().Add(30 * 24 * time.Hour)
+	if err := f.db.UpsertCertificate(f.ctx, &store.Certificate{Name: "bob.wild.example.com", Names: []string{"*.wild.example.com"}, Kind: store.CertKindCustom, Status: store.CertValid,
+		CertPath: wc, KeyPath: wk, NotAfter: &until, UserID: &bob.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if PanelServesIssued(f.ctx, f.s.cfg, f.db) {
+		t.Error("an account's wildcard")
+	}
+	if err := f.db.UpsertCertificate(f.ctx, &store.Certificate{Name: "wild.example.com", Names: []string{"*.wild.example.com"}, Kind: store.CertKindCustom, Status: store.CertValid,
+		CertPath: wc, KeyPath: wdir + "/none.pem", NotAfter: &until}); err != nil {
+		t.Fatal(err)
+	}
+	if PanelServesIssued(f.ctx, f.s.cfg, f.db) {
+		t.Error("a wildcard without its key")
+	}
+	if err := f.db.UpsertCertificate(f.ctx, &store.Certificate{Name: "wild.example.com", Names: []string{"*.wild.example.com"}, Kind: store.CertKindCustom, Status: store.CertValid,
+		CertPath: wc, KeyPath: wk, NotAfter: &until}); err != nil {
+		t.Fatal(err)
+	}
+	if !PanelServesIssued(f.ctx, f.s.cfg, f.db) {
+		t.Error("the administrator's wildcard that covers the hostname is not seen")
+	}
+	if err := f.s.tls.Reload(); err != nil || f.s.tls.Info().Source != "acme" {
+		t.Errorf("Reload serves %s (%v): it and PanelServesIssued disagree", f.s.tls.Info().Source, err)
+	}
+	if PanelServesIssued(f.ctx, f.s.cfg, nil) {
+		t.Error("without the database the wildcard is seen")
+	}
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.Web.Hostname = "Panel.Example.com."
-	if PanelServesIssued(cfg) {
+	if PanelServesIssued(f.ctx, cfg, nil) {
 		t.Fatal("no certificate at all")
 	}
 	dir := filepath.Join(cfg.DataDir, "certs", "panel.example.com")
@@ -396,18 +456,62 @@ func TestPanelServesIssued(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "fullchain.pem"), []byte(cert), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if PanelServesIssued(cfg) {
+	if PanelServesIssued(f.ctx, cfg, nil) {
 		t.Error("a certificate without its key")
 	}
 	if err := os.WriteFile(filepath.Join(dir, "privkey.pem"), []byte(key), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !PanelServesIssued(cfg) {
+	if !PanelServesIssued(f.ctx, cfg, nil) {
 		t.Error("the hostname's certificate is not seen")
 	}
 	cfg.Web.Hostname = ""
-	if PanelServesIssued(cfg) {
+	if PanelServesIssued(f.ctx, cfg, nil) {
 		t.Error("no hostname")
+	}
+}
+
+// The address web.listen binds goes into the self-signed certificate
+// whatever its interface: a panel bound to its WireGuard address is opened
+// there and nowhere else, and LocalNames leaves wg0 out. Binding every
+// address adds nothing.
+func TestPanelNamesCarryTheListenAddress(t *testing.T) {
+	cfg := config.Default()
+	cfg.Web.Hostname = "panel.example.com"
+	for listen, want := range map[string]string{
+		"10.8.0.1:8443":      "10.8.0.1",
+		"[fd00:8::1]:8443":   "fd00:8::1",
+		":8443":              "",
+		"0.0.0.0:8443":       "",
+		"[::]:8443":          "",
+		"panel.example:8443": "",
+		"8443":               "",
+	} {
+		if got := listenAddr(listen); got != want {
+			t.Errorf("listenAddr(%q) = %q, want %q", listen, got, want)
+		}
+		cfg.Web.Listen = listen
+		names := PanelNames(cfg)
+		if names[0] != "panel.example.com" || (want != "" && !slices.Contains(names, want)) {
+			t.Errorf("listen %s: names %v", listen, names)
+		}
+	}
+	// A remake keeps the listen address: one missing from the certificate
+	// makes it stale, one there keeps it.
+	cfg.Web.Listen = "10.8.0.1:8443"
+	dir := t.TempDir()
+	cp, kp := filepath.Join(dir, "panel.crt"), filepath.Join(dir, "panel.key")
+	if err := acme.WriteSelfSigned(cp, kp, LocalNames(cfg.Web.Hostname)); err != nil {
+		t.Fatal(err)
+	}
+	if !acme.SelfSignedFileStale(cp, kp, PanelNames(cfg)) {
+		t.Error("a certificate without the listen address is not stale")
+	}
+	if err := acme.WriteSelfSigned(cp, kp, PanelNames(cfg)); err != nil {
+		t.Fatal(err)
+	}
+	if acme.SelfSignedFileStale(cp, kp, PanelNames(cfg)) {
+		t.Error("a certificate with the listen address is stale")
 	}
 }
 
