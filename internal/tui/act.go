@@ -209,10 +209,18 @@ func confirmFor(f *form) *confirmSpec {
 	switch f.path {
 	case "user rm":
 		c.word = arg0
+		// The home as the account's row has it: it lies under www_root,
+		// which need not be /var/www.
+		home := f.vals["home"]
+		if home == "" {
+			home = "/var/www/" + arg0
+		}
+		// The mail of the account's domains is not in the home: it goes
+		// with them, with the box or without.
 		if set("purge") {
-			c.note = fmt.Sprintf(T("Домашний каталог /var/www/%s будет удалён со всеми файлами.", "The home directory /var/www/%s is deleted with all its files."), arg0)
+			c.note = fmt.Sprintf(T("Сайты, базы, почтовые домены с ящиками и письмами, cron, app-сервисы, Valkey и сертификаты аккаунта будут удалены, а домашний каталог %s — со всеми файлами.", "The account's sites, databases, mail domains with their mailboxes and mail, cron jobs, app services, Valkey and certificates are deleted, and the home directory %s with all its files."), home)
 		} else {
-			c.note = fmt.Sprintf(T("Сайты, базы, cron, app-сервисы, Valkey и сертификаты аккаунта будут удалены; файлы останутся в /var/www/%s.", "The account's sites, databases, cron jobs, app services, Valkey and certificates are deleted; the files stay in /var/www/%s."), arg0)
+			c.note = fmt.Sprintf(T("Сайты, базы, почтовые домены с ящиками и письмами, cron, app-сервисы, Valkey и сертификаты аккаунта будут удалены; файлы останутся в %s.", "The account's sites, databases, mail domains with their mailboxes and mail, cron jobs, app services, Valkey and certificates are deleted; the files stay in %s."), home)
 		}
 		return c
 	case "site rm":

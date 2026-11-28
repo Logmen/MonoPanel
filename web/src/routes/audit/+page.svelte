@@ -53,9 +53,14 @@
 
   // Подсказки для полей: аккаунты панели и действия, уже встречавшиеся в журнале.
   let logins = $state<string[]>([]);
+  // Где лежит копия журнала в файле — log.audit_file панели, а не путь по
+  // умолчанию: его меняют или выключают (none, тогда пусто). Это знает
+  // только администратор, ему одному этот файл и доступен.
+  let auditFile = $state<string | null>(null);
   onMount(async () => {
     if (!admin) return;
     try { logins = ((await api<any[]>('/users')) || []).map((u) => u.login); } catch { /* the field works without hints */ }
+    try { auditFile = (await api<any>('/system/config')).audit_file ?? ''; } catch { /* the page works without the footer */ }
   });
   const actorHints = $derived([...new Set([...logins, ...(entries || []).map((e) => e.actor).filter(Boolean)])].sort());
   const actionHints = $derived([...new Set((entries || []).flatMap((e) => (e.action.includes('.') ? [e.action.slice(0, e.action.indexOf('.') + 1), e.action] : [e.action])))].sort());
@@ -85,6 +90,7 @@
   <datalist id="au-actions">{#each actionHints as a}<option value={a}></option>{/each}</datalist>
 </form>
 {#if error}<p class="text-danger text-sm mb-3">{error}</p>{/if}
+<!-- Объект переносится где угодно (wrap-anywhere), подробности показаны одной строкой с переносом по любому символу (line-clamp-1 break-all): у этих ячеек нет минимальной ширины по тексту, и таблица ужимается до карточки, а не вылезает за неё, как с однострочным truncate. -->
 <div class="card overflow-x-auto p-0 rise">
   {#if !entries}<Skeleton rows={6} />{:else}
   <table class="tbl"><thead><tr><th>{t('audit.colTime')}</th><th>{t('audit.colWho')}</th><th>{t('audit.colAction')}</th><th>{t('audit.colTarget')}</th><th>{t('audit.colIP')}</th><th>{t('audit.colResult')}</th><th>{t('audit.colDetails')}</th></tr></thead>
@@ -95,10 +101,10 @@
           <td data-label={t('audit.colTime')} class="text-xs text-muted whitespace-nowrap">{when(e.ts)}</td>
           <td data-label={t('audit.colWho')}>{#if admin && e.actor}<button class="text-left hover:text-accent-ink transition-colors" title={t('audit.byActor', { actor: e.actor })} onclick={() => setFilter(e.actor, action.trim())}>{e.actor}</button>{:else}{e.actor}{/if}</td>
           <td data-label={t('audit.colAction')} class="font-mono"><button class="text-left hover:text-accent-ink transition-colors" title={t('audit.byAction', { action: e.action })} onclick={() => setFilter(actor.trim(), e.action)}>{e.action}</button></td>
-          <td data-label={t('audit.colTarget')} class="font-mono text-muted break-words">{e.target || ''}</td>
+          <td data-label={t('audit.colTarget')} class="font-mono text-muted wrap-anywhere">{e.target || ''}</td>
           <td data-label={t('audit.colIP')} class="font-mono text-muted">{e.ip || ''}</td>
           <td data-label={t('audit.colResult')}><span class="tag {e.result === 'ok' ? 'tag-ok' : 'tag-err'}">{e.result}</span></td>
-          <td data-label={t('audit.colDetails')} class="text-xs text-muted max-w-md">{#if d}<button class="text-left w-full max-w-md {expanded.includes(e.id) ? 'whitespace-pre-wrap break-all' : 'truncate block'}" title={expanded.includes(e.id) ? t('audit.collapse') : d} onclick={() => toggle(e.id)}>{d}</button>{/if}</td>
+          <td data-label={t('audit.colDetails')} class="text-xs text-muted max-w-md">{#if d}<button class="text-left w-full {expanded.includes(e.id) ? 'whitespace-pre-wrap break-all' : 'line-clamp-1 break-all'}" title={expanded.includes(e.id) ? t('audit.collapse') : d} onclick={() => toggle(e.id)}>{d}</button>{/if}</td>
         </tr>
       {/each}
       {#if !shown.length}<tr><td colspan="7" class="text-muted text-center py-6">{filtered ? t('audit.emptyFiltered') : t('audit.empty')}</td></tr>{/if}
@@ -106,4 +112,4 @@
   {/if}
 </div>
 {#if entries?.length}<p class="text-xs text-muted mt-3">{entries.length >= limit ? t('audit.shownLimit', { n: entries.length }) : t('audit.shown', { n: entries.length })}{#if denied}{' ' + t('audit.shownDenied', { n: shown.length })}{/if}</p>{/if}
-<p class="text-xs text-muted mt-1">{t('audit.file')}</p>
+{#if auditFile !== null}<p class="text-xs text-muted mt-1">{auditFile ? t('audit.file', { file: auditFile }) : t('audit.fileOff')}</p>{/if}

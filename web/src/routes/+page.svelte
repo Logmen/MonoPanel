@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import { slide } from 'svelte/transition';
   import { api, ApiError, bytes, when } from '$lib/api';
-  import { t, tn, dateLocale } from '$lib/i18n/index.svelte';
+  import { t, tn, dateLocale, type MsgKey } from '$lib/i18n/index.svelte';
   import Chart from '$lib/components/Chart.svelte';
   import PageHead from '$lib/components/PageHead.svelte';
   import Icon from '$lib/components/Icon.svelte';
@@ -58,6 +58,7 @@
     return () => clearInterval(timer);
   });
   const host = $derived(status?.host);
+  const loadText = $derived((host?.load || []).map((x: number) => x.toFixed(2)).join(' / '));
   const pts = (key: string) => (metrics?.points || []).map((p: any) => ({ x: p.ts, y: key === 'mem' ? p.mem_used / 1048576 : key === 'disk' ? p.disk_used / 1073741824 : key === 'rx' || key === 'tx' ? p['net_' + key] / 1024 : p[key] }));
   const lastPoint = $derived(metrics?.points?.length ? metrics.points[metrics.points.length - 1] : null);
   const pct = (used: number, total: number) => (total ? Math.round((used / total) * 100) : 0);
@@ -67,6 +68,10 @@
   const up = (s: number) => { const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600); return d ? t('dashboard.uptimeDays', { d, h }) : t('dashboard.uptimeHours', { h, m: Math.floor((s % 3600) / 60) }); };
   const step = $derived(!metrics?.step_seconds ? '' : metrics.step_seconds >= 3600 ? t('dashboard.stepHours', { n: metrics.step_seconds / 3600 }) : t('dashboard.stepMinutes', { n: Math.round(metrics.step_seconds / 60) }));
   const jobOrder = ['queued', 'running', 'failed', 'done', 'cancelled'];
+  // The counts come by the jobs' status codes; the link keeps the code, the
+  // text is the word for it (a status the page does not know shows as it is).
+  const jobLabels: Record<string, MsgKey> = { queued: 'dashboard.jobQueued', running: 'dashboard.jobRunning', failed: 'dashboard.jobFailed', done: 'dashboard.jobDone', cancelled: 'dashboard.jobCancelled' };
+  const jobLabel = (k: string) => (k in jobLabels ? t(jobLabels[k]) : k);
   const jobCounts = $derived(Object.entries(status?.panel?.jobs || {}).sort(([a], [b]) => (jobOrder.indexOf(a) + 1 || 99) - (jobOrder.indexOf(b) + 1 || 99)) as [string, number][]);
   const svcTitle = (s: any) => [`${s.active_state}${s.sub_state ? ' (' + s.sub_state + ')' : ''}`, s.unit_file_state, s.active_since && !s.active_since.startsWith('0001') ? t('dashboard.since', { when: when(s.active_since) }) : ''].filter(Boolean).join(' · ');
   // The table is what mp metrics prints: every point of the range, newest first.
@@ -92,15 +97,15 @@
   {/if}
   <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
     {#if host}
-      <div class="kpi rise" style="--i:0"><div class="label flex items-center gap-1"><Icon name="cpu" size={12} /> {t('dashboard.load')}</div><div class="kpi-v">{host.load?.map((x: number) => x.toFixed(2)).join('  ')}</div><div class="text-xs text-muted">{host.cpus} CPU · uptime {up(host.uptime_seconds || 0)}</div></div>
+      <div class="kpi rise" style="--i:0"><div class="label flex items-center gap-1"><Icon name="cpu" size={12} /> {t('dashboard.load')}</div><div class="kpi-v flex flex-wrap gap-x-[0.5em] max-sm:text-base" title={t('dashboard.loadTitle', { load: loadText })}>{#each host.load || [] as x}<span>{x.toFixed(2)}</span>{/each}</div><div class="text-xs text-muted">{t('dashboard.hostUp', { cpus: host.cpus, up: up(host.uptime_seconds || 0) })}</div></div>
       <div class="kpi rise" style="--i:1"><div class="label">{t('dashboard.memory')}</div><div class="kpi-v">{pct(memUsed, host.mem_total_bytes)}%</div><div class="progress mt-1"><i style="width:{pct(memUsed, host.mem_total_bytes)}%"></i></div><div class="text-xs text-muted">{t('dashboard.usedOf', { used: bytes(memUsed), total: bytes(host.mem_total_bytes) })}</div>{#if host.swap_total_bytes}<div class="text-xs text-muted">{t('dashboard.swap', { used: bytes(host.swap_total_bytes - host.swap_free_bytes), total: bytes(host.swap_total_bytes) })}</div>{/if}</div>
       <div class="kpi rise" style="--i:2"><div class="label">{t('dashboard.disk', { mount: disk?.mount || '/' })}</div><div class="kpi-v">{pct((disk?.total_bytes ?? 0) - (disk?.free_bytes ?? 0), disk?.total_bytes ?? 0)}%</div><div class="progress mt-1"><i style="width:{pct((disk?.total_bytes ?? 0) - (disk?.free_bytes ?? 0), disk?.total_bytes ?? 0)}%"></i></div><div class="text-xs text-muted">{t('dashboard.freeOf', { free: bytes(disk?.free_bytes), total: bytes(disk?.total_bytes) })}</div>
         {#each disks.slice(1) as d}<div class="text-xs text-muted truncate" title={t('dashboard.freeOf', { free: bytes(d.free_bytes), total: bytes(d.total_bytes) })}><span class="font-mono">{d.mount}</span> {pct(d.total_bytes - d.free_bytes, d.total_bytes)}% · {t('dashboard.freeShort', { free: bytes(d.free_bytes) })}</div>{/each}
       </div>
     {/if}
-    <div class="kpi rise" style="--i:3"><div class="label">{t('dashboard.panel')}</div><div class="kpi-v">v{status.panel.version}</div>
+    <div class="kpi rise" style="--i:3"><div class="label">{t('dashboard.panel')}</div><div class="kpi-v" title={'v' + status.panel.version}>v{status.panel.version}</div>
       <div class="text-xs text-muted">{t('dashboard.panelUp', { up: up(status.panel.uptime_seconds || 0), schema: status.panel.schema_version })}</div>
-      <div class="text-xs text-muted">{t('dashboard.jobsLabel')} {#each jobCounts as [k, v], i}{#if i}{' · '}{/if}<a class="hover:text-accent-ink transition-colors {k === 'failed' && v ? 'text-danger' : ''}" href="/jobs?status={k}">{k} {v}</a>{:else}{t('common.none')}{/each} · {t('dashboard.accounts', { admins: status.panel.users.admin || 0, users: status.panel.users.user || 0 })}</div>
+      <div class="text-xs text-muted">{t('dashboard.jobsLabel')} {#each jobCounts as [k, v], i}{#if i}{' · '}{/if}<a class="hover:text-accent-ink transition-colors {k === 'failed' && v ? 'text-danger' : ''}" href="/jobs?status={k}">{jobLabel(k)} {v}</a>{:else}{t('common.none')}{/each} · {t('dashboard.accounts', { admins: status.panel.users.admin || 0, users: status.panel.users.user || 0 })}</div>
     </div>
   </div>
   <div class="card mb-4 rise" style="--i:4">

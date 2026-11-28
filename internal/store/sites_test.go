@@ -31,6 +31,20 @@ func TestPHPAndSites(t *testing.T) {
 	if err != nil || got.Login != "alex" || got.Mode != ModeFPM || got.SSL != "auto" || got.FPMMaxChildren != 8 || got.PHPIni["memory_limit"] != "256M" || !got.HTTP2 {
 		t.Fatalf("get site: %+v %v", got, err)
 	}
+	// The owner's home comes with the site, once the account has one: the
+	// web UI shows the docroot under it, wherever www_root is.
+	if got.Home != "" {
+		t.Fatalf("home of an account without one: %q", got.Home)
+	}
+	if err := db.SetUserUnix(ctx, u.ID, 1500, 1500, "/srv/www/alex"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.GetSiteByDomain(ctx, "example.com"); got == nil || got.Home != "/srv/www/alex" {
+		t.Fatalf("home of the owner: %+v", got)
+	}
+	if list, _ := db.ListSites(ctx, 0); len(list) != 1 || list[0].Home != "/srv/www/alex" {
+		t.Fatalf("home in the list: %+v", list)
+	}
 	got.Mode, got.HTTP3, got.Status = ModeApache, true, SiteActive
 	if err := db.UpdateSite(ctx, got); err != nil {
 		t.Fatal(err)

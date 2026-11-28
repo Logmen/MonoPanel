@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/miekg/dns"
+
 	"monopanel/internal/agent"
 	"monopanel/internal/api"
 	"monopanel/internal/auth"
@@ -39,6 +41,12 @@ const (
 	PanelHostname = "panel.example.com"
 	// SiteIP is the address the pretend sites listen on (documentation range).
 	SiteIP = "203.0.113.10"
+	// MailHostname is the pretend mail server's name. It is the one example
+	// name without an A record in the demo's world: pointing here, it would
+	// have the panel order its certificate from Let's Encrypt, which the
+	// demo cannot reach. The mail keeps its self-signed pair, and the mail
+	// DNS dialog shows the record to add.
+	MailHostname = "mail.example.com"
 )
 
 // Options says where the demo lives.
@@ -239,6 +247,7 @@ func start(ctx context.Context, o Options, cfg config.Config, ag *Agent) (*runni
 	srv.SetHostIPs(func() []string { return []string{SiteIP} })
 	srv.SetHostIPv6s(func() []string { return nil })
 	srv.SetLookup(lookup)
+	srv.SetRecordLookup(records)
 	srv.SetPortProbe(ag.probe)
 	if err := kernelOf(srv, cfg.DataDir); err != nil {
 		cancel()
@@ -268,16 +277,32 @@ func start(ctx context.Context, o Options, cfg config.Config, ag *Agent) (*runni
 	return r, nil
 }
 
-// lookup is the public DNS of the demo's world: every example name points at
-// the pretend server.
+// lookup is the public DNS of the demo's world: every example name but the
+// mail server's points at the pretend server.
 func lookup(_ context.Context, name string) ([]string, error) {
 	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	if name == MailHostname {
+		return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+	}
 	for _, zone := range []string{"example.com", "example.org", "example.net"} {
 		if name == zone || strings.HasSuffix(name, "."+zone) {
 			return []string{SiteIP}, nil
 		}
 	}
 	return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+}
+
+// records is the rest of the demo world's public DNS, which the mail DNS
+// check reads: the example names have their A record, and nothing else is
+// published yet, so the check lists what to add — and asks no resolver
+// outside, which would answer for the workstation or the container instead.
+func records(ctx context.Context, name string, qtype uint16) ([]string, error) {
+	if qtype == dns.TypeA {
+		if addrs, err := lookup(ctx, name); err == nil {
+			return addrs, nil
+		}
+	}
+	return []string{}, nil
 }
 
 // probe answers for the mail ports once the pretend mail server is there,

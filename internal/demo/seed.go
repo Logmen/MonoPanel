@@ -62,7 +62,7 @@ func seed(ctx context.Context, cl *client.Client, db *store.DB, o Options, log *
 	s.must(cl.CronAdd(ctx, "shop", apitypes.CronRequest{Schedule: "@daily", Command: "find ~/data/tmp -type f -mtime +7 -delete", Comment: "tmp cleanup"}))
 
 	s.step("mail")
-	s.job(cl.MailInstall(ctx, apitypes.MailInstallRequest{Hostname: "mail.example.com"}))
+	s.job(cl.MailInstall(ctx, apitypes.MailInstallRequest{Hostname: MailHostname}))
 	s.must(cl.CreateMailDomain(ctx, apitypes.MailDomainRequest{Name: "example.com", User: "alex"}))
 	s.must(cl.CreateMailbox(ctx, apitypes.MailboxRequest{Address: "ivan@example.com", Name: "Ivan Petrov", QuotaMB: ptr(2048), Password: s.password()}))
 	s.must(cl.CreateMailbox(ctx, apitypes.MailboxRequest{Address: "info@example.com", Name: "Example", QuotaMB: ptr(1024), Password: s.password()}))

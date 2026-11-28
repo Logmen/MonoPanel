@@ -59,7 +59,7 @@
   <form class="grid md:grid-cols-5 gap-2 items-end mb-3" onsubmit={add}>
     <div><label class="label" for="{uid}-s">{t('users.shareSite')}</label><input id="{uid}-s" class="input font-mono" bind:value={form.site} list="{uid}-sites" placeholder="shop.example.com" required /><datalist id="{uid}-sites">{#each sites as s}<option value={s.domain}>{s.login}</option>{/each}</datalist></div>
     <div><label class="label" for="{uid}-p">{t('users.sharePath')}</label><input id="{uid}-p" class="input font-mono" bind:value={form.path} placeholder="upload/exchange" maxlength="200" required /></div>
-    <div><label class="label" for="{uid}-n">{t('users.shareName')}</label><input id="{uid}-n" class="input font-mono" bind:value={form.name} placeholder="exchange" pattern="[a-z0-9][a-z0-9_\-]{'{'}0,31{'}'}" /></div>
+    <div><label class="label" for="{uid}-n">{t('users.shareName')}</label><input id="{uid}-n" class="input font-mono" bind:value={form.name} placeholder="exchange" pattern="[a-z0-9][a-z0-9_\-]{'{'}0,31{'}'}" title={t('common.nameHint')} /></div>
     <div class="flex flex-col gap-1 pb-2"><label class="flex items-center gap-1.5 text-sm"><input type="checkbox" bind:checked={form.no_php} /> {t('users.shareNoPHP')}</label><label class="flex items-center gap-1.5 text-sm {account.shell ? 'opacity-50' : ''}" title={account.shell ? t('users.shareEntryShell') : ''}><input type="checkbox" bind:checked={form.entry} disabled={account.shell} /> {t('users.shareEntry')}</label></div>
     <button class="btn btn-primary">{t('common.add')}</button>
   </form>

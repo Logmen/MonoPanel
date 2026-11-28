@@ -9,7 +9,7 @@
   import Confirm, { type Ask } from '$lib/components/Confirm.svelte';
   import Empty from '$lib/components/Empty.svelte';
   import Icon from '$lib/components/Icon.svelte';
-  import { t, type MsgKey } from '$lib/i18n/index.svelte';
+  import { t, dateLocale, type MsgKey } from '$lib/i18n/index.svelte';
 
   const admin = $derived(auth.me?.role === 'admin');
   let st = $state<any>(null);
@@ -335,7 +335,7 @@
           <span class={s.active_state === 'active' ? 'text-ok' : 'text-danger'}>{s.active_state}</span></div>
       {/each}
       <div class="flex justify-between text-sm py-0.5 border-t border-line mt-2 pt-2"><span>TLS</span>
-        <span class={st.tls === 'acme' || st.tls === 'custom' ? 'text-ok' : 'text-warn'}>{st.tls}{st.cert_until ? ' ' + t('mail.certUntil', { date: st.cert_until.slice(0, 10) }) : ''}</span></div>
+        <span class={st.tls === 'acme' || st.tls === 'custom' ? 'text-ok' : 'text-warn'}>{st.tls}{st.cert_until ? ' ' + t('mail.certUntil', { date: new Date(st.cert_until).toLocaleDateString(dateLocale()) }) : ''}</span></div>
       <div class="flex justify-between text-sm py-0.5"><span>{t('mail.maxSize')}</span><span class="tabular-nums">{st.max_size_mb}</span></div>
     </div>
     <div class="card rise" style="--i:1">
@@ -498,14 +498,15 @@
     <p class="text-muted">{t('mail.dnsChecking')}</p>
   {:else if dns}
     {#if dns.records?.length}<p class={dns.ok ? 'text-ok' : 'text-warn'}>{dns.ok ? t('mail.dnsAllOk') : t('mail.dnsNotOk')}</p>{/if}
+    {#if dns.behind_nat}<p class="text-xs text-warn">{t('mail.dnsBehindNat')}</p>{/if}
     <div class="space-y-3 max-h-[60vh] overflow-y-auto -mx-1 px-1">
       {#each dns.records as r}
         <div class="border border-line rounded-md p-2.5">
           <div class="flex justify-between gap-2 text-xs mb-1">
-            <span class="font-mono text-muted">{r.type} · {r.name}{#if !r.required}{' · '}{t('mail.dnsOptional')}{/if}</span>
+            <span class="font-mono text-muted">{r.type} · {r.name || t('mail.dnsPublicAddress')}{#if !r.required}{' · '}{t('mail.dnsOptional')}{/if}</span>
             <span class={mark(r.status)}>{markText(r.status)}</span>
           </div>
-          <div class="font-mono text-xs break-all select-all">{r.value}</div>
+          {#if r.value}<div class="font-mono text-xs break-all select-all">{r.value}</div>{:else}<div class="text-xs text-muted">{t('mail.dnsPublicAddress')}</div>{/if}
           {#if r.found && r.status !== 'ok'}<div class="text-xs text-muted mt-1 break-all">{t('mail.dnsNow', { found: r.found })}</div>{/if}
           {#if r.note}<div class="text-xs text-muted mt-1">{r.note}</div>{/if}
         </div>

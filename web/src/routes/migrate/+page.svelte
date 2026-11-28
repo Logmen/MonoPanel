@@ -344,7 +344,7 @@
       <div class="grid md:grid-cols-3 gap-3 items-end mt-4">
         <div>
           <label class="label" for="m-as">{t('migrate.as')}</label>
-          <input id="m-as" class="input" bind:this={asInput} bind:value={src.as} pattern={'[a-z_][a-z0-9_\\-]{0,31}'} placeholder={t('migrate.asPlaceholder')} spellcheck="false" />
+          <input id="m-as" class="input" bind:this={asInput} bind:value={src.as} pattern={'[a-z_][a-z0-9_\\-]{0,31}'} title={t('common.loginHint')} placeholder={t('migrate.asPlaceholder')} spellcheck="false" />
         </div>
         <div class="md:col-span-2 flex flex-wrap items-center gap-3">
           <button class="btn btn-primary" disabled={planning}><Icon name="eye" size={14} /> {planning ? t('migrate.checking') : t('migrate.check')}</button>

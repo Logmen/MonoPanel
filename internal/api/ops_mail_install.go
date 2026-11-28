@@ -481,7 +481,7 @@ func (s *Server) orderMailCertificate(ctx context.Context, jc *jobs.Context, c m
 		return
 	}
 	local := map[string]bool{}
-	for _, ip := range localIPv4s() {
+	for _, ip := range s.hostIPs() {
 		local[ip] = true
 	}
 	addrs, err := s.lookup(ctx, c.Hostname)

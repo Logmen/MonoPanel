@@ -27,7 +27,7 @@
 
 <script lang="ts">
   import { tick, onMount } from 'svelte';
-  import { api, apiText, apiPutRaw, ApiError, bytes } from '$lib/api';
+  import { api, apiText, apiPutRaw, ApiError, bytes, when } from '$lib/api';
   import { notify, theme } from '$lib/state.svelte';
   import Icon from './Icon.svelte';
   import Modal from './Modal.svelte';
@@ -67,6 +67,7 @@
   let askOpen = $state(false);
   let askTitle = $state('');
   let askLabel = $state('');
+  let askHint = $state('');
   let askValue = $state('');
   let askRun: (v: string) => Promise<void> = async () => {};
 
@@ -167,6 +168,11 @@
   const clean = (p: string) => '/' + p.split('/').filter(Boolean).join('/');
   const join = (dir: string, name: string) => clean(dir + '/' + name);
   const parent = (p: string) => clean(p.split('/').filter(Boolean).slice(0, -1).join('/'));
+  // Путь, введённый в диалоге, — как в оболочке: с «/» в начале — от
+  // домашнего каталога (корня менеджера), иначе — от открытой папки, так что
+  // «dir/new.php» и «../x» работают от неё, как и просто имя. «..» разбирает
+  // сервер (fsop), и выше домашнего каталога путь не поднимается.
+  const resolve = (v: string) => (v.startsWith('/') ? clean(v) : join(cwd, v));
   // start — каталог, в котором менеджер открывается; новый start (ссылка
   // /files?path=…, другой docroot сайта) переносит туда же. Предэффект
   // выполняется сразу, поэтому стоит после clean.
@@ -306,9 +312,10 @@
   }
   const goTo = () => request(t('files.goToTitle'), t('files.goToLabel'), cwd, async (v) => go(v));
 
-  function request(title: string, label: string, value: string, run: (v: string) => Promise<void>) {
+  function request(title: string, label: string, value: string, run: (v: string) => Promise<void>, hint = '') {
     askTitle = title;
     askLabel = label;
+    askHint = hint;
     askValue = value;
     askRun = run;
     askOpen = true;
@@ -325,12 +332,12 @@
   const touch = () => request(t('files.newFile'), t('files.nameLabel'), '', (v) => op({ op: 'touch', path: join(cwd, v) }, t('files.fileCreated', { name: v })));
   const rename = (e: Entry) => request(t('files.rename'), t('files.renameLabel'), e.name, (v) => {
     if (editing === e.name) closeEditor();
-    return op({ op: 'mv', path: join(cwd, e.name), dest: v.includes('/') ? clean(v) : join(cwd, v) }, t('files.renamed'));
-  });
+    return op({ op: 'mv', path: join(cwd, e.name), dest: resolve(v) }, t('files.renamed'));
+  }, t('files.pathHint', { dir: cwd }));
   const chmod = (e: Entry) => request(t('files.permsTitle', { name: e.name }), t('files.permsLabel'), modeOctal(e.mode), (v) =>
     op({ op: 'chmod', path: join(cwd, e.name), mode: v }, t('files.permsChanged')));
   const extract = (e: Entry) => request(t('files.extractTitle', { name: e.name }), t('files.extractLabel'), cwd, (v) =>
-    op({ op: 'extract', path: join(cwd, e.name), dest: clean(v) }, (r) => tn('files.extractedN', r?.value ?? 0)));
+    op({ op: 'extract', path: join(cwd, e.name), dest: resolve(v) }, (r) => tn('files.extractedN', r?.value ?? 0)), t('files.pathHint', { dir: cwd }));
 
   function remove(names: string[]) {
     if (!names.length) return;
@@ -486,7 +493,7 @@
                 {:else}<button class="hover:text-accent-ink transition-colors disabled:opacity-50" disabled={!!sizing} onclick={() => measure(join(cwd, e.name))} title={t('files.sizeTitle', { name: e.name })}>{sizing === join(cwd, e.name) ? '…' : t('files.sizeBtn')}</button>{/if}
               </td>
               <td data-label={t('files.colMode')} class="font-mono text-xs text-muted hidden sm:table-cell">{e.mode}</td>
-              <td data-label={t('files.colModified')} class="text-muted text-xs hidden md:table-cell whitespace-nowrap">{(e.mtime || '').replace('T', ' ').slice(0, 16)}</td>
+              <td data-label={t('files.colModified')} class="text-muted text-xs hidden md:table-cell whitespace-nowrap">{when(e.mtime)}</td>
               <td data-label="" class="text-right whitespace-nowrap">
                 {#if e.type !== 'dir'}
                   <button class="btn btn-ghost btn-sm" onclick={() => download(e)} title={t('files.download')}><Icon name="download" size={13} /></button>
@@ -558,6 +565,7 @@
       bind:value={askValue}
       onkeydown={(e) => { if (e.key === 'Enter') askSubmit(e); }}
     />
+    {#if askHint}<p class="text-xs text-muted mt-1.5">{askHint}</p>{/if}
   </form>
   {#snippet footer()}
     <button class="btn" onclick={() => (askOpen = false)}>{t('common.cancel')}</button>

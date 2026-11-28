@@ -657,7 +657,7 @@ func (s *Server) applyWebmailPort(ctx context.Context, logf func(string, ...any)
 	l := s.layoutFor(site, owner)
 	ip := site.IP
 	if ip == "" {
-		if ips := localIPv4s(); len(ips) > 0 {
+		if ips := s.hostIPs(); len(ips) > 0 {
 			ip = ips[0]
 		}
 	}

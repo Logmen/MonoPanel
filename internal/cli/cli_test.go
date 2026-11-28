@@ -1280,11 +1280,51 @@ func TestStdinSecretsFailClearly(t *testing.T) {
 	}
 }
 
+// Behind NAT the mail DNS check names no address for the A and PTR records:
+// the table says what goes there, and a line says why.
+func TestMailDNSBehindNAT(t *testing.T) {
+	newFakeAPI(t, map[string]fakeResp{
+		"GET /mail/domains/example.com/dns": {body: map[string]any{"domain": "example.com", "hostname": "mail.example.com", "behind_nat": true, "records": []map[string]any{
+			{"name": "mail.example.com", "type": "A", "value": "", "status": "unknown", "required": true, "found": "198.51.100.7"},
+			{"name": "", "type": "PTR", "value": "mail.example.com", "status": "unknown"},
+		}}},
+	})
+	out, err := mp(t, "", "mail", "domain", "dns", "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out, "<the server's public address>") != 2 || !strings.Contains(out, "behind NAT") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// The question before an account goes names the mail, which goes without
+// --purge too, and the account's own home rather than the default www_root.
+func TestUserRmQuestion(t *testing.T) {
+	for _, c := range []struct {
+		home  string
+		purge bool
+		want  []string
+	}{
+		{"/srv/www/bob", false, []string{"mail domains, mailboxes and the mail in them", "the files stay in /srv/www/bob"}},
+		{"/srv/www/bob", true, []string{"mail domains", "ALL files in /srv/www/bob will be deleted"}},
+		{"", false, []string{"the files stay in /var/www/bob"}},
+	} {
+		q := userRmQuestion("bob", c.home, c.purge)
+		for _, w := range c.want {
+			if !strings.Contains(q, w) {
+				t.Errorf("home %q purge %v: %q lacks %q", c.home, c.purge, q, w)
+			}
+		}
+	}
+}
+
 // Questions are answered from stdin; a closed stdin fails at once with a hint
 // at --yes instead of waiting.
 func TestConfirmations(t *testing.T) {
 	routes := map[string]fakeResp{
 		"DELETE /users/bob":   {status: 202, body: map[string]any{"job_id": 4}},
+		"GET /users/bob":      {body: map[string]any{"login": "bob", "role": "user", "status": "active", "home": "/srv/www/bob"}},
 		"GET /system/selinux": {body: map[string]any{"supported": true, "mode": "enforcing", "warning": "permissive logs denials only"}},
 		"PUT /system/selinux": {body: map[string]any{"supported": true, "mode": "permissive"}},
 	}

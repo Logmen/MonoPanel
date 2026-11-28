@@ -188,6 +188,9 @@ type Server struct {
 	hostIPv6s func() []string
 	// lookup resolves a name in public DNS; tests answer themselves.
 	lookup func(ctx context.Context, name string) ([]string, error)
+	// recordLookup asks public DNS for the records of a name by type (MX,
+	// TXT, PTR…): the mail DNS check. Tests and the demo answer themselves.
+	recordLookup func(ctx context.Context, name string, qtype uint16) ([]string, error)
 	// localLookup resolves a name the way this host does (/etc/hosts, its
 	// own DNS servers): the doctor tells an internal panel name from a
 	// missing record with it. Tests answer themselves.
@@ -247,6 +250,13 @@ func (s *Server) SetLookup(fn func(ctx context.Context, name string) ([]string, 
 	s.lookup = fn
 }
 
+// SetRecordLookup overrides the public DNS lookup of records by type (qtype
+// is a miekg/dns type: dns.TypeMX…), which the mail DNS check uses. Intended
+// for tests and the demo, which asks no outside resolver.
+func (s *Server) SetRecordLookup(fn func(ctx context.Context, name string, qtype uint16) ([]string, error)) {
+	s.recordLookup = fn
+}
+
 // SetPortProbe overrides how the panel checks a local listener. Intended for
 // tests, where no daemon actually binds anything.
 func (s *Server) SetPortProbe(fn func(port int, banner bool) (bool, string)) {
@@ -304,6 +314,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	s.hostIPs = localIPv4s
 	s.hostIPv6s = localIPv6s
 	s.lookup = publicLookup
+	s.recordLookup = publicRecords
 	s.localLookup = net.DefaultResolver.LookupHost
 	s.machineName = os.Hostname
 	s.resolvConf = "/etc/resolv.conf"

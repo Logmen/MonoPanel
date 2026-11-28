@@ -39,14 +39,14 @@ mp update check | apply [--version v0.9.13]    # apply ставит заново
 mp update settings [--repo owner/name] [--channel stable|beta] [--check-hours 24] [--auto-apply] [--api …]
                    [--token …|--token-stdin|--clear-token]   # --repo "-" выключает обновления
 mp update trust [--key <ключ форка>] [--restart] | --clear | --off   # только root на сервере; без флагов — какой ключ проверяет подпись
-mp config show [--local]             # имя, адрес HTTPS-порта, журнал, число задач, каталоги
+mp config show [--local]             # имя, адрес HTTPS-порта, журнал, число задач, каталоги, файл журнала аудита (log.audit_file)
 mp config set <ключ> <значение> [--restart] [--local]   # web.hostname, web.listen, log.level, log.format, jobs.workers
 mp config templates                  # встроенные шаблоны конфигураций и их переопределения
 
 mp user add <login> [--password …|--password-stdin|--generate] [--email …] [--role user|admin] [--shell] [--quota МБ]   # квота пока только хранится
 mp user set <login> [--password …|--password-stdin|--generate] [--current-password …|--current-password-stdin] [--email …] [--shell|--sftp-only] [--status active|suspended]   # свой пароль меняют с текущим (спрашивается в терминале)
 mp user list | show <login> | totp-reset <login>
-mp user rm <login> [--purge] [--yes]
+mp user rm <login> [--purge] [--yes]   # с сайтами, базами, почтовыми доменами (ящики и письма — и без --purge), cron, app-сервисами, Valkey; --purge — и домашний каталог
 mp user share list <login> | add <login> --site <домен> --path <папка> [--name …] [--no-php] [--entry] | entry <login> <name> [--off] | rm <login> <name>   # папка сайта другого аккаунта по SFTP; entry — сессия начинается в ней; IN HOME — путь в доме, --json — ещё mount_point и статус (share.status, share.last_error: почему агент папку не смонтировал)
 mp totp status | setup [--qr] | enable <код> | disable [--password-stdin]   # 2FA своего аккаунта; настроить заново — после disable
 

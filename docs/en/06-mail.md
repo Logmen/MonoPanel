@@ -61,12 +61,12 @@ The certificate is taken from the panel's store by the mail server's name (the s
 
 `mp mail domain dns <domain>` (and the "DNS" button in the web UI) shows the required records and what is published right now — the queries go to public resolvers (1.1.1.1, 8.8.8.8), not to the system one:
 
-- `A` of the mail host → the server's address;
+- `A` of the mail host → the server's public address, the one the sites use; private addresses (10/8, 172.16/12, 192.168/16, 100.64/10 — an internal network, a VPN) are not suggested. For a server with private addresses only (behind NAT) the panel does not see the public address its provider forwards to it: the A and PTR records name "the server's public address", the A record found is not compared (status "not checked"), and the dialog says why;
 - `MX` of the domain → the mail host;
 - `TXT` SPF: `v=spf1 mx a:<host> -all`;
 - `TXT` `<selector>._domainkey.<domain>` — the DKIM public key (RSA 2048);
 - `TXT` `_dmarc.<domain>`;
-- `PTR` for the IP — set up by the hosting provider; without it, mail ends up in spam more often.
+- `PTR` for the public IP — set up by the hosting provider; without it, mail ends up in spam more often.
 
 ## 7. Commands
 

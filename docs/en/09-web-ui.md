@@ -200,7 +200,10 @@ Files are opened as their owner: the panel sees in them exactly what the owner s
 Upload (drag-and-drop too), new files and folders, renaming and moving to another path,
 permissions, extraction of zip and tar (tar.gz), download, deletion — of several at once
 as well — going to a path or to a site's directory, and a folder's size on request; a
-symlink to a directory opens as a directory. An administrator picks the account, and on
+symlink to a directory opens as a directory. A path for renaming and extraction works as
+in a shell: without a leading `/` (`dir/new.php`, `../x.php`) it starts at the open
+folder, with one at the home directory; it never goes above the home. Modification
+times are in the browser's zone, as are the panel's other dates. An administrator picks the account, and on
 a site's page the "Files" tab opens straight at its docroot.
 
 ![File editor on Monaco](img/editor.webp)
@@ -247,8 +250,9 @@ sees everything, an account only its own entries. The filters are sign-ins, toke
 refusals, the account (for an administrator), the start of the action (`auth.`,
 `token.`, `site.`…) and the number of latest entries; a click on an account or an action
 in the table filters by it, and a click on the details expands them. The same is
-`mp audit`, and for incident reviews with files there is `/var/log/monopanel/audit.log`
-in JSON lines.
+`mp audit`, and for incident reviews with files there is the `log.audit_file` file in
+JSON lines (`/var/log/monopanel/audit.log` by default; an administrator sees under the
+table which file it really is, or that the copy is off — `none`).
 
 ## Firewall
 
@@ -407,8 +411,11 @@ services, Valkey, shared folders, API tokens, suspension (sign-in to the panel i
 and the sessions end, while SFTP/SSH, sites, databases and cron keep working) and
 deletion, which asks you to type the login. The "Cron", "App services" and "Valkey" tabs
 show the same for all accounts at once. Deleting an account also removes its sites,
-databases, cron, app services, Valkey instances and certificates, and with the box ticked
-its home directory with all the files too.
+databases, mail domains with their mailboxes, cron, app services, Valkey instances and
+certificates, and with the box ticked its home directory with all the files too. The mail
+of the account's domains (`/var/mail/monopanel/<domain>`) and their DKIM keys are not in
+the home and go without the box as well: the domain they were received for is gone. Keep
+the mail you need before the deletion — a backup of the whole server takes the mailboxes too.
 
 The "folders" button is for shared folders: a folder of another account's site,
 bind-mounted into this account's home (for an account with a shell in

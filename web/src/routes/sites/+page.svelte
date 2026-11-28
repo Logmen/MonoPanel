@@ -181,7 +181,7 @@
   </form>
 {/if}
 {#if showForm}
-  <form class="card grid md:grid-cols-6 gap-3 items-end mb-4 rise" onsubmit={create}>
+  <form class="card grid md:grid-cols-4 2xl:grid-cols-6 gap-3 items-end mb-4 rise" onsubmit={create}>
     <div class="md:col-span-2"><label class="label" for="d">{t('sites.domain')}</label><input id="d" class="input" bind:value={form.domain} placeholder="example.com" required /></div>
     {#if admin}<div><label class="label" for="u">{t('sites.owner')}</label><select id="u" class="input" bind:value={form.user} required><option value="">—</option>{#each users as u}<option value={u.login}>{u.login}</option>{/each}</select></div>{/if}
     <div><label class="label" for="m">{t('sites.mode')}</label><select id="m" class="input" bind:value={form.mode}><option value="fpm">nginx + php-fpm</option><option value="apache">nginx + Apache</option><option value="proxy">proxy → backend</option></select></div>
@@ -191,18 +191,18 @@
       <div><label class="label" for="p">PHP</label><select id="p" class="input" bind:value={form.php_version}><option value="">{t('sites.phpLatest')}</option>{#each php as v}<option value={v.version}>{v.version}</option>{/each}</select></div>
       <div><label class="label" for="pr">{t('sites.preset')}</label><select id="pr" class="input" bind:value={form.preset}>{#each presets as p}<option value={p.id}>{presetName(p)}</option>{/each}</select></div>
     {/if}
-    {#if presetInfo?.description && !proxy}<p class="md:col-span-6 text-xs text-muted -mt-1">{presetName(presetInfo)}: {presetDesc(presetInfo)} {t('sites.presetHint')}</p>{/if}
+    {#if presetInfo?.description && !proxy}<p class="col-span-full text-xs text-muted -mt-1">{presetName(presetInfo)}: {presetDesc(presetInfo)} {t('sites.presetHint')}</p>{/if}
     {#if showMore}
-      <div class="md:col-span-6 grid md:grid-cols-4 gap-3 items-end border-t border-line pt-3" transition:slide={{ duration: dur(180) }}>
+      <div class="col-span-full grid md:grid-cols-4 gap-3 items-end border-t border-line pt-3" transition:slide={{ duration: dur(180) }}>
         <div class="md:col-span-2"><label class="label" for="al">{t('site.aliases')}</label><input id="al" class="input font-mono" bind:value={form.aliases} placeholder="shop.example.com, example.net" /></div>
         <div><label class="label" for="dr">{t('site.docrootSub')}</label><input id="dr" class="input font-mono" bind:value={form.docroot} placeholder="public" /></div>
         <div><label class="label" for="rw">www</label><select id="rw" class="input" bind:value={form.redirect_www}><option value="none">{t('site.wwwAsIs')}</option><option value="to_root">{t('site.wwwToRoot')}</option><option value="to_www">{t('site.wwwToWww')}</option></select></div>
         <div><label class="label" for="ip">{t('site.ip')}</label><input id="ip" class="input font-mono" list="site-ips-new" bind:value={form.ip} placeholder={t('sites.ipPh')} /></div>
-        <div><label class="label" for="i6m">IPv6</label><select id="i6m" class="input" bind:value={form.ipv6Mode}><option value="auto">{t('sites.ipv6Auto')}</option><option value="none">{t('sites.ipv6None')}</option><option value="addr">{t('sites.ipv6Addr')}</option></select></div>
+        <div class="md:col-span-2"><label class="label" for="i6m">IPv6</label><select id="i6m" class="input" bind:value={form.ipv6Mode}><option value="auto">{t('sites.ipv6Auto')}</option><option value="none">{t('sites.ipv6None')}</option><option value="addr">{t('sites.ipv6Addr')}</option></select></div>
         {#if form.ipv6Mode === 'addr'}<div><label class="label" for="i6">{t('sites.ipv6Address')}</label><input id="i6" class="input font-mono" bind:value={form.ipv6} placeholder="2001:db8::10" required /></div>{/if}
-        <div><label class="label" for="mb">client_max_body_size</label><input id="mb" class="input font-mono" bind:value={form.client_max_body} pattern={'[0-9]+[kKmMgG]?'} placeholder={t('sites.maxBodyPh')} /></div>
+        <div><label class="label" for="mb">client_max_body_size</label><input id="mb" class="input font-mono" bind:value={form.client_max_body} pattern={'[0-9]+[kKmMgG]?'} title={t('common.sizeHint')} placeholder={t('sites.maxBodyPh')} /></div>
         {#if !proxy}
-          <div><label class="label" for="pm">php-fpm pm</label><select id="pm" class="input" bind:value={form.fpm_pm}><option value="">{t('sites.byDefault', { value: 'ondemand' })}</option><option value="ondemand">ondemand</option><option value="dynamic">dynamic</option><option value="static">static</option></select></div>
+          <div class="md:col-span-2"><label class="label" for="pm">php-fpm pm</label><select id="pm" class="input" bind:value={form.fpm_pm}><option value="">{t('sites.byDefault', { value: 'ondemand' })}</option><option value="ondemand">ondemand</option><option value="dynamic">dynamic</option><option value="static">static</option></select></div>
           <div><label class="label" for="mc">max_children</label><input id="mc" class="input" type="number" min="1" max="512" bind:value={form.fpm_max_children} placeholder={t('sites.maxChildrenPh')} /></div>
         {/if}
         <div><label class="label" for="rl">{t('site.rateLimit')}</label><input id="rl" class="input" type="number" min="0" max="10000" bind:value={form.rate_limit} /></div>
@@ -219,7 +219,7 @@
         <datalist id="site-ips-new">{#each siteIPs as ip}<option value={ip}></option>{/each}</datalist>
       </div>
     {/if}
-    <div class="md:col-span-6 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+    <div class="col-span-full flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
       <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={form.www} /> www</label>
       <label class="flex items-center gap-1.5"><input type="checkbox" checked={form.ssl === 'auto'} onchange={(e) => (form.ssl = (e.target as HTMLInputElement).checked ? 'auto' : 'none')} /> SSL</label>
       <button type="button" class="btn btn-ghost btn-sm" onclick={() => (showMore = !showMore)} aria-expanded={showMore}><Icon name="chevron" size={13} class="transition-transform {showMore ? 'rotate-90' : ''}" /> {t('sites.moreSettings')}</button>

@@ -189,6 +189,7 @@ func panelConfigScreen(m *model) screen {
 			fmt.Sprintf("web.hostname: %s · web.listen: %s", dash(c.Hostname), dash(c.Listen)),
 			fmt.Sprintf("log.level: %s · log.format: %s · jobs.workers: %d", c.LogLevel, c.LogFormat, c.JobsWorkers),
 			fmt.Sprintf(T("Данные: %s · шаблоны: %s · ключ релизов задан: %s", "Data: %s · templates: %s · release key pinned: %s"), c.DataDir, c.TemplatesDir, yesNo(c.KeyPinned)),
+			T("Журнал аудита в файле: ", "Audit log file: ") + dash(c.AuditFile),
 		}
 		if c.RestartPending {
 			info = append(info, styleWarn.Render(T("Файл изменён: изменения вступят в силу после перезапуска monopanel-api.", "The file changed: the changes take effect once monopanel-api restarts.")))
