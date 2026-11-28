@@ -208,6 +208,9 @@ type Agent struct {
 	// is active and enabled.
 	ActiveState   map[string]string
 	UnitFileState map[string]string
+	// ActiveSince answers when these units entered their active state
+	// (zero for the rest).
+	ActiveSince map[string]time.Time
 	// Dormant units report inactive until something starts, restarts or
 	// reloads them (a package's service the install has not started yet).
 	Dormant map[string]bool
@@ -811,7 +814,7 @@ func (a *Agent) respond(path string, body []byte) any {
 			load = l
 		}
 		a.restarted(unit, req.Action)
-		return agent.ServiceResponse{Status: systemd.Status{Unit: unit, LoadState: load, ActiveState: state, SubState: "running", UnitFileState: fileState, BinaryReplaced: a.BinaryReplaced[unit] && state == "active"}}
+		return agent.ServiceResponse{Status: systemd.Status{Unit: unit, LoadState: load, ActiveState: state, SubState: "running", UnitFileState: fileState, BinaryReplaced: a.BinaryReplaced[unit] && state == "active", ActiveSince: a.ActiveSince[unit]}}
 
 	case "/v1/pkg":
 		var req agent.PkgRequest

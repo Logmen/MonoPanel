@@ -345,7 +345,7 @@ type DatabaseRequest struct {
 	User       string `json:"user,omitempty" doc:"Owner login (admins only)"`
 	Password   string `json:"password,omitempty" minLength:"8" maxLength:"128"`
 	LegacyAuth *bool  `json:"legacy_auth,omitempty" doc:"Use mysql_native_password (PHP < 7.4); default: auto by the owner's sites"`
-	Remote     bool   `json:"remote,omitempty" doc:"Also allow connections from other hosts (needs the firewall stage)"`
+	Remote     bool   `json:"remote,omitempty" doc:"Also allow connections from other hosts: not supported yet (MySQL listens on localhost only), the request is refused"`
 }
 
 // DatabaseResponse returns the database and, once, the generated password.
@@ -353,6 +353,14 @@ type DatabaseResponse struct {
 	Database *store.Database `json:"database"`
 	Password string          `json:"password,omitempty"`
 	DSN      string          `json:"dsn,omitempty"`
+	// Rekeyed: databases-create found the owner's database already there and
+	// set the new password on its account; the old one no longer works.
+	Rekeyed bool `json:"rekeyed,omitempty" doc:"The owner's database existed already: its account got the new password, and the old one no longer works"`
+}
+
+// DBAdoptRequest names a MySQL account to record as one of a database's.
+type DBAdoptRequest struct {
+	Account string `json:"account" pattern:"^[A-Za-z0-9_.$-]{1,32}@[A-Za-z0-9_.%:-]{1,255}$" doc:"The MySQL account as name@host, e.g. bitrix0@localhost (mp doctor and the database list name the unrecorded ones)"`
 }
 
 // PasswordRequest sets a new password (generated when empty).
@@ -371,7 +379,7 @@ type DBEngineStatus struct {
 // CronRequest adds a cron job.
 type CronRequest struct {
 	Schedule string `json:"schedule" minLength:"1" maxLength:"64" doc:"5-field cron expression (minute hour day-of-month month day-of-week: numbers, jan-dec, sun-sat, *, ranges, lists, steps after * or a range) or @reboot, @yearly, @annually, @monthly, @weekly, @daily, @midnight, @hourly"`
-	Command  string `json:"command" minLength:"1" maxLength:"1000" doc:"One line, without control characters"`
+	Command  string `json:"command" minLength:"1" maxLength:"998" doc:"One line, without control characters; with the comment behind it (\"  # \" and the comment) at most 998 bytes, which the cron of Debian and Ubuntu reads after the schedule"`
 	Comment  string `json:"comment,omitempty" maxLength:"120" doc:"One line, without control characters"`
 	Enabled  *bool  `json:"enabled,omitempty"`
 }
@@ -379,7 +387,7 @@ type CronRequest struct {
 // CronUpdateRequest edits a cron job.
 type CronUpdateRequest struct {
 	Schedule string  `json:"schedule,omitempty" maxLength:"64" doc:"As in cron-create"`
-	Command  string  `json:"command,omitempty" maxLength:"1000" doc:"One line, without control characters"`
+	Command  string  `json:"command,omitempty" maxLength:"998" doc:"One line, without control characters; as in cron-create, at most 998 bytes together with the comment"`
 	Comment  *string `json:"comment,omitempty" maxLength:"120" doc:"One line, without control characters; empty removes it"`
 	Enabled  *bool   `json:"enabled,omitempty"`
 }

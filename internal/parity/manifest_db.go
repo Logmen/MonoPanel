@@ -9,6 +9,7 @@ func init() {
 			adminField("an ordinary account's database is always its own: the handler ignores the owner it names", "user")),
 		op("databases-password", cli("db passwd"), web(page)),
 		op("databases-delete", cli("db rm"), web(page)),
+		op("databases-adopt", cli("db adopt"), web(page)),
 		op("db-engine", cli("db engine"), web(page)),
 		op("db-engine-tune", cli("db engine tune"), web(page)),
 		op("db-config-get", cli("db config"), web(page)),

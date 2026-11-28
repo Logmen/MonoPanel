@@ -86,7 +86,17 @@ export const databases = frag({
     'databases.pmaRemoveNote': 'Its port closes, its pool and files are removed, the temporary accounts of the open button are dropped and everybody signed in is signed out. The databases and their users stay.',
     'databases.pmaOpen': 'phpMyAdmin',
     'databases.pmaOpenTitle': 'Open in phpMyAdmin, signed in (a temporary account on this database only)',
-    'databases.pmaUserHint': 'phpMyAdmin: sign in with a database user\'s name and password, or with the button in a database\'s row.'
+    'databases.pmaUserHint': 'phpMyAdmin: sign in with a database user\'s name and password, or with the button in a database\'s row.',
+    'databases.exists': 'This database exists already: creating it again gives its user a new password, and the old one — the one in the site\'s settings — stops working.',
+    'databases.rekeyed': 'Database {name} existed already: its user got a new password, the old one no longer works — put the new one into the site\'s settings.',
+    'databases.unrecorded': 'not in the panel',
+    'databases.unrecordedHint': 'This MySQL account holds privileges on the database, but the panel has no record of it: changing the password, deleting the database or its owner leave it alone.',
+    'databases.adopt': 'Record',
+    'databases.adoptTitle': 'Record {account} as an account of {name}?',
+    'databases.adoptNote': 'MySQL stays as it is. From then on {login} can set its password, and deleting the database or the account {login} drops it too. The panel refuses an account with privileges outside the databases of {login}.',
+    'databases.adopted': 'Account {account} recorded with database {name}',
+    'databases.missing': 'not in MySQL',
+    'databases.missingHint': 'The panel has the record, but MySQL no longer has the database (dropped outside the panel?). Deleting it here removes the record; creating it again makes it anew, empty.'
   },
   ru: {
     'databases.cfgTitle': 'Параметры сервера MySQL',
@@ -173,6 +183,16 @@ export const databases = frag({
     'databases.pmaRemoveNote': 'Его порт закроется, пул и файлы удалятся, временные учётки кнопки «открыть» пропадут, а все вошедшие выйдут. Базы и их пользователи останутся.',
     'databases.pmaOpen': 'phpMyAdmin',
     'databases.pmaOpenTitle': 'Открыть в phpMyAdmin сразу с входом (временная учётка только на эту базу)',
-    'databases.pmaUserHint': 'phpMyAdmin: вход именем и паролем пользователя базы или кнопкой в строке базы.'
+    'databases.pmaUserHint': 'phpMyAdmin: вход именем и паролем пользователя базы или кнопкой в строке базы.',
+    'databases.exists': 'Такая база уже есть: повторное создание задаст её пользователю новый пароль, а старый — тот, что в настройках сайта, — перестанет работать.',
+    'databases.rekeyed': 'База {name} уже была: её пользователю задан новый пароль, старый больше не работает — пропишите новый в настройках сайта.',
+    'databases.unrecorded': 'нет в панели',
+    'databases.unrecordedHint': 'У этой учётки MySQL есть права на базу, но в панели её нет: смена пароля, удаление базы и её владельца её не затрагивают.',
+    'databases.adopt': 'Записать',
+    'databases.adoptTitle': 'Записать {account} в учётки базы {name}?',
+    'databases.adoptNote': 'В MySQL ничего не меняется. Дальше {login} сможет задавать ей пароль, а удаление базы или аккаунта {login} удалит и её. Учётку с правами за пределами баз {login} панель не записывает.',
+    'databases.adopted': 'Учётка {account} записана к базе {name}',
+    'databases.missing': 'нет в MySQL',
+    'databases.missingHint': 'Запись в панели есть, а базы в MySQL больше нет (удалена мимо панели?). Удаление здесь уберёт запись, повторное создание сделает её заново, пустой.'
   }
 });

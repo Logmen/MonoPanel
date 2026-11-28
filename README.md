@@ -132,7 +132,7 @@ mp                              # TUI-меню: разделы как в Web UI,
 
 ### Базы данных
 
-`mp stack install percona|mysql`, `mp db create|list|passwd|rm`, `mp db engine [tune]`, `mp db config [set|unset]`, `mp db phpmyadmin install [--port 2083] [--php 8.4]|remove|status`, `mp db phpmyadmin open <база>`
+`mp stack install percona|mysql`, `mp db create|list|passwd|rm`, `mp db adopt <база> <учётка@хост>`, `mp db engine [tune]`, `mp db config [set|unset]`, `mp db phpmyadmin install [--port 2083] [--php 8.4]|remove|status`, `mp db phpmyadmin open <база>`
 
 - Percona Server или MySQL 8.4 LTS; root через `auth_socket` (на EL панель сама переводит его с временного пароля пакета), настройки под объём памяти.
 - Параметры сервера меняются в панели: значение встаёт на место панельного в `zz-monopanel.cnf`, перед перезапуском — `mysqld --validate-config`, при неудачном запуске прежние параметры возвращаются сами.

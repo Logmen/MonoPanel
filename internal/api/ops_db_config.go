@@ -33,7 +33,8 @@ const settingDBConfig = "db.config"
 const mysqldBinary = "/usr/sbin/mysqld"
 
 // allowedDBKeys are the server variables the panel lets an administrator set.
-// Left out on purpose: bind-address (the panel keeps MySQL on localhost),
+// Left out on purpose: bind-address and mysqlx-bind-address (the panel keeps
+// MySQL on localhost),
 // paths, authentication and replication settings, and variables that cannot
 // change after the data directory exists (lower_case_table_names).
 var allowedDBKeys = map[string]bool{
@@ -140,6 +141,11 @@ func dbDefaults(ramMB int, slowLog string) []render.MySQLSetting {
 	conns := min(100+ramMB/64, 1000)
 	return []render.MySQLSetting{
 		{Key: "bind-address", Value: "127.0.0.1"},
+		// The X Plugin of MySQL 8.4 listens on *:33060 by itself; local
+		// mysqlsh keeps the loopback and the socket. "loose-": a server
+		// whose X Plugin is switched off does not know the option, and
+		// would not start over it.
+		{Key: "loose-mysqlx-bind-address", Value: "127.0.0.1"},
 		{Key: "character-set-server", Value: "utf8mb4"},
 		{Key: "collation-server", Value: "utf8mb4_0900_ai_ci"},
 		{Key: "innodb_buffer_pool_size", Value: fmt.Sprintf("%dM", pool)},

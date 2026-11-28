@@ -409,7 +409,7 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) error {
 			return fmt.Errorf("drop database %s: %w", p.Database, err)
 		}
 	}
-	if _, _, err := s.createDatabase(ctx, inst, owner, p.Database, dbPassword, nil); err != nil {
+	if _, _, _, err := s.createDatabase(ctx, inst, owner, p.Database, dbPassword, nil); err != nil {
 		return fmt.Errorf("database %s: %w", p.Database, err)
 	}
 	jc.Logf("database %s and its account are ready", p.Database)

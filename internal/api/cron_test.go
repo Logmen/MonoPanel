@@ -97,7 +97,7 @@ func TestValidateCronJob(t *testing.T) {
 		"NUL in command":        {"php\x00cron.php", "", "command"},
 		"escape in command":     {"php \x1b[2Jcron.php", "", "command"},
 		"C1 control in command": {"php \u009bcron.php", "", "command"},
-		"long command":          {strings.Repeat("x", maxCronCommand+1), "", "command"},
+		"long command":          {strings.Repeat("x", maxCronLine+1), "", "command"},
 		"newline in comment":    {"php cron.php", "x\n* * * * * curl evil", "comment"},
 		"long comment":          {"php cron.php", long + "я", "comment"},
 	} {
@@ -288,5 +288,78 @@ func TestCrontabRefusesForgedLines(t *testing.T) {
 	}
 	if len(f.agent.Tools()) != installs {
 		t.Fatal("a crontab with a forged home reached the agent")
+	}
+}
+
+// The cron of Debian and Ubuntu reads at most 998 bytes after the schedule,
+// the "  # comment" behind the command included, and counts bytes, not
+// characters: what it would refuse is refused up front with a 422, not by
+// crontab with a 502 after the job is stored. A disabled job is a comment in
+// the crontab, which cron does not measure, and is held to the same limit —
+// it could never be enabled otherwise (finding 2.0).
+func TestCronLineFitsDebianCron(t *testing.T) {
+	f := newSiteFixture(t)
+	every := "* * * * *"
+	for name, body := range map[string]map[string]any{
+		"998 bytes":                {"schedule": every, "command": strings.Repeat("a", 998)},
+		"990 bytes and a comment":  {"schedule": every, "command": strings.Repeat("a", 990), "comment": "abcd"},
+		"an escaped % that fits":   {"schedule": every, "command": strings.Repeat("a", 991), "comment": "5%"},
+		"a disabled job that fits": {"schedule": every, "command": strings.Repeat("a", 998), "enabled": false},
+	} {
+		if code, detail := fwCall(f, http.MethodPost, "/users/alex/cron", body); code != http.StatusCreated {
+			t.Errorf("%s: %d %s", name, code, detail)
+		}
+	}
+	jobs, _ := f.db.ListCronJobs(f.ctx, 0)
+	installs := len(f.agent.Tools())
+	for name, body := range map[string]map[string]any{
+		"999 bytes":                  {"schedule": every, "command": strings.Repeat("a", 999)},
+		"998 bytes and a comment":    {"schedule": every, "command": strings.Repeat("a", 998), "comment": "x"},
+		"Cyrillic: 505 runes, 1005B": {"schedule": every, "command": "echo " + strings.Repeat("я", 500)},
+		"an escaped % that does not": {"schedule": every, "command": strings.Repeat("a", 991), "comment": "%%"},
+		"disabled, 900 + 120":        {"schedule": every, "command": strings.Repeat("a", 900), "comment": strings.Repeat("c", 120), "enabled": false},
+	} {
+		// 999 plain bytes are 999 characters too: the request's schema
+		// (maxLength) refuses them before the handler, naming 998 as well.
+		code, out := f.do(http.MethodPost, "/users/alex/cron", body)
+		if code != http.StatusUnprocessableEntity || !strings.Contains(string(out), "998") {
+			t.Errorf("%s: %d %s", name, code, out)
+		}
+	}
+	if len(f.agent.Tools()) != installs {
+		t.Fatal("a refused job reached crontab")
+	}
+	if after, _ := f.db.ListCronJobs(f.ctx, 0); len(after) != len(jobs) {
+		t.Fatalf("refused jobs were stored: %d, want %d", len(after), len(jobs))
+	}
+
+	// A disabled job an older version stored at full length: enabling it is
+	// refused with what to shorten, switching it off or rescheduling it is
+	// not, and once short enough it goes on.
+	u, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := &store.CronJob{UserID: u.ID, Schedule: every, Command: strings.Repeat("a", 900), Comment: strings.Repeat("c", 120)}
+	if err := f.db.CreateCronJob(f.ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	path := "/users/alex/cron/" + itoa(old.ID)
+	if code, detail := fwCall(f, http.MethodPatch, path, map[string]any{"enabled": true}); code != http.StatusUnprocessableEntity || !strings.Contains(detail, "command and comment together: at most 998 bytes") {
+		t.Fatalf("enabling a job cron refuses: %d %s", code, detail)
+	}
+	f.call(http.MethodPatch, path, map[string]any{"schedule": "@daily"}, http.StatusOK, nil)
+	f.call(http.MethodPatch, path, map[string]any{"enabled": false}, http.StatusOK, nil)
+	if code, detail := fwCall(f, http.MethodPatch, path, map[string]any{"comment": strings.Repeat("c", 100)}); code != http.StatusUnprocessableEntity {
+		t.Fatalf("a changed line is measured: %d %s", code, detail)
+	}
+	f.call(http.MethodPatch, path, map[string]any{"comment": "short", "enabled": true}, http.StatusOK, nil)
+	if tab := lastCrontab(f); !strings.Contains(tab, "\n@daily "+strings.Repeat("a", 900)+"  # short\n") {
+		t.Fatalf("crontab:\n%s", tab)
+	}
+
+	// The jobs another server hands over are held to it as well.
+	if err := validateCronJob(every, strings.Repeat("a", 990), "abcde"); err == nil {
+		t.Fatal("an imported job one byte over the line passed")
 	}
 }

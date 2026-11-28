@@ -350,6 +350,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 		s.registerSites()
 		s.registerSiteIP()
 		s.registerDB()
+		s.registerDBAccounts()
 		s.registerCron()
 		s.registerFirewall()
 		s.registerMetrics()

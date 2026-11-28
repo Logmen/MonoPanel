@@ -51,7 +51,7 @@
   <form class="grid md:grid-cols-6 gap-2 items-end mb-1" onsubmit={add}>
     {#if all}<div><label class="label" for="{uid}-o">{t('users.owner')}</label><select id="{uid}-o" class="input" bind:value={form.owner} required>{#each owners as a}<option value={a.login}>{a.login}</option>{/each}</select></div>{/if}
     <div><label class="label" for="{uid}-s">{t('users.schedule')}</label><input id="{uid}-s" class="input font-mono" bind:value={form.schedule} maxlength="64" required /></div>
-    <div class="md:col-span-2"><label class="label" for="{uid}-c">{t('users.command')}</label><input id="{uid}-c" class="input font-mono" bind:value={form.command} placeholder="php ~/data/www/site/cron.php" maxlength="1000" required /></div>
+    <div class="md:col-span-2"><label class="label" for="{uid}-c">{t('users.command')}</label><input id="{uid}-c" class="input font-mono" bind:value={form.command} placeholder="php ~/data/www/site/cron.php" maxlength="998" required /></div>
     <div class={all ? '' : 'md:col-span-2'}><label class="label" for="{uid}-m">{t('users.comment')}</label><input id="{uid}-m" class="input" bind:value={form.comment} maxlength="120" /></div>
     <div class="flex flex-wrap items-center justify-between gap-2"><label class="text-sm flex items-center gap-1.5"><input type="checkbox" bind:checked={form.enabled} /> {t('users.cronEnabled')}</label><button class="btn btn-primary">{t('common.add')}</button></div>
   </form>
@@ -68,7 +68,7 @@
             {#if all}<td data-label={t('users.owner')} class="font-mono">{whose(j)}</td>{/if}
             <td data-label="ID">{j.id}</td>
             <td data-label={t('users.schedule')}><input class="input font-mono" form="{uid}-edit" bind:value={edit.schedule} aria-label={t('users.schedule')} maxlength="64" required /></td>
-            <td data-label={t('users.command')}><input class="input font-mono text-xs" form="{uid}-edit" bind:value={edit.command} aria-label={t('users.command')} maxlength="1000" required /></td>
+            <td data-label={t('users.command')}><input class="input font-mono text-xs" form="{uid}-edit" bind:value={edit.command} aria-label={t('users.command')} maxlength="998" required /></td>
             <td data-label={t('users.comment')}><input class="input text-xs" form="{uid}-edit" bind:value={edit.comment} aria-label={t('users.comment')} maxlength="120" /><label class="text-xs flex items-center gap-1.5 mt-1.5"><input type="checkbox" form="{uid}-edit" bind:checked={edit.enabled} /> {t('users.cronEnabled')}</label></td>
             <td data-label=""><div class="row-actions"><button class="btn btn-primary btn-sm" form="{uid}-edit" title={t('common.save')}><Icon name="check" size={13} /></button><button class="btn btn-sm" type="button" onclick={() => (edit = null)} title={t('common.cancel')}><Icon name="x" size={13} /></button></div></td>
           </tr>

@@ -120,7 +120,7 @@ The passwords that `seed` makes up are in `.dev/sources.txt` (git-ignored). The 
 - **OpenCart**: the storefront, `/admin/`, closed `system/` and `storage/`, `.twig` is not served, an SEO URL goes to `_route_`, `install/` is removed.
 - **1C-Bitrix** (the trial "Start" edition): `X-Powered-CMS: Bitrix Site Manager` on the home page, the `/bitrix/admin/` login form, closed `php_interface/dbconn.php`, `modules/`, `.settings.php`, `cache/`, PHP in `upload/` does not execute, a non-existent address is handled by `urlrewrite.php`, `mp site php` shows `short_open_tag On`, `max_input_vars 20000`, `memory_limit 512M`.
 
-Admin credentials are printed once, as `CREDS` lines. What had to be dealt with while the scenario was still manual: on EL, Percona comes with `validate_password` (a database password must contain all character classes, and that is how the panel generates them); files copied with `cp -a` from `/root` keep the SELinux label `admin_home_t` on EL — `mp site fix` now repairs that, and the panel labels the files itself after unpacking; `mp db create` on an existing database does not fail but resets the password.
+Admin credentials are printed once, as `CREDS` lines. What had to be dealt with while the scenario was still manual: on EL, Percona comes with `validate_password` (a database password must contain all character classes, and that is how the panel generates them); files copied with `cp -a` from `/root` keep the SELinux label `admin_home_t` on EL — `mp site fix` now repairs that, and the panel labels the files itself after unpacking; `mp db create` on an existing database does not fail but resets the password (and since 0.9.14 says so: "already existed", 200 with `rekeyed` in the API).
 
 ## What the first run found (2026-09-09)
 
