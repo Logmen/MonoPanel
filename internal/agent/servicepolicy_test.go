@@ -122,3 +122,30 @@ func TestConfigApplyVetsItsUnits(t *testing.T) {
 		t.Errorf("paths/remove: %v", err)
 	}
 }
+
+// The agent completes a unit name as systemctl does: php8.4-fpm, whose dot
+// is no unit type, is php8.4-fpm.service (mp service status php8.5-fpm used
+// to reach systemd as it was and fail).
+func TestFullUnitAddsServiceToADottedName(t *testing.T) {
+	for in, want := range map[string]string{"php8.4-fpm": "php8.4-fpm.service", "nginx": "nginx.service", "nginx.service": "nginx.service", "monopanel-api.socket": "monopanel-api.socket"} {
+		if got := fullUnit(in); got != want {
+			t.Errorf("fullUnit(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// reset-failed is for the units the panel removes, an account's app or
+// Valkey instance, whose failed record outlives the file; the agent does
+// not reset any other unit.
+func TestResetFailedOnlyForThePanelsAccountUnits(t *testing.T) {
+	for _, unit := range []string{"monopanel-app-alex-web.service", "monopanel-valkey-alex-sessions.service"} {
+		if err := CheckService(unit, "reset-failed"); err != nil {
+			t.Errorf("%s: %v", unit, err)
+		}
+	}
+	for _, unit := range []string{"nginx", "monopanel-api.service", "debug-shell.service", "monopanel-pkg-0123456789abcdef.service"} {
+		if err := CheckService(unit, "reset-failed"); err == nil {
+			t.Errorf("reset-failed of %s passed", unit)
+		}
+	}
+}

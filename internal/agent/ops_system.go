@@ -105,6 +105,8 @@ func (s *Server) service(ctx context.Context, req *ServiceRequest) (*ServiceResp
 		err = conn.Disable(ctx, unit)
 	case "daemon-reload":
 		err = conn.DaemonReload(ctx)
+	case "reset-failed":
+		err = conn.ResetFailed(ctx, unit)
 	case "status", "":
 	default:
 		return nil, &Error{Status: http.StatusBadRequest, Message: "unknown action: " + req.Action}

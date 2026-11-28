@@ -927,12 +927,7 @@ func (a *Agent) unit(name string) *unitState {
 	return u
 }
 
-func unitName(name string) string {
-	if name != "" && !strings.Contains(name, ".") {
-		return name + ".service"
-	}
-	return name
-}
+func unitName(name string) string { return systemd.UnitName(name) }
 
 func (u *unitState) start() {
 	if !u.Active {
@@ -957,7 +952,7 @@ func (a *Agent) service(_ context.Context, req *agent.ServiceRequest) (*agent.Se
 		u, known = &unitState{}, true
 	}
 	switch req.Action {
-	case "status":
+	case "status", "reset-failed": // no unit of the demo ever fails
 	case "start", "restart", "reload", "reload-or-restart", "try-restart", "try-reload-or-restart":
 		u = a.unit(name)
 		if req.Action == "restart" || req.Action == "try-restart" {

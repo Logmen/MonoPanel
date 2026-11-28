@@ -436,7 +436,7 @@ func (s *Server) releaseSums(ctx context.Context, cl *updater.Client, rel *updat
 // updateLoop checks for a new release on a schedule and, when the panel is
 // allowed to, installs it.
 func (s *Server) updateLoop(ctx context.Context) {
-	s.reportUpdateOutcome(ctx)
+	go s.awaitUpdateOutcome(ctx)
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
@@ -445,7 +445,34 @@ func (s *Server) updateLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		}
+		// An outcome the wait at start-up did not see — an install that
+		// took longer than updateOutcomeWait — is recorded here.
+		s.reportUpdateOutcome(ctx)
 		s.updateTick(ctx)
+	}
+}
+
+// updateOutcomeWait bounds how long a freshly started API waits for the
+// installer to write the outcome of the update that restarted it, and
+// updateOutcomePoll how often it looks. The installer writes it only after
+// this very process has answered its readiness probe (updater.Installer:
+// restart, wait for To, finish), and a rollback only after its restart: the
+// one look at start-up always read "installing". The package manager's own
+// limit (10 minutes) and the readiness wait (90 s) are inside the bound,
+// for an API the package's scripts restarted early in the install.
+var updateOutcomeWait, updateOutcomePoll = 15 * time.Minute, 2 * time.Second
+
+// awaitUpdateOutcome records the outcome of the update that restarted the
+// API as soon as the installer has written it, looking again while the
+// state says installing, for up to updateOutcomeWait.
+func (s *Server) awaitUpdateOutcome(ctx context.Context) {
+	deadline := time.Now().Add(updateOutcomeWait)
+	for s.reportUpdateOutcome(ctx) && time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(updateOutcomePoll):
+		}
 	}
 }
 
@@ -507,18 +534,28 @@ func (s *Server) longJobUnderway(ctx context.Context) *store.Job {
 	return nil
 }
 
-// reportUpdateOutcome records how the update that restarted us went. The job
-// that started it died with the old process, so this is the only place the
-// result is ever written to the audit log.
-func (s *Server) reportUpdateOutcome(ctx context.Context) {
+// reportUpdateOutcome records how the update that restarted us went, once.
+// The job that started it died with the old process, so this is the only
+// place the result is ever written to the audit log. It tells whether the
+// state still says installing: the installer has not written the outcome
+// yet, and a later look may find it. So does a state that cannot be read
+// now — one caught halfway through a write that was not a rename of a whole
+// file: the outcome may be the next look's.
+func (s *Server) reportUpdateOutcome(ctx context.Context) (pending bool) {
 	st, err := updater.ReadState(s.cfg.UpdatesDir())
-	if err != nil || st == nil || st.Status == updater.StatusInstalling {
-		return
+	if err != nil {
+		return true
+	}
+	if st == nil {
+		return false
+	}
+	if st.Status == updater.StatusInstalling {
+		return true
 	}
 	seen, _ := s.db.GetSetting(ctx, "update.reported")
 	stamp := st.Status + "@" + st.Finished.Format(time.RFC3339)
 	if seen == stamp {
-		return
+		return false
 	}
 	result := "ok"
 	if st.Status != updater.StatusDone {
@@ -527,7 +564,19 @@ func (s *Server) reportUpdateOutcome(ctx context.Context) {
 	} else {
 		s.log.Info("panel updated", "from", st.From, "to", st.To)
 	}
-	s.db.Audit(ctx, store.AuditEntry{Actor: "system", Action: "update." + st.Status, Target: st.To, Result: result,
-		Details: map[string]any{"from": st.From, "error": st.Error}})
+	// When the install began and ended: the entry itself bears the time it
+	// was recorded, a moment after.
+	details := map[string]any{"from": st.From}
+	if !st.Started.IsZero() {
+		details["started"] = st.Started.UTC().Format(time.RFC3339)
+	}
+	if !st.Finished.IsZero() {
+		details["finished"] = st.Finished.UTC().Format(time.RFC3339)
+	}
+	if st.Error != "" {
+		details["error"] = st.Error
+	}
+	s.db.Audit(ctx, store.AuditEntry{Actor: "system", Action: "update." + st.Status, Target: st.To, Result: result, Details: details})
 	s.db.SetSetting(ctx, "update.reported", stamp)
+	return false
 }

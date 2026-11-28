@@ -546,7 +546,7 @@ func TestUpgradeKeepsTheSharedApacheForASiteThatCannotMove(t *testing.T) {
 func TestAccountsApachesAreTheServices(t *testing.T) {
 	f := newApacheFixture(t)
 	f.createSite(map[string]any{"domain": "a.example.com", "user": "alex", "php_version": "8.4", "ssl": "none", "mode": "apache"})
-	if units := f.s.knownUnits(); !slices.Contains(units, alexApache) || slices.Contains(units, "apache2.service") {
+	if units := f.s.knownUnits(f.ctx, adminView); !slices.Contains(units, alexApache) || slices.Contains(units, "apache2.service") {
 		t.Fatalf("units: %v", units)
 	}
 	var doc apitypes.Doctor

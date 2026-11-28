@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -17,6 +18,7 @@ import (
 	"monopanel/internal/client"
 	"monopanel/internal/jobs"
 	"monopanel/internal/store"
+	"monopanel/internal/systemd"
 )
 
 func humanBytes(b uint64) string {
@@ -566,7 +568,10 @@ func serviceCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return printJSON(st)
+			if g.json {
+				return printJSON(st)
+			}
+			return printUnitStatus(st)
 		}
 		list, err := cl.Services(cmd.Context())
 		if err != nil {
@@ -628,6 +633,37 @@ func serviceCmd() *cobra.Command {
 		}})
 	}
 	return c
+}
+
+// printUnitStatus prints one unit's state the way the list prints its rows,
+// a field a line. systemd answers for a unit it does not have as well, with
+// load state not-found: that is an error to say, not a state to print — as
+// systemctl status exits non-zero for it, so does this (--json prints the
+// answer and exits 0, as mp --json doctor does with a failed check).
+func printUnitStatus(st *systemd.Status) error {
+	if st.LoadState == "not-found" {
+		return &exitError{code: 1, msg: fmt.Sprintf(T("%s: такого юнита на сервере нет (load state not-found)", "%s: no such unit on this server (load state not-found)"), st.Unit)}
+	}
+	since := "-"
+	if !st.ActiveSince.IsZero() {
+		since = st.ActiveSince.Local().Format("2006-01-02 15:04:05")
+	}
+	dash := func(v string) string {
+		if v == "" {
+			return "-"
+		}
+		return v
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintf(w, T("Юнит:\t%s\n", "Unit:\t%s\n"), st.Unit)
+	fmt.Fprintf(w, T("Загружен:\t%s\n", "Loaded:\t%s\n"), dash(st.LoadState))
+	fmt.Fprintf(w, T("Состояние:\t%s (%s)\n", "Active:\t%s (%s)\n"), dash(st.ActiveState), dash(st.SubState))
+	fmt.Fprintf(w, T("Автозапуск:\t%s\n", "Enabled:\t%s\n"), dash(st.UnitFileState))
+	fmt.Fprintf(w, T("С момента:\t%s\n", "Since:\t%s\n"), since)
+	if st.BinaryReplaced {
+		fmt.Fprintln(w, T("Бинарник:\tзаменён обновлением, работает старый код до перезапуска", "Binary:\treplaced by an upgrade, the old code runs until a restart"))
+	}
+	return w.Flush()
 }
 
 // panelUnit tells the panel's own units: stopping or restarting them takes

@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"monopanel/internal/agent/confcheck"
+	"monopanel/internal/systemd"
 )
 
 // The agent acts on systemd units for the API: the panel's stack, its own
@@ -64,6 +65,16 @@ func serviceAllowed(unit, action string) error {
 	switch action {
 	case "status", "", "daemon-reload":
 		return nil
+	case "reset-failed":
+		// After the panel removed an account's app or Valkey instance,
+		// systemd keeps a failed one's record — not-found, failed — and
+		// says the system is degraded until it is reset. Those units are
+		// the only ones the panel removes; for the others reset-failed is
+		// systemctl's.
+		if appUnitRe.MatchString(unit) || valkeyUnitRe.MatchString(unit) {
+			return nil
+		}
+		return notAllowed(action+" of "+unit, "the panel resets the failed state of the units it removes alone, an account's app or Valkey instance")
 	}
 	dot := strings.LastIndexByte(unit, '.')
 	if dot <= 0 {
@@ -104,13 +115,8 @@ func CheckService(unit, action string) error {
 }
 
 // fullUnit is a unit name with the .service suffix systemd implies when a
-// name has none.
-func fullUnit(unit string) string {
-	if unit != "" && !strings.Contains(unit, ".") {
-		return unit + ".service"
-	}
-	return unit
-}
+// name ends in no unit type (php8.4-fpm too, dot and all).
+func fullUnit(unit string) string { return systemd.UnitName(unit) }
 
 // CheckReloads is the check of the units config/apply and paths/remove
 // reload or restart, for the agent's doubles.

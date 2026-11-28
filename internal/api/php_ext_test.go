@@ -18,7 +18,7 @@ func TestPHPExtensionsListAndToggle(t *testing.T) {
 	f.call(http.MethodGet, "/php/versions/8.4/extensions", nil, http.StatusOK, &out)
 	installed := 0
 	for _, e := range out.Extensions {
-		if e.Installed {
+		if e.Installed && !e.BuiltIn { // sodium is in php8.4-common
 			installed++
 		}
 	}

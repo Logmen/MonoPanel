@@ -55,8 +55,7 @@ func Main(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	root := newRoot()
-	root.SetArgs(args)
-	if err := root.ExecuteContext(ctx); err != nil {
+	if err := execute(ctx, root, args); err != nil {
 		var ee *exitError
 		if errors.As(err, &ee) {
 			if ee.msg != "" {
@@ -150,7 +149,92 @@ update trust (the release signing key, kept out of the panel's reach on purpose)
 		root.AddCommand(extra())
 	}
 	root.AddCommand(versionCmd(), apiCmd(), agentCmd(), helperCmd(), fsopCmd(), setupCmd(), statusCmd(), userCmd(), jobCmd(), auditCmd(), tokenCmd(), serviceCmd(), stackCmd(), configCmd(), sslCmd(), webCmd(), phpCmd(), siteCmd(), cmsCmd(), dbCmd(), cronCmd(), firewallCmd(), doctorCmd(), selinuxCmd(), logsCmd(), metricsCmd(), backupCmd(), webhookCmd(), filesCmd(), dnsProviderCmd(), appCmd(), valkeyCmd(), updateCmd(), updateRunCmd(), apiSocketSyncCmd(), pruneUnitCopiesCmd(), cleanPrivateTmpCmd(), mailCmd(), mailPolicyCmd(), mailGuardCmd(), migrateCmd(), totpCmd(), whoamiCmd(), appExecCmd(), sandboxExecCmd())
+	strictArgs(root)
 	return root
+}
+
+// execute runs mp with args. A word after a command group that names none of
+// its commands is refused first: cobra checks that at the root alone and
+// prints the group's help otherwise — `mp service list`, `mp config get`
+// exited 0 having done nothing, while an unknown command is an error (exit
+// 1, docs/04 §2).
+func execute(ctx context.Context, root *cobra.Command, args []string) error {
+	root.SetArgs(args)
+	if err := groupArgs(root, args); err != nil {
+		return err
+	}
+	return root.ExecuteContext(ctx)
+}
+
+// groupArgs checks the positional arguments of a command group that does not
+// run itself (mp service, mp firewall …): cobra returns its help before it
+// gets to the command's Args, so strictArgs' check never runs for one. What
+// cobra itself refuses — an unknown command at the root, a bad flag — it is
+// left to cobra to say.
+func groupArgs(root *cobra.Command, args []string) error {
+	cmd, rest, err := root.Find(args)
+	if err == nil && cmd != root && !cmd.Runnable() && cmd.HasSubCommands() && cmd.Args != nil {
+		// Nothing runs a group: flags parsed here once more change
+		// nothing. --help is cobra's, and asks for the help whatever
+		// follows.
+		cmd.InitDefaultHelpFlag()
+		if cmd.ParseFlags(rest) == nil {
+			if help, _ := cmd.Flags().GetBool("help"); !help {
+				return cmd.ValidateArgs(cmd.Flags().Args())
+			}
+		}
+	}
+	// The rest is cobra's: it says what is wrong (an unknown command at the
+	// root, a bad flag), prints the help, or runs the command.
+	return nil
+}
+
+// strictArgs gives every command that leaves Args unset a check of its own.
+// cobra accepts any positional arguments below the root: `mp cron list
+// alex` listed every account's jobs, `mp update bogus` showed the update
+// status, both with exit 0 and the word ignored. A command whose Use names
+// no argument takes none; a group takes only the names of its commands. A
+// command whose Use does name arguments sets Args itself (TestEveryCommandChecksItsArgs).
+func strictArgs(c *cobra.Command) {
+	for _, sub := range c.Commands() {
+		strictArgs(sub)
+	}
+	if c.Args != nil || c.DisableFlagParsing || !c.HasParent() {
+		return
+	}
+	switch {
+	case c.HasSubCommands():
+		c.Args = unknownSubcommand
+	case len(strings.Fields(c.Use)) == 1:
+		c.Args = noArguments
+	}
+}
+
+// unknownSubcommand is the root's refusal of a command it does not have, for
+// a group: the same words cobra uses at the root, its suggestions too.
+func unknownSubcommand(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	msg := fmt.Sprintf("unknown command %q for %q", args[0], cmd.CommandPath())
+	if s := cmd.SuggestionsFor(args[0]); len(s) > 0 {
+		msg += "\n\nDid you mean this?\n\t" + strings.Join(s, "\n\t")
+	}
+	return errors.New(msg)
+}
+
+// noArguments refuses a word to a command that takes none; where the command
+// names an account with --user, it says so: `mp cron list alex` is a login
+// meant for the flag.
+func noArguments(cmd *cobra.Command, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	msg := fmt.Sprintf(T("%s не принимает аргументов, а получил %q", "%s takes no arguments, got %q"), cmd.CommandPath(), args[0])
+	if cmd.Flag("user") != nil {
+		msg += T(": аккаунт задаётся флагом --user <login>", ": an account is named with --user <login>")
+	}
+	return errors.New(msg)
 }
 
 func loadConfig() (config.Config, error) { return config.Load(g.config) }

@@ -215,6 +215,11 @@ type Server struct {
 	// kernel is where the doctor's kernel modules check looks (zero: this
 	// host's; SetKernelSources).
 	kernel kernelSources
+
+	// appSettle is how long after a start the panel watches an app before
+	// it reports the state, appSettlePoll how often it looks meanwhile
+	// (settledApp); tests shorten them.
+	appSettle, appSettlePoll time.Duration
 }
 
 // SetReadinessWaits overrides the post-reload waits: for php-fpm's socket,
@@ -277,7 +282,8 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{cfg: cfg, db: db, agent: ag, jobs: runner, profile: profile, render: render.New(cfg.TemplatesDir), log: log, started: time.Now(), limiter: newLoginLimiter(8, time.Minute), doctorCheckLimit: 20 * time.Second}
+	s := &Server{cfg: cfg, db: db, agent: ag, jobs: runner, profile: profile, render: render.New(cfg.TemplatesDir), log: log, started: time.Now(), limiter: newLoginLimiter(8, time.Minute), doctorCheckLimit: 20 * time.Second,
+		appSettle: 1500 * time.Millisecond, appSettlePoll: 250 * time.Millisecond}
 	if cfg.Log.AuditFile != "" {
 		db.SetAuditSink(s.auditFile(cfg.Log.AuditFile))
 	}

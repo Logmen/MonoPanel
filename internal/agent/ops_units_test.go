@@ -133,7 +133,7 @@ func TestCheckUnitRefuses(t *testing.T) {
 		return strings.Replace(s, old, new, 1)
 	}
 	add := func(s, section, line string) string { return sub(s, "["+section+"]\n", "["+section+"]\n"+line+"\n") }
-	execStart := "ExecStart=/usr/bin/monopanel app-exec --env-file /var/www/alex/data/.env -- /var/www/alex/data/venv/bin/gunicorn --bind 127.0.0.1:5000 app:app"
+	execStart := "ExecStart=/usr/bin/monopanel app-exec --env-file /var/www/alex/data/.env --expand -- /var/www/alex/data/venv/bin/gunicorn --bind 127.0.0.1:5000 app:app"
 	for _, c := range []struct{ why, name, content string }{
 		{"root", "monopanel-app-alex-web.service", sub(app, "User=alex", "User=root")},
 		{"uid 0", "monopanel-app-alex-web.service", sub(app, "User=alex", "User=0")},

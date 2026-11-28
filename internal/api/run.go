@@ -326,7 +326,7 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// After the SFTP homes are root's again: folders move in.
 	s.refreshShareMounts(ctx)
 	s.refreshCLIGroup(ctx)
-	s.moveAppEnvOutOfUnits(ctx)
+	s.refreshAppUnits(ctx)
 	s.refreshComposerWrapper(ctx)
 	// A host whose mail server an older panel set up gets the mail policy:
 	// its unit, its file, main.cf with it before opendkim (mail.apply).

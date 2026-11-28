@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -267,17 +268,56 @@ func (s *Server) applyApp(ctx context.Context, a *store.App) (*systemd.Status, e
 		res, err := s.agent.Service(ctx, unit, action)
 		if err != nil {
 			s.db.SetAppStatus(context.WithoutCancel(ctx), a.ID, "failed", err.Error())
-			return nil, fmt.Errorf("%s %s: %w", action, unit, err)
+			return nil, fmt.Errorf("%s %s: %w (mp app logs %s)", action, unit, err, a.Name)
 		}
 		last = res
 	}
 	st := last.Status
-	a.Status, a.LastError = st.ActiveState, ""
-	s.db.SetAppStatus(context.WithoutCancel(ctx), a.ID, a.Status, "")
+	if a.Enabled {
+		st = s.settledApp(ctx, unit, st)
+	}
+	s.recordAppState(ctx, a, st, a.Enabled)
 	return &st, nil
 }
 
-// removeApp stops, disables and deletes the unit.
+// settledApp is the state of an app's unit a moment after a start or
+// restart. With Type=exec the start fails when the command cannot run at
+// all (203/EXEC), but a command that exits at once — /bin/false, a script
+// that dies on its first line, a command mp app-exec cannot exec — has
+// started all the same, and right after the start systemd says "active
+// (running)", the state the panel used to report and keep. A unit still
+// active after s.appSettle is reported as it is.
+func (s *Server) settledApp(ctx context.Context, unit string, st systemd.Status) systemd.Status {
+	deadline := time.Now().Add(s.appSettle)
+	for st.ActiveState == "active" && time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return st
+		case <-time.After(s.appSettlePoll):
+		}
+		res, err := s.agent.Service(ctx, unit, "status")
+		if err != nil {
+			return st
+		}
+		st = res.Status
+	}
+	return st
+}
+
+// recordAppState keeps the state an action left the app in: what systemd
+// says, or "failed" with why when a start did not stay running.
+func (s *Server) recordAppState(ctx context.Context, a *store.App, st systemd.Status, started bool) {
+	a.Status, a.LastError = st.ActiveState, ""
+	if started && st.ActiveState != "active" && st.ActiveState != "" {
+		a.Status = "failed"
+		a.LastError = fmt.Sprintf("the service stopped right after its start (%s, %s): see mp app logs %s", st.ActiveState, st.SubState, a.Name)
+	}
+	s.db.SetAppStatus(context.WithoutCancel(ctx), a.ID, a.Status, a.LastError)
+}
+
+// removeApp stops, disables and deletes the unit. A unit that had failed
+// leaves systemd's record of it behind its file (not-found, failed: the
+// system "degraded") until it is reset, so that goes last.
 func (s *Server) removeApp(ctx context.Context, a *store.App) error {
 	unit := a.Unit()
 	s.agent.Service(ctx, unit, "stop")    //nolint:errcheck // may not be running
@@ -288,36 +328,47 @@ func (s *Server) removeApp(ctx context.Context, a *store.App) error {
 	if _, err := s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: []string{appEnvPath(unit)}}); err != nil {
 		return err
 	}
-	_, err := s.agent.Service(ctx, "", "daemon-reload")
-	return err
+	if _, err := s.agent.Service(ctx, "", "daemon-reload"); err != nil {
+		return err
+	}
+	s.agent.Service(ctx, unit, "reset-failed") //nolint:errcheck // nothing to reset when it had not failed
+	return nil
 }
 
-// moveAppEnvOutOfUnits rewrites, once after an upgrade, the units of apps
-// whose variables still sit in Environment= lines (readable by every local
-// user) to read them from their root-only EnvironmentFile, and whose own env
-// file systemd still reads as root (now mp app-exec reads it as the
-// account). The services keep running; the next start uses the new unit.
-func (s *Server) moveAppEnvOutOfUnits(ctx context.Context) {
+// refreshAppUnits rewrites, after an upgrade, the units of apps a previous
+// version wrote differently: variables still in Environment= lines
+// (readable by every local user) move to their root-only EnvironmentFile,
+// an own env file systemd still read as root is read by mp app-exec as the
+// account, and since 0.9.14 the command runs as typed — Type=exec, a % no
+// systemd specifier, and with an env file its ${VAR} expanded with the
+// file's variables, as before 0.9.0, instead of coming out empty
+// (render.AppUnit.ExecCommand). A unit already as the template writes it
+// is left alone. The services keep running; the next start uses the new
+// unit.
+func (s *Server) refreshAppUnits(ctx context.Context) {
 	apps, err := s.db.ListApps(ctx, 0)
 	if err != nil {
-		s.log.Warn("apps: cannot list them to move their variables", "err", err)
+		s.log.Warn("apps: cannot list them to refresh their units", "err", err)
 		return
 	}
 	reload := false
 	for _, a := range apps {
-		if len(a.Env) == 0 && a.EnvFile == "" {
-			continue
-		}
 		changed, err := s.writeApp(ctx, a)
 		if err != nil {
-			s.log.Warn("apps: cannot move the variables out of the unit", "unit", a.Unit(), "err", err)
+			s.log.Warn("apps: cannot refresh the unit", "unit", a.Unit(), "err", err)
 			continue
+		}
+		// A command written for systemd's specifiers — %% for a %, the
+		// way around "Invalid slot" up to 0.9.13 — now reaches the
+		// program as typed, %% and all: say so, once, as the unit changes.
+		if changed && strings.Contains(a.Command, "%%") {
+			s.log.Warn("apps: the command has %%, which now reaches the program as it is: a % is written as a single % since 0.9.14 (mp app set --command)", "unit", a.Unit())
 		}
 		reload = reload || changed
 	}
 	if reload {
 		if _, err := s.agent.Service(ctx, "", "daemon-reload"); err != nil {
-			s.log.Warn("apps: daemon-reload after moving their variables", "err", err)
+			s.log.Warn("apps: daemon-reload after refreshing their units", "err", err)
 		}
 	}
 }
@@ -482,11 +533,14 @@ func (s *Server) registerApps() {
 		res, err := s.agent.Service(ctx, a.Unit(), in.Action)
 		if err != nil {
 			s.db.SetAppStatus(ctx, a.ID, "failed", err.Error())
-			return nil, huma.Error502BadGateway(err.Error())
+			return nil, huma.Error502BadGateway(fmt.Sprintf("%v (mp app logs %s)", err, a.Name))
 		}
 		st := res.Status
-		a.Status, a.LastError = st.ActiveState, ""
-		s.db.SetAppStatus(ctx, a.ID, a.Status, "")
+		started := in.Action != "stop"
+		if started {
+			st = s.settledApp(ctx, a.Unit(), st)
+		}
+		s.recordAppState(ctx, a, st, started)
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "app." + in.Action, Target: u.Login + "/" + a.Name, IP: requestInfo(ctx).IP})
 		return &appOutput{Status: http.StatusOK, Body: &apitypes.AppStatus{App: a, Service: &st}}, nil
 	})

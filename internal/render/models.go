@@ -281,6 +281,23 @@ type AppUnit struct {
 	Binary string
 }
 
+// ExecCommand is Command as ExecStart= carries it, so that it runs as typed:
+// systemd reads every % in a command line as a specifier — date +%F would
+// not load ("Invalid slot"), %s would turn into the account's shell — so a %
+// is written %%. A $ stays systemd's variable reference (${PORT}, $PORT as a
+// word of its own, $$ for a $), with the app's variables; but with an env
+// file systemd would expand it before mp app-exec has read the file, and
+// a variable set there alone would come out empty: then a $ is written $$,
+// and mp app-exec --expand expands the command by systemd's rules once it
+// has the file's variables too.
+func (u AppUnit) ExecCommand() string {
+	c := strings.ReplaceAll(u.Command, "%", "%%")
+	if u.EnvFile != "" {
+		c = strings.ReplaceAll(c, "$", "$$")
+	}
+	return c
+}
+
 // ValkeyUnit feeds systemd/valkey.service.tmpl: one Valkey (or Redis)
 // instance of an account, configured entirely on its command line. The cache
 // evicts any key and keeps nothing on disk; the sessions instance evicts only

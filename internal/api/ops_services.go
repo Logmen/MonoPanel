@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -38,7 +37,7 @@ func (s *Server) registerServices() {
 		actx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		out := &servicesOutput{Body: []systemd.Status{}}
-		for _, unit := range s.knownUnits() {
+		for _, unit := range s.knownUnits(actx, principalFrom(ctx)) {
 			res, err := s.agent.Service(actx, unit, "status")
 			if err != nil {
 				out.Body = append(out.Body, systemd.Status{Unit: unit, LoadState: "unknown", ActiveState: "unknown"})
@@ -101,13 +100,8 @@ func (s *Server) stopsPanel(unit, action string) bool {
 }
 
 // serviceUnit is a unit name with the .service suffix systemd implies when
-// a name has none.
-func serviceUnit(unit string) string {
-	if unit != "" && !strings.Contains(unit, ".") {
-		return unit + ".service"
-	}
-	return unit
-}
+// a name ends in no unit type (php8.4-fpm too, dot and all).
+func serviceUnit(unit string) string { return systemd.UnitName(unit) }
 
 // panelUnitAction records an action on the panel's own units and answers
 // before carrying it out. Done inside the request, it never reached the

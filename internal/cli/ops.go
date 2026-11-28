@@ -455,7 +455,7 @@ func apiSocketWarning(ctx context.Context, cl *client.Client) string {
 
 func logsCmd() *cobra.Command {
 	var lines int
-	c := &cobra.Command{Use: "logs <unit>", Short: T("журнал сервиса: nginx, monopanel-apache@<логин>, mysql, php8.4-fpm, monopanel-api, fail2ban …", "service journal: nginx, monopanel-apache@<login>, mysql, php8.4-fpm, monopanel-api, fail2ban …"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "logs <unit>", Short: T("журнал юнита (без типа — .service): nginx, monopanel-apache@<логин>, php8.4-fpm, mysql (на EL — mysqld, php84-php-fpm), monopanel-api, fail2ban …", "a unit's journal (no type means .service): nginx, monopanel-apache@<login>, php8.4-fpm, mysql (on EL mysqld, php84-php-fpm), monopanel-api, fail2ban …"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient()
 		if err != nil {
 			return err

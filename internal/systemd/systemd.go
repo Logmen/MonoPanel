@@ -137,12 +137,15 @@ func (c *Conn) ResetFailed(ctx context.Context, unit string) error {
 
 // Status is a summary of a unit's state.
 type Status struct {
-	Unit          string    `json:"unit"`
-	LoadState     string    `json:"load_state"`
-	ActiveState   string    `json:"active_state"`
-	SubState      string    `json:"sub_state"`
-	UnitFileState string    `json:"unit_file_state"`
-	ActiveSince   time.Time `json:"active_since,omitempty"`
+	Unit          string `json:"unit"`
+	LoadState     string `json:"load_state"`
+	ActiveState   string `json:"active_state"`
+	SubState      string `json:"sub_state"`
+	UnitFileState string `json:"unit_file_state"`
+	// ActiveSince is when the unit last became active; a unit that never
+	// was (one the host does not have) has none, and the JSON leaves it out
+	// rather than saying 0001-01-01.
+	ActiveSince time.Time `json:"active_since,omitzero"`
 	// BinaryReplaced says that the service's main process runs a program
 	// file an upgrade has replaced since it started: the old code runs on
 	// until a restart. The agent fills it in (Status does not).

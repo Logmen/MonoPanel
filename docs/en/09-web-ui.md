@@ -270,8 +270,9 @@ list is kept even before fail2ban is installed.
 ## Services
 
 The systemd units the panel watches — the agent, nginx, the Apache of every account with
-sites in apache mode (`monopanel-apache@<login>`), the database server and the php-fpm of
-every installed PHP branch — with their state, autostart and start time;
+sites in apache mode (`monopanel-apache@<login>`), the database server, the php-fpm of
+every installed PHP branch, memcached and Sphinx where they are installed, and the
+accounts' Valkey instances — with their state, autostart and start time;
 any other unit of the server opens by name (postfix, dovecot, fail2ban, a timer or a
 socket). A unit has start, stop, restart, reload (re-read the configuration) and "Reload
 or restart", and its autostart is enabled or disabled, like `mp service …`; its systemd
