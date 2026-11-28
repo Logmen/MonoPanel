@@ -1155,19 +1155,24 @@ func (s *Server) migrateRebase(req apitypes.MigrationSourceRequest, b *apitypes.
 	return [][2]string{{old + "/", home + "/"}}
 }
 
-// vetCron holds the jobs to the cron-create rules: validateCron for the
-// schedule and the command, one-line values (a line break in a command or a
-// comment adds a line to the crontab), the lengths of CronRequest.
+// vetCron holds the jobs to the cron-create rules: validateCronJob for the
+// schedule, the comment's length, one-line values (a line break in a command or a comment adds a
+// line to the crontab) and a line the cron here takes — a job of cronie may
+// be longer than Debian's cron reads, disabled jobs too, since they must fit
+// once enabled — and the lengths of CronRequest.
 func (s *Server) vetCron(v *migrateVet, b *apitypes.MigrationBundle) {
 	for _, j := range b.Cron {
 		j.Command = rewritePaths(j.Command, v.rebase)
 		target := shown(j.Schedule + " " + j.Command)
-		err := validateCron(j.Schedule, j.Command)
+		err := validateCronFields(j.Schedule, j.Command, "")
 		if err == nil {
 			err = unitValue("command", j.Command)
 		}
 		if err == nil {
 			err = unitValue("comment", j.Comment)
+		}
+		if err == nil {
+			err = validateCronJob(j.Schedule, j.Command, j.Comment)
 		}
 		if err == nil {
 			enabled := j.Enabled

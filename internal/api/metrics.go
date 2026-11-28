@@ -661,6 +661,11 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 		add(*c)
 	}
 	add(s.pmaCheck(actx))
+	// The panel's records of databases against MySQL, and what MySQL runs
+	// with that zz-monopanel.cnf does not want (db_inventory.go).
+	for _, c := range s.dbDoctorChecks(actx) {
+		add(c)
+	}
 	if c := s.http3Check(actx); c != nil {
 		add(*c)
 	}

@@ -40,7 +40,7 @@ func dbCmd() *cobra.Command {
 	}}
 	var req apitypes.DatabaseRequest
 	var legacy, createPasswordStdin bool
-	create := &cobra.Command{Use: "create <name>", Short: T("создать базу <login>_<name> и пользователя с тем же именем", "create the database <login>_<name> and a user with the same name"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	create := &cobra.Command{Use: "create <name>", Short: T("создать базу <login>_<name> и пользователя с тем же именем (для уже существующей базы владельца — новый пароль её пользователю)", "create the database <login>_<name> and a user with the same name (for the owner's existing database: a new password for its user)"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient()
 		if err != nil {
 			return err
@@ -59,7 +59,13 @@ func dbCmd() *cobra.Command {
 		if g.json {
 			return printJSON(res)
 		}
-		fmt.Printf(T("база %s создана (владелец %s)\n", "database %s created (owner %s)\n"), res.Database.Name, res.Database.Login)
+		if res.Rekeyed {
+			// Not a new database: a site that signs in with the old password
+			// stops connecting until its configuration gets the new one.
+			fmt.Printf(T("база %s уже была (владелец %s): её пользователю задан новый пароль, старый больше не работает\n", "database %s already existed (owner %s): its user got the new password, the old one no longer works\n"), res.Database.Name, res.Database.Login)
+		} else {
+			fmt.Printf(T("база %s создана (владелец %s)\n", "database %s created (owner %s)\n"), res.Database.Name, res.Database.Login)
+		}
 		for _, u := range res.Database.Users {
 			fmt.Printf(T("пользователь: %s@%s (%s)\n", "user: %s@%s (%s)\n"), u.Name, u.Host, u.AuthPlugin)
 		}
@@ -87,14 +93,41 @@ func dbCmd() *cobra.Command {
 			return printJSON(list)
 		}
 		rows := make([][]string, 0, len(list))
+		missing, unrecorded := 0, 0
+		var recreate []string
 		for _, d := range list {
-			users := make([]string, 0, len(d.Users))
+			users := make([]string, 0, len(d.Users)+len(d.Unrecorded))
 			for _, u := range d.Users {
 				users = append(users, u.Name+"@"+u.Host)
 			}
-			rows = append(rows, []string{d.Name, d.Login, strings.Join(users, ","), humanBytes(uint64(d.SizeBytes)), d.Collation})
+			for _, u := range d.Unrecorded {
+				users = append(users, u+"?")
+				unrecorded++
+			}
+			size := humanBytes(uint64(d.SizeBytes))
+			if d.Missing {
+				size = T("нет в MySQL", "not in MySQL")
+				missing++
+				// mp db create makes <login>_<name>: a database named
+				// otherwise (a migrated one keeps its source's name) it
+				// cannot make again.
+				if short, ok := strings.CutPrefix(d.Name, d.Login+"_"); ok && short != "" {
+					recreate = append(recreate, "mp db create "+short+" --user "+d.Login)
+				}
+			}
+			rows = append(rows, []string{d.Name, d.Login, strings.Join(users, ","), size, d.Collation})
 		}
 		table([]string{"DATABASE", "OWNER", "ACCOUNTS", "SIZE", "COLLATION"}, rows)
+		if missing > 0 {
+			msg := T("«нет в MySQL»: база удалена мимо панели; mp db rm <база> убирает запись", "\"not in MySQL\": the database was dropped outside the panel; mp db rm <database> removes the record")
+			if len(recreate) > 0 {
+				msg += T("; создать заново, пустой: ", "; to make it again, empty: ") + strings.Join(recreate, ", ")
+			}
+			fmt.Println(msg)
+		}
+		if unrecorded > 0 {
+			fmt.Println(T("«?»: у учётки MySQL есть права на базу, но в панели её нет — mp db passwd, rm и удаление владельца её не трогают; записать: mp db adopt <база> <учётка@хост>", "\"?\": a MySQL account holds privileges on the database without a record in the panel — mp db passwd, rm and the owner's purge leave it alone; record it: mp db adopt <database> <account@host>"))
+		}
 		return nil
 	}}
 	rm := &cobra.Command{Use: "rm <name>", Short: T("удалить базу и её пользователей", "delete a database and its users"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -150,7 +183,22 @@ func dbCmd() *cobra.Command {
 		return nil
 	}}
 	engine.AddCommand(tune)
-	c.AddCommand(engine, create, list, rm, passwd, dbConfigCmd(), dbPMACmd())
+	adopt := &cobra.Command{Use: "adopt <name> <account>", Short: T("записать в панель учётку MySQL с правами на базу (учётка@хост; MySQL не меняется) — тогда её затрагивают passwd, rm и удаление владельца", "record a MySQL account that holds privileges on the database (account@host; MySQL stays as it is) — then passwd, rm and the owner's purge include it"), Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+		cl, err := newClient()
+		if err != nil {
+			return err
+		}
+		res, err := cl.AdoptDatabaseAccount(cmd.Context(), args[0], args[1])
+		if err != nil {
+			return err
+		}
+		if g.json {
+			return printJSON(res)
+		}
+		fmt.Printf(T("учётка %s записана к базе %s: mp db passwd %s задаёт ей пароль, mp db rm %s удалит её вместе с базой\n", "account %s recorded with database %s: mp db passwd %s sets its password, mp db rm %s drops it along with the database\n"), args[1], res.Database.Name, res.Database.Name, res.Database.Name)
+		return nil
+	}}
+	c.AddCommand(engine, create, list, rm, passwd, adopt, dbConfigCmd(), dbPMACmd())
 	return c
 }
 

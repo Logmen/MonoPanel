@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/config"
@@ -85,7 +86,13 @@ func TestApplyConfigSetAndRollback(t *testing.T) {
 		t.Fatalf("unchanged detection: %+v", resp)
 	}
 
-	// failing validator rolls back both files
+	// failing validator rolls back both files — the old one with its times:
+	// a refused mp db config set used to leave MySQL's file with the time
+	// of the refusal, and mp doctor then said a restart was due
+	then := time.Date(2026, 1, 2, 3, 4, 5, 6000, time.UTC)
+	if err := os.Chtimes(existing, then, then); err != nil {
+		t.Fatal(err)
+	}
 	third := filepath.Join(dir, "sites", "c.conf")
 	_, err = cl.ApplyConfigSet(ctx, &ApplyConfigSetRequest{
 		Files:    []FileSpec{{Path: existing, Content: "broken"}, {Path: third, Content: "c"}},
@@ -97,6 +104,9 @@ func TestApplyConfigSetAndRollback(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(existing); string(b) != "new" {
 		t.Fatalf("rollback failed: %q", b)
+	}
+	if st, err := os.Stat(existing); err != nil || !st.ModTime().Equal(then) || st.Mode().Perm() != 0o644 {
+		t.Fatalf("the rolled-back file must keep its time and mode: %v %v", st.ModTime(), err)
 	}
 	if _, err := os.Stat(third); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("new file must be removed on rollback")

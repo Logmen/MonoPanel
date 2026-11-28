@@ -142,7 +142,7 @@ Under each heading are that area's `mp` commands.
 
 ### Databases
 
-`mp stack install percona|mysql`, `mp db create|list|passwd|rm`, `mp db engine [tune]`, `mp db config [set|unset]`, `mp db phpmyadmin install [--port 2083] [--php 8.4]|remove|status`, `mp db phpmyadmin open <database>`
+`mp stack install percona|mysql`, `mp db create|list|passwd|rm`, `mp db adopt <database> <account@host>`, `mp db engine [tune]`, `mp db config [set|unset]`, `mp db phpmyadmin install [--port 2083] [--php 8.4]|remove|status`, `mp db phpmyadmin open <database>`
 
 - Percona Server or MySQL 8.4 LTS; root over `auth_socket` (on EL the panel moves it off the package's temporary password itself), settings sized to the available RAM.
 - Server settings are changed in the panel: a value takes the panel's place in `zz-monopanel.cnf`, `mysqld --validate-config` runs before the restart, and if the server fails to start the previous settings come back by themselves.

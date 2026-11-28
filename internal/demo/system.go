@@ -351,15 +351,20 @@ func (a *Agent) mysql(req *agent.ToolRequest) (*agent.ToolResponse, error) {
 	switch {
 	case strings.Contains(upper, "SELECT VERSION()"):
 		return &agent.ToolResponse{Output: "8.4.11-11\n"}, nil
-	case strings.Contains(upper, "INFORMATION_SCHEMA.TABLES GROUP BY TABLE_SCHEMA"):
+	case strings.Contains(upper, "FROM INFORMATION_SCHEMA.SCHEMATA S LEFT JOIN INFORMATION_SCHEMA.TABLES"):
+		// The panel's inventory: every database with its size (MySQL's own
+		// among them), then the database-level grants.
 		names := make([]string, 0, len(a.st.MySQL))
 		for n := range a.st.MySQL {
 			names = append(names, n)
 		}
 		sort.Strings(names)
 		var b strings.Builder
+		for _, n := range []string{"information_schema", "mysql", "performance_schema", "sys"} {
+			fmt.Fprintf(&b, "schema\t%s\t0\n", n)
+		}
 		for _, n := range names {
-			fmt.Fprintf(&b, "%s\t%d\n", n, dbSize(n))
+			fmt.Fprintf(&b, "schema\t%s\t%d\n", n, dbSize(n))
 		}
 		return &agent.ToolResponse{Output: b.String()}, nil
 	}

@@ -187,47 +187,197 @@ func (s *Server) dbNameTaken(ctx context.Context, owner *store.User, name string
 // createDatabase makes (or re-keys) a database and its single account for
 // the owner: the MySQL side first, then the panel's records. Shared by the
 // databases endpoint and the CMS installer. Re-keying is for the owner's own
-// database only.
-func (s *Server) createDatabase(ctx context.Context, inst *store.DBInstance, owner *store.User, full, password string, legacyAuth *bool) (*store.Database, string, error) {
+// database only; rekeyed says that it happened — the database was the
+// owner's already, and its account has the new password now.
+//
+// The account comes before the database: MySQL's password policy refuses a
+// password at CREATE USER, and a database made first would stay behind,
+// unknown to the panel, and be taken over by the next create of that name.
+// What the run made of itself is dropped again when a later step fails;
+// what was there before never is.
+func (s *Server) createDatabase(ctx context.Context, inst *store.DBInstance, owner *store.User, full, password string, legacyAuth *bool) (*store.Database, string, bool, error) {
 	// Checked first, before a restart for legacy authentication.
 	errTaken := huma.Error409Conflict("the name " + full + " belongs to a database of another account: choose another name")
 	if other, err := s.dbNameTaken(ctx, owner, full); err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	} else if other {
-		return nil, "", errTaken
+		return nil, "", false, errTaken
+	}
+	existed := false
+	if rec, err := s.db.GetDatabaseByName(ctx, full); err == nil {
+		existed = rec.UserID == owner.ID
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, "", false, err
+	}
+	have, err := s.mysqlHas(ctx, full)
+	if err != nil {
+		return nil, "", false, huma.Error502BadGateway(err.Error())
+	}
+	if !existed {
+		if err := unrecordedInMySQL(full, have); err != nil {
+			return nil, "", false, err
+		}
 	}
 	plugin := "caching_sha2_password"
 	if s.legacyAuthFor(ctx, owner, legacyAuth) {
 		if err := s.ensureNativePassword(ctx, inst); err != nil {
-			return nil, "", err
+			return nil, "", false, err
 		}
 		plugin = "mysql_native_password"
 	}
-	sql := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;\n"+
-		"CREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED WITH %s BY '%s';\n"+
-		"ALTER USER '%s'@'localhost' IDENTIFIED WITH %s BY '%s';\n"+
-		"GRANT ALL PRIVILEGES ON %s.* TO '%s'@'localhost';\nFLUSH PRIVILEGES;\n",
-		full, full, plugin, sqlEscaper.Replace(password), full, plugin, sqlEscaper.Replace(password), grantDB(full), full)
-	if _, err := s.mysqlExec(ctx, sql); err != nil {
-		return nil, "", huma.Error502BadGateway(err.Error())
+	// undo drops what this run made: the account after the account step,
+	// the database as well after the database step.
+	undo := func(database bool) {
+		sql := ""
+		if database && !have.schema {
+			sql += fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\n", full)
+		}
+		if !have.account {
+			sql += fmt.Sprintf("DROP USER IF EXISTS '%s'@'localhost';\n", full)
+		}
+		if sql == "" {
+			return
+		}
+		if _, err := s.mysqlExec(context.WithoutCancel(ctx), sql); err != nil {
+			s.log.Warn("database create: dropping what a failed create made", "database", full, "err", err)
+		}
+	}
+	account := fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED WITH %s BY '%s';\n"+
+		"ALTER USER '%s'@'localhost' IDENTIFIED WITH %s BY '%s';\n",
+		full, plugin, sqlEscaper.Replace(password), full, plugin, sqlEscaper.Replace(password))
+	if _, err := s.mysqlExec(ctx, account); err != nil {
+		undo(false)
+		return nil, "", false, s.mysqlPasswordErr(ctx, err)
+	}
+	database := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;\n"+
+		"GRANT ALL PRIVILEGES ON %s.* TO '%s'@'localhost';\nFLUSH PRIVILEGES;\n", full, grantDB(full), full)
+	if _, err := s.mysqlExec(ctx, database); err != nil {
+		undo(true)
+		return nil, "", false, huma.Error502BadGateway(err.Error())
 	}
 	db := &store.Database{UserID: owner.ID, Name: full}
 	if err := s.db.CreateDatabase(ctx, db); err != nil && !errors.Is(err, store.ErrExists) {
-		return nil, "", err
+		return nil, "", false, err
 	} else if errors.Is(err, store.ErrExists) {
 		if db, err = s.db.GetDatabaseByName(ctx, full); err != nil {
-			return nil, "", err
+			return nil, "", false, err
 		}
 		if db.UserID != owner.ID { // recorded by another account meanwhile
-			return nil, "", errTaken
+			return nil, "", false, errTaken
 		}
+		existed = true
 	}
 	if len(db.Users) == 0 {
 		s.db.CreateDBUser(ctx, &store.DBUser{UserID: owner.ID, DatabaseID: &db.ID, Name: full, Host: "localhost", AuthPlugin: plugin}) //nolint:errcheck // best effort while rolling back a failed create
 		db.Users, _ = s.db.ListDBUsers(ctx, db.ID)
 	}
 	db.Login = owner.Login
-	return db, plugin, nil
+	return db, plugin, existed, nil
+}
+
+// mysqlPresence is what MySQL already has of a name before databases-create
+// makes it: the database, and the account of that name on localhost.
+type mysqlPresence struct{ schema, account bool }
+
+// mysqlHas asks MySQL for the database and the localhost account of a name.
+// Each one found answers with a line of its own, so an empty answer is
+// "neither".
+func (s *Server) mysqlHas(ctx context.Context, name string) (mysqlPresence, error) {
+	q := sqlEscaper.Replace(name)
+	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT 'schema' FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '%s';\n"+
+		"SELECT 'account' FROM mysql.user WHERE User = '%s' AND Host = 'localhost';\n", q, q))
+	if err != nil {
+		return mysqlPresence{}, err
+	}
+	var have mysqlPresence
+	for _, l := range strings.Split(out, "\n") {
+		switch strings.TrimSpace(l) {
+		case "schema":
+			have.schema = true
+		case "account":
+			have.account = true
+		}
+	}
+	return have, nil
+}
+
+// unrecordedInMySQL refuses a new database whose name MySQL already has
+// without a record in the panel — made by hand, or left over by a failed
+// create of an older version. CREATE … IF NOT EXISTS would hand it, data
+// and all, to whoever asks for the name next, and ALTER USER would take the
+// account over with a new password.
+func unrecordedInMySQL(name string, have mysqlPresence) error {
+	switch {
+	case have.schema && have.account:
+		return huma.Error409Conflict(fmt.Sprintf("MySQL already has a database and an account %s that the panel has no record of (made outside the panel, or left over): the panel does not take them over; if nobody needs them, an administrator drops them (DROP DATABASE `%s`; DROP USER '%s'@'localhost'), or choose another name", name, name, name))
+	case have.schema:
+		return huma.Error409Conflict(fmt.Sprintf("MySQL already has a database %s that the panel has no record of (made outside the panel, or left over by a failed create): the panel does not take it over; if nobody needs it, an administrator drops it (DROP DATABASE `%s`), or choose another name", name, name))
+	case have.account:
+		return huma.Error409Conflict(fmt.Sprintf("MySQL already has an account %s@localhost that the panel has no record of: the panel does not take it over with a new password; if nobody needs it, an administrator drops it (DROP USER '%s'@'localhost'), or choose another name", name, name))
+	}
+	return nil
+}
+
+// mysqlPasswordErr is the answer to a CREATE or ALTER USER that failed: a
+// password MySQL's policy refuses (validate_password, error 1819) is the
+// caller's to fix, with what the policy asks for; the rest is the server's.
+func (s *Server) mysqlPasswordErr(ctx context.Context, err error) error {
+	if !passwordPolicyRefused(err) {
+		return huma.Error502BadGateway(err.Error())
+	}
+	msg := "password: MySQL's password policy (validate_password) refuses it"
+	if rule := s.passwordPolicy(ctx); rule != "" {
+		msg += ": it asks for " + rule
+	}
+	return huma.Error422UnprocessableEntity(msg + "; leave the password out and the panel generates one that passes")
+}
+
+// passwordPolicy says what validate_password asks of a password, or "" when
+// the server does not say.
+func (s *Server) passwordPolicy(ctx context.Context) string {
+	out, err := s.mysqlExec(context.WithoutCancel(ctx), "SHOW VARIABLES LIKE 'validate\\_password%';")
+	if err != nil {
+		return ""
+	}
+	v := map[string]string{}
+	for _, l := range strings.Split(out, "\n") {
+		if k, val, ok := strings.Cut(strings.TrimSpace(l), "\t"); ok {
+			// validate_password.length (the component) or
+			// validate_password_length (the old plugin).
+			v[strings.NewReplacer("validate_password.", "", "validate_password_", "").Replace(k)] = val
+		}
+	}
+	if v["length"] == "" {
+		return ""
+	}
+	rule := "at least " + v["length"] + " characters"
+	if p := strings.ToUpper(v["policy"]); p == "MEDIUM" || p == "STRONG" || p == "1" || p == "2" {
+		// "a digit" for one, "2 digits" for more.
+		count := func(n, one, many string) string {
+			if n == "1" {
+				return one
+			}
+			return n + " " + many
+		}
+		var parts []string
+		if n := v["mixed_case_count"]; n != "" && n != "0" {
+			parts = append(parts, count(n, "an upper- and a lower-case letter", "upper- and "+n+" lower-case letters"))
+		}
+		if n := v["number_count"]; n != "" && n != "0" {
+			parts = append(parts, count(n, "a digit", "digits"))
+		}
+		if n := v["special_char_count"]; n != "" && n != "0" {
+			parts = append(parts, count(n, "a special character", "special characters"))
+		}
+		switch len(parts) {
+		case 0:
+		case 1:
+			rule += " with " + parts[0]
+		default:
+			rule += " with " + strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
+		}
+	}
+	return rule
 }
 
 func (s *Server) registerDB() {
@@ -297,17 +447,22 @@ func (s *Server) registerDB() {
 		if list == nil {
 			list = []*store.Database{}
 		}
-		s.refreshDBSizes(ctx, list)
+		s.refreshDBSizes(ctx, list, p.Role == store.RoleAdmin)
 		return &databasesOutput{Body: list}, nil
 	})
 
 	huma.Register(s.api, huma.Operation{
-		OperationID: "databases-create", Method: http.MethodPost, Path: "/databases", Summary: "Create a database and its account", Tags: []string{"db"}, Security: secured, DefaultStatus: http.StatusCreated,
+		OperationID: "databases-create", Method: http.MethodPost, Path: "/databases", Summary: "Create a database and its account (an existing database of the owner gets the new password: 200 with rekeyed)", Tags: []string{"db"}, Security: secured, DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *databaseInput) (*databaseOutput, error) {
 		p := principalFrom(ctx)
 		inst, err := s.dbInstance(ctx)
 		if err != nil {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
+		}
+		// Refused whoever asks and for whom: the panel has no remote access
+		// to give yet (the web UI's hint says the same).
+		if in.Body.Remote {
+			return nil, huma.Error422UnprocessableEntity("remote access is not supported yet: MySQL listens on localhost only and the panel's database accounts are local (@localhost)")
 		}
 		var owner *store.User
 		switch {
@@ -320,9 +475,6 @@ func (s *Server) registerDB() {
 		}
 		if err != nil || owner.Role != store.RoleUser {
 			return nil, huma.Error422UnprocessableEntity("owner must be a panel user")
-		}
-		if in.Body.Remote {
-			return nil, huma.Error422UnprocessableEntity("remote access is not available until the firewall stage")
 		}
 		if !dbSuffixRe.MatchString(in.Body.Name) {
 			return nil, huma.Error422UnprocessableEntity("invalid database name")
@@ -345,12 +497,20 @@ func (s *Server) registerDB() {
 			password, _ = auth.NewPassword(20)
 			generated = true
 		}
-		db, plugin, err := s.createDatabase(ctx, inst, owner, full, password, in.Body.LegacyAuth)
+		db, plugin, rekeyed, err := s.createDatabase(ctx, inst, owner, full, password, in.Body.LegacyAuth)
 		if err != nil {
 			return nil, err
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "db.create", Target: full, IP: requestInfo(ctx).IP, Details: map[string]any{"auth": plugin}})
-		out := &databaseOutput{Status: http.StatusCreated, Body: apitypes.DatabaseResponse{Database: db, DSN: fmt.Sprintf("mysql:host=localhost;unix_socket=%s;dbname=%s", inst.Socket, full)}}
+		details := map[string]any{"auth": plugin}
+		status := http.StatusCreated
+		if rekeyed {
+			// Not a new database: the old password of a live site's
+			// configuration no longer works, and every client says so.
+			details["rekeyed"] = true
+			status = http.StatusOK
+		}
+		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "db.create", Target: full, IP: requestInfo(ctx).IP, Details: details})
+		out := &databaseOutput{Status: status, Body: apitypes.DatabaseResponse{Database: db, DSN: fmt.Sprintf("mysql:host=localhost;unix_socket=%s;dbname=%s", inst.Socket, full), Rekeyed: rekeyed}}
 		if generated {
 			out.Body.Password = password
 		}
@@ -401,10 +561,17 @@ func (s *Server) registerDB() {
 			sql += fmt.Sprintf("ALTER USER '%s'@'%s' IDENTIFIED WITH %s BY '%s';\n", u.Name, u.Host, u.AuthPlugin, sqlEscaper.Replace(password))
 		}
 		if sql == "" {
-			return nil, huma.Error422UnprocessableEntity("database has no accounts")
+			msg := "database " + db.Name + " has no account the panel has a record of: "
+			// mp doctor and mp db adopt are the administrators'.
+			if p != nil && p.Role == store.RoleAdmin {
+				msg += "mp doctor names MySQL accounts that hold privileges on it, and mp db adopt " + db.Name + " <name@host> records one"
+			} else {
+				msg += "ask the administrator to record its MySQL account with it (mp doctor names it, mp db adopt records it)"
+			}
+			return nil, huma.Error422UnprocessableEntity(msg)
 		}
 		if _, err := s.mysqlExec(ctx, sql+"FLUSH PRIVILEGES;\n"); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+			return nil, s.mysqlPasswordErr(ctx, err)
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "db.password", Target: db.Name, IP: requestInfo(ctx).IP})
 		out := &databaseOutput{Status: http.StatusOK, Body: apitypes.DatabaseResponse{Database: db}}
@@ -511,16 +678,18 @@ func (s *Server) ensureNativePassword(ctx context.Context, inst *store.DBInstanc
 	return s.db.UpsertDBInstance(ctx, inst)
 }
 
-// refreshDBConfig re-renders zz-monopanel.cnf at startup on hosts where
-// mysql_native_password is on (legacy PHP, or accounts that sign in with it),
-// so a panel update that changes the legacy-auth settings reaches the server;
-// the agent restarts MySQL only when the file changed.
+// refreshDBConfig re-renders zz-monopanel.cnf at startup, so that what an
+// upgrade changes in the panel's MySQL settings (the legacy-auth lines, the
+// address of the X Protocol) reaches the file. It never restarts the server:
+// an update must not take the databases from every site, even for seconds.
+// MySQL reads the file at its next restart — a reboot, a package update,
+// mp db engine tune — and until then mp doctor says that one is due.
 func (s *Server) refreshDBConfig(ctx context.Context) {
 	inst, err := s.db.GetDBInstance(ctx)
-	if err != nil || inst.Status != store.DBReady || !inst.NativePassword {
+	if err != nil || inst.Status != store.DBReady {
 		return
 	}
-	if err := s.writeDBConfig(ctx, inst, true); err != nil {
+	if err := s.writeDBConfig(ctx, inst, false); err != nil {
 		s.log.Warn("database config", "err", err)
 	}
 }
@@ -565,35 +734,14 @@ func (s *Server) writeDBConfig(ctx context.Context, inst *store.DBInstance, rest
 	}
 	if restart {
 		req.Restart = []string{layout.Service}
+		// The agent restarts only for a file it changed; one the start-up
+		// refresh already wrote while MySQL kept running is no change, and
+		// the restart asked for now is the one that refresh left due.
+		_, changed, _ := s.dbConfigPending(ctx, inst)
+		req.Force = !changed.IsZero()
 	}
 	_, err = s.agent.ApplyConfigSet(ctx, req)
 	return err
-}
-
-func (s *Server) refreshDBSizes(ctx context.Context, list []*store.Database) {
-	if len(list) == 0 {
-		return
-	}
-	actx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	out, err := s.mysqlExec(actx, "SELECT table_schema, COALESCE(SUM(data_length+index_length),0) FROM information_schema.tables GROUP BY table_schema;")
-	if err != nil {
-		return
-	}
-	sizes := map[string]int64{}
-	for _, line := range strings.Split(out, "\n") {
-		f := strings.Fields(line)
-		if len(f) == 2 {
-			n, _ := strconv.ParseInt(f[1], 10, 64)
-			sizes[f[0]] = n
-		}
-	}
-	for _, db := range list {
-		if n, ok := sizes[db.Name]; ok && n != db.SizeBytes {
-			db.SizeBytes = n
-			s.db.SetDatabaseSize(ctx, db.ID, n) //nolint:errcheck // size refresh is informational
-		}
-	}
 }
 
 // installDB installs Percona Server or MySQL Community 8.4 and configures

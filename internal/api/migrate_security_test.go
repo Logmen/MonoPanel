@@ -734,7 +734,7 @@ func TestMigrationFromFastpanelRefusesBadValues(t *testing.T) {
 		{"database", "mysql", "a system schema of MySQL"},
 		{"database", "bad`db", "the name must match"},
 		{"database", "good_db", "account x'y@localhost: the name must match"},
-		{"cron", "", "command must be one line up to 1000 characters"},
+		{"cron", "", "command: at most 998 bytes"},
 	} {
 		found := false
 		for _, c := range plan.Conflicts {

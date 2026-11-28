@@ -111,8 +111,17 @@ mp stack auto-upgrade [--on|--off] [--hour 4]   # the daily upgrade of nginx, PH
 mp valkey add cache|sessions [--user <login>] [--memory 128]   # the account's instance: create it or change its memory (restarts it)
 mp valkey list [--user <login>] | restart cache|sessions | rm cache|sessions [--force]   # restart empties the cache; rm refuses an instance with clients connected or keys in it (an application may use it directly) unless --force
 
-mp db create <name> --user <login> [--password …|--password-stdin] [--legacy-auth] [--remote]   # database and user <login>_<name>; the password is generated if omitted; the API refuses --remote for now
-mp db list | passwd <name> [--password …|--password-stdin] | rm <name>
+mp db create <name> --user <login> [--password …|--password-stdin] [--legacy-auth] [--remote]   # database and user <login>_<name>; the password is generated
+                                     # if omitted (your own must pass validate_password, otherwise 422 with what the policy asks);
+                                     # for the owner's existing database it is no error but a new password for its user: the API
+                                     # answers 200 with rekeyed, mp says "already existed", the old password no longer works;
+                                     # a database or account of that name the panel has no record of is not taken over (409);
+                                     # --remote is refused: MySQL listens on localhost only, the panel's accounts are @localhost
+mp db list | passwd <name> [--password …|--password-stdin] | rm <name>   # list: "not in MySQL" — dropped outside the panel;
+                                     # "?" after an account — it holds privileges on the database without a record in the panel
+mp db adopt <name> <account@host>    # record such an account with the database (administrator; MySQL stays as it is) — then
+                                     # passwd, rm and the owner's purge include it; refused for an account with privileges on the
+                                     # whole server, with roles or PROXY, or with privileges on other accounts' databases
 mp db engine                         # the database server; tune — recalculate its settings for the available memory
 mp db engine tune
 mp db config [set key=value … | unset key …]   # MySQL server settings; if it fails to start, the previous ones come back
@@ -174,7 +183,9 @@ mp backup restore <snapshot> --target … [--include path…] [--in-place]   # a
                                      # --in-place into the home of an account or the tree of a site being deleted is refused;
                                      # mp user rm and mp site rm refuse (409) while such a restore is queued or running
 
-mp cron list | add --schedule "*/5 * * * *" --command "…" [--comment …] [--disabled]
+mp cron list | add --schedule "*/5 * * * *" --command "…" [--comment …] [--disabled]   # the command and the "  # comment" behind it:
+                                     # at most 998 bytes (not characters: a Cyrillic letter takes 2) — Debian's and Ubuntu's cron
+                                     # reads no more; a disabled job too, or it could never be enabled
 mp cron set <id> [--schedule …] [--command …] [--comment …] [--enable|--disable] | enable <id> | disable <id> | rm <id>
 mp app add <name> --command … [--workdir …] [--env KEY=…|--env-stdin] [--env-file …] [--restart always|on-failure|no]
            [--description …] [--disabled]
@@ -265,6 +276,9 @@ Conventions:
   - `update attempt` — the install of a panel update failed or rolled back; when the package database lists that version already, the line says that `mp update apply` installs it once more (the panel does not retry it on its own).
   - `dns <panel name>` — where the panel's name (`web.hostname`) points in public DNS. For a name public DNS does not have (NXDOMAIN), the line asks the host's own resolver: an address of this server or a private one (10/8, 172.16/12, 192.168/16, fc00::/7) makes it an internal name, the line is ok and says that Let's Encrypt issues no certificate for it; `127.0.1.1` from `/etc/hosts` or another host's public address keeps the warning. The server's own hostname, which only nss-myhostname knows, is internal too — the line is ok and reminds that coming in by it from outside needs an A record.
   - `sendmail` — while there are PHP sites: whether `/usr/sbin/sendmail` (through its symlinks), where the pools hand `mail()`, is there; without it mail is lost quietly ([03](03-web-stack.md)).
+  - `databases` — the panel's records against MySQL: a database the panel has and MySQL does not (dropped outside the panel: `mp db rm` removes the record; one named `<login>_<name>` `mp db create <name> --user <login>` makes again, empty, one a migration brought under its source's name it cannot); a MySQL account with privileges on a database of the panel and no record in the panel (what a migration before 0.9.14 left when it failed after creating it), with the command `mp db adopt <database> <account@host>`; a database named `<login>_…` of an account that the panel does not know (the leftover of a failed `mp db create` before 0.9.14): `mp db create` does not take the name, and it is dropped by hand with `DROP DATABASE`. The line itself drops and changes nothing.
+  - `mysql network` — MySQL listens on the loopback only; a warning: the classic protocol or the X Protocol (port 33060, on every address by default in MySQL 8.4) listens elsewhere. `zz-monopanel.cnf` binds both to 127.0.0.1, but MySQL reads the file only when it restarts; `mp db engine tune` restarts it now.
+  - `mysql config` — `zz-monopanel.cnf` changed after MySQL started (a panel update leaves it so: at the API's start the file is rewritten without restarting MySQL): the new settings take effect at the next restart — `mp db engine tune` or a reboot.
 - An action on a unit the agent does not take (template instances, targets, shells, power units, `systemd-tmpfiles-*` and the panel's own runs — `monopanel-update`, `monopanel-pkg-*` — only report their state; a mount unit below the web root is never started, reloaded or enabled; php-fpm, nginx and Apache are not started, restarted or reloaded while the site log tree is not root's alone or not cleared, and php-fpm also while the pools' socket directory is not root's alone) reaches `mp service` as the API's refusal with the agent's reason and exit code 4, not as an agent failure.
 
 ## 3. TUI menu
@@ -346,6 +360,7 @@ GET             /cms
 GET/POST        /php/versions                     DELETE /php/versions/{version}     GET/PUT /php/settings
 GET/POST        /php/versions/{version}/extensions
 GET/POST        /databases                        DELETE /databases/{name}           POST /databases/{name}/password
+POST            /databases/{name}/accounts        # mp db adopt
 GET             /db/engine                        POST /db/engine/tune               GET/PUT /db/engine/config
 GET             /stack                            POST /stack/install                DELETE /stack/{component}
 GET/PUT         /stack/memcached | /stack/nginx/real-ip | /stack/auto-upgrade   ({enabled, hour}: the daily upgrade)

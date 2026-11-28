@@ -42,6 +42,14 @@ type Database struct {
 	CreatedAt Time      `json:"created_at"`
 	UpdatedAt Time      `json:"updated_at"`
 	Users     []*DBUser `json:"users,omitempty"`
+	// Missing says that MySQL no longer has the database the panel records
+	// (dropped outside the panel). The list measures it; it is not stored.
+	Missing bool `json:"missing,omitempty"`
+	// Unrecorded are the MySQL accounts (name@host) that hold privileges on
+	// the database without a record in the panel, so mp db rm, mp db passwd
+	// and the owner's purge leave them alone until mp db adopt records one.
+	// The list fills it in for administrators; it is not stored.
+	Unrecorded []string `json:"unrecorded_accounts,omitempty"`
 }
 
 // DBUser is a MySQL account bound to a database.

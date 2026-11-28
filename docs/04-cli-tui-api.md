@@ -110,8 +110,17 @@ mp stack auto-upgrade [--on|--off] [--hour 4]   # ежедневное обно�
 mp valkey add cache|sessions [--user <login>] [--memory 128]   # экземпляр аккаунта: создать или сменить память (с перезапуском)
 mp valkey list [--user <login>] | restart cache|sessions | rm cache|sessions [--force]   # restart опустошает кеш; rm не удаляет экземпляр, к которому подключены клиенты или в котором есть ключи (им может пользоваться приложение напрямую), без --force
 
-mp db create <name> --user <login> [--password …|--password-stdin] [--legacy-auth] [--remote]   # база и пользователь <login>_<name>; пароль сгенерируется; --remote API пока отклоняет
-mp db list | passwd <name> [--password …|--password-stdin] | rm <name>
+mp db create <name> --user <login> [--password …|--password-stdin] [--legacy-auth] [--remote]   # база и пользователь <login>_<name>; пароль сгенерируется
+                                     # (свой должен пройти validate_password — иначе 422 с тем, что требует политика);
+                                     # для уже существующей базы владельца — не ошибка, а новый пароль её пользователю:
+                                     # API отвечает 200 с rekeyed, mp пишет «уже была», старый пароль больше не работает;
+                                     # базу или учётку с таким именем, о которых панель не знает, не забирает (409);
+                                     # --remote отклоняется: MySQL слушает только localhost, учётки панели — @localhost
+mp db list | passwd <name> [--password …|--password-stdin] | rm <name>   # list: «нет в MySQL» — база удалена мимо панели;
+                                     # «?» у учётки — у неё есть права на базу, но записи в панели нет
+mp db adopt <name> <учётка@хост>     # записать такую учётку к базе (администратор; MySQL не меняется) — тогда её
+                                     # затрагивают passwd, rm и удаление владельца; отказ, если у неё есть права на весь
+                                     # сервер, роли, PROXY или права на базы других аккаунтов
 mp db engine                         # сервер СУБД; tune — пересчитать настройки под память
 mp db engine tune
 mp db config [set key=value … | unset key …]   # параметры сервера MySQL; при неудачном запуске вернутся прежние
@@ -172,7 +181,9 @@ mp backup restore <snapshot> --target … [--include путь…] [--in-place]  
                                      # --in-place в дом удаляемого аккаунта или дерево удаляемого сайта — отказ; mp user rm и
                                      # mp site rm отказывают (409), пока такое восстановление в очереди или идёт
 
-mp cron list | add --schedule "*/5 * * * *" --command "…" [--comment …] [--disabled]
+mp cron list | add --schedule "*/5 * * * *" --command "…" [--comment …] [--disabled]   # команда и «  # комментарий» за ней — до
+                                     # 998 байт (не символов: кириллица — по 2): больше cron Debian/Ubuntu не читает; так же
+                                     # и у выключенного задания, иначе его не включить
 mp cron set <id> [--schedule …] [--command …] [--comment …] [--enable|--disable] | enable <id> | disable <id> | rm <id>
 mp app add <name> --command … [--workdir …] [--env KEY=…|--env-stdin] [--env-file …] [--restart always|on-failure|no]
            [--description …] [--disabled]
@@ -262,6 +273,9 @@ mp completion bash|zsh|fish|powershell   # скрипт автодополнен
   - `update attempt` — установка обновления панели не удалась или откатилась; если версия уже числится в базе пакетов, строка говорит, что `mp update apply` поставит её ещё раз (сама панель её не повторяет).
   - `dns <имя панели>` — куда имя панели (`web.hostname`) указывает в публичном DNS. Если там такого имени нет (NXDOMAIN), строка спрашивает резолвер самого хоста: адрес этого сервера или частный (10/8, 172.16/12, 192.168/16, fc00::/7) — это внутреннее имя, строка ok и говорит, что Let's Encrypt на него сертификат не выдаст; `127.0.1.1` из `/etc/hosts` и чужой публичный адрес предупреждение оставляют. Собственное имя сервера (hostname), которое знает только nss-myhostname, тоже внутреннее — строка ok и напоминает, что для входа по нему снаружи нужна A-запись.
   - `sendmail` — пока есть сайты на PHP: есть ли `/usr/sbin/sendmail` (по цепочке симлинков), куда пулы отдают `mail()`; без него письма пропадают молча ([03](03-web-stack.md)).
+  - `databases` — записи панели против MySQL: база, которая есть в панели, а в MySQL её нет (удалена мимо панели: `mp db rm` уберёт запись; базу с именем `<логин>_<имя>` `mp db create <имя> --user <логин>` создаст пустой заново, перенесённую с именем источника — нет); учётка MySQL с правами на базу панели без записи в панели (так оставлял учётки перенос до 0.9.14, если падал после их создания) — с командой `mp db adopt <база> <учётка@хост>`; база с именем вида `<логин>_…` аккаунта, о которой панель не знает (остаток неудачного `mp db create` до 0.9.14): `mp db create` это имя не возьмёт, удалять её — `DROP DATABASE` вручную. Сама строка ничего не удаляет и не меняет.
+  - `mysql network` — MySQL слушает только loopback; предупреждение — классический протокол или X Protocol (порт 33060, в MySQL 8.4 по умолчанию на всех адресах) слушает другой адрес. `zz-monopanel.cnf` привязывает оба к 127.0.0.1, но MySQL читает файл только при перезапуске; `mp db engine tune` перезапускает сейчас.
+  - `mysql config` — `zz-monopanel.cnf` изменился после запуска MySQL (так его оставляет обновление панели: при старте API файл переписывается без перезапуска MySQL): новые параметры заработают при следующем перезапуске — `mp db engine tune` или перезагрузка.
 - Действие над юнитом, которое агент не выполняет (у экземпляров шаблонов, целей, оболочек, юнитов питания, `systemd-tmpfiles-*` и запусков самой панели — `monopanel-update`, `monopanel-pkg-*` — только состояние; mount-юниты ниже веб-корня не запускаются, не перечитываются и не включаются; запуск, перезапуск и reload php-fpm, nginx и Apache — пока дерево логов не только root'а или не вычищено, а php-fpm — и пока каталог сокетов пулов не только root'а), `mp service` получает как отказ API с причиной агента и кодом выхода 4, а не как ошибку агента.
 
 ## 3. TUI-меню
@@ -343,6 +357,7 @@ GET             /cms
 GET/POST        /php/versions                     DELETE /php/versions/{version}     GET/PUT /php/settings
 GET/POST        /php/versions/{version}/extensions
 GET/POST        /databases                        DELETE /databases/{name}           POST /databases/{name}/password
+POST            /databases/{name}/accounts        # mp db adopt
 GET             /db/engine                        POST /db/engine/tune               GET/PUT /db/engine/config
 GET             /stack                            POST /stack/install                DELETE /stack/{component}
 GET/PUT         /stack/memcached | /stack/nginx/real-ip | /stack/auto-upgrade   ({enabled, hour}: ежедневное обновление)

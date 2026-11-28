@@ -61,8 +61,14 @@ func (s *Server) loadUserFor(ctx context.Context, login string) (*store.User, er
 // saved otherwise — and no field may start a line of its own.
 const (
 	maxCronSchedule = 64
-	maxCronCommand  = 1000
 	maxCronComment  = 120
+	// maxCronLine is what the cron of Debian and Ubuntu reads after the
+	// schedule, in bytes: the command and the "  # <comment>" behind it
+	// (MAX_COMMAND of its entry.c, 1000, holds the line's end and the NUL
+	// as well). One byte more and crontab refuses the account's whole file.
+	// cronie takes far more, but one limit keeps a job movable between
+	// the two.
+	maxCronLine = 998
 )
 
 // cronNicknames are the @-schedules of both crons the panel installs
@@ -91,12 +97,25 @@ var cronFields = [...]cronField{
 }
 
 // validateCronJob checks a job the way the panel writes it: the schedule as
-// cron reads it, the command and the comment as one line each. The API's
-// create and update paths use it, and so does the migration import for the
-// jobs another server hands over.
+// cron reads it, the command and the comment as one line each, and the line
+// short enough for cron. A disabled job goes out as a comment, which cron
+// does not measure, and is checked all the same: it has to fit once it is
+// enabled. The API's create and update paths use it, and so does the
+// migration import for the jobs another server hands over.
 func validateCronJob(schedule, command, comment string) error {
-	if err := validateCron(schedule, command); err != nil {
+	if err := validateCronFields(schedule, command, comment); err != nil {
 		return err
+	}
+	return cronLineFits(command, comment)
+}
+
+// validateCronFields is validateCronJob without the length of the line.
+func validateCronFields(schedule, command, comment string) error {
+	if err := validateCronSchedule(schedule); err != nil {
+		return fmt.Errorf("schedule: %w", err)
+	}
+	if strings.TrimSpace(command) == "" || !cronOneLine(command) {
+		return errors.New("command must be one line, without control characters")
 	}
 	if utf8.RuneCountInString(comment) > maxCronComment {
 		return fmt.Errorf("comment: at most %d characters", maxCronComment)
@@ -107,15 +126,30 @@ func validateCronJob(schedule, command, comment string) error {
 	return nil
 }
 
-// validateCron checks the schedule and the command of a job.
-func validateCron(schedule, command string) error {
-	if err := validateCronSchedule(schedule); err != nil {
-		return fmt.Errorf("schedule: %w", err)
+// cronLineBytes is what cron reads as the job's command: the part of its
+// crontab line after the schedule, as installCrontab writes it — in bytes,
+// as cron counts (a Cyrillic letter takes two).
+func cronLineBytes(command, comment string) int {
+	n := len(command)
+	if comment != "" {
+		n += len("  # ") + len(crontabComment(comment))
 	}
-	if strings.TrimSpace(command) == "" || utf8.RuneCountInString(command) > maxCronCommand || !cronOneLine(command) {
-		return fmt.Errorf("command must be one line up to %d characters, without control characters", maxCronCommand)
+	return n
+}
+
+// cronLineFits refuses a line the cron of Debian and Ubuntu would refuse —
+// up front, with what to shorten, instead of the raw crontab error after
+// the job is stored.
+func cronLineFits(command, comment string) error {
+	n := cronLineBytes(command, comment)
+	switch {
+	case n <= maxCronLine:
+		return nil
+	case comment == "":
+		return fmt.Errorf("command: at most %d bytes, the cron of Debian and Ubuntu refuses a longer line (this one has %d; a letter outside Latin takes 2 bytes or more)", maxCronLine, n)
+	default:
+		return fmt.Errorf("command and comment together: at most %d bytes, the \"  # \" between them included — the cron of Debian and Ubuntu refuses a longer line (this job has %d); shorten the command or the comment", maxCronLine, n)
 	}
-	return nil
 }
 
 // cronOneLine refuses what would end the crontab line early or garble it: a
@@ -398,7 +432,15 @@ func (s *Server) registerCron() {
 		if in.Body.Enabled != nil {
 			job.Enabled = *in.Body.Enabled
 		}
-		if err := validateCronJob(job.Schedule, job.Command, job.Comment); err != nil {
+		// The line is measured whenever it changes or the job goes on. A job
+		// an older version stored longer than cron takes — accepted while
+		// disabled, or on cronie — may still be switched off or rescheduled:
+		// that makes its line no longer than it is.
+		check := validateCronJob
+		if job.Command == was.Command && job.Comment == was.Comment && (was.Enabled || !job.Enabled) {
+			check = validateCronFields
+		}
+		if err := check(job.Schedule, job.Command, job.Comment); err != nil {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
 		if err := s.db.UpdateCronJob(ctx, job); err != nil {

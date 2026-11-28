@@ -534,6 +534,13 @@ func (c *Client) DatabasePassword(ctx context.Context, name, password string) (*
 	return &out, c.do(ctx, http.MethodPost, "/databases/"+name+"/password", apitypes.PasswordRequest{Password: password}, &out)
 }
 
+// AdoptDatabaseAccount records a MySQL account (name@host) that holds
+// privileges on the database as one of its accounts.
+func (c *Client) AdoptDatabaseAccount(ctx context.Context, name, account string) (*apitypes.DatabaseResponse, error) {
+	var out apitypes.DatabaseResponse
+	return &out, c.do(ctx, http.MethodPost, "/databases/"+name+"/accounts", apitypes.DBAdoptRequest{Account: account}, &out)
+}
+
 // PhpMyAdmin reports the panel's phpMyAdmin.
 func (c *Client) PhpMyAdmin(ctx context.Context) (*apitypes.PhpMyAdminStatus, error) {
 	var out apitypes.PhpMyAdminStatus

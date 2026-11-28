@@ -414,7 +414,14 @@ func readFileAt(dir int, name string) (data []byte, st unix.Stat_t, exists bool,
 // mode and the owner, is synced, and takes the name over with renameat — an
 // entry planted under the name, a symlink too, is replaced itself, never
 // written through.
-func writeFileAt(dir int, dirPath, name string, data []byte, mode uint32, uid, gid int) (err error) {
+func writeFileAt(dir int, dirPath, name string, data []byte, mode uint32, uid, gid int) error {
+	return writeFileTimesAt(dir, dirPath, name, data, mode, uid, gid, nil)
+}
+
+// writeFileTimesAt is writeFileAt that gives the new file the access and
+// modification times of times as well, when it is not nil: a file put back
+// is the old one again, its times too.
+func writeFileTimesAt(dir int, dirPath, name string, data []byte, mode uint32, uid, gid int, times []unix.Timespec) (err error) {
 	tmp := fmt.Sprintf(".%s.mp-%d-%d", name, os.Getpid(), time.Now().UnixNano())
 	if len(tmp) > 255 {
 		tmp = fmt.Sprintf(".mp-%d-%d", os.Getpid(), time.Now().UnixNano())
@@ -439,6 +446,13 @@ func writeFileAt(dir int, dirPath, name string, data []byte, mode uint32, uid, g
 	if uid >= 0 || gid >= 0 {
 		if err = unix.Fchown(fd, uid, gid); err != nil {
 			return &os.PathError{Op: "chown", Path: filepath.Join(dirPath, tmp), Err: err}
+		}
+	}
+	// After the write, which would set them to now; chmod, chown, the sync
+	// and the rename leave them.
+	if times != nil {
+		if err = unix.UtimesNanoAt(dir, tmp, times, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return &os.PathError{Op: "utimensat", Path: filepath.Join(dirPath, tmp), Err: err}
 		}
 	}
 	if err = f.Sync(); err != nil {

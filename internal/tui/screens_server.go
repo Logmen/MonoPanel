@@ -284,12 +284,29 @@ func openDatabases(m *model, a *area) screen {
 		}
 		res := &result{}
 		for _, d := range list {
-			users := make([]string, 0, len(d.Users))
+			users := make([]string, 0, len(d.Users)+len(d.Unrecorded))
 			for _, u := range d.Users {
 				users = append(users, u.Name+"@"+u.Host+" ("+u.AuthPlugin+")")
 			}
-			res.rows = append(res.rows, row{cells: []string{d.Name, d.Login, strings.Join(users, ", "), humanBytes(uint64(d.SizeBytes)), d.Collation}, tones: []tone{toneNone, toneNone, toneMuted},
-				vals: map[string]string{"name": d.Name, "login": d.Login}})
+			// Accounts with privileges on the database that the panel has no
+			// record of: A records one (mp db adopt).
+			for _, u := range d.Unrecorded {
+				users = append(users, u+T(" (нет в панели)", " (not in the panel)"))
+			}
+			size, sizeTone := humanBytes(uint64(d.SizeBytes)), toneNone
+			if d.Missing {
+				size, sizeTone = T("нет в MySQL", "not in MySQL"), toneWarn
+			}
+			accTone := toneMuted
+			if len(d.Unrecorded) > 0 {
+				accTone = toneWarn
+			}
+			account := ""
+			if len(d.Unrecorded) > 0 {
+				account = d.Unrecorded[0]
+			}
+			res.rows = append(res.rows, row{cells: []string{d.Name, d.Login, strings.Join(users, ", "), size, d.Collation}, tones: []tone{toneNone, toneNone, accTone, sizeTone},
+				vals: map[string]string{"name": d.Name, "login": d.Login, "account": account}})
 		}
 		return res, nil
 	}
@@ -298,6 +315,7 @@ func openDatabases(m *model, a *area) screen {
 		{path: "db create", key: "a"},
 		{path: "db passwd", key: "p", args: n},
 		{path: "db rm", key: "d", args: n},
+		{path: "db adopt", key: "A", args: []string{"name", "account"}, admin: true, when: func(v map[string]string) bool { return v["account"] != "" }},
 		{path: "db phpmyadmin open", key: "o", args: n},
 		{path: "db list", quick: true},
 		{path: "db engine", quick: true},

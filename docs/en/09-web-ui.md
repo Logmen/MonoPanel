@@ -155,7 +155,14 @@ its configuration check. How an upgrade goes: [01 §9](01-architecture.md#9-pack
 Databases are named `<login>_<name>` (MySQL limits the name to 32 characters, and the
 form shows it in full), and each has its own MySQL user. The password is generated so
 that it passes `validate_password`, or you set your own; a new password is set right from
-the list, and a generated one is shown once. The authentication plugin is chosen when the
+the list, and a generated one is shown once. The form marks the name of an existing
+database right away: creating it again gives its user a new password, and the card after it
+says that the database existed already and the old password no longer works. An empty
+database weighs 0 B; one that MySQL no longer has is marked "not in MySQL". An
+administrator also sees, among the accounts, MySQL accounts with privileges on the
+database that the panel has no record of ("not in the panel"); "Record" adds one to the
+database without changing anything in MySQL (`mp db adopt`) — from then on changing the
+password and deleting the database or its owner include it. The authentication plugin is chosen when the
 database is created: by default `mysql_native_password` if the owner has a site on PHP
 below 7.4, otherwise `caching_sha2_password`; only an administrator can switch
 `mysql_native_password` on for the server, since that restarts MySQL. Above the table:

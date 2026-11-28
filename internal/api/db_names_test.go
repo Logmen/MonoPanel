@@ -99,11 +99,12 @@ func TestDatabaseOfAnotherAccountIsNotTakenOver(t *testing.T) {
 	}
 	f.agent.ToolHook = nil
 
-	// The owner asking again re-keys its own database, as before.
+	// The owner asking again re-keys its own database, as before — and is
+	// told so: 200, not 201, and rekeyed (finding 2.2).
 	f.loginAs("alex_x", "victim-password")
 	var again apitypes.DatabaseResponse
-	f.call(http.MethodPost, "/databases", map[string]any{"name": "shop"}, http.StatusCreated, &again)
-	if again.Database.ID != made.Database.ID || again.Password == "" || again.Password == made.Password {
+	f.call(http.MethodPost, "/databases", map[string]any{"name": "shop"}, http.StatusOK, &again)
+	if again.Database.ID != made.Database.ID || again.Password == "" || again.Password == made.Password || !again.Rekeyed || made.Rekeyed {
 		t.Fatalf("the owner re-keying its database: %+v", again)
 	}
 }

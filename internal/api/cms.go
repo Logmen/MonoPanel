@@ -270,7 +270,12 @@ func (s *Server) siteURL(ctx context.Context, site *store.Site) string {
 	return "http://" + site.Domain
 }
 
-// freeDatabaseName is <login>_<cms>, with a number when that is taken.
+// freeDatabaseName is <login>_<cms>, with a number when that is taken: by a
+// record of the panel, or in MySQL without one — a schema or a localhost
+// account made by hand or left over, which createDatabase refuses to take
+// over. The installer picks the name itself, so it goes on to the next one:
+// the job would fail at its database step otherwise, after the preset and
+// the emptied docroot, and every retry would pick the same name again.
 func (s *Server) freeDatabaseName(ctx context.Context, owner *store.User, cms string) (string, error) {
 	base := owner.Login + "_" + cms
 	if len(base) > 32 {
@@ -288,7 +293,14 @@ func (s *Server) freeDatabaseName(ctx context.Context, owner *store.User, cms st
 			if err != nil {
 				return "", err
 			}
-			if !taken {
+			if taken {
+				continue
+			}
+			have, err := s.mysqlHas(ctx, name)
+			if err != nil {
+				return "", huma.Error502BadGateway("database server: " + err.Error())
+			}
+			if !have.schema && !have.account {
 				return name, nil
 			}
 		} else if err != nil {
@@ -437,7 +449,7 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) error {
 			return fmt.Errorf("drop database %s: %w", p.Database, err)
 		}
 	}
-	if _, _, err := s.createDatabase(ctx, inst, owner, p.Database, dbPassword, nil); err != nil {
+	if _, _, _, err := s.createDatabase(ctx, inst, owner, p.Database, dbPassword, nil); err != nil {
 		return fmt.Errorf("database %s: %w", p.Database, err)
 	}
 	jc.Logf("database %s and its account are ready", p.Database)

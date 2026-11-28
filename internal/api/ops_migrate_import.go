@@ -776,6 +776,13 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 			break
 		}
 	}
+	// Each account is recorded the moment MySQL has it with its grant, not
+	// at the end: a step after it may fail (a later account, the load, the
+	// password back after the load), and an account the panel has no record
+	// of is out of reach of mp db passwd, mp db rm and the owner's purge.
+	record := func(name, host, plugin string) {
+		s.db.CreateDBUser(ctx, &store.DBUser{UserID: u.ID, DatabaseID: &row.ID, Name: name, Host: host, AuthPlugin: plugin}) //nolint:errcheck // ErrExists: recorded with an earlier database of the move
+	}
 	for _, acc := range accounts {
 		key := acc.Name + "@" + acc.Host
 		a := v.auth[key]
@@ -790,6 +797,10 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 			sql = fmt.Sprintf("CREATE USER '%s'@'%s' %s;\n", acc.Name, acc.Host, a.clause(legacy))
 		}
 		grant := fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO '%s'@'%s';\n", grantDB(d.Name), acc.Name, acc.Host)
+		// The plan refused accounts MySQL had; one made since — by hand,
+		// between the plan and this run — fails the CREATE below, and is
+		// not the move's to record.
+		there := !created[key] && s.mysqlAccountExists(ctx, acc.Name, acc.Host)
 		_, err := s.mysqlExec(ctx, sql+grant)
 		if passwordPolicyRefused(err) && acc != loader && !created[key] {
 			if hashed, ok, herr := a.hashedClause(legacy); herr != nil {
@@ -801,9 +812,15 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 			}
 		}
 		if err != nil {
+			// The CREATE may have run before the GRANT failed: one there now
+			// that was not there before is the move's.
+			if !created[key] && !there && s.mysqlAccountExists(ctx, acc.Name, acc.Host) {
+				record(acc.Name, acc.Host, a.effectivePlugin(legacy))
+			}
 			return fmt.Errorf("account %s@%s: %w", acc.Name, acc.Host, err)
 		}
 		created[key] = true
+		record(acc.Name, acc.Host, a.effectivePlugin(legacy))
 		if plugin := a.effectivePlugin(legacy); legacy && plugin != "mysql_native_password" {
 			jc.Logf("warning: account %s@%s arrives with a %s hash, which PHP below 7.4 cannot connect with; after the migration: ALTER USER '%s'@'%s' IDENTIFIED WITH mysql_native_password BY '<the password from the site settings>'", acc.Name, acc.Host, plugin, acc.Name, acc.Host)
 		}
@@ -816,8 +833,18 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 		// making to load the dump as.
 		name = importAccountPrefix + randomHex(4)
 		if _, err := s.mysqlExec(ctx, fmt.Sprintf("CREATE USER '%s'@'localhost' %s;\nGRANT ALL PRIVILEGES ON %s.* TO '%s'@'localhost';\n", name, loaderAuth, grantDB(d.Name), name)); err != nil {
+			// Its name is made up just now: one MySQL has after the CREATE
+			// ran and the GRANT failed is the move's, and recorded it goes
+			// with mp db rm and the purge — without privileges, mp doctor
+			// would never name it.
+			if s.mysqlAccountExists(ctx, name, "localhost") {
+				record(name, "localhost", importAccountAuth().effectivePlugin(legacy))
+			}
 			return fmt.Errorf("an account to load the dump as: %w", err)
 		}
+		// With the plugin keepImportAccount gives it: mp db passwd renders
+		// IDENTIFIED WITH <plugin> BY, which auth_socket would break.
+		record(name, "localhost", importAccountAuth().effectivePlugin(legacy))
 	}
 	filter, loadErr := s.loadDump(ctx, src, p, d.Name, name)
 	if loader != nil {
@@ -833,13 +860,12 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 			}
 		}
 		if err != nil {
-			return fmt.Errorf("account %s@localhost did not get its password back after the load: %w", loader.Name, err)
+			// Recorded already: mp db passwd gives it a password of the
+			// plugin it should have.
+			return fmt.Errorf("account %s@localhost did not get its password back after the load, it still signs in only for root on this server (auth_socket): set its password with mp db passwd %s and put it into the site's settings: %w", loader.Name, d.Name, err)
 		}
-	} else if err := s.keepImportAccount(ctx, jc, u, row, name, legacy); err != nil {
+	} else if err := s.keepImportAccount(ctx, jc, row, name, legacy); err != nil {
 		return err
-	}
-	for _, acc := range accounts {
-		s.db.CreateDBUser(ctx, &store.DBUser{UserID: u.ID, DatabaseID: &row.ID, Name: acc.Name, Host: acc.Host, AuthPlugin: v.auth[acc.Name+"@"+acc.Host].effectivePlugin(legacy)}) //nolint:errcheck // строка учётки — украшение списка баз
 	}
 	if loadErr != nil {
 		return loadErr
@@ -860,15 +886,17 @@ const loaderAuth = "IDENTIFIED WITH auth_socket AS 'root'"
 // dump name it as their definer, and without an account the database could
 // not be used or managed here. It gets a password nobody knows, with the
 // plugin a plain password of the source gets (PHP below 7.4 needs
-// mysql_native_password), and a record: mp db passwd sets its password, and
+// mysql_native_password), and a record — migrateDatabase writes it with that
+// plugin as soon as the account is made: mp db passwd sets its password, and
 // mp db rm drops it along with the database — which an auth_socket record
 // would break, as passwd renders IDENTIFIED WITH <plugin> BY for each one.
-func (s *Server) keepImportAccount(ctx context.Context, jc *jobs.Context, u *store.User, row *store.Database, name string, legacy bool) error {
+func (s *Server) keepImportAccount(ctx context.Context, jc *jobs.Context, row *store.Database, name string, legacy bool) error {
 	pw, err := auth.NewPassword(24)
 	if err != nil {
 		return err
 	}
-	a := dbAuth{plain: pw}
+	a := importAccountAuth()
+	a.plain = pw
 	if a.effectivePlugin(legacy) == "mysql_native_password" {
 		if inst, err := s.dbInstance(ctx); err == nil {
 			if !inst.NativePassword {
@@ -879,10 +907,11 @@ func (s *Server) keepImportAccount(ctx context.Context, jc *jobs.Context, u *sto
 			}
 		}
 	}
+	// Recorded (migrateDatabase) since it was made: when the ALTER fails, it
+	// stays on auth_socket for root, and mp db passwd gives it a password.
 	if _, err := s.mysqlExec(ctx, fmt.Sprintf("ALTER USER '%s'@'localhost' %s;", name, a.clause(legacy))); err != nil {
-		return fmt.Errorf("account %s@localhost that loaded the dump: %w", name, err)
+		return fmt.Errorf("account %s@localhost that loaded the dump: it still signs in only for root on this server (auth_socket), mp db passwd %s sets its password: %w", name, row.Name, err)
 	}
-	s.db.CreateDBUser(ctx, &store.DBUser{UserID: u.ID, DatabaseID: &row.ID, Name: name, Host: "localhost", AuthPlugin: a.effectivePlugin(legacy)}) //nolint:errcheck // строка учётки — украшение списка баз
 	jc.Logf("database %s came without an account of its own here: the account %s@localhost it was loaded as stays its account, with a password nobody knows; set one: mp db passwd %s", row.Name, name, row.Name)
 	return nil
 }
@@ -910,6 +939,17 @@ func (s *Server) loadDump(ctx context.Context, src migrateSource, p migratePaylo
 	}
 	return f, nil
 }
+
+// mysqlAccountExists tells whether MySQL has the account; false when it
+// cannot tell.
+func (s *Server) mysqlAccountExists(ctx context.Context, name, host string) bool {
+	out, err := s.mysqlExec(context.WithoutCancel(ctx), fmt.Sprintf("SELECT 'account' FROM mysql.user WHERE User = '%s' AND Host = '%s';", sqlEscaper.Replace(name), sqlEscaper.Replace(host)))
+	return err == nil && strings.TrimSpace(out) == "account"
+}
+
+// importAccountAuth is how the account keepImportAccount keeps signs in: a
+// plain password (made up there), whose plugin follows legacy PHP.
+func importAccountAuth() dbAuth { return dbAuth{plain: "-"} }
 
 // randomHex returns n random bytes in hex.
 func randomHex(n int) string {
