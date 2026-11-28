@@ -16,6 +16,7 @@ func backupCmd() *cobra.Command {
 	var req apitypes.BackupTargetRequest
 	var env []string
 	var passwordStdin, envStdin bool
+	var addKeep [3]int
 	add := &cobra.Command{Use: "add <name>", Short: T("зарегистрировать репозиторий (инициализируется при первом запуске)", "register a repository (initialised on the first run)"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient()
 		if err != nil {
@@ -30,6 +31,9 @@ func backupCmd() *cobra.Command {
 			return err
 		}
 		req.Name = args[0]
+		// Always sent, the defaults too: an explicit 0 is a value of its
+		// own, and 0/0/0 the API refuses as an update refuses it.
+		req.KeepDaily, req.KeepWeekly, req.KeepMonthly = &addKeep[0], &addKeep[1], &addKeep[2]
 		req.Env = map[string]string{}
 		for _, e := range env {
 			k, v, ok := strings.Cut(e, "=")
@@ -60,11 +64,13 @@ func backupCmd() *cobra.Command {
 	add.Flags().StringVar(&req.Repository, "repo", "", T("путь или URL репозитория restic", "path or URL of the restic repository"))
 	add.Flags().StringVar(&req.Password, "password", "", T("пароль репозитория (иначе генерируется)", "repository password (generated if omitted)"))
 	add.Flags().BoolVar(&passwordStdin, "password-stdin", false, T("прочитать пароль репозитория из первой строки stdin (с --env-stdin переменные идут следующими строками)", "read the repository password from the first line of stdin (with --env-stdin, the variables follow on the next lines)"))
-	add.Flags().StringSliceVar(&env, "env", nil, T("переменные для облака, например AWS_ACCESS_KEY_ID=…", "variables for cloud storage, for example AWS_ACCESS_KEY_ID=…"))
+	// One KEY=VALUE a flag: a value may hold a comma (a secret key, a list
+	// of hosts), which a comma-separated list would cut.
+	add.Flags().StringArrayVar(&env, "env", nil, T("переменная для облака, например AWS_ACCESS_KEY_ID=… (флаг повторяется; значение может содержать запятые)", "a variable for cloud storage, for example AWS_ACCESS_KEY_ID=… (repeat the flag; a value may hold commas)"))
 	add.Flags().BoolVar(&envStdin, "env-stdin", false, T("прочитать переменные KEY=VALUE из stdin, по одной в строке, до пустой строки или конца (с --password-stdin — после строки с паролем)", "read the KEY=VALUE variables from stdin, one per line, up to an empty line or the end (with --password-stdin, after the password line)"))
-	add.Flags().IntVar(&req.KeepDaily, "keep-daily", 7, T("хранить дневных снимков", "daily snapshots to keep"))
-	add.Flags().IntVar(&req.KeepWeekly, "keep-weekly", 4, T("хранить недельных снимков", "weekly snapshots to keep"))
-	add.Flags().IntVar(&req.KeepMonthly, "keep-monthly", 3, T("хранить месячных снимков", "monthly snapshots to keep"))
+	add.Flags().IntVar(&addKeep[0], "keep-daily", 7, T("хранить дневных снимков (все три 0 — отказ)", "daily snapshots to keep (all three 0 is refused)"))
+	add.Flags().IntVar(&addKeep[1], "keep-weekly", 4, T("хранить недельных снимков", "weekly snapshots to keep"))
+	add.Flags().IntVar(&addKeep[2], "keep-monthly", 3, T("хранить месячных снимков", "monthly snapshots to keep"))
 	add.Flags().StringVar(&req.Schedule, "schedule", "", backupScheduleHelp())
 	add.Flags().StringVar(&req.ScheduleScope, "scope", "", backupScheduleScopeHelp())
 	add.MarkFlagRequired("repo")
@@ -104,7 +110,7 @@ func backupCmd() *cobra.Command {
 		table([]string{"ID", "NAME", "TYPE", "REPOSITORY", "KEEP D/W/M", "SCHEDULE", "SCOPE", "NEXT RUN", "LAST RUN"}, rows)
 		return nil
 	}}
-	rm := &cobra.Command{Use: "rm <name>", Short: T("забыть репозиторий (данные не удаляются)", "forget a repository (its data is not deleted)"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	rm := &cobra.Command{Use: "rm <name>", Short: T("забыть репозиторий (данные в нём не удаляются, локальный кэш restic — да)", "forget a repository (its data is not deleted, the local restic cache of it is)"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient()
 		if err != nil {
 			return err
@@ -130,7 +136,7 @@ func backupCmd() *cobra.Command {
 			}
 		}
 		if upd.Schedule == nil && upd.ScheduleScope == nil && upd.KeepDaily == nil && upd.KeepWeekly == nil && upd.KeepMonthly == nil {
-			return fmt.Errorf("%s", T("нечего менять: --schedule, --scope, --keep-daily, --keep-weekly или --keep-monthly", "nothing to change: --schedule, --scope, --keep-daily, --keep-weekly or --keep-monthly"))
+			return &exitError{code: 2, msg: T("нечего менять: укажите --schedule, --scope, --keep-daily, --keep-weekly или --keep-monthly", "nothing to change: pass --schedule, --scope, --keep-daily, --keep-weekly or --keep-monthly")}
 		}
 		cl, err := newClient()
 		if err != nil {
@@ -225,15 +231,25 @@ func backupCmd() *cobra.Command {
 			if len(when) > 19 {
 				when = when[:19]
 			}
-			rows = append(rows, []string{s.ShortID, when, strings.Join(s.Tags, ","), strings.Join(s.Paths, " ")})
+			rows = append(rows, []string{s.ShortID, when, s.Hostname, strings.Join(s.Tags, ","), strings.Join(s.Paths, " ")})
 		}
-		table([]string{"ID", "TIME", "TAGS", "PATHS"}, rows)
+		// The host: a repository servers share holds each one's, and
+		// latest is this server's newest.
+		table([]string{"ID", "TIME", "HOST", "TAGS", "PATHS"}, rows)
 		return nil
 	}}
 	snaps.Flags().StringVar(&snapTarget, "target", "", T("имя репозитория", "repository name"))
 	snaps.MarkFlagRequired("target")
 	var rreq apitypes.RestoreRequest
 	restore := &cobra.Command{Use: "restore <snapshot>", Short: T("восстановить снимок (по умолчанию в /var/lib/monopanel-agent/restore/<snapshot>)", "restore a snapshot (into /var/lib/monopanel-agent/restore/<snapshot> by default)"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		// One path a flag since 0.9.14. A list in one, as --include took it
+		// before, would be a single path now, which restic finds nothing
+		// at: the restore would do nothing and say so nowhere.
+		for _, inc := range rreq.Include {
+			if strings.Contains(inc, ",/") {
+				return &exitError{code: 2, msg: fmt.Sprintf(T("--include — один путь на флаг: повторите --include для каждого пути (%s)", "--include takes one path a flag: repeat --include for each path (%s)"), inc)}
+			}
+		}
 		cl, err := newClient()
 		if err != nil {
 			return err
@@ -246,7 +262,8 @@ func backupCmd() *cobra.Command {
 		return followJob(cmd, cl, ref.JobID)
 	}}
 	restore.Flags().StringVar(&rreq.Target, "target", "", T("имя репозитория", "repository name"))
-	restore.Flags().StringSliceVar(&rreq.Include, "include", nil, T("восстановить только эти пути", "restore only these paths"))
+	// One path a flag: a file name may hold a comma.
+	restore.Flags().StringArrayVar(&rreq.Include, "include", nil, T("восстановить только этот путь (флаг повторяется, по пути на флаг)", "restore only this path (repeat the flag for more, one path a flag)"))
 	restore.Flags().BoolVar(&rreq.InPlace, "in-place", false, T("восстановить поверх текущих файлов (нужен --include или --scope); база при этом заливается обратно", "restore over the current files (needs --include or --scope); a database is loaded back then"))
 	restore.Flags().StringVar(&rreq.Scope, "scope", "", T("что восстановить: user:<логин> (домашний каталог и базы аккаунта), site:<домен> (файлы сайта), db:<имя> (база); без --include", "what to restore: user:<login> (the home and the account's databases), site:<domain> (the site's files), db:<name> (the database); not with --include"))
 	restore.MarkFlagRequired("target")
@@ -269,8 +286,11 @@ func backupCmd() *cobra.Command {
 		}
 		rows := make([][]string, 0, len(l.Entries))
 		for _, e := range l.Entries {
+			// A file without a time has no size known either (the top of a
+			// snapshot whose run's directory restic did not list): blank, not
+			// "0 B".
 			size := ""
-			if e.Type == "file" {
+			if e.Type == "file" && (e.MTime != "" || e.Size != 0) {
 				size = humanSize(e.Size)
 			}
 			when := e.MTime
@@ -286,6 +306,7 @@ func backupCmd() *cobra.Command {
 		return nil
 	}}
 	ls.Flags().StringVar(&lsTarget, "target", "", T("имя репозитория", "repository name"))
+	ls.MarkFlagRequired("target")
 	c.AddCommand(target, run, runs, snaps, ls, restore)
 	return c
 }

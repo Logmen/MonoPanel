@@ -377,3 +377,61 @@ func TestRestoreInPlaceNoSymlinkForAHome(t *testing.T) {
 		t.Fatalf("the account's symlink: %q %v", target, err)
 	}
 }
+
+// A file restored in place by itself whose directory is gone brings the
+// directory back as the snapshot has it — the account's mode and its
+// attributes (the ACL that lets the web server in) — not root's 0700, which
+// would keep the account and the web server out of the restored file.
+func TestRestoreInPlaceMissingParentAsTheSnapshotHasIt(t *testing.T) {
+	s := policyServer(t, debian13)
+	site := filepath.Join(s.cfg.WWWRoot, "alex", "data", "www", "a.example.com")
+	mkdirs(t, site)
+	staging := t.TempDir()
+	stage(t, staging, map[string]string{site + "/sub/deeper/c.txt": "restored", site + "/sub/other.txt": "not asked for"})
+	for dir, mode := range map[string]os.FileMode{"sub": 0o750, "sub/deeper": 0o710} {
+		if err := os.Chmod(filepath.Join(staging, site, dir), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	xattr := unix.Setxattr(filepath.Join(staging, site, "sub"), "user.mp-test", []byte("acl stand-in"), 0) == nil
+	m, out := runMerge(t, s, staging, site+"/sub/deeper/c.txt")
+	if m.failed != 0 || m.moved != 1 {
+		t.Fatalf("moved %d, failed %d: %s", m.moved, m.failed, out)
+	}
+	if readFileT(t, filepath.Join(site, "sub", "deeper", "c.txt")) != "restored" {
+		t.Fatal("the file was not restored")
+	}
+	for dir, want := range map[string]os.FileMode{"sub": 0o750, "sub/deeper": 0o710} {
+		st, err := os.Lstat(filepath.Join(site, dir))
+		if err != nil || !st.IsDir() || st.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want a directory %v as in the snapshot", dir, st.Mode(), err, want)
+		}
+	}
+	if xattr {
+		buf := make([]byte, 64)
+		if n, err := unix.Getxattr(filepath.Join(site, "sub"), "user.mp-test", buf); err != nil || string(buf[:n]) != "acl stand-in" {
+			t.Errorf("the snapshot's attributes did not come with the directory: %q %v", buf[:max(n, 0)], err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(site, "sub", "other.txt")); err == nil {
+		t.Error("what was not asked for came along")
+	}
+	// A directory that is there keeps its own owner and mode.
+	if err := os.Chmod(filepath.Join(site, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(site, "sub", "deeper")); err != nil {
+		t.Fatal(err)
+	}
+	staging = t.TempDir()
+	stage(t, staging, map[string]string{site + "/sub/deeper/c.txt": "again"})
+	if err := os.Chmod(filepath.Join(staging, site, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if m, out := runMerge(t, s, staging, site+"/sub/deeper/c.txt"); m.failed != 0 {
+		t.Fatalf("again: %s", out)
+	}
+	if st, _ := os.Stat(filepath.Join(site, "sub")); st.Mode().Perm() != 0o755 {
+		t.Errorf("a live directory took the snapshot's mode: %v", st.Mode().Perm())
+	}
+}

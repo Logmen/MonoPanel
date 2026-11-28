@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -27,25 +28,254 @@ import (
 // directory, the dumps as .sql files; in place, the files go back where they
 // were, and each dump is loaded back into its database (restoreDatabases).
 
-// snapshotOf finds a snapshot of a target by its id or short id.
-func (s *Server) snapshotOf(ctx context.Context, t *store.BackupTarget, id string) (*apitypes.Snapshot, error) {
+// listSnapshots lists the panel's snapshots in a target's repository. A
+// target is registered without touching its repository, and its first run
+// initialises it: where restic finds no repository and no run of the target
+// made a snapshot, there are none yet. Once one did, a repository that is
+// not there is a failure — it went, or the path or bucket does not lead to
+// it any more.
+func (s *Server) listSnapshots(ctx context.Context, t *store.BackupTarget) ([]apitypes.Snapshot, error) {
 	env, err := s.resticEnv(t)
 	if err != nil {
 		return nil, huma.Error422UnprocessableEntity(err.Error())
 	}
-	res, err := s.restic(ctx, env, 120, "snapshots", "--json", "--tag", "monopanel")
+	res, err := s.resticReading(ctx, env, 120, "snapshots", "--json", "--tag", "monopanel")
 	if err != nil {
 		return nil, huma.Error502BadGateway(err.Error())
 	}
 	if res.ExitCode != 0 {
+		if noRepository(res) {
+			made, err := s.db.BackupTargetMadeSnapshots(ctx, t.ID)
+			if err != nil {
+				return nil, err
+			}
+			if !made {
+				return []apitypes.Snapshot{}, nil
+			}
+			return nil, huma.Error502BadGateway(repositoryGone(t, res))
+		}
 		return nil, huma.Error502BadGateway("restic: " + strings.TrimSpace(res.Output))
 	}
-	for _, snap := range parseSnapshots(res.Output) {
-		if snap.ID == id || snap.ShortID == id {
-			return &snap, nil
+	return parseSnapshots(res.Output), nil
+}
+
+// repositoryGone says that restic finds no repository where runs of a target
+// made snapshots.
+func repositoryGone(t *store.BackupTarget, res *agent.ToolResponse) string {
+	return "no restic repository at " + t.Repository + " any more, though runs of " + t.Name + " made snapshots there: " + lastLinesJoin(res.Output, 3)
+}
+
+// resticReading runs restic for a request that reads a repository — its
+// snapshots, a directory of one —, installing restic first where it is not
+// installed yet. A backup run installs it (jobBackupRun), so a server no run
+// went on yet has none: a new one, say, registering the repository of the
+// server it replaces to restore from it, where "tool not installed" would
+// have been all it learnt of its snapshots.
+func (s *Server) resticReading(ctx context.Context, env []string, timeout int, args ...string) (*agent.ToolResponse, error) {
+	res, err := s.restic(ctx, env, timeout, args...)
+	var ae *agent.Error
+	if !errors.As(err, &ae) || ae.Message != "tool not installed: restic" {
+		return res, err
+	}
+	if err := s.ensurePackages(ctx, nil, "restic"); err != nil {
+		return nil, fmt.Errorf("restic is not installed, and installing it failed: %w", err)
+	}
+	return s.restic(ctx, env, timeout, args...)
+}
+
+// noRepository tells restic's answer where the repository is not there:
+// "Is there a repository at the following location?" after the error, and
+// the exit code 10 from restic 0.17 on.
+func noRepository(res *agent.ToolResponse) bool {
+	return res.ExitCode == 10 || strings.Contains(res.Output, "Is there a repository at the following location?")
+}
+
+// noSnapshot tells restic's answer to a snapshot id it found no snapshot by.
+func noSnapshot(res *agent.ToolResponse) bool {
+	return strings.Contains(res.Output, "no matching ID found") || noRepository(res)
+}
+
+// snapshotOf finds a snapshot of a target the way restic reads its name: by
+// its id or the start of it (8 characters at least, as the snapshots' list
+// shows), or latest — the newest of the panel's snapshots this server made
+// in the repository (ownSnapshots).
+func (s *Server) snapshotOf(ctx context.Context, t *store.BackupTarget, id string) (*apitypes.Snapshot, error) {
+	list, err := s.listSnapshots(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	return pickSnapshot(list, t.Name, id, s.snapshotHost(t))
+}
+
+// snapshotHost is the host name this server's runs give their snapshots:
+// restic's own, the machine's (os.Hostname), unless the target's variables
+// name another (RESTIC_HOST, restic 0.17 on). "" when it cannot be told.
+func (s *Server) snapshotHost(t *store.BackupTarget) string {
+	if env, err := s.resticEnv(t); err == nil {
+		for _, e := range env {
+			if v, ok := strings.CutPrefix(e, "RESTIC_HOST="); ok && v != "" {
+				return v
+			}
 		}
 	}
-	return nil, huma.Error404NotFound("no snapshot " + id + " in " + t.Name)
+	host, err := s.machineName()
+	if err != nil {
+		return ""
+	}
+	return host
+}
+
+// ownSnapshots are the snapshots of a list that host made — all of them when
+// the host cannot be told. Retention keeps each host's snapshots apart in a
+// repository servers share (forgetArgs), and latest takes this server's
+// alone: another server's newest would bring its files, or its database of
+// the same name, over this one's.
+func ownSnapshots(list []apitypes.Snapshot, host string) []apitypes.Snapshot {
+	if host == "" {
+		return list
+	}
+	var own []apitypes.Snapshot
+	for _, snap := range list {
+		if snap.Hostname == host {
+			own = append(own, snap)
+		}
+	}
+	return own
+}
+
+// pickSnapshot is snapshotOf in a list of snapshots, host this server's.
+func pickSnapshot(list []apitypes.Snapshot, target, id, host string) (*apitypes.Snapshot, error) {
+	if id == "latest" {
+		own := ownSnapshots(list, host)
+		if len(own) == 0 {
+			return nil, noOwnSnapshot(list, target, host)
+		}
+		newest := newestFirst(own)
+		return &newest[0], nil
+	}
+	var found *apitypes.Snapshot
+	for i := range list {
+		if len(id) >= 8 && strings.HasPrefix(list[i].ID, id) || list[i].ShortID == id {
+			if found != nil && found.ID != list[i].ID {
+				return nil, huma.Error422UnprocessableEntity("the snapshot id " + id + " is the start of more than one in " + target + ": give more of it")
+			}
+			found = &list[i]
+		}
+	}
+	if found == nil {
+		return nil, huma.Error404NotFound("no snapshot " + id + " in " + target)
+	}
+	return found, nil
+}
+
+// noOwnSnapshot is the 404 of latest where this server made no snapshot in
+// the repository: none there at all, or only other servers' — whose newest
+// it names, to be taken by its id.
+func noOwnSnapshot(list []apitypes.Snapshot, target, host string) error {
+	if len(list) == 0 {
+		return huma.Error404NotFound("no snapshot in " + target + " yet")
+	}
+	newest := newestFirst(list)[0]
+	return huma.Error404NotFound(fmt.Sprintf("no snapshot of this server (%s) in %s: latest is this server's newest; the newest there, %s, is %s's — give its id to take it", host, target, shortID(&newest), newest.Hostname))
+}
+
+// newestFirst sorts a copy of the snapshots by time, the newest first.
+func newestFirst(list []apitypes.Snapshot) []apitypes.Snapshot {
+	out := append([]apitypes.Snapshot{}, list...)
+	at := func(s apitypes.Snapshot) time.Time {
+		t, _ := time.Parse(time.RFC3339Nano, s.Time)
+		return t
+	}
+	sort.SliceStable(out, func(i, j int) bool { return at(out[i]).After(at(out[j])) })
+	return out
+}
+
+// shortID is a snapshot's id as restic shows it.
+func shortID(snap *apitypes.Snapshot) string {
+	if snap.ShortID != "" {
+		return snap.ShortID
+	}
+	if len(snap.ID) > 8 {
+		return snap.ID[:8]
+	}
+	return snap.ID
+}
+
+// restoreSnapshot finds the snapshot a restore by scope takes and what it
+// restores from it (restorePlan). latest is the newest snapshot of this
+// server's that holds what the scope restores — the newest of all may be
+// another scope's, or another server's.
+func (s *Server) restoreSnapshot(ctx context.Context, t *store.BackupTarget, id, scope string) (*apitypes.Snapshot, []string, map[string]string, error) {
+	if err := s.restoreScopeErr(ctx, scope); err != nil {
+		return nil, nil, nil, err
+	}
+	list, err := s.listSnapshots(ctx, t)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	host := s.snapshotHost(t)
+	if id != "latest" {
+		snap, err := pickSnapshot(list, t.Name, id, host)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		include, dumps, err := s.restorePlan(ctx, snap, scope)
+		return snap, include, dumps, err
+	}
+	own := ownSnapshots(list, host)
+	if len(own) == 0 {
+		return nil, nil, nil, noOwnSnapshot(list, t.Name, host)
+	}
+	var newestErr error
+	for _, snap := range newestFirst(own) {
+		include, dumps, err := s.restorePlan(ctx, &snap, scope)
+		if err == nil {
+			return &snap, include, dumps, nil
+		}
+		if newestErr == nil {
+			newestErr = err
+		}
+	}
+	return nil, nil, nil, huma.Error422UnprocessableEntity(fmt.Sprintf("no snapshot of this server in %s holds what %s restores; the newest: %s", t.Name, scope, newestErr.Error()))
+}
+
+// includedDumps finds the dumps an in-place restore by paths brings back, by
+// database: a dump goes back where its run wrote it, into the panel's own
+// directory of the runs, and is loaded into its database and removed from
+// there (restoreDatabases), as a restore of the database by its scope does.
+// Left there it was loaded nowhere, it stayed for good, and a later run
+// that got the same id failed on it. The copy of the panel's own database
+// is restored aside only: nothing loads it in place.
+func (s *Server) includedDumps(ctx context.Context, snap *apitypes.Snapshot, includes []string) (map[string]string, error) {
+	tmp := filepath.Join(s.cfg.DataDir, "backups", "tmp")
+	dumps := map[string]string{}
+	for _, p := range snap.Paths {
+		inc := ""
+		for _, i := range includes {
+			if c := filepath.Clean(i); c == p || c == "/" || strings.HasPrefix(p, c+"/") {
+				inc = i
+				break
+			}
+		}
+		if inc == "" || !strings.HasPrefix(p, tmp+"/") {
+			continue
+		}
+		base := filepath.Base(p)
+		switch {
+		case base == "panel.db":
+			return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("restoring %s in place: the copy of the panel's database (%s) is restored aside only; restore the dumps by themselves, or the databases with --scope db:<name>", inc, p))
+		case strings.HasSuffix(base, ".sql"):
+			name := strings.TrimSuffix(base, ".sql")
+			if _, err := s.db.GetDatabaseByName(ctx, name); err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("restoring %s in place: %s is the dump of the database %s, which the panel has not; restore it aside and load it by hand", inc, p, name))
+				}
+				return nil, err
+			}
+			dumps[name] = p
+		}
+	}
+	return dumps, nil
 }
 
 // snapshotHolds says whether a snapshot's paths take p in: p itself or a
@@ -76,11 +306,8 @@ func (s *Server) snapshotDump(snap *apitypes.Snapshot, name string) string {
 // bring back and, by database, the dump to load. A part the snapshot does
 // not hold is a 422 that says so.
 func (s *Server) restorePlan(ctx context.Context, snap *apitypes.Snapshot, scope string) (include []string, dumps map[string]string, err error) {
-	if err := s.validateScope(ctx, scope); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, nil, huma.Error422UnprocessableEntity("restore " + scope + ": no such account, site or database here; one that is gone is restored aside by its paths")
-		}
-		return nil, nil, huma.Error422UnprocessableEntity(err.Error())
+	if err := s.restoreScopeErr(ctx, scope); err != nil {
+		return nil, nil, err
 	}
 	dumps = map[string]string{}
 	files := func(p string) error {
@@ -138,6 +365,22 @@ func (s *Server) restorePlan(ctx context.Context, snap *apitypes.Snapshot, scope
 		return nil, nil, huma.Error422UnprocessableEntity("restore by scope: user:<login>, site:<domain> or db:<name>; the whole snapshot is restored aside")
 	}
 	return include, dumps, nil
+}
+
+// restoreScopeErr is the refusal of a restore by a scope that names what
+// the panel has not, nil when it has it.
+func (s *Server) restoreScopeErr(ctx context.Context, scope string) error {
+	kind, _, _ := strings.Cut(scope, ":")
+	if kind != "user" && kind != "site" && kind != "db" {
+		return huma.Error422UnprocessableEntity("restore by scope: user:<login>, site:<domain> or db:<name>; the whole snapshot is restored aside")
+	}
+	if err := s.validateScope(ctx, scope); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return huma.Error422UnprocessableEntity("restore " + scope + ": " + err.Error() + "; one that is gone is restored aside by its paths")
+		}
+		return huma.Error422UnprocessableEntity(err.Error())
+	}
+	return nil
 }
 
 // restoreDatabases loads the dumps an in-place restore brought back into
@@ -272,41 +515,99 @@ func (s *Server) registerSnapshotBrowse() {
 			if err != nil {
 				return nil, err
 			}
-			out := apitypes.SnapshotListing{Path: "", Entries: []apitypes.SnapshotEntry{}}
-			for _, p := range snap.Paths {
-				kind := "dir"
-				if ext := filepath.Ext(p); ext == ".sql" || ext == ".db" {
-					kind = "file"
-				}
-				out.Entries = append(out.Entries, apitypes.SnapshotEntry{Name: p, Type: kind, Path: p})
-			}
-			return &snapshotLsOutput{Body: out}, nil
+			return &snapshotLsOutput{Body: s.snapshotTop(ctx, t, snap)}, nil
 		}
 		p := filepath.Clean(in.Path)
 		if !filepath.IsAbs(p) || p != in.Path && p+"/" != in.Path {
 			return nil, huma.Error422UnprocessableEntity("path must be a clean absolute path")
 		}
+		// latest is what the panel's snapshots say it is (snapshotOf), as
+		// at the top and for a restore: restic's own latest would be the
+		// newest snapshot of the repository, the panel's or not, this
+		// server's or not. An id goes
+		// to restic as it is — the listing a click — and one restic finds
+		// no snapshot by is the same 404 as at the top.
+		id := in.Snapshot
+		if id == "latest" {
+			snap, err := s.snapshotOf(ctx, t, id)
+			if err != nil {
+				return nil, err
+			}
+			id = snap.ID
+		}
 		env, err := s.resticEnv(t)
 		if err != nil {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
-		res, err := s.restic(ctx, env, 300, "ls", "--json", in.Snapshot, p)
+		res, err := s.resticReading(ctx, env, 300, "ls", "--json", id, p)
 		if err != nil {
 			return nil, huma.Error502BadGateway(err.Error())
 		}
 		if res.ExitCode != 0 {
+			if noSnapshot(res) {
+				return nil, huma.Error404NotFound("no snapshot " + in.Snapshot + " in " + t.Name)
+			}
 			return nil, huma.Error502BadGateway("restic: " + lastLinesJoin(res.Output, 3))
 		}
-		return &snapshotLsOutput{Body: parseSnapshotLs(p, res.Output)}, nil
+		listing, found := parseSnapshotLs(p, res.Output)
+		if !found {
+			return nil, huma.Error404NotFound("snapshot " + in.Snapshot + " holds nothing at " + p)
+		}
+		return &snapshotLsOutput{Body: listing}, nil
 	})
+}
+
+// snapshotTop is the top of a snapshot's listing: its own paths, the
+// directories it backed up and the files of its run — the dumps, the copy of
+// the panel's database —, those with their size and time, read from the
+// listing of their directory (one restic run for the run's directory). When
+// that fails, a file is listed without them, which clients show as unknown.
+func (s *Server) snapshotTop(ctx context.Context, t *store.BackupTarget, snap *apitypes.Snapshot) apitypes.SnapshotListing {
+	out := apitypes.SnapshotListing{Path: "", Entries: []apitypes.SnapshotEntry{}}
+	dirs := map[string]bool{}
+	for _, p := range snap.Paths {
+		kind := "dir"
+		if ext := filepath.Ext(p); ext == ".sql" || ext == ".db" {
+			kind = "file"
+			dirs[filepath.Dir(p)] = true
+		}
+		out.Entries = append(out.Entries, apitypes.SnapshotEntry{Name: p, Type: kind, Path: p})
+	}
+	if len(dirs) == 0 {
+		return out
+	}
+	env, err := s.resticEnv(t)
+	if err != nil {
+		return out
+	}
+	known := map[string]apitypes.SnapshotEntry{}
+	for dir := range dirs {
+		res, err := s.restic(ctx, env, 300, "ls", "--json", snap.ID, dir)
+		if err != nil || res.ExitCode != 0 {
+			continue
+		}
+		listing, _ := parseSnapshotLs(dir, res.Output)
+		for _, e := range listing.Entries {
+			known[e.Path] = e
+		}
+	}
+	for i, e := range out.Entries {
+		if k, ok := known[e.Path]; ok {
+			out.Entries[i].Type, out.Entries[i].Size, out.Entries[i].MTime = k.Type, k.Size, k.MTime
+		}
+	}
+	return out
 }
 
 // parseSnapshotLs reads restic ls --json: the snapshot's line, then one line
 // a node — the directory itself among them, left out (a file asked for is
 // its only entry). The agent keeps the last 512 KiB of a tool's output: a
 // directory of more entries comes back cut at its start, which says so.
-func parseSnapshotLs(dir, out string) apitypes.SnapshotListing {
-	listing := apitypes.SnapshotListing{Path: dir, Entries: []apitypes.SnapshotEntry{}}
+// found is false when the snapshot holds nothing at dir: restic lists dir
+// itself when it is there (but for /, which holds the rest), and output cut
+// at its start may have lost that line.
+func parseSnapshotLs(dir, out string) (listing apitypes.SnapshotListing, found bool) {
+	listing = apitypes.SnapshotListing{Path: dir, Entries: []apitypes.SnapshotEntry{}}
 	listing.Truncated = strings.HasPrefix(out, "[...truncated...]")
 	var self *apitypes.SnapshotEntry
 	for _, line := range strings.Split(out, "\n") {
@@ -331,6 +632,7 @@ func parseSnapshotLs(dir, out string) apitypes.SnapshotListing {
 			listing.Entries = append(listing.Entries, e)
 		}
 	}
+	found = self != nil || len(listing.Entries) > 0 || listing.Truncated
 	if len(listing.Entries) == 0 && self != nil && self.Type != "dir" {
 		listing.Entries = append(listing.Entries, *self)
 	}
@@ -341,5 +643,5 @@ func parseSnapshotLs(dir, out string) apitypes.SnapshotListing {
 		}
 		return a.Name < b.Name
 	})
-	return listing
+	return listing, found
 }

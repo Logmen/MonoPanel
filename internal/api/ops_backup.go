@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -19,10 +20,26 @@ import (
 	"monopanel/internal/apitypes"
 	"monopanel/internal/auth"
 	"monopanel/internal/jobs"
+	"monopanel/internal/resticrepo"
 	"monopanel/internal/store"
 )
 
 var envKeyRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{1,63}$`)
+
+// keepNothing refuses a retention of 0/0/0, on a target's creation and on
+// its change alike.
+const keepNothing = "keep at least one snapshot: a retention of 0/0/0 would forget them all"
+
+// forgetArgs is the retention of a target's repository after each run:
+// restic forgets what the target does not keep, scope by scope on each host
+// — grouped by the snapshots' tags (monopanel, scope=<scope>) and host. By
+// restic's own grouping, host and paths, each snapshot with a dump was a group
+// of its own — the dumps' directory is the run's — and was kept for good.
+// The host stays in it: a repository two servers share keeps each one's.
+func forgetArgs(t *store.BackupTarget) []string {
+	return []string{"forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags",
+		"--keep-daily", strconv.Itoa(t.KeepDaily), "--keep-weekly", strconv.Itoa(t.KeepWeekly), "--keep-monthly", strconv.Itoa(t.KeepMonthly)}
+}
 
 type targetsOutput struct {
 	Body []*store.BackupTarget
@@ -142,6 +159,12 @@ func (s *Server) registerBackups() {
 			return nil, huma.Error422UnprocessableEntity("secret key unavailable; run mp setup")
 		}
 		b := in.Body
+		// A reference of digits alone names a target by its id
+		// (GetBackupTarget): a target named so would be out of reach by its
+		// id, or another target out of reach by its own.
+		if strings.Trim(b.Name, "0123456789") == "" {
+			return nil, huma.Error422UnprocessableEntity("a target's name is not a number alone: a number names a target by its id; add a letter, - or _")
+		}
 		schedule, err := normalizeBackupSchedule(b.Schedule)
 		if err != nil {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
@@ -152,13 +175,28 @@ func (s *Server) registerBackups() {
 		}
 		switch b.Type {
 		case "local":
-			if !filepath.IsAbs(b.Repository) || strings.HasPrefix(filepath.Clean(b.Repository), s.cfg.WWWRoot+"/") {
-				return nil, huma.Error422UnprocessableEntity("local repository must be an absolute path outside " + s.cfg.WWWRoot)
+			if !filepath.IsAbs(b.Repository) {
+				return nil, huma.Error422UnprocessableEntity("a local repository is an absolute path outside " + s.cfg.WWWRoot)
 			}
 		case "sftp", "s3", "b2", "rest":
 			if !strings.HasPrefix(b.Repository, b.Type+":") {
 				return nil, huma.Error422UnprocessableEntity("repository must start with " + b.Type + ":")
 			}
+		}
+		// The rules the agent checks on every restic run: a target saved
+		// against them would fail every run at its first step.
+		if err := resticrepo.Check(b.Repository, s.cfg.WWWRoot, s.cfg.ConfigDir); err != nil {
+			return nil, huma.Error422UnprocessableEntity("the repository " + strconv.Quote(b.Repository) + " is not allowed: " + err.Error())
+		}
+		keep := func(v *int, def int) int {
+			if v == nil {
+				return def
+			}
+			return *v
+		}
+		keepDaily, keepWeekly, keepMonthly := keep(b.KeepDaily, 7), keep(b.KeepWeekly, 4), keep(b.KeepMonthly, 3)
+		if keepDaily == 0 && keepWeekly == 0 && keepMonthly == 0 {
+			return nil, huma.Error422UnprocessableEntity(keepNothing)
 		}
 		for k := range b.Env {
 			if !envKeyRe.MatchString(k) {
@@ -182,10 +220,7 @@ func (s *Server) registerBackups() {
 				return nil, err
 			}
 		}
-		t := &store.BackupTarget{Name: b.Name, Type: b.Type, Repository: b.Repository, PasswordEnc: pwEnc, EnvEnc: envEnc, KeepDaily: b.KeepDaily, KeepWeekly: b.KeepWeekly, KeepMonthly: b.KeepMonthly, Schedule: schedule, ScheduleScope: scope, Enabled: true}
-		if t.KeepDaily == 0 && t.KeepWeekly == 0 && t.KeepMonthly == 0 {
-			t.KeepDaily, t.KeepWeekly, t.KeepMonthly = 7, 4, 3
-		}
+		t := &store.BackupTarget{Name: b.Name, Type: b.Type, Repository: b.Repository, PasswordEnc: pwEnc, EnvEnc: envEnc, KeepDaily: keepDaily, KeepWeekly: keepWeekly, KeepMonthly: keepMonthly, Schedule: schedule, ScheduleScope: scope, Enabled: true}
 		if err := s.db.CreateBackupTarget(ctx, t); err != nil {
 			if errors.Is(err, store.ErrExists) {
 				return nil, huma.Error409Conflict("target name already used")
@@ -219,12 +254,26 @@ func (s *Server) registerBackups() {
 			changed = schedule != t.Schedule
 			t.Schedule = schedule
 		}
-		if b.ScheduleScope != nil {
+		// The scope a target has is taken back as it is, gone or not: a
+		// schedule turned off for a scope that went keeps it (it says what
+		// the target backed up), and the web UI's edit form sends it back.
+		if b.ScheduleScope != nil && *b.ScheduleScope != t.ScheduleScope {
 			scope, err := s.scheduleScope(ctx, *b.ScheduleScope)
 			if err != nil {
 				return nil, err
 			}
 			t.ScheduleScope = scope
+		}
+		// A schedule backs up only what the panel has: one turned on again
+		// for a scope that went — turned off as it went, the scope kept
+		// (retireBackupScopes) — is refused until the scope is changed, as
+		// each of its runs would fail on it.
+		if t.Schedule != "" && t.ScheduleScope != "" && t.ScheduleScope != "server" {
+			if err := s.validateScope(ctx, t.ScheduleScope); errors.Is(err, store.ErrNotFound) {
+				return nil, huma.Error422UnprocessableEntity("schedule scope " + t.ScheduleScope + ": " + err.Error() + "; give the schedule a scope the panel has")
+			} else if err != nil {
+				return nil, err
+			}
 		}
 		for _, k := range []struct {
 			v   *int
@@ -235,7 +284,7 @@ func (s *Server) registerBackups() {
 			}
 		}
 		if t.KeepDaily == 0 && t.KeepWeekly == 0 && t.KeepMonthly == 0 {
-			return nil, huma.Error422UnprocessableEntity("keep at least one snapshot: a retention of 0/0/0 would forget them all")
+			return nil, huma.Error422UnprocessableEntity(keepNothing)
 		}
 		if err := s.db.UpdateBackupTargetSettings(ctx, t, changed); err != nil {
 			return nil, err
@@ -246,17 +295,24 @@ func (s *Server) registerBackups() {
 	})
 
 	huma.Register(s.api, huma.Operation{
-		OperationID: "backup-targets-delete", Method: http.MethodDelete, Path: "/backups/targets/{ref}", Summary: "Forget a target (repository data is left untouched)", Tags: []string{"backups"}, Security: secured, Metadata: adminOnly, DefaultStatus: http.StatusNoContent,
+		OperationID: "backup-targets-delete", Method: http.MethodDelete, Path: "/backups/targets/{ref}", Summary: "Forget a target (repository data is left untouched; the local restic cache of the repository goes)", Tags: []string{"backups"}, Security: secured, Metadata: adminOnly, DefaultStatus: http.StatusNoContent,
 	}, func(ctx context.Context, in *targetRefInput) (*struct{}, error) {
 		p := principalFrom(ctx)
 		t, err := s.loadTarget(ctx, in.Ref)
 		if err != nil {
 			return nil, err
 		}
+		// The repository's id names its cache in the agent's: read while
+		// the target, which holds the password, is still there.
+		repoID := s.resticRepoID(ctx, t)
 		if err := s.db.DeleteBackupTarget(ctx, t.ID); err != nil {
 			return nil, err
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "backup.target.delete", Target: t.Name, IP: requestInfo(ctx).IP})
+		details := map[string]any{}
+		if cache := s.dropResticCache(ctx, t, repoID); cache != "" {
+			details["cache"] = cache
+		}
+		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "backup.target.delete", Target: t.Name, IP: requestInfo(ctx).IP, Details: details})
 		return nil, nil
 	})
 
@@ -267,18 +323,11 @@ func (s *Server) registerBackups() {
 		if err != nil {
 			return nil, err
 		}
-		env, err := s.resticEnv(t)
+		list, err := s.listSnapshots(ctx, t)
 		if err != nil {
-			return nil, huma.Error422UnprocessableEntity(err.Error())
+			return nil, err
 		}
-		res, err := s.restic(ctx, env, 120, "snapshots", "--json", "--tag", "monopanel")
-		if err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
-		}
-		if res.ExitCode != 0 {
-			return nil, huma.Error502BadGateway("restic: " + strings.TrimSpace(res.Output))
-		}
-		return &snapshotsOutput{Body: parseSnapshots(res.Output)}, nil
+		return &snapshotsOutput{Body: list}, nil
 	})
 
 	huma.Register(s.api, huma.Operation{
@@ -312,6 +361,9 @@ func (s *Server) registerBackups() {
 			scope = "server"
 		}
 		if err := s.validateScope(ctx, scope); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, huma.Error422UnprocessableEntity("backup " + scope + ": " + err.Error())
+			}
 			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
 		job, err := s.jobs.Enqueue(ctx, "backup.run", backupPayload{TargetID: t.ID, Scope: scope}, jobs.WithLockKey("backup:"+t.Name), jobs.WithRequestedBy(p.Login))
@@ -332,6 +384,26 @@ func (s *Server) registerBackups() {
 		}
 		b := in.Body
 		payload := backupPayload{TargetID: t.ID, Snapshot: b.Snapshot, Include: b.Include, InPlace: b.InPlace}
+		for _, inc := range b.Include {
+			if !filepath.IsAbs(inc) {
+				return nil, huma.Error422UnprocessableEntity("include paths must be absolute")
+			}
+		}
+		// Refused before the repository is asked anything, as it is again
+		// when the restore is queued (enqueueRestore).
+		if b.InPlace {
+			s.restoreMu.Lock()
+			err := s.restoreRefused(ctx, b.Include)
+			s.restoreMu.Unlock()
+			if err != nil {
+				return nil, huma.Error409Conflict(err.Error())
+			}
+		}
+		// The snapshot is looked up first, whatever is restored: an unknown
+		// one is a 404 now rather than a failed job, and latest is the
+		// snapshot it is now — the job restores that one, aside into its
+		// own directory, whatever a run makes meanwhile.
+		var snap *apitypes.Snapshot
 		switch {
 		case b.Scope != "" && len(b.Include) > 0:
 			return nil, huma.Error422UnprocessableEntity("a scope or include paths, not both")
@@ -339,13 +411,18 @@ func (s *Server) registerBackups() {
 			if b.InPlace && len(b.Include) == 0 {
 				return nil, huma.Error422UnprocessableEntity("the whole snapshot is restored aside; in place: an account, a site, a database (scope) or paths (include)")
 			}
-		default:
-			snap, err := s.snapshotOf(ctx, t, b.Snapshot)
-			if err != nil {
+			if snap, err = s.snapshotOf(ctx, t, b.Snapshot); err != nil {
 				return nil, err
 			}
-			include, dumps, err := s.restorePlan(ctx, snap, b.Scope)
-			if err != nil {
+			if b.InPlace {
+				if payload.Databases, err = s.includedDumps(ctx, snap, b.Include); err != nil {
+					return nil, err
+				}
+			}
+		default:
+			var include []string
+			var dumps map[string]string
+			if snap, include, dumps, err = s.restoreSnapshot(ctx, t, b.Snapshot, b.Scope); err != nil {
 				return nil, err
 			}
 			payload.Include, payload.What = include, b.Scope
@@ -353,16 +430,17 @@ func (s *Server) registerBackups() {
 				payload.Databases = dumps
 			}
 		}
-		for _, inc := range payload.Include {
-			if !filepath.IsAbs(inc) {
-				return nil, huma.Error422UnprocessableEntity("include paths must be absolute")
-			}
+		details := map[string]any{"in_place": b.InPlace, "include": payload.Include, "scope": b.Scope}
+		if b.Snapshot == "latest" {
+			payload.Snapshot = shortID(snap)
+			details["asked"] = "latest"
 		}
 		job, err := s.enqueueRestore(ctx, t, payload, p.Login)
 		if err != nil {
 			return nil, err
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "backup.restore", Target: t.Name + " " + b.Snapshot, IP: requestInfo(ctx).IP, Details: map[string]any{"in_place": b.InPlace, "include": payload.Include, "scope": b.Scope}})
+		// The snapshot the job restores, latest as it was resolved.
+		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "backup.restore", Target: t.Name + " " + payload.Snapshot, IP: requestInfo(ctx).IP, Details: details})
 		return &jobRefOutput{Status: http.StatusAccepted, Body: apitypes.JobRef{JobID: job.ID}}, nil
 	})
 }
@@ -390,23 +468,39 @@ func parseSnapshots(out string) []apitypes.Snapshot {
 	return list
 }
 
+// validateScope checks that what a scope names is there: an account, a
+// site or a database the panel has. One it has not is a scopeGone, which
+// names it and is store.ErrNotFound for errors.Is.
 func (s *Server) validateScope(ctx context.Context, scope string) error {
 	kind, arg, _ := strings.Cut(scope, ":")
+	var err error
 	switch kind {
 	case "server":
 		return nil
 	case "user":
-		_, err := s.db.GetUserByLogin(ctx, arg)
-		return err
+		_, err = s.db.GetUserByLogin(ctx, arg)
+		kind = "account"
 	case "site":
-		_, err := s.db.GetSiteByDomain(ctx, arg)
-		return err
+		_, err = s.db.GetSiteByDomain(ctx, arg)
 	case "db":
-		_, err := s.db.GetDatabaseByName(ctx, arg)
-		return err
+		_, err = s.db.GetDatabaseByName(ctx, arg)
+		kind = "database"
+	default:
+		return errors.New("scope must be server, user:<login>, site:<domain> or db:<name>")
 	}
-	return errors.New("scope must be server, user:<login>, site:<domain> or db:<name>")
+	if errors.Is(err, store.ErrNotFound) {
+		return &scopeGone{kind: kind, name: arg}
+	}
+	return err
 }
+
+// scopeGone is an account, a site or a database a scope names and the
+// panel has not (validateScope).
+type scopeGone struct{ kind, name string }
+
+func (e *scopeGone) Error() string { return "no " + e.kind + " " + e.name + " in the panel" }
+
+func (e *scopeGone) Unwrap() error { return store.ErrNotFound }
 
 // backupPaths resolves the file paths and databases of a scope.
 func (s *Server) backupPaths(ctx context.Context, scope string) (paths []string, dbs []string, err error) {
@@ -467,7 +561,7 @@ func (s *Server) jobBackupRun(ctx context.Context, jc *jobs.Context) error {
 	if err := jc.Unmarshal(&p); err != nil {
 		return err
 	}
-	t, err := s.db.GetBackupTarget(ctx, fmt.Sprint(p.TargetID))
+	t, err := s.db.GetBackupTargetByID(ctx, p.TargetID)
 	if err != nil {
 		return err
 	}
@@ -484,6 +578,12 @@ func (s *Server) jobBackupRun(ctx context.Context, jc *jobs.Context) error {
 		_ = s.db.SetBackupTargetRun(context.WithoutCancel(ctx), t.ID, "failed", err.Error())
 		return err
 	}
+	// What the scope names may have gone since the run was queued, or
+	// since its target's schedule was set: said as such, before restic
+	// initialises a repository for it.
+	if err := s.validateScope(ctx, scope); err != nil {
+		return fail(fmt.Errorf("backup %s: %w", scope, err))
+	}
 	env, err := s.resticEnv(t)
 	if err != nil {
 		return fail(err)
@@ -495,6 +595,22 @@ func (s *Server) jobBackupRun(ctx context.Context, jc *jobs.Context) error {
 	if res, err := s.restic(ctx, env, 300, "cat", "config"); err != nil {
 		return fail(err)
 	} else if res.ExitCode != 0 {
+		// Only a target no run made a snapshot of yet gets its repository
+		// made here. One that runs did make snapshots in and that restic
+		// finds nothing at now is not made anew: a backup disk not mounted
+		// after a reboot would get a new repository on the root file system
+		// in its place, and the runs would go on into it, the old snapshots
+		// out of sight.
+		made, err := s.db.BackupTargetMadeSnapshots(ctx, t.ID)
+		if err != nil {
+			return fail(err)
+		}
+		if made {
+			if noRepository(res) {
+				return fail(errors.New(repositoryGone(t, res) + "; bring it back (mount it), or remove the target and add it again to start a new repository there"))
+			}
+			return fail(fmt.Errorf("restic cat config (exit %d): %s", res.ExitCode, lastLinesJoin(res.Output, 3)))
+		}
 		jc.Logf("initialising repository %s", t.Repository)
 		init, err := s.restic(ctx, env, 300, "init")
 		if err != nil {
@@ -509,6 +625,12 @@ func (s *Server) jobBackupRun(ctx context.Context, jc *jobs.Context) error {
 		return fail(err)
 	}
 	tmp := filepath.Join(s.cfg.DataDir, "backups", "tmp", fmt.Sprintf("run-%d", run.ID))
+	// A directory of this name is a leftover of an earlier run that had this
+	// id — SQLite gives a run the id of the newest one removed with its
+	// target — and its dumps would stop this run's (O_EXCL).
+	if err := os.RemoveAll(tmp); err != nil {
+		return fail(err)
+	}
 	if err := os.MkdirAll(tmp, 0o750); err != nil {
 		return fail(err)
 	}
@@ -574,7 +696,7 @@ func (s *Server) jobBackupRun(ctx context.Context, jc *jobs.Context) error {
 	}
 	jc.Logf("snapshot %s: %d files, %s processed, %s added", summary.SnapshotID[:8], summary.Files, humanBytes(summary.Bytes), humanBytes(summary.Added))
 	jc.Progress(80, "retention")
-	forget, err := s.restic(ctx, env, seconds(pruneLimit), "forget", "--prune", "--tag", "monopanel", "--keep-daily", fmt.Sprint(t.KeepDaily), "--keep-weekly", fmt.Sprint(t.KeepWeekly), "--keep-monthly", fmt.Sprint(t.KeepMonthly))
+	forget, err := s.restic(ctx, env, seconds(pruneLimit), forgetArgs(t)...)
 	if err != nil {
 		jc.Logf("warning: forget: %v", err)
 	} else if forget.ExitCode != 0 {
@@ -657,7 +779,7 @@ func (s *Server) jobBackupRestore(ctx context.Context, jc *jobs.Context) error {
 	if err := jc.Unmarshal(&p); err != nil {
 		return err
 	}
-	t, err := s.db.GetBackupTarget(ctx, fmt.Sprint(p.TargetID))
+	t, err := s.db.GetBackupTargetByID(ctx, p.TargetID)
 	if err != nil {
 		return err
 	}
@@ -900,9 +1022,88 @@ func (s *Server) scheduleScope(ctx context.Context, scope string) (string, error
 	}
 	if err := s.validateScope(ctx, scope); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return "", huma.Error422UnprocessableEntity("schedule scope " + scope + ": no such account, site or database")
+			return "", huma.Error422UnprocessableEntity("schedule scope " + scope + ": " + err.Error())
 		}
 		return "", huma.Error422UnprocessableEntity(err.Error())
 	}
 	return scope, nil
+}
+
+// ClearBackupStaging removes what the runs' directory of dumps
+// (<data>/backups/tmp) holds as the API starts, before its job workers do:
+// a run stopped midway, or a dump an in-place restore by path brought back
+// before 0.9.14, which loaded nothing and left it there for good — where a
+// later run that got the same id failed on it. No job uses the directory at
+// that point, and one the stop broke off starts over and writes what it
+// needs again.
+func (s *Server) ClearBackupStaging() {
+	tmp := filepath.Join(s.cfg.DataDir, "backups", "tmp")
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "run-") {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(tmp, e.Name())); err != nil {
+			s.log.Warn("a leftover directory of backup dumps stays", "dir", filepath.Join(tmp, e.Name()), "err", err)
+			continue
+		}
+		s.log.Info("a leftover directory of backup dumps removed", "dir", filepath.Join(tmp, e.Name()))
+	}
+}
+
+// resticRepoIDRe finds a repository's id in restic cat config.
+var resticRepoIDRe = regexp.MustCompile(`"id":\s*"([0-9a-f]{64})"`)
+
+// resticRepoID is the id of a target's repository (restic cat config), ""
+// when restic cannot tell it: no repository yet, or out of reach. Asked
+// with a short time limit — a target is removed at once, even one whose
+// repository is gone.
+func (s *Server) resticRepoID(ctx context.Context, t *store.BackupTarget) string {
+	env, err := s.resticEnv(t)
+	if err != nil {
+		return ""
+	}
+	res, err := s.restic(ctx, env, 30, "cat", "config")
+	if err != nil || res.ExitCode != 0 {
+		return ""
+	}
+	if m := resticRepoIDRe.FindStringSubmatch(res.Output); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// dropResticCache removes the cache restic keeps of a forgotten target's
+// repository in the agent's cache directory — the panel's, not the
+// repository's data —, unless another target names the same repository,
+// and says what happened for the audit log ("" when there was nothing to
+// remove). A cache whose repository restic could not reach stays, and
+// restic drops it itself once it was not used for 30 days (the retention's
+// --cleanup-cache).
+func (s *Server) dropResticCache(ctx context.Context, t *store.BackupTarget, repoID string) string {
+	if repoID == "" {
+		return ""
+	}
+	others, err := s.db.ListBackupTargets(ctx)
+	if err != nil {
+		return "kept: " + err.Error()
+	}
+	for _, o := range others {
+		if o.Repository == t.Repository {
+			return "kept: target " + o.Name + " uses the repository too"
+		}
+	}
+	dir := agent.ResticCacheDir + "/" + repoID
+	res, err := s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: []string{dir}, Recursive: true})
+	if err != nil {
+		s.log.Warn("restic cache of a forgotten target not removed", "target", t.Name, "dir", dir, "err", err)
+		return "not removed: " + err.Error()
+	}
+	if len(res.Removed) == 0 {
+		return ""
+	}
+	return "removed " + dir
 }

@@ -812,6 +812,9 @@ func (s *Server) removePaths(ctx context.Context, req *RemovePathsRequest) (*Rem
 				return nil, guard.refuse("removing "+p, m)
 			}
 			removed, err = s.removeHomePath(root, p, req.Recursive)
+		case s.resticCacheEntry(p):
+			// the cache of a repository whose target the API forgot
+			removed, err = s.removeResticCache(p, req.Recursive)
 		case s.pathAllowed(p) || s.pathAllowed(p+"/"):
 			removed, err = s.removeRootPath(p, req.Recursive, s.managedDepth(p))
 		default:

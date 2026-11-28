@@ -487,15 +487,18 @@ type Doctor struct {
 
 // BackupTargetRequest registers a restic repository.
 type BackupTargetRequest struct {
-	Name        string            `json:"name" pattern:"^[a-z0-9][a-z0-9_-]{0,31}$"`
-	Type        string            `json:"type" enum:"local,sftp,s3,b2,rest"`
-	Repository  string            `json:"repository" minLength:"1" doc:"restic repository: /path, sftp:user@host:/path, s3:https://…/bucket, b2:bucket, rest:https://…"`
-	Password    string            `json:"password,omitempty" doc:"repository password (generated when empty; keep it!)"`
-	Env         map[string]string `json:"env,omitempty" doc:"credentials such as AWS_ACCESS_KEY_ID"`
-	KeepDaily   int               `json:"keep_daily,omitempty" minimum:"0" maximum:"365"`
-	KeepWeekly  int               `json:"keep_weekly,omitempty" minimum:"0" maximum:"104"`
-	KeepMonthly int               `json:"keep_monthly,omitempty" minimum:"0" maximum:"120"`
-	Schedule    string            `json:"schedule,omitempty" maxLength:"32" doc:"daily HH:MM, weekly <mon…sun> HH:MM (the server's time; daily alone is daily 03:00), or empty for by hand only"`
+	Name       string            `json:"name" pattern:"^[a-z0-9][a-z0-9_-]{0,31}$" doc:"not digits alone: a number names a target by its id"`
+	Type       string            `json:"type" enum:"local,sftp,s3,b2,rest"`
+	Repository string            `json:"repository" minLength:"1" doc:"restic repository: /path, sftp:user@host:/path, s3:https://…/bucket, b2:bucket, rest:https://…"`
+	Password   string            `json:"password,omitempty" doc:"repository password (generated when empty; keep it!)"`
+	Env        map[string]string `json:"env,omitempty" doc:"credentials such as AWS_ACCESS_KEY_ID"`
+	// The retention: a field left out is the default (7 daily, 4 weekly, 3
+	// monthly); 0/0/0 is refused, as an update refuses it — retention with
+	// nothing to keep would forget every snapshot.
+	KeepDaily   *int   `json:"keep_daily,omitempty" minimum:"0" maximum:"365" doc:"daily snapshots to keep (7 when left out; not all three 0)"`
+	KeepWeekly  *int   `json:"keep_weekly,omitempty" minimum:"0" maximum:"104" doc:"weekly snapshots to keep (4 when left out)"`
+	KeepMonthly *int   `json:"keep_monthly,omitempty" minimum:"0" maximum:"120" doc:"monthly snapshots to keep (3 when left out)"`
+	Schedule    string `json:"schedule,omitempty" maxLength:"32" doc:"daily HH:MM, weekly <mon…sun> HH:MM (the server's time; daily alone is daily 03:00), or empty for by hand only"`
 	// ScheduleScope is what the schedule backs up, as backups-run takes it.
 	ScheduleScope string `json:"schedule_scope,omitempty" maxLength:"300" doc:"what the schedule backs up: server (the default), user:<login>, site:<domain> or db:<name>"`
 }
@@ -525,7 +528,7 @@ type BackupRunRequest struct {
 // RestoreRequest restores a snapshot.
 type RestoreRequest struct {
 	Target   string   `json:"target" minLength:"1"`
-	Snapshot string   `json:"snapshot" minLength:"1"`
+	Snapshot string   `json:"snapshot" pattern:"^([0-9a-f]{8,64}|latest)$" doc:"a snapshot's id, 8 of its characters at least, or latest: the newest snapshot this server's panel made in the repository (with a scope, the newest that holds it)"`
 	Include  []string `json:"include,omitempty" doc:"paths to restore (all when empty)"`
 	InPlace  bool     `json:"in_place,omitempty" doc:"restore to / (requires include or a scope; the web root and the panel's configuration only); otherwise to /var/lib/monopanel-agent/restore/<snapshot>"`
 	// Scope restores a part of the snapshot by what it is rather than by
@@ -539,7 +542,7 @@ type SnapshotEntry struct {
 	Type  string `json:"type" doc:"dir, file or symlink"`
 	Path  string `json:"path"`
 	Size  int64  `json:"size,omitempty"`
-	MTime string `json:"mtime,omitempty"`
+	MTime string `json:"mtime,omitempty" doc:"the modification time; an entry without one has no size known either"`
 }
 
 // SnapshotListing is what a directory of a snapshot holds; at its top, the

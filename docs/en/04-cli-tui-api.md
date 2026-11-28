@@ -133,18 +133,42 @@ mp dns-provider add <name> --type cloudflare --cred CLOUDFLARE_DNS_API_TOKEN=…
 
 mp backup target add <name> --type local|sftp|s3|b2|rest --repo … [--password …|--password-stdin] [--env KEY=…|--env-stdin]
                    [--schedule "daily 03:00"|"weekly sun 03:00"] [--scope server|user:<login>|site:<domain>|db:<name>] [--keep-daily 7] [--keep-weekly 4] [--keep-monthly 3]
+                                     # the name is not digits alone (a number names a target by its id); a local repository is a clean
+                                     # absolute path without spaces outside the system's directories (/etc, /usr, /run, /root, …), the web
+                                     # root (itself included), /etc/monopanel and the agent's directories — the rules the agent runs restic
+                                     # by, anything else is refused (422); --env takes one variable a flag (a value may hold commas);
+                                     # a retention of 0/0/0 is refused, as by set
 mp backup target set <name> [--schedule "daily HH:MM"|"weekly <mon…sun> HH:MM"|none] [--scope …] [--keep-daily N] [--keep-weekly N] [--keep-monthly N]
                                      # --scope — what the schedule backs up, as mp backup run takes it: the whole server (the default), an account, a site or a database
                                      # the schedule is in the server's time; daily alone is 03:00; a run by hand does not move the planned one,
                                      # one missed while the server was down runs once it is up; list shows the next run
-mp backup run [--target …] [--scope server|user:<login>|site:<domain>|db:<name>]   # server — the web root, the panel's configuration, certificates and ACME, database dumps, the panel's database and the mailboxes (/var/mail/monopanel, once the mail is installed); the DKIM keys stay out
-mp backup list [--target …] [-n 50] | snapshots [--target …]   # status: running, done, partial (a snapshot without some files), failed
-mp backup ls <snapshot> [directory] [--target …]   # what a directory of a snapshot holds (without one, the snapshot's paths): type, size, time — to pick what to restore, down to a file
-mp backup restore <snapshot> [--target …] [--scope user:<login>|site:<domain>|db:<name>] [--in-place]   # by scope: an account — its home and its databases, a site — its files,
+                                     # retention runs after each run, for each scope (server, account, site, database) and host on its own
+                                     # once the account, site or database a target's schedule backs up is deleted, the schedule is turned
+                                     # off (by hand, the scope stays); the audit log and the log of the deleting job say so; a schedule is
+                                     # turned on again only with a scope the panel has (422 otherwise, without --scope too)
+mp backup target list | rm <name>    # a target is named by its name or, when no target has that name, its id; rm forgets the target (the
+                                     # repository's data stays) and removes the repository's local restic cache unless another target uses
+                                     # it; restic removes the cache of a repository it could not reach once it is unused for 30 days
+mp backup run --target … [--scope server|user:<login>|site:<domain>|db:<name>]   # server — the web root, the panel's configuration, certificates and ACME, database dumps, the panel's database and the mailboxes (/var/mail/monopanel, once the mail is installed); the DKIM keys stay out
+                                     # the first run creates the repository; where runs of the target made snapshots and restic finds no
+                                     # repository any more (a disk not mounted), the run fails rather than make a new one in its place
+mp backup list [--target …] [-n 50] | snapshots --target …   # status: running, done, partial (a snapshot without some files), failed;
+                                     # a target that has not run yet has no snapshots (its first run creates the repository);
+                                     # snapshots, ls and restore install restic where it is not yet (a new server, an old one's repository);
+                                     # HOST is the snapshot's server: a repository servers share holds each one's
+mp backup ls <snapshot> [directory] --target …   # what a directory of a snapshot holds (without one, the snapshot's paths, the dumps with their size): type, size, time —
+                                     # to pick what to restore, down to a file; a path the snapshot does not hold is an error
+mp backup restore <snapshot> --target … [--scope user:<login>|site:<domain>|db:<name>] [--in-place]   # by scope: an account — its home and its databases, a site — its files,
                                      # a database — in place its dump is loaded back as its own account (tables replaced), aside as a .sql file;
                                      # the panel finds the paths and dumps in the snapshot; the whole snapshot goes aside only
-mp backup restore <snapshot> [--target …] [--include path…] [--in-place]   # a snapshot with device files, FIFOs, sockets or
+                                     # <snapshot> is an id (8 characters or more) or latest: the newest snapshot this server's panel made
+                                     # (another server's in a shared repository by its id only), with --scope the newest of them that holds
+                                     # the scope; an unknown snapshot is refused at once (404), no job is queued
+mp backup restore <snapshot> --target … [--include path…] [--in-place]   # a snapshot with device files, FIFOs, sockets or
                                      # set-user-ID/set-group-ID files in the paths chosen the job refuses, naming the first — choose paths without them
+                                     # --include takes one path a flag (a path may hold commas; a list "a,/b" in one flag is refused, exit 2);
+                                     # a database dump chosen in place by its path is loaded into its database and removed, as with
+                                     # --scope db:; the panel's database copy (panel.db) goes aside only
                                      # --in-place into the home of an account or the tree of a site being deleted is refused;
                                      # mp user rm and mp site rm refuse (409) while such a restore is queued or running
 

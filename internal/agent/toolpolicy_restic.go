@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
+	"net/http"
 	"os"
 	"os/exec"
 	"path"
@@ -21,6 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"monopanel/internal/config"
+	"monopanel/internal/resticrepo"
 )
 
 // RestoreDir is where a snapshot restored aside lands, as
@@ -51,15 +52,14 @@ var (
 	resticScopeRe    = regexp.MustCompile(`^scope=(server|user:[a-z_][a-z0-9_-]{0,31}|site:[A-Za-z0-9][A-Za-z0-9.-]{0,252}|db:[A-Za-z0-9_]{1,64})$`)
 	resticKeepRe     = regexp.MustCompile(`^[0-9]{1,4}$`)
 	envKeyRe         = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
-	sftpHostRe       = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*|\[[0-9A-Fa-f:.]+\])$`)
-	sftpUserRe       = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]*$`)
 )
 
 // resticEnvPrefixes are the variables a repository's credentials come in.
 var resticEnvPrefixes = []string{"RESTIC_", "AWS_", "B2_", "AZURE_", "GOOGLE_", "OS_", "SWIFT_"}
 
 // planRestic: the repository's snapshots, its config (does it exist), init,
-// a backup of what the panel backs up, retention, the entries of one
+// a backup of what the panel backs up, retention by scope (a backup's tags:
+// its paths change from run to run with the dumps' directory), the entries of one
 // directory of a snapshot (ls, for picking what to restore), and a restore
 // aside or in place (internal/api/ops_backup.go). -o/--option (sftp.command and
 // rclone.program run a program), --password-command, --repository-file,
@@ -80,9 +80,16 @@ func (s *Server) planRestic(c *toolCall) (*toolPlan, error) {
 	case equalArgs(a, []string{"snapshots", "--json", "--tag", "monopanel"}),
 		equalArgs(a, []string{"cat", "config"}),
 		equalArgs(a, []string{"init"}):
-	case len(a) == 10 && a[0] == "forget" && a[1] == "--prune" && a[2] == "--tag" && a[3] == "monopanel" &&
-		a[4] == "--keep-daily" && resticKeepRe.MatchString(a[5]) && a[6] == "--keep-weekly" && resticKeepRe.MatchString(a[7]) &&
-		a[8] == "--keep-monthly" && resticKeepRe.MatchString(a[9]):
+	case len(a) == 12 && a[0] == "forget" && a[1] == "--prune" && a[2] == "--tag" && a[3] == "monopanel" &&
+		a[4] == "--group-by" && a[5] == "host,tags" &&
+		a[6] == "--keep-daily" && resticKeepRe.MatchString(a[7]) && a[8] == "--keep-weekly" && resticKeepRe.MatchString(a[9]) &&
+		a[10] == "--keep-monthly" && resticKeepRe.MatchString(a[11]):
+		// Retention runs after every backup, and the cache is the agent's:
+		// restic drops the cache directories of repositories it has not
+		// opened for 30 days — those of targets removed while their
+		// repository was out of reach, or before the panel removed caches
+		// along with their target (resticCacheEntry).
+		plan.args = append(append([]string{}, a...), "--cleanup-cache")
 	case len(a) >= 7 && a[0] == "backup" && a[1] == "--json" && a[2] == "--tag" && a[3] == "monopanel" && a[4] == "--tag" && resticScopeRe.MatchString(a[5]):
 		for _, p := range a[6:] {
 			if err := s.resticBackupPath(p); err != nil {
@@ -229,74 +236,24 @@ func (s *Server) resticEnv(env []string) ([]string, error) {
 	return append(out, "RESTIC_CACHE_DIR="+s.resticCacheDir()), nil
 }
 
-// checkResticRepository accepts the backends the panel offers: a local
-// directory, sftp, s3, b2 and rest (apitypes.BackupTargetRequest). rclone,
-// whose program and flags the repository string reaches, is not one. An sftp
-// host that starts with "-" would be an option to the ssh restic runs as
-// root (-oProxyCommand=…).
+// checkResticRepository accepts the backends the panel offers, by the rules
+// the API checks a target's repository with when it is registered
+// (resticrepo.Check): a local directory, sftp, s3, b2 and rest.
 func (s *Server) checkResticRepository(repo string) error {
-	refuse := func(why string) error { return notAllowed("the repository "+strconv.Quote(repo), why) }
-	if repo == "" {
-		return refuse("RESTIC_REPOSITORY is required")
-	}
-	if strings.ContainsAny(repo, " \t\r\n\x00") {
-		return refuse("no whitespace")
-	}
-	switch {
-	case strings.HasPrefix(repo, "/"):
-		if !cleanAbs(repo) || repo == "/" {
-			return refuse("a clean absolute directory")
-		}
-		for _, d := range []string{"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/boot", "/dev", "/proc", "/sys",
-			"/run", "/root", "/var/spool", s.cfg.WWWRoot, s.cfg.ConfigDir, "/var/lib/monopanel-agent", "/var/cache/monopanel-agent"} {
-			if atOrBelow(repo, d) {
-				return refuse("restic writes into the repository as root, and " + d + " is the system's")
-			}
-		}
-	case strings.HasPrefix(repo, "sftp:"):
-		if _, err := parseSFTPRepository(repo); err != nil {
-			return refuse(err.Error())
-		}
-	case strings.HasPrefix(repo, "s3:"), strings.HasPrefix(repo, "b2:"), strings.HasPrefix(repo, "rest:"):
-	default:
-		return refuse("the panel's backends are a local directory, sftp, s3, b2 and rest")
+	if err := resticrepo.Check(repo, s.cfg.WWWRoot, s.cfg.ConfigDir); err != nil {
+		return notAllowed("the repository "+strconv.Quote(repo), err.Error())
 	}
 	return nil
 }
 
 // sftpRemote is the server of an sftp repository as restic has ssh connect
-// to it: [-p port] [-l user] host.
-type sftpRemote struct {
-	user, host, port string
-}
+// to it.
+type sftpRemote = resticrepo.SFTPRemote
 
-// parseSFTPRepository reads the server of sftp:[user@]host:/path or
-// sftp://[user@]host[:port]//path the way restic reads it.
+// parseSFTPRepository reads the server of an sftp repository the way restic
+// reads it (resticrepo.ParseSFTP).
 func parseSFTPRepository(repo string) (sftpRemote, error) {
-	var r sftpRemote
-	if strings.HasPrefix(repo, "sftp://") {
-		u, err := url.Parse(repo)
-		if err != nil {
-			return r, err
-		}
-		r.user, r.host, r.port = u.User.Username(), u.Hostname(), u.Port()
-		if strings.Contains(u.Host, ":") && u.Port() == "" && !strings.HasPrefix(u.Host, "[") {
-			return r, errors.New("a port is a number")
-		}
-	} else {
-		hostPart, _, ok := strings.Cut(strings.TrimPrefix(repo, "sftp:"), ":")
-		if !ok {
-			return r, errors.New("sftp:[user@]host:/path")
-		}
-		r.host = hostPart
-		if i := strings.LastIndex(hostPart, "@"); i >= 0 {
-			r.user, r.host = hostPart[:i], hostPart[i+1:]
-		}
-	}
-	if !sftpHostRe.MatchString(r.host) || (r.user != "" && !sftpUserRe.MatchString(r.user)) {
-		return r, errors.New("the host and user are names (ssh would take one starting with - for an option)")
-	}
-	return r, nil
+	return resticrepo.ParseSFTP(repo)
 }
 
 // resticCacheDir is restic's cache directory: resticCacheDir, or a test's.
@@ -313,6 +270,44 @@ func (s *Server) resticTmpDir() string {
 		return s.resticTmp
 	}
 	return resticTmpDir
+}
+
+// ResticCacheDir is where restic keeps the cache of a repository as
+// <ResticCacheDir>/<the repository's id> (restic cat config): the API names
+// that directory for removal when it forgets a target (RemovePaths).
+const ResticCacheDir = resticCacheDir
+
+// resticRepoIDRe is a repository's id, the name of its cache directory.
+var resticRepoIDRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// resticCacheEntry tells the cache directory of one repository in restic's
+// cache: what RemovePaths takes away, recursively, for the API once it forgot
+// the repository's target. Nothing else of the cache is the API's to name.
+func (s *Server) resticCacheEntry(p string) bool {
+	return filepath.Dir(p) == s.resticCacheDir() && resticRepoIDRe.MatchString(filepath.Base(p))
+}
+
+// removeResticCache removes the cache directory p of one repository: a
+// cache only, which restic makes again the next time it opens the
+// repository. The cache directory is root's and 0700 (ensureRootDir), so
+// nothing in it is anybody else's to swap for a symlink meanwhile, and
+// os.RemoveAll follows none.
+func (s *Server) removeResticCache(p string, recursive bool) (bool, error) {
+	if !recursive {
+		return false, &Error{Status: http.StatusBadRequest, Message: "a repository's cache is a tree: recursive removal only"}
+	}
+	if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	fd, err := ensureRootDirAs(s.resticCacheDir(), 0o700, s.rootUID)
+	if err != nil {
+		return false, &Error{Status: http.StatusForbidden, Message: "remove " + p, Output: err.Error()}
+	}
+	unix.Close(fd) //nolint:errcheck // a directory opened for its owner
+	if err := os.RemoveAll(p); err != nil {
+		return false, &Error{Message: "remove " + p, Output: err.Error()}
+	}
+	return true, nil
 }
 
 // ensureResticCache makes restic's cache directory, root's and 0700.

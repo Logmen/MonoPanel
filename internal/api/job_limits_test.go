@@ -38,7 +38,10 @@ func TestJobLimitsFitTheirWork(t *testing.T) {
 	}
 
 	// What a backup and a restore have the agent give restic fits in them.
-	f.agent.ToolOutput["restic"] = `{"message_type":"summary","snapshot_id":"0123456789abcdef","total_files_processed":1,"total_bytes_processed":1,"data_added":1}`
+	// One answer for every restic run: the backup's summary, and the
+	// snapshot a restore looks up before it is queued.
+	f.agent.ToolOutput["restic"] = `{"message_type":"summary","snapshot_id":"0123456789abcdef","total_files_processed":1,"total_bytes_processed":1,"data_added":1}` + "\n" +
+		`[{"id":"0123456789abcdef","short_id":"01234567","time":"2026-11-27T03:00:00Z","paths":["/var/www/alex"],"tags":["monopanel","scope=user:alex"]}]`
 	f.call(http.MethodPost, "/backups/targets", map[string]any{"name": "local", "type": "local", "repository": "/srv/backup"}, http.StatusCreated, nil)
 	var run, restore apitypes.JobRef
 	f.call(http.MethodPost, "/backups/run", map[string]any{"target": "local", "scope": "user:alex"}, http.StatusAccepted, &run)

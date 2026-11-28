@@ -560,6 +560,15 @@ func (a *Agent) restic(args []string) (*agent.ToolResponse, error) {
 			b.Write(line)
 			b.WriteByte('\n')
 		}
+		// The directory itself first, as restic lists it: the panel tells
+		// an empty directory from a path the snapshot does not hold by it.
+		if info, err := os.Lstat(dir); err == nil {
+			kind, size := "dir", int64(0)
+			if !info.IsDir() {
+				kind, size = "file", info.Size()
+			}
+			node(filepath.Base(dir), kind, dir, size, info.ModTime())
+		}
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
 			info, err := e.Info()

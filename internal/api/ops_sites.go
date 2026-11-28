@@ -1683,6 +1683,7 @@ func (s *Server) jobSiteDelete(ctx context.Context, jc *jobs.Context) error {
 	if err := s.db.DeleteSite(context.WithoutCancel(ctx), site.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
+	s.retireBackupScopes(context.WithoutCancel(ctx), "the site was deleted", jc.Logf, "site:"+site.Domain)
 	// The site's logs are not in its tree: a purge takes them along, as an
 	// account's purge takes its log directory; else they stay, and the job
 	// says where (t3a.qaj.kz, 26.11.2026: its four logs kept rotating).

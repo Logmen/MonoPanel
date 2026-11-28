@@ -378,6 +378,7 @@ func (s *Server) registerDB() {
 		}
 		s.pmaDropDatabases(ctx, db.Name)
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "db.delete", Target: db.Name, IP: requestInfo(ctx).IP})
+		s.retireBackupScopes(context.WithoutCancel(ctx), "the database was deleted", func(format string, args ...any) { s.log.Info(fmt.Sprintf(format, args...)) }, "db:"+db.Name)
 		return nil, nil
 	})
 

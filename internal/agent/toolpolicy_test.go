@@ -213,7 +213,7 @@ func TestToolPolicyAcceptsThePanelsCallsDebian(t *testing.T) {
 		{"backup user", withEnv(tc(modeTool, "restic", "backup", "--json", "--tag", "monopanel", "--tag", "scope=user:alex", home), repo...)},
 		{"backup site", withEnv(tc(modeTool, "restic", "backup", "--json", "--tag", "monopanel", "--tag", "scope=site:shop.example.com", site), repo...)},
 		{"backup db", withEnv(tc(modeTool, "restic", "backup", "--json", "--tag", "monopanel", "--tag", "scope=db:alex_wp", filepath.Join(run, "alex_wp.sql")), repo...)},
-		{"forget", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3"), repo...)},
+		{"forget", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3"), repo...)},
 		{"restore aside", withEnv(tc(modeTool, "restic", "restore", "1a2b3c4d", "--target", filepath.Join(RestoreDir, "1a2b3c4d")), repo...)},
 		{"restore aside latest", withEnv(tc(modeTool, "restic", "restore", "latest", "--target", filepath.Join(RestoreDir, "latest"), "--include", "/var/lib/monopanel/certs"), repo...)},
 		{"restore in place", withEnv(tc(modeTool, "restic", "restore", "1a2b3c4d", "--target", "/", "--include", home, "--include", filepath.Join(s.cfg.ConfigDir, "templates")), repo...)},
@@ -435,7 +435,12 @@ func TestToolPolicyRefusesTheRest(t *testing.T) {
 		{"restic in place etc", withEnv(tc(modeTool, "restic", "restore", "latest", "--target", "/", "--include", "/etc"), repo...)},
 		{"restic in place unclean", withEnv(tc(modeTool, "restic", "restore", "latest", "--target", "/", "--include", home+"/../../etc"), repo...)},
 		{"restic exclude", withEnv(tc(modeTool, "restic", "restore", "latest", "--target", filepath.Join(RestoreDir, "latest"), "--exclude", "x"), repo...)},
-		{"restic forget", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--keep-daily", "-1", "--keep-weekly", "4", "--keep-monthly", "3"), repo...)},
+		{"restic forget", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags", "--keep-daily", "-1", "--keep-weekly", "4", "--keep-monthly", "3"), repo...)},
+		// by host and paths, restic's own grouping, every snapshot with a dump is a group of its own and kept
+		{"restic forget by paths", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3"), repo...)},
+		// by tags alone, a repository two servers share would forget one's snapshots for the other's
+		{"restic forget across hosts", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3"), repo...)},
+		{"restic forget other tags", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "other", "--group-by", "host,tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3"), repo...)},
 		{"restic key list", withEnv(tc(modeTool, "restic", "key", "list"), repo...)},
 		{"restic dump", withEnv(tc(modeTool, "restic", "dump", "latest", "/etc/shadow"), repo...)},
 		{"restic masterkey", withEnv(tc(modeTool, "restic", "cat", "masterkey"), repo...)},
@@ -458,6 +463,10 @@ func TestToolPolicyRefusesTheRest(t *testing.T) {
 		{"restic local root", withEnv(tc(modeTool, "restic", "init"), "RESTIC_REPOSITORY=/", "RESTIC_PASSWORD=x")},
 		{"restic local www", withEnv(tc(modeTool, "restic", "init"), "RESTIC_REPOSITORY="+home, "RESTIC_PASSWORD=x")},
 		{"restic local relative", withEnv(tc(modeTool, "restic", "init"), "RESTIC_REPOSITORY=repo", "RESTIC_PASSWORD=x")},
+		{"restic local run", withEnv(tc(modeTool, "restic", "init"), "RESTIC_REPOSITORY=/run/x", "RESTIC_PASSWORD=x")},
+		{"restic local web root", withEnv(tc(modeTool, "restic", "init"), "RESTIC_REPOSITORY="+www, "RESTIC_PASSWORD=x")},
+		{"restic local space", withEnv(tc(modeTool, "restic", "init"), "RESTIC_REPOSITORY=/var/backups/a b", "RESTIC_PASSWORD=x")},
+		{"restic local trailing slash", withEnv(tc(modeTool, "restic", "init"), "RESTIC_REPOSITORY=/var/backups/x/", "RESTIC_PASSWORD=x")},
 		{"restic newline", withEnv(tc(modeTool, "restic", "init"), "RESTIC_REPOSITORY=/var/backups/x\nRESTIC_PASSWORD_COMMAND=sh", "RESTIC_PASSWORD=x")},
 		{"restic stream", withEnv(tc(modeStreamOut, "restic", "snapshots", "--json", "--tag", "monopanel"), repo...)},
 		// tar --create

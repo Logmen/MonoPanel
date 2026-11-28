@@ -1017,13 +1017,13 @@ func startSSHMaster(ctx context.Context, r sftpRemote) (*sshMaster, error) {
 		os.RemoveAll(dir) //nolint:errcheck // the directory just made
 		return nil, fmt.Errorf("the ssh control socket %q: not a path restic can be given", sock)
 	}
-	host := strings.TrimSuffix(strings.TrimPrefix(r.host, "["), "]")
+	host := strings.TrimSuffix(strings.TrimPrefix(r.Host, "["), "]")
 	var to []string
-	if r.port != "" {
-		to = append(to, "-p", r.port)
+	if r.Port != "" {
+		to = append(to, "-p", r.Port)
 	}
-	if r.user != "" {
-		to = append(to, "-l", r.user)
+	if r.User != "" {
+		to = append(to, "-l", r.User)
 	}
 	args := append([]string{"-N", "-T", "-o", "BatchMode=yes", "-o", "ControlMaster=yes", "-o", "ControlPath=" + sock, "-o", "ControlPersist=no"}, sshMasterOptions...)
 	args = append(append(args, to...), "--", host)

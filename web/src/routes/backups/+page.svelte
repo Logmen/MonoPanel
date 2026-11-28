@@ -144,7 +144,8 @@
   type RestoreKind = ScopeKind | 'paths';
   const restoreKinds: RestoreKind[] = ['server', 'user', 'site', 'db', 'paths'];
   let rest = $state<{ snap: any; where: 'aside' | 'inplace'; kind: RestoreKind; arg: string; include: string; sure: boolean } | null>(null);
-  const includes = $derived(rest ? rest.include.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean) : []);
+  // One path a line: a file name may hold a comma, as the CLI's --include takes it.
+  const includes = $derived(rest ? rest.include.split('\n').map((s) => s.trim()).filter(Boolean) : []);
   const badInclude = $derived(rest?.kind === 'paths' ? (includes.find((p) => !p.startsWith('/')) ?? '') : '');
   const restoreReady = $derived(!!rest && (rest.kind === 'server' ? rest.where === 'aside' : rest.kind === 'paths' ? !badInclude && (rest.where === 'aside' || includes.length > 0) : rest.arg.trim() !== ''));
   const canRestore = $derived(restoreReady && (rest?.where === 'aside' || !!rest?.sure));
@@ -173,9 +174,9 @@
   const crumbs = $derived(browse.path ? browse.path.split('/').filter(Boolean).map((_, i, all) => ({ name: all[i], path: '/' + all.slice(0, i + 1).join('/') })) : []);
   function togglePath(p: string) {
     if (!rest) return;
-    rest.include = (includes.includes(p) ? includes.filter((x) => x !== p) : [...includes, p]).join(', ');
+    rest.include = (includes.includes(p) ? includes.filter((x) => x !== p) : [...includes, p]).join('\n');
   }
-  function addPath(p: string) { if (rest && !includes.includes(p)) rest.include = [...includes, p].join(', '); }
+  function addPath(p: string) { if (rest && !includes.includes(p)) rest.include = [...includes, p].join('\n'); }
   async function restore() {
     if (!rest || !snaps || !canRestore) return;
     const body: Record<string, unknown> = { target: snaps.target, snapshot: rest.snap.short_id || rest.snap.id };
@@ -274,13 +275,13 @@
           <input type="checkbox" checked={includes.includes(e.path)} onchange={() => togglePath(e.path)} aria-label={e.path} />
           <Icon name={e.type === 'dir' ? 'archive' : 'file'} size={12} />
           {#if e.type === 'dir'}<button type="button" class="font-mono text-left break-all hover:text-accent" onclick={() => browseTo(e.path)}>{e.name}/</button>{:else}<span class="font-mono break-all">{e.name}{e.type === 'symlink' ? ' →' : ''}</span>{/if}
-          <span class="ml-auto text-muted tabular-nums whitespace-nowrap">{e.type === 'file' ? bytes(e.size) : ''}{#if e.mtime} · {when(e.mtime)}{/if}</span>
+          <span class="ml-auto text-muted tabular-nums whitespace-nowrap">{e.type === 'file' && (e.mtime || e.size) ? bytes(e.size) : ''}{#if e.mtime} · {when(e.mtime)}{/if}</span>
         </div>{:else}{#if !browse.busy && !browse.error}<p class="text-muted p-2">{t('backups.browseEmpty')}</p>{/if}{/each}
         {#if browse.truncated}<p class="text-warn p-2">{t('backups.browseTruncated')}</p>{/if}
       </div>
     </div>
     <div>
-      <label class="label" for="rinc">{t('backups.pathsComma')}</label>
+      <label class="label" for="rinc">{t('backups.pathsLines')}</label>
       <textarea id="rinc" class="input font-mono text-xs h-16" bind:value={rest.include} placeholder={rest.where === 'inplace' ? t('backups.pathsRequired') : t('backups.pathsPlaceholder')}></textarea>
       {#if rest.snap.paths?.length}<div class="flex flex-wrap gap-1 mt-1.5">{#each rest.snap.paths as p}<button type="button" class="tag tag-muted hover:text-ink cursor-pointer max-w-full whitespace-normal break-all text-left" onclick={() => addPath(p)}>+ {p}</button>{/each}</div>{/if}
       {#if badInclude}<p class="text-xs text-danger mt-1">{t('backups.pathAbsolute', { path: badInclude })}</p>{/if}
