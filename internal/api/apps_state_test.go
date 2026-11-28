@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"monopanel/internal/apitypes"
+	"monopanel/internal/store"
 )
 
 const appUnit = "monopanel-app-alex-bot.service"
@@ -111,5 +112,50 @@ func TestRefreshAppUnitsRewritesEveryApp(t *testing.T) {
 	}
 	if act := f.agent.UnitAction(appUnit); act != "restart" {
 		t.Errorf("the refresh acted on the service: %q", act)
+	}
+}
+
+// Up to 0.9.13 a % in a command was systemd's, and %% the only way to write
+// one (date +%%F). Now that a command runs as typed, the first start of
+// 0.9.14 writes each stored %% as the % it gave, once — with the audit log
+// saying so — and a %% typed afterwards stays as typed.
+func TestRefreshAppUnitsUnescapesPercentsOnce(t *testing.T) {
+	f := appFixture(t)
+	f.call(http.MethodPost, "/users/alex/apps", map[string]any{"name": "bot", "command": "/usr/bin/python3 -m http.server"}, http.StatusCreated, nil)
+	u, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := f.db.GetAppByName(f.ctx, u.ID, "bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As 0.9.13 stored it: %% for a %, %%%% for two.
+	a.Command = "/usr/bin/python3 -m http.server --stamp +%%F --rate 50%%%% --as %s"
+	if err := f.db.UpdateApp(f.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	f.db.DeleteSetting(f.ctx, settingAppPercents)
+	f.s.refreshAppUnits(context.Background())
+	const moved = "/usr/bin/python3 -m http.server --stamp +%F --rate 50%% --as %s"
+	if got, _ := f.db.GetAppByName(f.ctx, u.ID, "bot"); got == nil || got.Command != moved {
+		t.Fatalf("the stored command after the first start: %+v", got)
+	}
+	if unit, _ := f.agent.File(appUnitPath); !strings.Contains(unit, "\nExecStart=/usr/bin/python3 -m http.server --stamp +%%F --rate 50%%%% --as %%s\n") {
+		t.Errorf("the unit after the first start:\n%s", unit)
+	}
+	entries, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Action: "app.update"})
+	if len(entries) != 1 || entries[0].Actor != "system" || entries[0].Target != "alex/bot" || entries[0].Details["was"] != a.Command || entries[0].Details["command"] != moved {
+		t.Fatalf("audit: %+v", entries)
+	}
+	// Once: the %% left now is a % 0.9.13 wrote as %%%%, and one typed since
+	// is the user's.
+	f.call(http.MethodPatch, "/users/alex/apps/bot", map[string]any{"command": "/usr/bin/python3 -m http.server --sep %%"}, http.StatusOK, nil)
+	f.s.refreshAppUnits(context.Background())
+	if got, _ := f.db.GetAppByName(f.ctx, u.ID, "bot"); got == nil || got.Command != "/usr/bin/python3 -m http.server --sep %%" {
+		t.Fatalf("the second start changed the command: %+v", got)
+	}
+	if entries, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Action: "app.update", Limit: 10}); len(entries) != 2 || entries[0].Actor == "system" {
+		t.Fatalf("audit after the second start: %+v", entries)
 	}
 }
