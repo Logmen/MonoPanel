@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, ApiError, certDay } from '$lib/api';
+  import { api, ApiError, bytes, certDay } from '$lib/api';
   import { auth, notify } from '$lib/state.svelte';
   import PageHead from '$lib/components/PageHead.svelte';
   import Skeleton from '$lib/components/Skeleton.svelte';
@@ -68,6 +68,18 @@
   };
   // Адреса пересылки вводят через запятую или столбиком — пробелов в адресе не бывает.
   const addressList = (s: string) => s.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+  // An alias's recipients, each once: a row saved before 0.9.14 may repeat
+  // one, in another case too (the API folds them since, and so do the CLI
+  // and the TUI).
+  const recipientList = (s: string) => {
+    const seen = new Set<string>();
+    return addressList(s).filter((x) => {
+      const k = x.toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  };
 
   // Всё разом: статус опрашивает почтовые порты, и ждать его, чтобы потом
   // сходить ещё три раза подряд, — это лишняя секунда на пустом месте.
@@ -448,13 +460,14 @@
       <button class="btn btn-primary">{t('mail.createBox')}</button>
     </form>
     <div class="card overflow-x-auto p-0 rise">
-      <table class="tbl"><thead><tr><th>{t('mail.address')}</th><th>{t('common.name')}</th><th>{t('mail.quota')}</th><th>{t('mail.state')}</th><th></th></tr></thead>
+      <table class="tbl"><thead><tr><th>{t('mail.address')}</th><th>{t('common.name')}</th><th>{t('mail.quota')}</th><th>{t('mail.used')}</th><th>{t('mail.state')}</th><th></th></tr></thead>
         <tbody>
           {#each boxes as b, i}
             <tr class="rise" style="--i:{i}">
               <td data-label={t('mail.address')} class="font-mono font-medium">{b.address}</td>
               <td data-label={t('common.name')}>{b.name || '—'}</td>
               <td data-label={t('mail.quota')} class="tabular-nums">{b.quota_mb ? t('mail.mb', { n: b.quota_mb }) : t('mail.noLimit')}</td>
+              <td data-label={t('mail.used')} class="tabular-nums text-muted">{bytes(b.size_bytes)}</td>
               <td data-label={t('mail.state')}><span class={b.active ? 'text-ok' : 'text-muted'}>{b.active ? t('mail.boxActive') : t('mail.boxDisabled')}</span></td>
               <td data-label=""><div class="row-actions">
                 <button class="btn btn-sm" onclick={() => editBox(b)} title={t('mail.editBox')}><Icon name="pencil" size={13} /></button>
@@ -464,7 +477,7 @@
               </div></td>
             </tr>
           {/each}
-          {#if !boxes.length}<Empty text={t('mail.noBoxes')} cols={5} />{/if}
+          {#if !boxes.length}<Empty text={t('mail.noBoxes')} cols={6} />{/if}
         </tbody></table>
     </div>
   {:else}
@@ -480,9 +493,9 @@
           {#each aliases as a, i}
             <tr class="rise" style="--i:{i}">
               <td data-label={t('mail.address')} class="font-mono font-medium">{a.address}</td>
-              <td data-label={t('mail.colDest')} class="font-mono text-xs break-all">{addressList(a.destination).join(', ')}</td>
+              <td data-label={t('mail.colDest')} class="font-mono text-xs break-all">{recipientList(a.destination).join(', ')}</td>
               <td data-label=""><div class="row-actions">
-                <button class="btn btn-sm" onclick={() => (aliasEdit = { address: a.address, destinations: addressList(a.destination).join('\n') })} title={t('mail.editAlias')}><Icon name="pencil" size={13} /></button>
+                <button class="btn btn-sm" onclick={() => (aliasEdit = { address: a.address, destinations: recipientList(a.destination).join('\n') })} title={t('mail.editAlias')}><Icon name="pencil" size={13} /></button>
                 <button class="btn btn-danger btn-sm" onclick={() => (del = { kind: 'alias', name: a.address, note: t('mail.delAliasNote') })} title={t('common.delete')}><Icon name="trash" size={13} /></button>
               </div></td>
             </tr>
@@ -508,6 +521,7 @@
           <div class="font-mono text-xs break-all select-all">{r.value}</div>
           {#if r.found && r.status !== 'ok'}<div class="text-xs text-muted mt-1 break-all">{t('mail.dnsNow', { found: r.found })}</div>{/if}
           {#if r.note}<div class="text-xs text-muted mt-1">{r.note}</div>{/if}
+          {#if r.warning}<div class="text-xs text-warn mt-1">{r.warning}</div>{/if}
         </div>
       {/each}
     </div>

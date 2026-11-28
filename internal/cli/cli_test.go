@@ -1930,3 +1930,37 @@ func TestSitePHPFlagsAndProxy(t *testing.T) {
 		}
 	}
 }
+
+// What a mail command says it did names the domain or the address the way the
+// panel keeps it, whatever spelling it was given (the API takes any).
+func TestMailName(t *testing.T) {
+	for in, want := range map[string]string{
+		"TMLD.EXAMPLE.NET":      "tmld.example.net",
+		" tmld.example.net. ":   "tmld.example.net",
+		"Box@TMLD.Example.NET.": "box@tmld.example.net",
+		"@example.com":          "@example.com",
+	} {
+		if got := mailName(in); got != want {
+			t.Errorf("mailName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// mp mail domain dkim speaks of the previous selector's record only where the
+// domain had a key: one added with --no-dkim gets its first (5.2).
+func TestMailDKIMSaysWhetherAKeyWasReplaced(t *testing.T) {
+	newFakeAPI(t, map[string]fakeResp{
+		"GET /mail/domains":                          {body: []map[string]any{{"name": "plain.example.net"}, {"name": "keyed.example.net", "dkim_selector": "mp20261127"}}},
+		"POST /mail/domains/plain.example.net/dkim":  {body: map[string]any{"name": "plain.example.net", "dkim_selector": "mp20261128"}},
+		"POST /mail/domains/Keyed.example.net./dkim": {body: map[string]any{"name": "keyed.example.net", "dkim_selector": "mp20261128"}},
+	})
+	previous := T("прежнего селектора", "previous selector")
+	out, err := mp(t, "", "mail", "domain", "dkim", "plain.example.net")
+	if err != nil || strings.Contains(out, previous) || !strings.Contains(out, "mp20261128._domainkey.plain.example.net") {
+		t.Errorf("a first key: %v\n%s", err, out)
+	}
+	out, err = mp(t, "", "mail", "domain", "dkim", "Keyed.example.net.")
+	if err != nil || !strings.Contains(out, previous) || !strings.Contains(out, "mp20261128._domainkey.keyed.example.net") {
+		t.Errorf("a rotation: %v\n%s", err, out)
+	}
+}

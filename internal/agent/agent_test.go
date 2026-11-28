@@ -211,7 +211,8 @@ func TestOndrejPPARemovableNotWritable(t *testing.T) {
 }
 
 // The panel lists only the directories it manages; the default servers are
-// among them (stale ones are removed after the host's address changed).
+// among them (stale ones are removed after the host's address changed), and
+// a mail domain's DKIM keys (those of its old selectors are removed).
 func TestListDirAllowed(t *testing.T) {
 	s := &Server{cfg: config.Default()}
 	for p, want := range map[string]bool{
@@ -220,6 +221,11 @@ func TestListDirAllowed(t *testing.T) {
 		"/etc/nginx/monopanel":           false,
 		"/etc/nginx/monopanel/http.d/..": false,
 		"/root":                          false,
+		"/etc/opendkim/keys/example.com": true,
+		"/etc/opendkim/keys":             false,
+		"/etc/opendkim/keys/a.com/..":    false,
+		"/etc/opendkim/keys/a.com/x":     false,
+		"/etc/opendkim/keys/../../root":  false,
 	} {
 		_, err := s.listDir(context.Background(), &ListDirRequest{Path: p})
 		if (err == nil) != want {

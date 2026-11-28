@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,13 +14,50 @@ import (
 	"monopanel/internal/store"
 )
 
-// timeSelector names a DKIM key by the day it was made: a rotation gets a new
-// selector, so the old signatures keep verifying until the record is replaced.
-func timeSelector() string { return time.Now().UTC().Format("20060102") }
+// newDKIMSelector names a new DKIM key: "mp" and the day it is made, UTC. A
+// key that replaces one of the same day gets a letter after the date
+// (mp20261128b, then c …), so every rotation has a selector of its own: the
+// old key's record stays where it is, and the mail signed before keeps
+// verifying while the new record is published next to it. old is the
+// selector of the key replaced, "" for a domain's first.
+func newDKIMSelector(old string, now time.Time) string {
+	base := "mp" + now.UTC().Format("20060102")
+	suffix, same := strings.CutPrefix(old, base)
+	switch {
+	case !same:
+		return base
+	case suffix == "":
+		return base + "b"
+	case len(suffix) == 1 && suffix[0] >= 'b' && suffix[0] < 'z':
+		return base + string(suffix[0]+1)
+	}
+	// Past z, or a selector of this day the panel did not make (a migration
+	// keeps the source's): the time of day, which no rotation of the day has
+	// taken. Another one in the same second counts on from the selector it
+	// replaces (…t153045b, …c, past z …zb), never back to one of before.
+	stamp := base + "t" + now.UTC().Format("150405")
+	rest, again := strings.CutPrefix(old, stamp)
+	if !again {
+		return stamp
+	}
+	if n := len(rest); n > 0 && rest[n-1] >= 'b' && rest[n-1] < 'z' {
+		return stamp + rest[:n-1] + string(rest[n-1]+1)
+	}
+	return stamp + rest + "b"
+}
 
-// mailLookup asks public resolvers, not the host's: what matters is the record
-// the rest of the world sees, and /etc/hosts must not answer for it.
-func mailLookup(ctx context.Context, name string, qtype uint16) ([]string, error) {
+// mailLookup resolves a record for the DNS check of a mail domain: in public
+// DNS (publicMailLookup) unless a test answers itself (SetMailLookup).
+func (s *Server) mailLookup(ctx context.Context, name string, qtype uint16) ([]string, error) {
+	if s.mailResolver != nil {
+		return s.mailResolver(ctx, name, qtype)
+	}
+	return publicMailLookup(ctx, name, qtype)
+}
+
+// publicMailLookup asks public resolvers, not the host's: what matters is the
+// record the rest of the world sees, and /etc/hosts must not answer for it.
+func publicMailLookup(ctx context.Context, name string, qtype uint16) ([]string, error) {
 	fqdn := dns.Fqdn(name)
 	var lastErr error
 	for _, server := range []string{"1.1.1.1:53", "8.8.8.8:53"} {
@@ -68,7 +107,7 @@ func dkimValue(txt string) string {
 // published right now.
 func (s *Server) mailDNS(ctx context.Context, d *store.MailDomain) apitypes.MailDNS {
 	c := s.loadMailConfig(ctx)
-	out := apitypes.MailDNS{Domain: d.Name, Hostname: c.Hostname, IPv4: localIPv4s(), OK: true}
+	out := apitypes.MailDNS{Domain: d.Name, Hostname: c.Hostname, IPv4: s.hostIPs(), OK: true}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
@@ -82,7 +121,7 @@ func (s *Server) mailDNS(ctx context.Context, d *store.MailDomain) apitypes.Mail
 	// A-запись почтового хоста: без неё не выпустить сертификат и не принять почту.
 	hostRec := apitypes.MailDNSRecord{Name: c.Hostname, Type: "A", Value: strings.Join(out.IPv4, ", "), Status: "unknown", Required: true,
 		Note: "the server name must point to this address"}
-	if addrs, err := mailLookup(ctx, c.Hostname, dns.TypeA); err == nil {
+	if addrs, err := s.mailLookup(ctx, c.Hostname, dns.TypeA); err == nil {
 		hostRec.Found = strings.Join(addrs, ", ")
 		hostRec.Status = "missing"
 		for _, a := range addrs {
@@ -99,8 +138,8 @@ func (s *Server) mailDNS(ctx context.Context, d *store.MailDomain) apitypes.Mail
 	add(hostRec)
 
 	if d.SendOnly {
-		add(sendOnlyMX(ctx, d.Name, c.Hostname))
-		add(sendOnlySPF(ctx, d.Name, c.Hostname, out.IPv4))
+		add(s.sendOnlyMX(ctx, d.Name, c.Hostname))
+		add(s.sendOnlySPF(ctx, d.Name, c.Hostname, out.IPv4))
 		s.addDKIMAndDMARC(ctx, d, add)
 		add(s.mailPTR(ctx, c.Hostname, out.IPv4))
 		return out
@@ -108,16 +147,30 @@ func (s *Server) mailDNS(ctx context.Context, d *store.MailDomain) apitypes.Mail
 
 	mx := apitypes.MailDNSRecord{Name: d.Name, Type: "MX", Value: "10 " + c.Hostname, Status: "unknown", Required: true,
 		Note: "where the domain's mail is delivered"}
-	if answers, err := mailLookup(ctx, d.Name, dns.TypeMX); err == nil {
+	if answers, err := s.mailLookup(ctx, d.Name, dns.TypeMX); err == nil {
 		mx.Found = strings.Join(answers, "; ")
 		mx.Status = "missing"
+		var others []string
 		for _, a := range answers {
-			if f := strings.Fields(a); len(f) == 2 && strings.EqualFold(f[1], c.Hostname) {
+			f := strings.Fields(a)
+			switch {
+			case len(f) != 2:
+			case strings.EqualFold(f[1], c.Hostname):
 				mx.Status = "ok"
+			default:
+				others = append(others, f[1])
 			}
 		}
 		if mx.Status == "missing" && len(answers) > 0 {
 			mx.Status = "mismatch"
+			// A name of its own that leads to this server's address — the
+			// mail.<domain> of a server moved from another panel — works:
+			// the mail arrives here. The certificate is the mail server's
+			// own, which a sender checks only with MTA-STS or DANE.
+			if host := s.mxHere(ctx, others, out.IPv4); host != "" {
+				mx.Status = "ok"
+				mx.Warning = fmt.Sprintf("the MX %s points to this server, so the domain's mail arrives here; the mail server's certificate is for %s, though, and senders that check it (MTA-STS, DANE) want the MX to be %s", host, c.Hostname, c.Hostname)
+			}
 		}
 	}
 	add(mx)
@@ -125,7 +178,7 @@ func (s *Server) mailDNS(ctx context.Context, d *store.MailDomain) apitypes.Mail
 	spfValue := fmt.Sprintf("v=spf1 mx a:%s -all", c.Hostname)
 	spf := apitypes.MailDNSRecord{Name: d.Name, Type: "TXT", Value: spfValue, Status: "unknown", Required: true,
 		Note: "who may send mail on behalf of the domain"}
-	if answers, err := mailLookup(ctx, d.Name, dns.TypeTXT); err == nil {
+	if answers, err := s.mailLookup(ctx, d.Name, dns.TypeTXT); err == nil {
 		spf.Status = "missing"
 		for _, a := range answers {
 			if !strings.HasPrefix(strings.ToLower(a), "v=spf1") {
@@ -153,7 +206,7 @@ func (s *Server) addDKIMAndDMARC(ctx context.Context, d *store.MailDomain, add f
 		value := "v=DKIM1; h=sha256; k=rsa; p=" + d.DKIMPublic
 		rec := apitypes.MailDNSRecord{Name: name, Type: "TXT", Value: value, Status: "unknown", Required: true,
 			Note: "message signing; the value is long, but many DNS panels split it themselves"}
-		if answers, err := mailLookup(ctx, name, dns.TypeTXT); err == nil {
+		if answers, err := s.mailLookup(ctx, name, dns.TypeTXT); err == nil {
 			rec.Status = "missing"
 			for _, a := range answers {
 				if !strings.Contains(a, "p=") {
@@ -170,10 +223,25 @@ func (s *Server) addDKIMAndDMARC(ctx context.Context, d *store.MailDomain, add f
 		add(rec)
 	}
 
+	// The reports go to postmaster@ of the domain only where this server
+	// takes that address: nothing makes it for a domain, and the server
+	// refuses an address it has no mailbox, alias or catch-all for, so
+	// reports sent there would be lost. A send-only domain's mail, and its
+	// postmaster@, are another server's.
+	postmaster := "postmaster@" + d.Name
 	dmarc := apitypes.MailDNSRecord{Name: "_dmarc." + d.Name, Type: "TXT",
-		Value:  fmt.Sprintf("v=DMARC1; p=quarantine; rua=mailto:postmaster@%s; adkim=r; aspf=r", d.Name),
+		Value:  "v=DMARC1; p=quarantine; adkim=r; aspf=r",
 		Status: "unknown", Required: true, Note: "what to do with messages that fail the checks"}
-	if answers, err := mailLookup(ctx, "_dmarc."+d.Name, dns.TypeTXT); err == nil {
+	suggestion := ""
+	switch {
+	case d.SendOnly:
+		dmarc.Note += "; for the reports, add rua=mailto: with an address your mail provider keeps"
+	case s.mailAddressHere(ctx, d, "postmaster"):
+		dmarc.Value = fmt.Sprintf("v=DMARC1; p=quarantine; rua=mailto:%s; adkim=r; aspf=r", postmaster)
+	default:
+		suggestion = fmt.Sprintf("%s does not exist here, so the suggested record asks for no reports: create it (a mailbox, or mp mail alias add %s <your address>) and add rua=mailto:%s to the record to get them", postmaster, postmaster, postmaster)
+	}
+	if answers, err := s.mailLookup(ctx, "_dmarc."+d.Name, dns.TypeTXT); err == nil {
 		dmarc.Status = "missing"
 		for _, a := range answers {
 			if strings.HasPrefix(strings.ToLower(a), "v=dmarc1") {
@@ -181,8 +249,102 @@ func (s *Server) addDKIMAndDMARC(ctx context.Context, d *store.MailDomain, add f
 			}
 		}
 	}
+	if dmarc.Status == "ok" {
+		// Published: what it says goes, and an address of it that this
+		// server refuses is worth a word.
+		if lost := s.reportsRefused(ctx, d, dmarc.Found); len(lost) > 0 {
+			dmarc.Warning = fmt.Sprintf("the record sends reports to %s, which this server refuses: they are lost until the address exists here (a mailbox or an alias) or the record names another", strings.Join(lost, ", "))
+		}
+	} else {
+		dmarc.Warning = suggestion
+	}
 	add(dmarc)
+}
 
+// mailAddressHere reports whether this server takes mail for local@ of the
+// domain: an active mailbox or alias of that address, or the domain's
+// catch-all.
+func (s *Server) mailAddressHere(ctx context.Context, d *store.MailDomain, local string) bool {
+	if !d.Active || d.SendOnly {
+		return false
+	}
+	if b, err := s.db.GetMailbox(ctx, local+"@"+d.Name); err == nil && b.DomainID == d.ID && b.Active {
+		return true
+	}
+	for _, source := range []string{local, "@"} {
+		if a, err := s.db.GetMailAlias(ctx, d.ID, source); err == nil && a.Active && len(a.Destinations()) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// reportsRefused lists the rua= and ruf= addresses of a DMARC record that are
+// at a mail domain of the same account here and that this server does not
+// take. An address elsewhere is not this server's to judge, and another
+// account's domain is none of this one's business. Nor is a send-only
+// domain's: its mail, the reports' mailbox too, is received by its mail
+// provider, and the panel keeps no mailbox or alias of it to look at.
+func (s *Server) reportsRefused(ctx context.Context, d *store.MailDomain, record string) []string {
+	var out []string
+	for _, tag := range strings.Split(record, ";") {
+		k, v, ok := strings.Cut(strings.TrimSpace(tag), "=")
+		if !ok || (!strings.EqualFold(strings.TrimSpace(k), "rua") && !strings.EqualFold(strings.TrimSpace(k), "ruf")) {
+			continue
+		}
+		for _, uri := range strings.Split(v, ",") {
+			uri = strings.TrimSpace(uri)
+			if len(uri) < 7 || !strings.EqualFold(uri[:7], "mailto:") {
+				continue
+			}
+			// mailto:reports@example.com!10m — a size limit after "!".
+			addr, _, _ := strings.Cut(uri[7:], "!")
+			local, domain, err := splitAddress(addr)
+			if err != nil || local == "@" {
+				continue
+			}
+			owner := d
+			if domain != d.Name {
+				other, err := s.db.GetMailDomain(ctx, domain)
+				if err != nil || other.UserID != d.UserID {
+					continue
+				}
+				owner = other
+			}
+			if owner.SendOnly {
+				continue
+			}
+			if !s.mailAddressHere(ctx, owner, local) && !slices.Contains(out, local+"@"+domain) {
+				out = append(out, local+"@"+domain)
+			}
+		}
+	}
+	return out
+}
+
+// mxHere returns the first of the MX hosts whose address is one of this
+// server's, "" when none leads here.
+func (s *Server) mxHere(ctx context.Context, hosts, ipv4 []string) string {
+	own := map[string]bool{}
+	for _, ip := range append(append([]string{}, ipv4...), s.hostIPv6s()...) {
+		if a, err := netip.ParseAddr(ip); err == nil {
+			own[a.Unmap().String()] = true
+		}
+	}
+	for _, h := range hosts {
+		for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA} {
+			addrs, err := s.mailLookup(ctx, h, qtype)
+			if err != nil {
+				continue
+			}
+			for _, a := range addrs {
+				if ip, err := netip.ParseAddr(a); err == nil && own[ip.Unmap().String()] {
+					return h
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // mailPTR checks the reverse record of the server's first address.
@@ -191,7 +353,7 @@ func (s *Server) mailPTR(ctx context.Context, hostname string, ipv4 []string) ap
 		Note: "the reverse zone is set up by the hosting provider; without PTR, mail ends up in spam more often"}
 	if len(ipv4) > 0 {
 		if rev, err := dns.ReverseAddr(ipv4[0]); err == nil {
-			if answers, err := mailLookup(ctx, rev, dns.TypePTR); err == nil {
+			if answers, err := s.mailLookup(ctx, rev, dns.TypePTR); err == nil {
 				ptr.Status = "missing"
 				for _, a := range answers {
 					ptr.Found = a
@@ -210,10 +372,10 @@ func (s *Server) mailPTR(ctx context.Context, hostname string, ipv4 []string) ap
 // sendOnlyMX: another server receives the domain's mail, so the MX must stay
 // there. Pointing it here would bounce everything — this server does not
 // accept mail for a send-only domain.
-func sendOnlyMX(ctx context.Context, domain, hostname string) apitypes.MailDNSRecord {
+func (s *Server) sendOnlyMX(ctx context.Context, domain, hostname string) apitypes.MailDNSRecord {
 	rec := apitypes.MailDNSRecord{Name: domain, Type: "MX", Value: "your mail provider's servers, not " + hostname, Status: "unknown",
 		Note: "the domain is send-only here: its mail is received by another server"}
-	answers, err := mailLookup(ctx, domain, dns.TypeMX)
+	answers, err := s.mailLookup(ctx, domain, dns.TypeMX)
 	if err != nil {
 		return rec
 	}
@@ -237,11 +399,11 @@ func sendOnlyMX(ctx context.Context, domain, hostname string) apitypes.MailDNSRe
 // sendOnlySPF: the provider already has an SPF record for the domain; this
 // server has to be added to it, not put in its place — "-all" with this
 // server alone would fail the provider's own mail.
-func sendOnlySPF(ctx context.Context, domain, hostname string, ipv4 []string) apitypes.MailDNSRecord {
+func (s *Server) sendOnlySPF(ctx context.Context, domain, hostname string, ipv4 []string) apitypes.MailDNSRecord {
 	mech := "a:" + hostname
 	rec := apitypes.MailDNSRecord{Name: domain, Type: "TXT", Value: "v=spf1 " + mech + " ~all", Status: "unknown", Required: true,
 		Note: "add " + mech + " to the SPF record of your mail provider instead of replacing it"}
-	answers, err := mailLookup(ctx, domain, dns.TypeTXT)
+	answers, err := s.mailLookup(ctx, domain, dns.TypeTXT)
 	if err != nil {
 		return rec
 	}

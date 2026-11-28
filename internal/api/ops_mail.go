@@ -282,9 +282,33 @@ func (s *Server) mailMaps(ctx context.Context, c mailConfig) ([]agent.FileSpec, 
 		signingTable = append(signingTable, fmt.Sprintf("*@%s %s._domainkey.%s", d.Name, d.DKIMSelector, d.Name))
 	}
 
+	// The domains with a catch-all: postfix resolves virtual_alias_maps
+	// (cleanup, before virtual_mailbox_maps) and "@example.com" there
+	// matches every address of the domain that has no line of its own in the
+	// same table — the domain's mailboxes too, and the mailboxes an alias
+	// leads to. Each mailbox of such a domain gets a line that maps it to
+	// itself (VIRTUAL_README), so the catch-all collects only the addresses
+	// that are neither a mailbox nor an alias.
+	catchAll := map[int64]bool{}
+	for _, a := range aliases {
+		if d := byID[a.DomainID]; d != nil && d.Active && a.Active && a.Source == "@" && len(a.Destinations()) > 0 {
+			catchAll[d.ID] = true
+		}
+	}
+
 	// Ящик, снятый с публикации, не принимает почту и не пускает в IMAP:
-	// его нет ни в карте postfix, ни в файле паролей dovecot.
-	var boxLines, senderLines []string
+	// его нет ни в карте postfix, ни в файле паролей dovecot. With a
+	// catch-all in its domain, its mail goes to the catch-all: for the mail
+	// server it is an address that does not exist.
+	var boxLines []string
+	// senders: the addresses a mailbox may send from, by address — one line
+	// each, since postmap keeps only one of two lines with the same key.
+	senders := map[string][]string{}
+	addSender := func(from, box string) {
+		if !slices.Contains(senders[from], box) {
+			senders[from] = append(senders[from], box)
+		}
+	}
 	byAddress := map[string]*store.Mailbox{}
 	for _, b := range boxes {
 		d := byID[b.DomainID]
@@ -305,11 +329,13 @@ func (s *Server) mailMaps(ctx context.Context, c mailConfig) ([]agent.FileSpec, 
 		}
 		byAddress[b.Address] = b
 		boxLines = append(boxLines, fmt.Sprintf("%s %s/%s/", b.Address, d.Name, b.LocalPart))
-		senderLines = append(senderLines, b.Address+" "+b.Address)
+		addSender(b.Address, b.Address)
 		users = append(users, fmt.Sprintf("%s:%s::::::%s", b.Address, b.PasswordHash, dovecotQuotaField(c, b.QuotaMB)))
 	}
 
-	var aliasLines []string
+	// aliasMap: the recipients of each address of the aliases table, one
+	// line each.
+	aliasMap := map[string][]string{}
 	for _, a := range aliases {
 		d := byID[a.DomainID]
 		if d == nil || !d.Active || !a.Active {
@@ -326,24 +352,50 @@ func (s *Server) mailMaps(ctx context.Context, c mailConfig) ([]agent.FileSpec, 
 				return nil, nil, badMapEntry(fmt.Sprintf("the recipient %q of alias %q of mail domain %q", to, a.Source, d.Name), badMapName)
 			}
 		}
-		dest := strings.Join(a.Destinations(), ", ")
+		address := a.Source + "@" + d.Name
 		if a.Source == "@" {
-			aliasLines = append(aliasLines, "@"+d.Name+" "+dest)
-		} else {
-			aliasLines = append(aliasLines, a.Source+"@"+d.Name+" "+dest)
+			address = "@" + d.Name
 		}
-		// Отправлять от имени алиаса могут те ящики, куда он ведёт.
-		local := []string{}
-		for _, to := range a.Destinations() {
-			if byAddress[to] != nil {
-				local = append(local, to)
+		dests := a.Destinations()
+		if byAddress[address] != nil {
+			// A mailbox with the alias's address: the API refuses both
+			// orders now, but 0.9.13 let a mailbox be created over an alias,
+			// which then took all of its mail, and wrote two lines with one
+			// key to the senders map. The mailbox keeps its mail, and the
+			// alias's recipients get their copy, until one of the two is
+			// deleted.
+			s.log.Warn("mail: an alias and a mailbox share an address; the mailbox keeps its mail and the alias forwards a copy — delete one of them", "address", address)
+			if !slices.Contains(dests, address) {
+				dests = append([]string{address}, dests...)
 			}
 		}
-		if len(local) > 0 && a.Source != "@" {
-			senderLines = append(senderLines, a.Source+"@"+d.Name+" "+strings.Join(local, ","))
+		aliasMap[address] = dests
+		// Отправлять от имени алиаса могут те ящики, куда он ведёт.
+		if a.Source != "@" {
+			for _, to := range dests {
+				if byAddress[to] != nil {
+					addSender(address, to)
+				}
+			}
+		}
+	}
+	// The mailboxes of a domain with a catch-all map to themselves (see
+	// catchAll): an explicit alias line of the same address, which carries
+	// the mailbox itself (above), is not doubled.
+	for _, b := range byAddress {
+		if catchAll[b.DomainID] && aliasMap[b.Address] == nil {
+			aliasMap[b.Address] = []string{b.Address}
 		}
 	}
 
+	aliasLines := make([]string, 0, len(aliasMap))
+	for address, dests := range aliasMap {
+		aliasLines = append(aliasLines, address+" "+strings.Join(dests, ", "))
+	}
+	senderLines := make([]string, 0, len(senders))
+	for from, who := range senders {
+		senderLines = append(senderLines, from+" "+strings.Join(who, ","))
+	}
 	sort.Strings(domainLines)
 	sort.Strings(lenientLines)
 	sort.Strings(boxLines)
@@ -905,10 +957,21 @@ func mailDomainOK(name string) bool {
 	return true
 }
 
-// splitAddress validates and splits user@example.com.
+// normMailDomain is a mail domain's name as the panel keeps it: lower case,
+// without the blanks around it and without the trailing dot of DNS's root.
+// Every command that takes a domain looks it up this way: one that added
+// "Example.COM." and then answered "not served by the panel" to the same
+// spelling contradicted itself.
+func normMailDomain(name string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
+}
+
+// splitAddress validates and splits user@example.com. The domain part is
+// normalised as a domain on its own is (normMailDomain).
 func splitAddress(addr string) (local, domain string, err error) {
 	addr = strings.ToLower(strings.TrimSpace(addr))
 	local, domain, ok := strings.Cut(addr, "@")
+	domain = strings.TrimSuffix(domain, ".")
 	if !ok || !mailDomainOK(domain) {
 		return "", "", errors.New("address must look like user@example.com")
 	}
@@ -925,9 +988,66 @@ func splitAddress(addr string) (local, domain string, err error) {
 	return local, domain, nil
 }
 
-// mailDomainFor resolves a domain and checks that the caller owns it.
+// aliasRecipients checks and normalises the recipients of an alias: each a
+// full address, user@example.com, in lower case and once — a repeat, also
+// one that differed only in case or blanks, is folded into the first. A bare
+// "@example.com" is refused: it is the spelling of a catch-all's own
+// address, and as a recipient postfix reads it as "the same name at
+// example.com", which nothing in the panel says. bad is the recipient
+// refused, as given.
+func aliasRecipients(in []string) (dests []string, bad string, err error) {
+	dests, _, bad, err = recipientsOf(in, false)
+	return dests, bad, err
+}
+
+// recipientsOf is aliasRecipients that, with bare, keeps a bare
+// "@example.com" as well — in lower case, once — and lists those it kept.
+// A migration takes them so from a source of 0.9.13 or older, which accepted
+// them: the maps carry them as they carry such a row of an upgraded server,
+// and the alias delivers as it did there.
+func recipientsOf(in []string, bare bool) (dests, domains []string, bad string, err error) {
+	dests = []string{}
+	seen := map[string]bool{}
+	for _, raw := range in {
+		to := strings.TrimSpace(raw)
+		if to == "" {
+			continue
+		}
+		local, domain, err := splitAddress(to)
+		if err != nil {
+			return nil, nil, to, err
+		}
+		addr := local + "@" + domain
+		if local == "@" {
+			if !bare {
+				return nil, nil, to, errors.New("a recipient must be a full address like user@example.com; for the same name at another domain, write that name out")
+			}
+			addr = "@" + domain
+			if !seen[addr] {
+				domains = append(domains, addr)
+			}
+		}
+		if seen[addr] {
+			continue
+		}
+		seen[addr] = true
+		dests = append(dests, addr)
+	}
+	return dests, domains, "", nil
+}
+
+// mailDomainFor resolves a domain and checks that the caller owns it. The
+// name is taken in any spelling the panel accepts when the domain is added.
 func (s *Server) mailDomainFor(ctx context.Context, name string) (*store.MailDomain, error) {
+	raw := strings.ToLower(name)
+	name = normMailDomain(name)
 	d, err := s.db.GetMailDomain(ctx, name)
+	if errors.Is(err, store.ErrNotFound) && raw != name {
+		// A row that came in another way than the API (see mapToken) may
+		// carry a dot of its own at the end: it is still found, and deleted,
+		// by its name as it is.
+		d, err = s.db.GetMailDomain(ctx, raw)
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, errors.New("domain " + name + " is not served by the panel")
 	}

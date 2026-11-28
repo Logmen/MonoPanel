@@ -1406,17 +1406,16 @@ func (s *Server) vetMail(ctx context.Context, v *migrateVet, b *apitypes.Migrati
 			addr = "@" + d.Name
 		}
 		local, _, err := splitAddress(addr)
-		dests := []string{}
+		var dests, bare []string
 		if err == nil {
-			for _, to := range strings.Split(a.Destination, ",") {
-				if to = strings.ToLower(strings.TrimSpace(to)); to == "" {
-					continue
-				}
-				if _, _, derr := splitAddress(to); derr != nil {
-					err = fmt.Errorf("recipient %s: %w", shown(to), derr)
-					break
-				}
-				dests = append(dests, to)
+			// The recipients as the API takes them (aliasRecipients): full
+			// addresses, each once. A bare "@example.org" of a source of
+			// 0.9.13 or older, which took it, comes as it is (recipientsOf),
+			// with a word: refused, it stopped the whole account's move for
+			// an alias that delivers.
+			var bad string
+			if dests, bare, bad, err = recipientsOf(strings.Split(a.Destination, ","), true); err != nil {
+				err = fmt.Errorf("recipient %s: %w", shown(bad), err)
 			}
 		}
 		switch {
@@ -1439,7 +1438,34 @@ func (s *Server) vetMail(ctx context.Context, v *migrateVet, b *apitypes.Migrati
 			continue
 		}
 		a.Address, a.Destination, aliases[addr] = addr, strings.Join(dests, ","), true
+		if len(bare) > 0 {
+			text, fix := bareRecipients(addr, a.Source, dests, bare)
+			v.warn("mail", addr, text, fix)
+		}
 	}
+}
+
+// bareRecipients says what a source's recipient "@example.org" does — the
+// same name at that domain, as postfix reads it, which the alias keeps here
+// — and how to write it out, since the panel takes full addresses only once
+// the alias is saved again. A catch-all's stands for every name of its
+// domain, which no list of addresses says: there is no command for it.
+func bareRecipients(addr, source string, dests, bare []string) (text, fix string) {
+	list := strings.Join(bare, ", ")
+	if source == "@" {
+		return fmt.Sprintf("the catch-all forwards each address of the domain to the same name at %s (a bare domain as the recipient, which postfix reads so): it comes and delivers as on the source, but this panel takes full addresses only, so it cannot be saved again here in this form", list), ""
+	}
+	full := make([]string, 0, len(dests))
+	meant := make([]string, 0, len(bare))
+	for _, to := range dests {
+		if slices.Contains(bare, to) {
+			to = source + to
+			meant = append(meant, to)
+		}
+		full = append(full, to)
+	}
+	return fmt.Sprintf("the recipient %s stands for %s, as postfix reads it: the alias comes and delivers as on the source, but this panel takes full addresses only, so write it out before changing it here", list, strings.Join(meant, ", ")),
+		"mp mail alias add " + addr + " " + strings.Join(full, " ")
 }
 
 // dkimPublicKey reads a DKIM private key — the PEM opendkim gets — and

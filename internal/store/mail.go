@@ -63,11 +63,16 @@ type MailAlias struct {
 	UpdatedAt   Time   `json:"updated_at"`
 }
 
-// Destinations splits the stored comma-separated list.
+// Destinations splits the stored comma-separated list. A recipient given
+// twice is listed once: the API folds repeats since 0.9.14, and a row an
+// older version stored with one keeps working as it did (postfix delivered
+// such a message once).
 func (a *MailAlias) Destinations() []string {
 	out := []string{}
+	seen := map[string]bool{}
 	for _, d := range strings.Split(a.Destination, ",") {
-		if d = strings.TrimSpace(d); d != "" {
+		if d = strings.TrimSpace(d); d != "" && !seen[strings.ToLower(d)] {
+			seen[strings.ToLower(d)] = true
 			out = append(out, d)
 		}
 	}
@@ -201,6 +206,13 @@ func (d *DB) CreateMailbox(ctx context.Context, b *Mailbox) error {
 func (d *DB) UpdateMailbox(ctx context.Context, b *Mailbox) error {
 	_, err := d.sql.ExecContext(ctx, `UPDATE mailboxes SET name=?, password_hash=?, quota_mb=?, active=?, size_bytes=?, updated_at=? WHERE id=?`,
 		b.Name, b.PasswordHash, b.QuotaMB, boolInt(b.Active), b.SizeBytes, now(), b.ID)
+	return err
+}
+
+// SetMailboxSize records the measured size of a mailbox's Maildir. A
+// measurement is no change of the mailbox: updated_at stays.
+func (d *DB) SetMailboxSize(ctx context.Context, id, size int64) error {
+	_, err := d.sql.ExecContext(ctx, `UPDATE mailboxes SET size_bytes=? WHERE id=?`, size, id)
 	return err
 }
 

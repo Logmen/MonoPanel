@@ -94,8 +94,13 @@ func mailDomainActs() []*act {
 	return []*act{
 		{path: "mail domain set", key: "s", args: n, prefill: same("active", "lenient", "send-only"), change: true},
 		// K, not k: k moves the cursor on lists and menus.
-		{path: "mail domain dkim", key: "K", args: n, note: func(map[string]string) string {
-			return T("Письма будут подписываться новым ключом: обновите TXT-запись DKIM в DNS.", "Mail is signed with the new key from now on: update the DKIM TXT record in DNS.")
+		{path: "mail domain dkim", key: "K", args: n, note: func(v map[string]string) string {
+			// A domain added without a key gets its first: there is no
+			// previous one to leave in DNS.
+			if selector, known := v["dkim"]; known && selector == "" {
+				return T("У домена появится ключ, и письма начнут подписываться: сразу опубликуйте его TXT-запись DKIM в DNS, иначе подпись не будет сходиться.", "The domain gets a key and mail starts being signed: publish its DKIM TXT record in DNS right away, or the signature will not verify.")
+			}
+			return T("Письма будут подписываться новым ключом с новым селектором: опубликуйте его TXT-запись DKIM в DNS (запись прежнего пусть побудет ещё несколько дней).", "Mail is signed with the new key from now on, under a new selector: publish its DKIM TXT record in DNS (leave the previous one for a few days).")
 		}},
 		{path: "mail domain dns", key: "n", args: n, quick: true},
 		{path: "mail domain rm", key: "d", args: n},
@@ -124,7 +129,7 @@ func mailDomainsScreen(m *model) screen {
 				state += T(", только отправка", ", send only")
 			}
 			res.rows = append(res.rows, row{cells: []string{d.Name, d.Login, state, strconv.Itoa(d.Mailboxes), strconv.Itoa(d.Aliases), d.DKIMSelector}, tones: []tone{toneNone, toneNone, tn},
-				vals: map[string]string{"name": d.Name, "domain": d.Name, "active": tf(d.Active), "lenient": tf(d.Lenient), "send-only": tf(d.SendOnly)}})
+				vals: map[string]string{"name": d.Name, "domain": d.Name, "active": tf(d.Active), "lenient": tf(d.Lenient), "send-only": tf(d.SendOnly), "dkim": d.DKIMSelector}})
 		}
 		return res, nil
 	}
@@ -206,7 +211,7 @@ func aliasesScreen(m *model, domain string) screen {
 		if err != nil {
 			return nil, err
 		}
-		res := &result{info: []string{styleMuted.Render(T("@домен — catch-all: вся почта на несуществующие адреса домена.", "@domain is a catch-all: all mail for the domain's addresses that do not exist."))}}
+		res := &result{info: []string{styleMuted.Render(T("@домен — catch-all: почта на адреса домена, которых нет ни среди ящиков, ни среди алиасов.", "@domain is a catch-all: the mail for the domain's addresses that are neither a mailbox nor an alias."))}}
 		for _, a := range list {
 			res.rows = append(res.rows, row{cells: []string{a.Address, strings.Join(a.Destinations(), ", ")}, vals: map[string]string{"address": a.Address}})
 		}

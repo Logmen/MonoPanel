@@ -141,6 +141,8 @@ func (s *Server) buildMigrationBundle(ctx context.Context, u *store.User, withSe
 	if b.Mailboxes, err = s.db.ListMailboxes(ctx, 0, u.ID); err != nil {
 		return nil, err
 	}
+	// The plan shows each mailbox's size: measured now, as the list does.
+	s.refreshMailboxSizes(ctx, b.Mailboxes)
 	if b.MailAliases, err = s.db.ListMailAliases(ctx, 0, u.ID); err != nil {
 		return nil, err
 	}

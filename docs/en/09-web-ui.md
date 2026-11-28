@@ -188,9 +188,11 @@ user's name and password.
 The state of postfix, dovecot and opendkim, the certificate, open ports (and ones taken
 by a foreign daemon), Roundcube webmail, domains, mailboxes and aliases; mailboxes and
 aliases can be shown for one domain. A domain's DNS button shows which MX, SPF, DKIM,
-DMARC and PTR records to publish and checks them against public resolvers. A domain's row
+DMARC and PTR records to publish and checks them against public resolvers; what is worth
+knowing about a record — an MX by another name that leads to this server, DMARC reports to
+an address that does not exist here — is shown under it as a warning. A domain's row
 has a new DKIM key, "send only", the lenient domain mode, switching off and deletion; a
-mailbox's row has editing of its name, quota (0 — no limit), password and state, a new
+mailbox's row has how much it takes on disk, editing of its name, quota (0 — no limit), password and state, a new
 random password and deletion, optionally with the messages; an alias's row has editing of
 its destinations. An administrator installs the mail server, changes its settings,
 applies the configuration again ("Apply now") and installs the webmail or reinstalls it

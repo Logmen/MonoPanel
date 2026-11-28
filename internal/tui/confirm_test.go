@@ -405,3 +405,23 @@ func TestMissingCommandKeysAreQuiet(t *testing.T) {
 		t.Errorf("the key of a missing command did something: %T %T %q", m.top(), m.overlay, m.flashText)
 	}
 }
+
+// A new DKIM key for a domain added without one is its first: the note does
+// not speak of a previous selector to leave in DNS (5.2).
+func TestDKIMNoteForAFirstKey(t *testing.T) {
+	var dkim *act
+	for _, a := range mailDomainActs() {
+		if a.path == "mail domain dkim" {
+			dkim = a
+		}
+	}
+	if dkim == nil || dkim.note == nil {
+		t.Fatal("no note on mail domain dkim")
+	}
+	first := dkim.note(map[string]string{"name": "example.com", "dkim": ""})
+	rotation := dkim.note(map[string]string{"name": "example.com", "dkim": "mp20261128"})
+	unknown := dkim.note(map[string]string{"name": "example.com"})
+	if strings.Contains(first, T("прежн", "previous")) || !strings.Contains(rotation, T("прежн", "previous")) || unknown != rotation {
+		t.Errorf("first key %q\nrotation %q\nunknown %q", first, rotation, unknown)
+	}
+}

@@ -141,6 +141,9 @@ type Server struct {
 	// left and shut SSH. A leaf: nothing else is taken under it. A load
 	// takes seconds (packages, the agent's nft -c and nft -f).
 	firewallMu sync.Mutex
+	// mailSizes keeps the measurings of the Maildirs for the lists of
+	// mailboxes (refreshMailboxSizes).
+	mailSizes mailboxSizes
 	// restoreMu keeps an in-place restore and the removal of the home or
 	// the tree it writes into from both going ahead: the removal of an
 	// account or a site holds it from its look for such restores to its
@@ -201,6 +204,9 @@ type Server struct {
 	hostIPv6s func() []string
 	// lookup resolves a name in public DNS; tests answer themselves.
 	lookup func(ctx context.Context, name string) ([]string, error)
+	// mailResolver, when set, answers the DNS check of the mail domains
+	// (mailLookup) instead of the public resolvers; tests answer themselves.
+	mailResolver func(ctx context.Context, name string, qtype uint16) ([]string, error)
 	// localLookup resolves a name the way this host does (/etc/hosts, its
 	// own DNS servers): the doctor tells an internal panel name from a
 	// missing record with it. Tests answer themselves.
@@ -272,6 +278,12 @@ func (s *Server) SetPortProbe(fn func(port int, banner bool) (bool, string)) {
 	s.reach = func(_ string, port int) bool { open, _ := fn(port, false); return open }
 }
 
+// SetMailLookup answers the DNS check of the mail domains (records of a type
+// by name) instead of the public resolvers. Intended for tests.
+func (s *Server) SetMailLookup(fn func(ctx context.Context, name string, qtype uint16) ([]string, error)) {
+	s.mailResolver = fn
+}
+
 // SetReach overrides the check on the host's outside address. Intended for
 // tests.
 func (s *Server) SetReach(fn func(ip string, port int) bool) { s.reach = fn }
@@ -302,6 +314,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	}
 	s.poolSocketWait, s.nginxWait, s.apacheWait = 10*time.Second, 15*time.Second, apacheWaitDefault
 	s.mailPolicyWait, s.mailPolicyUpdateStep = 200*time.Millisecond, 5*time.Second
+	s.mailSizes.fresh, s.mailSizes.wait = mailboxSizeFresh, mailboxSizeWait
 	s.apacheDial = (&net.Dialer{Timeout: time.Second}).DialContext
 	s.apacheLegacy = path.Join(profile.Web().ApacheConfDir, "monopanel")
 	s.agentWaitStep, s.jobsAgentWait = agentWaitStepFirst, jobsAgentWaitDefault

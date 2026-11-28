@@ -222,6 +222,9 @@ var listDirAllowed = []*regexp.Regexp{
 	// the search index files of the Sphinx extension (recreated on a schema change)
 	regexp.MustCompile(`^/var/lib/sphinx$`),
 	regexp.MustCompile(`^/var/lib/sphinxsearch/data$`),
+	// a mail domain's DKIM keys: a rotation removes those of the selectors
+	// the domain no longer has, a rotation that failed half-way included
+	regexp.MustCompile(`^/etc/opendkim/keys/[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`),
 }
 
 func (s *Server) listDir(_ context.Context, req *ListDirRequest) (*ListDirResponse, error) {

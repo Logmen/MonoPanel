@@ -1130,6 +1130,64 @@ func TestMigrationKeepsSendOnlyDomains(t *testing.T) {
 	}
 }
 
+// A recipient "@example.org" — the same name at that domain, as postfix reads
+// it — was taken by 0.9.13 and is no more by the API (5.8). An alias of a
+// source that has one comes as it is, with a word and, where a list of full
+// addresses can say it, the command that writes it out: refused, it stopped
+// the whole account's move for an alias that delivers.
+func TestMigrationTakesBareDomainRecipientsOf0913(t *testing.T) {
+	f := newMigrationTarget(t)
+	src := newFakeMonoPanel(t)
+	legacy := func(b *apitypes.MigrationBundle) *apitypes.MigrationBundle {
+		b.Panel = "MonoPanel 0.9.13"
+		b.MailAliases = append(b.MailAliases,
+			&store.MailAlias{DomainID: 1, Source: "fwd", Address: "fwd@evil.example.org", Destination: "@Other.example.org, info@evil.example.org,@other.example.org", Active: true},
+			&store.MailAlias{DomainID: 1, Source: "@", Address: "@evil.example.org", Destination: "@other.example.org", Active: true})
+		return b
+	}
+	src.plan = legacy(evilBundle(t, false, false))
+	var plan apitypes.MigrationPlan
+	f.call(http.MethodPost, "/migrate/plan", src.request(), http.StatusOK, &plan)
+	if !plan.OK || len(plan.Conflicts) > 0 {
+		t.Fatalf("the plan: ok %v, conflicts %+v", plan.OK, plan.Conflicts)
+	}
+	found := false
+	for _, w := range plan.Warnings {
+		switch w.Target {
+		case "fwd@evil.example.org":
+			found = true
+			if !strings.Contains(w.Text, "the recipient @other.example.org stands for fwd@other.example.org") || w.Fix != "mp mail alias add fwd@evil.example.org fwd@other.example.org info@evil.example.org" {
+				t.Errorf("the alias's warning: %+v", w)
+			}
+		case "@evil.example.org":
+			if !strings.Contains(w.Text, "the catch-all forwards each address of the domain to the same name at @other.example.org") || w.Fix != "" {
+				t.Errorf("the catch-all's warning: %+v", w)
+			}
+		}
+	}
+	if !found || !issueWith(plan.Warnings, "mail", "@evil.example.org", "catch-all") {
+		t.Fatalf("no warnings for the bare recipients: %+v", plan.Warnings)
+	}
+
+	src.plan, src.state = legacy(evilBundle(t, false, false)), legacy(evilBundle(t, false, true))
+	var ref struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodPost, "/migrate/run", src.request(), http.StatusAccepted, &ref)
+	if job := f.waitJob(ref.JobID); job.Status != store.JobDone {
+		t.Fatalf("job: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	d, err := f.db.GetMailDomain(f.ctx, "evil.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for source, want := range map[string]string{"fwd": "@other.example.org,info@evil.example.org", "@": "@other.example.org"} {
+		if a, err := f.db.GetMailAlias(f.ctx, d.ID, source); err != nil || a.Destination != want {
+			t.Errorf("alias %s arrived as %+v %v, want → %s", source, a, err, want)
+		}
+	}
+}
+
 // A database whose accounts stay behind (here: one for a remote host) keeps
 // the account of the panel's making it was loaded as: its views and triggers
 // name it, and without one the database could not be used or managed. Its
