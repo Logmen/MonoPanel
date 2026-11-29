@@ -78,6 +78,14 @@ type PackageManager interface {
 	// none).
 	IndexLocked(output string) bool
 	IndexLockFile() string
+	// IndexMidSync tells a change of the package manager's that failed only
+	// because a repository was caught in the middle of a sync of its
+	// mirror — an index file that does not match what the repository's
+	// Release file or repomd.xml, fetched a moment before, says of it —,
+	// and names those repositories: the agent runs the change again after a
+	// pause, as a mirror finishes its sync within minutes. nil: a failure
+	// of another kind among them (which lasts), or none of this kind.
+	IndexMidSync(output string) []string
 	InstallArgv(pkgs []string) []string
 	// ReinstallArgv installs packages once more over the same version,
 	// which InstallArgv leaves as it is ("already the newest version",

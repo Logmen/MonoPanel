@@ -1,6 +1,9 @@
 package osprofile
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 type debianProfile struct{ rel Release }
 
@@ -82,6 +85,72 @@ func (aptManager) IndexLocked(out string) bool {
 	return strings.Contains(out, "Could not get lock "+aptListsLock)
 }
 func (aptManager) IndexLockFile() string { return aptListsLock }
+
+// aptMidSync are apt's words for an index file whose size or hashes differ
+// from what the repository's Release file, fetched a moment before, says of
+// it: the mirror serves the new Release file and still an old index, or the
+// other way round — packages.sury.org's CDN did so on 2026-11-29 for a few
+// minutes, and every PHP install failed meanwhile. apt itself tries no such
+// file again, whatever Acquire::Retries says: it retries transient network
+// failures only (three times by default since apt 2.3).
+var aptMidSync = []string{"Hash Sum mismatch", "File has unexpected size", "Mirror sync in progress?"}
+
+// aptIndexesIgnored begins the line that sums up apt-get update's failed
+// fetches of index files, whichever they were.
+const aptIndexesIgnored = "Some index files failed to download."
+
+// IndexMidSync: every error apt printed ("E: ") is a fetch of an index file
+// that does not match the repository's Release file (aptMidSync), or the
+// line that sums those up. Any other error lasts — a key apt lacks, a
+// repository without a Release file, sources that conflict, the lists'
+// lock —, and so may a 404 of an index file: a repository that is gone
+// answers so as well when its source says trusted=yes, and apt fetches the
+// indexes without a Release file then. A package file that failed to come
+// (apt-get install) ends with an error of its own ("Unable to fetch some
+// archives"): an install is not run again. What apt only warns about
+// ("W: ": a name that did not resolve, a timeout) fails no update.
+func (aptManager) IndexMidSync(out string) []string {
+	var repos []string
+	for _, line := range strings.Split(out, "\n") {
+		msg, ok := strings.CutPrefix(strings.TrimRight(line, "\r"), "E: ")
+		if !ok || strings.HasPrefix(msg, aptIndexesIgnored) {
+			continue
+		}
+		fetch, ok := strings.CutPrefix(msg, "Failed to fetch ")
+		uri, why, _ := strings.Cut(fetch, " ")
+		if !ok || !slices.ContainsFunc(aptMidSync, func(w string) bool { return strings.Contains(why, w) }) {
+			return nil
+		}
+		if repo := aptRepository(uri); !slices.Contains(repos, repo) {
+			repos = append(repos, repo)
+		}
+	}
+	return repos
+}
+
+// aptRepository is the repository of an index file's URI as its source
+// names it: https://packages.sury.org/php of
+// https://packages.sury.org/php/dists/jammy/main/binary-amd64/Packages.xz.
+// A file apt checks in its lists' partial directory has that file's URI
+// (store:/var/lib/apt/lists/partial/<name>), the name being the URI with
+// "_" for "/" (apt's URItoFileName).
+func aptRepository(uri string) string {
+	if path, ok := strings.CutPrefix(uri, "store:"); ok {
+		name := path[strings.LastIndex(path, "/")+1:]
+		if repo, _, ok := strings.Cut(name, "_dists_"); ok && repo != "" {
+			return strings.ReplaceAll(repo, "_", "/")
+		}
+		return uri
+	}
+	if repo, _, ok := strings.Cut(uri, "/dists/"); ok && repo != "" {
+		return repo
+	}
+	if i := strings.LastIndex(uri, "/"); i > strings.Index(uri, "://")+2 {
+		return uri[:i] // a flat repository: the directory of its index
+	}
+	return uri
+}
+
 func (aptManager) InstallArgv(pkgs []string) []string {
 	return append([]string{"apt-get", "-q", "-y", "-o", aptLockWait, "-o", "Dpkg::Options::=--force-confold", "--no-install-recommends", "install"}, pkgs...)
 }

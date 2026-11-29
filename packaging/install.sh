@@ -140,13 +140,55 @@ else
 	echo "release signature ok"
 fi
 
+# mid_sync_retry <check> <command…> runs the command, and again after a pause
+# (20 s, 60 s, 120 s) while it failed only because a repository's mirror was
+# caught in the middle of a sync, as <check> reads its output — as the panel's
+# agent runs its own index updates and installs. A mirror holding the new
+# Release file or repomd.xml and still the old index (or the other way round)
+# fails every fetch for a few minutes, and neither apt (Acquire::Retries is
+# for network failures) nor dnf (librepo tries again at once) waits that out.
+# Any other failure ends the install at once, with its own words.
+mid_sync_retry() {
+	check=$1
+	shift
+	for pause in 20 60 120 -; do
+		{ if "$@" </dev/null 2>&1; then s=0; else s=$?; fi; echo "$s" >"$tmp/status"; } | tee "$tmp/output"
+		s=$(cat "$tmp/status")
+		[ "$s" -ne 0 ] || return 0
+		{ [ "$pause" != - ] && "$check" "$tmp/output"; } || return "$s"
+		echo "a repository's mirror is in the middle of a sync: trying again in ${pause}s" >&2
+		sleep "$pause"
+	done
+}
+
+# apt_mid_sync <output>: every error apt-get update printed is a fetch of an
+# index file that does not match the Release file apt had just fetched (or
+# the line that sums those up), and there is one. A key apt lacks, a
+# repository that is gone or a 404 of an index lasts.
+apt_mid_sync() {
+	grep '^E: ' "$1" | grep -v '^E: Some index files failed to download\.' >"$tmp/errors" || return 1
+	! grep -Ev '^E: Failed to fetch [^ ]+ .*(Hash Sum mismatch|File has unexpected size|Mirror sync in progress\?)' "$tmp/errors" >/dev/null
+}
+
+# dnf_mid_sync <output>: every error dnf printed is a repository's metadata
+# that did not come, of it the files of repodata/ that repomd.xml names. No
+# network, a name that does not resolve and a repository that is gone fail on
+# repomd.xml itself, which lasts.
+dnf_mid_sync() {
+	grep '^Error: ' "$1" >"$tmp/errors" || return 1
+	! grep -Ev "^Error: Failed to download metadata for repo '[^']+': Yum repo downloading error: Downloading error\(s\): repodata/" "$tmp/errors" >/dev/null &&
+		! grep -q 'repodata/repomd\.xml' "$tmp/errors"
+}
+
+# apt and dnf speak English for the words the checks look for.
 if [ "$KIND" = deb ]; then
-	apt-get -q update
+	mid_sync_retry apt_mid_sync env LC_ALL=C.UTF-8 LANGUAGE= apt-get -q update
 	# As the panel runs apt: Ubuntu's needrestart only lists the services
 	# left on old libraries, which noninteractive apt would have it restart.
 	DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -q -y install "$tmp/$package"
 else
-	dnf -q -y install "$tmp/$package"
+	# dnf fetches what expired of the metadata before it installs anything.
+	mid_sync_retry dnf_mid_sync env LC_ALL=C.UTF-8 LANGUAGE= dnf -q -y install "$tmp/$package"
 fi
 
 echo

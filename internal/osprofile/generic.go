@@ -32,6 +32,7 @@ func (noPackages) Env() []string                        { return nil }
 func (noPackages) UpdateIndexArgv() []string            { return nil }
 func (noPackages) IndexLocked(string) bool              { return false }
 func (noPackages) IndexLockFile() string                { return "" }
+func (noPackages) IndexMidSync(string) []string         { return nil }
 func (noPackages) InstallArgv([]string) []string        { return nil }
 func (noPackages) RemoveArgv([]string) []string         { return nil }
 func (noPackages) QueryInstalledArgv([]string) []string { return nil }

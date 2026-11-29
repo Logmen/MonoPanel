@@ -213,7 +213,18 @@ func (s *Server) pkg(ctx context.Context, req *PkgRequest) (*PkgResponse, error)
 		}
 		// apt-cache / dnf repoquery exit non-zero for unknown names while
 		// still reporting the known ones, so the exit code is not an error.
-		out, _ := runArgv(ctx, pm.Env(), pm.AvailableArgv(pkgs)...)
+		// dnf fetches what expired of the metadata first — a repository
+		// added a moment before (Remi, at the first PHP install) has none —,
+		// and a repository it caught in the middle of a sync of its mirror
+		// is asked again after a pause (apt-cache reads only the lists):
+		// unanswered, the packages would pass for ones no repository
+		// carries ("PHP 8.3 is not available on this OS").
+		ask := func() (string, error) { return runArgv(ctx, pm.Env(), pm.AvailableArgv(pkgs)...) }
+		out, err := ask()
+		out, err = s.retryMidSync(ctx, context.Background(), pm, req.Action, "", ask, out, err) // a read has no limit of its own
+		if mf := (*midSyncFailure)(nil); errors.As(err, &mf) {
+			return nil, &Error{Message: pm.Name() + " " + req.Action + " failed: " + err.Error(), Output: out}
+		}
 		return &PkgResponse{Output: out, Available: pm.ParseAvailable(out)}, nil
 	case "candidates":
 		return s.pkgCandidates(ctx, pm, pkgs), nil
@@ -251,10 +262,18 @@ func (s *Server) pkg(ctx context.Context, req *PkgRequest) (*PkgResponse, error)
 	// waiting until this one is through; pkgRunLimit bounds one that hangs.
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pkgRunLimit)
 	defer cancel()
-	out, err := runPackageManager(s, rctx, run, pm.Env(), argv...)
-	if req.Action == "update-index" {
-		out, err = s.waitIndexLock(ctx, rctx, pm, run, argv, out, err)
+	change := func() (string, error) {
+		out, err := runPackageManager(s, rctx, run, pm.Env(), argv...)
+		if req.Action == "update-index" {
+			out, err = s.waitIndexLock(ctx, rctx, pm, run, argv, out, err)
+		}
+		return out, err
 	}
+	out, err := change()
+	// A repository's mirror caught in the middle of a sync: apt-get update,
+	// and dnf wherever it fetches metadata (an install, an upgrade); apt's
+	// installs fetch no index.
+	out, err = s.retryMidSync(ctx, rctx, pm, req.Action, pkgUnit(run), change, out, err)
 	if err != nil {
 		var ae *Error
 		if errors.As(err, &ae) {

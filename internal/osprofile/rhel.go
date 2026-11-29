@@ -1,6 +1,9 @@
 package osprofile
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 type rhelProfile struct{ rel Release }
 
@@ -51,6 +54,56 @@ func (dnfManager) UpdateIndexArgv() []string { return strings.Fields("dnf -q -y 
 // IndexLocked: dnf waits for its lock as long as it takes.
 func (dnfManager) IndexLocked(string) bool { return false }
 func (dnfManager) IndexLockFile() string   { return "" }
+
+// dnfMetadataFailed begins dnf's error for a repository whose metadata did
+// not come (libdnf), dnfFilesFailed what follows the repository's id when
+// it fetched repomd.xml and not the files that names (librepo), and
+// dnfFileFailed ends each of those.
+const (
+	dnfMetadataFailed = "Failed to download metadata for repo '"
+	dnfFilesFailed    = "Yum repo downloading error: Downloading error(s): "
+	dnfFileFailed     = " - Cannot download, all mirrors were already tried without success"
+)
+
+// IndexMidSync: every error dnf printed ("Error: ") is a repository's
+// metadata that did not come, and of it a file of repodata/ that
+// repomd.xml, fetched a moment before, names: the mirror does not serve it
+// yet, or serves another one ("Status code: 404", "checksum doesn't
+// match", which dnf -q does not print). A repository the host cannot reach
+// at all — no network, a name that does not resolve, a repository that is
+// gone — fails on repomd.xml itself ("Cannot download repomd.xml"), a key
+// on its signature: those last. librepo tries a file again at once, a few
+// times, and every mirror of a metalink, which a mirror mid-sync fails all
+// the same; dnf's own retries are of package files, and skip_if_unavailable
+// is off on EL. dnf names the repository by its id only. An install and an
+// upgrade fetch what expired of the metadata before anything else: their
+// failure there changed nothing either.
+func (dnfManager) IndexMidSync(out string) []string {
+	var repos []string
+	for _, line := range strings.Split(out, "\n") {
+		msg, ok := strings.CutPrefix(strings.TrimSpace(line), "Error: ")
+		if !ok {
+			continue
+		}
+		rest, ok := strings.CutPrefix(msg, dnfMetadataFailed)
+		id, files, cut := strings.Cut(rest, "': ")
+		files, named := strings.CutPrefix(files, dnfFilesFailed)
+		if !ok || !cut || !named || id == "" {
+			return nil
+		}
+		for _, f := range strings.Split(strings.TrimSuffix(files, ";"), "; ") {
+			name, ok := strings.CutSuffix(strings.TrimSpace(f), dnfFileFailed)
+			if !ok || !strings.HasPrefix(name, "repodata/") || name == "repodata/repomd.xml" {
+				return nil
+			}
+		}
+		if !slices.Contains(repos, id) {
+			repos = append(repos, id)
+		}
+	}
+	return repos
+}
+
 func (dnfManager) InstallArgv(pkgs []string) []string {
 	return append([]string{"dnf", "-q", "-y", "install"}, pkgs...)
 }
