@@ -461,14 +461,17 @@ panel_section() {
 # (attack=mounted), the mount is taken off; where the previous release
 # refused it already (attack=refused), nothing of the directory shows there
 # after the upgrade either — the mount point is empty or still shows the
-# folder bound before the swap. Both ways the share is failed with why and
-# the doctor names it. Then the swap is undone and mp site fix mounts the
+# folder bound before the swap —, and this build's first start tried the
+# share again and refused it, as its journal says (a release with units of
+# its own that the seed could not have mount it fails: the hole was not
+# reproduced). Both ways the share is failed with why and the doctor names
+# it. Then the swap is undone and mp site fix mounts the
 # folder again — the end of the scenario, and what keeps the doctor's
 # verdicts at the end free of a warning that only this planted folder gives
 # (no rule for it in doctor-expected.sh). A run after the first finds the
 # swap undone.
 carried_shares() {
-	local doc=$1 dom=$2 left u n mpt folder st order got=""
+	local doc=$1 dom=$2 left u n mpt folder st order first got=""
 	left=$(unit_files)
 	if [ -z "$left" ]; then
 		pass "no mount unit of a shared folder left in /etc/systemd/system or its .wants directories"
@@ -505,8 +508,25 @@ carried_shares() {
 	# the share's name is $attack, the folder it shows the site's attack/
 	# (upgrade-seed.sh: --path attack --name $attack)
 	mpt=$www/tbupsf/$attack folder=$doc/${attack_dir:-attack}
-	if [ "${attack_state:-mounted}" = refused ]; then
+	if [ "${attack_state:-mounted}" = refused ] && [ "${shares_by:-unit}" = unit ]; then
+		# a release that mounts by units of its own mounts by path: the seed
+		# did not reproduce the hole, so the take-off below went untested
+		fail "the previous release mounts the shared folders by units of its own, yet the seed's $attack_how did not mount tbupsh's directory through tbupown's symlink (the share then: ${attack_share:-?}): the hole the upgrade closes was not reproduced, and its take-off went untested"
+	elif [ "${attack_state:-mounted}" = refused ]; then
 		info "the previous release refused to mount tbupsh's directory through tbupown's symlink already ($attack_how; the share then: ${attack_share:-?})"
+		# The share was failed before the upgrade already: what shows that
+		# this build's first start tried it again and refused it is its own
+		# line (refreshShareMounts applies a failed share again).
+		first=$(api_first_start)
+		got=$([ -z "$first" ] || journalctl -u monopanel-api --since "@$first" -o cat --no-pager 2>/dev/null | grep -F 'msg="shared folder not mounted" guest=tbupsf name='"$attack"' ' | head -1)
+		if [ -z "$first" ]; then
+			fail "the journal does not say when this build's API first started: its refusal of tbupsf's $attack cannot be told from the previous release's"
+		elif grep -qi symlink <<<"$got"; then
+			pass "the first start of this build tried tbupsf's $attack again and refused it: $(cut -c1-220 <<<"$got")"
+		else
+			fail "no line 'shared folder not mounted' for tbupsf's $attack, for the symlink, since this build first started ($(date -u -d "@$first" '+%H:%M:%S UTC')): ${got:-none}"
+		fi
+		got=""
 	else
 		# the line numbers of the first "taken off" for it and of the first
 		# "taken over": the mounts are checked before the slow removals
@@ -598,7 +618,8 @@ app_printed() {
 # carried_apps: tbupapp's command wrote a % as %% for systemd, and %h
 # systemd expanded (MoveAppCommands): it is stored once with each %% a single
 # %, the specifier as typed; one app.update by system in the audit log names
-# what it was and the specifier; the unit carries each % as %% (written anew
+# what it was and the specifier with the value the unit printed for it under
+# the previous release (app_h); the unit carries each % as %% (written anew
 # by the start-up refresh, which leaves the running service alone); the app
 # runs, and restarted it prints %h, 50%% and the date — the shell got the
 # command as typed. A restart of the API moves nothing again.
@@ -609,11 +630,16 @@ carried_apps() {
 	cmd=$(app_command)
 	if [ "$cmd" = "$app_want" ]; then pass "$app: stored as it runs now, each %% a single %, %h as typed: $cmd"; else fail "$app: the command is '$cmd', want '$app_want' (it was '$app_was')"; fi
 	moves=$(app_moves)
-	# the specifier with what it stood for: %h = the account's home
-	if [ "$(grep -c . <<<"$moves")" = 1 ] && [[ $moves == "$app_was | $app_want | %h"* ]]; then
-		pass "audit: one app.update of tbupown/$app by system: $moves"
+	# the specifier with what systemd gave for it under the previous release,
+	# as the seed saw the unit print it: the service manager's home (/root),
+	# whatever the unit's User= — the value the entry tells the
+	# administrator to put in its place
+	if [ -z "${app_h:-}" ]; then
+		fail "/root/tbup.env does not say what %h gave under the previous release (app_h=): an upgrade-seed.sh older than these checks"
+	elif [ "$(grep -c . <<<"$moves")" = 1 ] && [ "$moves" = "$app_was | $app_want | %h = $app_h" ]; then
+		pass "audit: one app.update of tbupown/$app by system, %h named with what it gave under the previous release: $moves"
 	else
-		fail "audit: the app.update entries of tbupown/$app by system: $(tr '\n' ';' <<<"${moves:-none}" | cut -c1-300)"
+		fail "audit: the app.update entries of tbupown/$app by system: $(tr '\n' ';' <<<"${moves:-none}" | cut -c1-300); want '$app_was | $app_want | %h = $app_h'"
 	fi
 	if wait_until 120 grep -qxF "$want_exec" "$file"; then
 		pass "$file: $want_exec"
@@ -694,62 +720,21 @@ carried_tokens() {
 	fi
 	[ -z "$id" ] || mp token revoke "$id" </dev/null >/dev/null 2>&1 || info "cleanup: mp token revoke $id failed"
 }
-# job_window <job JSON file>: "<start> <end>" of a job in whole seconds since
-# the epoch, the start rounded down and the end up, with a second to spare
-job_window() {
-	# fromisoformat before 3.11 takes neither Z nor nine digits of a second
-	python3 -c 'import datetime, json, re, sys
-d = json.load(open(sys.argv[1]))
-def t(s):
-    return int(datetime.datetime.fromisoformat(re.sub(r"\.\d+", "", s).replace("Z", "+00:00")).timestamp())
-print(t(d["started_at"]), t(d["finished_at"]) + 2)' "$1" 2>/dev/null
-}
 # carried_php: the first start with the sites of the previous release on
 # php_branches: each branch's php-fpm.conf has the panel's
-# process_control_timeout once (refreshFPMControl); every site was applied
-# again in one sites.refresh by system, which reloaded each branch once at
-# its end — its log names the units, and each branch's journal has one
-# reload while it ran (the package's own scriptlets come before the API's
-# start and are not counted) —, and the branch's mark is yes; the sites
-# answer. The site with max_execution_time=99999, which the previous release
-# took: its pool takes 86400, and the apply's log says so. From a release
-# whose sites the first start moves (0.8.19: their logs into the log tree,
-# Apache mode onto the account's own Apache), each of those is applied by
-# its move's own site.apply instead, which reloads its branch: a branch the
-# sites.refresh does not reload is named, and the mark says it was reloaded.
+# process_control_timeout once (refreshFPMControl) and the branch's mark is
+# yes; the sites answer; the site with max_execution_time=99999, which the
+# previous release took, has 86400 in its pool. Then what the first start's
+# jobs did (carried_php_start), once: a later run finds the mark of the run
+# that saw it all pass.
 carried_php() {
-	local list job st from to line v pool_dir svc conf n val mark site pool applies id
+	local list v pool_dir svc conf n val mark site pool fails svcs="" done_mark=/root/tbup-php-checked
 	[ -n "${php_branches:-}" ] || {
 		fail "/root/tbup.env names no PHP branch (php_branches=): an upgrade-seed.sh older than these checks"
 		return
 	}
 	[ "$(wc -w <<<"$php_branches")" -ge 2 ] || info "one PHP branch only ($php_branches): the previous release offered no second one here"
 	list=$(mp --json php list </dev/null 2>/dev/null)
-	# the applies by system: the first start's (the seed's own were the
-	# administrator's), their logs together for the warnings
-	applies=$(mp --json job list --limit 500 </dev/null 2>/dev/null | pj '[str(j["id"]) + " " + j["type"] for j in sorted(d, key=lambda j: j["id"]) if j.get("requested_by") == "system" and j["type"] in ("sites.refresh", "site.apply")]')
-	: >"$tmp/applies"
-	while read -r id _; do
-		[ -z "$id" ] || mp --json job show "$id" </dev/null 2>/dev/null | pj 'd.get("log") or ""' >>"$tmp/applies"
-	done <<<"$applies"
-	job=$(awk '$2 == "sites.refresh" {print $1; exit}' <<<"$applies")
-	from="" to="" line=""
-	if [ -n "$job" ]; then
-		mp --json job show "$job" </dev/null >"$tmp/job" 2>/dev/null
-		pj 'd.get("log") or ""' <"$tmp/job" >"$tmp/joblog"
-		st=$(pj 'd["status"]' <"$tmp/job")
-		read -r from to <<<"$(job_window "$tmp/job")"
-		line=$(grep -m1 '^reloaded once for ' "$tmp/joblog")
-		if [ "$st" = "done" ] && [ -n "$line" ]; then
-			pass "sites.refresh #$job by system: $(pj 'd.get("message") or ""' <"$tmp/job" | cut -c1-120); $line"
-		else
-			fail "sites.refresh #$job by system: $st, $(pj 'd.get("error") or ""' <"$tmp/job" | cut -c1-200); $(last "$tmp/joblog" 2)"
-		fi
-	elif grep -q ' site.apply$' <<<"$applies"; then
-		info "no sites.refresh by system: the first start applied the sites in the site.apply jobs of its moves ($(grep -c ' site.apply$' <<<"$applies"))"
-	else
-		fail "no sites.refresh by system, nor a site.apply: the first start did not apply the sites of the previous release again"
-	fi
 	for v in $php_branches; do
 		pool_dir=$(pj "[x.get('pool_dir') or '' for x in d.get('installed') or [] if x['version'] == '$v'][0]" <<<"$list")
 		svc=$(pj "[x.get('fpm_service') or '' for x in d.get('installed') or [] if x['version'] == '$v'][0]" <<<"$list")
@@ -757,6 +742,7 @@ carried_php() {
 			fail "PHP $v of the previous release is not installed now: $(pj "[x.get('status') for x in d.get('installed') or [] if x['version'] == '$v']" <<<"$list")"
 			continue
 		fi
+		svcs+="${svcs:+ }$v=$svc"
 		conf=${pool_dir%/*}/php-fpm.conf
 		n=$(grep -cE '^[[:space:]]*process_control_timeout[[:space:]]*=' "$conf" 2>/dev/null)
 		val=$(sed -nE 's/^[[:space:]]*process_control_timeout[[:space:]]*=[[:space:]]*([^[:space:];]*).*/\1/p' "$conf" 2>/dev/null | head -1)
@@ -767,38 +753,101 @@ carried_php() {
 		fi
 		mark=$(setting "php.fpm_control_timeout.$v")
 		if [ "$mark" = yes ]; then pass "PHP $v: php.fpm_control_timeout.$v = yes, its master reloaded with it"; else fail "PHP $v: php.fpm_control_timeout.$v = '${mark}'"; fi
-		n=0
-		[ -z "$line" ] || n=$(tr ',' '\n' <<<"${line#*: }" | sed 's/^ *//' | grep -cxF "$svc")
-		if [ "$n" = 0 ]; then
-			info "PHP $v: $svc is not in the reload of a sites.refresh: its first reload came from another job of the first start"
-			continue
-		elif [ "$n" = 1 ]; then
-			pass "PHP $v: sites.refresh #$job reloaded $svc once"
-		else
-			fail "PHP $v: sites.refresh #$job names $svc $n times in '$line'"
-		fi
-		n=$(journalctl -u "$svc" --since "@$from" --until "@$to" -o cat --no-pager 2>/dev/null | grep -c '^Reloaded ')
-		if [ "$n" = 1 ]; then
-			pass "PHP $v: journalctl -u $svc: one reload while sites.refresh #$job ran"
-		else
-			fail "PHP $v: journalctl -u $svc: $n reloads while sites.refresh #$job ran: $(journalctl -u "$svc" --since "@$from" --until "@$to" -o cat --no-pager 2>/dev/null | grep -E '^Reload|^Start|^Stop' | tr '\n' '|' | cut -c1-200)"
-		fi
 	done
 	for site in ${php_sites:-}; do
 		if wait_until 60 tbup_answers "$site"; then pass "$site answers through nginx: $(head -c 80 "$tmp/body")"; else fail "$site: $(get "$site" /tbup.php) $(head -c 160 "$tmp/body")"; fi
 	done
-	[ -n "${ini_site:-}" ] || return 0
-	pool=$(pj "[x.get('pool_dir') or '' for x in d.get('installed') or [] if x['version'] == '$(mp --json site show "$ini_site" </dev/null 2>/dev/null | pj 'd.get("php_version") or ""')'][0]" <<<"$list")/$ini_site.conf
-	if grep -qE '^php_value\[max_execution_time\] *= *86400$' "$pool" 2>/dev/null; then
-		pass "$ini_site: max_execution_time=99999 of the previous release, the pool takes 86400 ($pool)"
-	else
-		fail "$ini_site: $pool has $(grep -m1 'max_execution_time' "$pool" 2>&1 | cut -c1-120)"
+	if [ -n "${ini_site:-}" ]; then
+		pool=$(pj "[x.get('pool_dir') or '' for x in d.get('installed') or [] if x['version'] == '$(mp --json site show "$ini_site" </dev/null 2>/dev/null | pj 'd.get("php_version") or ""')'][0]" <<<"$list")/$ini_site.conf
+		if grep -qE '^php_value\[max_execution_time\] *= *86400$' "$pool" 2>/dev/null; then
+			pass "$ini_site: max_execution_time=99999 of the previous release, the pool takes 86400 ($pool)"
+		else
+			fail "$ini_site: $pool has $(grep -m1 'max_execution_time' "$pool" 2>&1 | cut -c1-120)"
+		fi
 	fi
-	if grep -qF 'max_execution_time=99999' "$tmp/applies" && grep -qF 'max_execution_time=86400' "$tmp/applies"; then
-		pass "the first start's apply warns: $(grep -m1 -F 'max_execution_time=99999' "$tmp/applies" | cut -c1-220)"
-	else
-		fail "no apply of the first start says anything of max_execution_time=99999 on $ini_site"
+	if [ -s "$done_mark" ]; then
+		info "what the first start's jobs did was checked by an earlier run of these checks: $(cut -c1-240 "$done_mark")"
+		return 0
 	fi
+	fails=$nfail
+	carried_php_start "$svcs" "$done_mark"
+	[ "$nfail" = "$fails" ] || rm -f "$done_mark"
+}
+# carried_php_start <version=unit ...> <mark>: what the first start's jobs
+# did to PHP. Every site was applied again in one sites.refresh by system,
+# which reloaded each branch once at its end: its log names each unit once,
+# and from the API's first start of this build until its jobs were done
+# (carried_t0: the first run of these checks came after its queue went
+# empty) the unit's journal has that one reload — the package's own
+# scriptlets come before the API's start and are not counted, the reloads
+# of these checks after it. The job's log warns of max_execution_time=99999.
+# From a release whose sites the first start moves (0.8.19: their logs into
+# the log tree, Apache mode onto the account's own Apache), the moves' own
+# site.apply jobs by system apply them and reload their branches as well:
+# only then is a branch the sites.refresh does not reload, or one reloaded
+# more than once, an INFO. What passed goes into the mark.
+carried_php_start() {
+	local svcs=$1 done_mark=$2 applies id job st line first n r v svc moves seen=""
+	first=$(api_first_start)
+	# the applies by system: the first start's (the seed's own were the
+	# administrator's), their logs together for the warnings
+	applies=$(mp --json job list --limit 500 </dev/null 2>/dev/null | pj '[str(j["id"]) + " " + j["type"] for j in sorted(d, key=lambda j: j["id"]) if j.get("requested_by") == "system" and j["type"] in ("sites.refresh", "site.apply")]')
+	moves=$(grep -c ' site.apply$' <<<"$applies")
+	: >"$tmp/applies"
+	while read -r id _; do
+		[ -z "$id" ] || mp --json job show "$id" </dev/null 2>/dev/null | pj 'd.get("log") or ""' >>"$tmp/applies"
+	done <<<"$applies"
+	job=$(awk '$2 == "sites.refresh" {print $1; exit}' <<<"$applies")
+	line=""
+	if [ -n "$job" ]; then
+		mp --json job show "$job" </dev/null >"$tmp/job" 2>/dev/null
+		pj 'd.get("log") or ""' <"$tmp/job" >"$tmp/joblog"
+		st=$(pj 'd["status"]' <"$tmp/job")
+		line=$(grep -m1 '^reloaded once for ' "$tmp/joblog")
+		if [ "$st" = "done" ] && [ -n "$line" ]; then
+			pass "sites.refresh #$job by system: $(pj 'd.get("message") or ""' <"$tmp/job" | cut -c1-120); $line"
+		else
+			fail "sites.refresh #$job by system: $st, $(pj 'd.get("error") or ""' <"$tmp/job" | cut -c1-200); $(last "$tmp/joblog" 2)"
+		fi
+	elif [ "$moves" -gt 0 ]; then
+		info "no sites.refresh by system: the first start applied the sites in the site.apply jobs of its moves ($moves)"
+	else
+		fail "no sites.refresh by system, nor a site.apply: the first start did not apply the sites of the previous release again"
+	fi
+	if [ -z "$first" ]; then
+		fail "the journal does not say when this build's API first started: the reloads of its first start cannot be counted"
+	fi
+	for v in $svcs; do
+		svc=${v#*=} v=${v%%=*}
+		n=0
+		[ -z "$line" ] || n=$(tr ',' '\n' <<<"${line#*: }" | sed 's/^ *//' | grep -cxF "$svc")
+		r=""
+		[ -z "$first" ] || r=$(journalctl -u "$svc" --since "@$first" --until "@$((${carried_t0:-$(date +%s)} + 1))" -o cat --no-pager 2>/dev/null | grep -c '^Reloaded ')
+		if [ "$moves" -gt 0 ]; then
+			info "PHP $v: sites.refresh${job:+ #$job} names $svc $n times, and the first start reloaded it ${r:-?} times: the site.apply jobs of its moves ($moves) reload their branches too"
+			continue
+		fi
+		if [ "$n" = 1 ]; then
+			pass "PHP $v: sites.refresh #$job reloaded $svc once"
+		else
+			fail "PHP $v: sites.refresh${job:+ #$job} names $svc $n times${line:+ in '$line'}: each branch is reloaded once, by it"
+		fi
+		[ -n "$first" ] || continue
+		if [ "$r" = 1 ]; then
+			pass "PHP $v: journalctl -u $svc: one reload from this build's first start ($(date -u -d "@$first" '+%H:%M:%S UTC')) until its jobs were done"
+			seen+="${seen:+, }$svc once"
+		else
+			fail "PHP $v: journalctl -u $svc: $r reloads from this build's first start ($(date -u -d "@$first" '+%H:%M:%S UTC')) until its jobs were done ($(date -u -d "@${carried_t0:-0}" '+%H:%M:%S UTC')), not one: $(journalctl -u "$svc" --since "@$first" --until "@$((${carried_t0:-$(date +%s)} + 1))" -o cat --no-pager 2>/dev/null | grep -E '^Reload|^Start|^Stop' | tr '\n' '|' | cut -c1-200)"
+		fi
+	done
+	if [ -n "${ini_site:-}" ]; then
+		if grep -qF 'max_execution_time=99999' "$tmp/applies" && grep -qF 'max_execution_time=86400' "$tmp/applies"; then
+			pass "the first start's apply warns: $(grep -m1 -F 'max_execution_time=99999' "$tmp/applies" | cut -c1-220)"
+		else
+			fail "no apply of the first start says anything of max_execution_time=99999 on $ini_site"
+		fi
+	fi
+	echo "$(date -u '+%F %T UTC'): sites.refresh${job:+ #$job}, ${moves} site.apply of moves; ${seen:-no reload counted}" >"$done_mark"
 }
 # carried_certs: the certificate the previous release imported: its serial
 # as openssl writes it, whole bytes in upper case (migration 0026: the
@@ -835,11 +884,15 @@ api_first_start() {
 	journalctl -u monopanel-api -o short-unix --no-pager 2>/dev/null | grep -F "msg=\"monopanel api starting\" version=$v " | head -1 | cut -d. -f1
 }
 # unit_since <unit>: since when the unit is active, in whole seconds since
-# the epoch ("" when it is not)
+# the epoch ("" when it is not). From its monotonic stamp, which every
+# systemd has: --timestamp=unix needs systemd 251 (Ubuntu 22.04 has 249),
+# and the plain stamp names the zone as the host's locale writes it.
 unit_since() {
-	local t
-	t=$(systemctl show --timestamp=unix -p ActiveEnterTimestamp --value "$1" 2>/dev/null)
-	[[ $t =~ ^@([0-9]+) ]] && echo "${BASH_REMATCH[1]}"
+	local mono
+	mono=$(systemctl show -p ActiveEnterTimestampMonotonic --value "$1" 2>/dev/null)
+	[[ $mono =~ ^[1-9][0-9]*$ ]] || return 0
+	python3 -c 'import sys, time
+print(int(time.time() - (time.clock_gettime(time.CLOCK_MONOTONIC) - int(sys.argv[1]) / 1e6)))' "$mono"
 }
 # carried_mysql: the first start rewrote zz-monopanel.cnf (0.9.14 binds the
 # X Protocol to the loopback as well) and left MySQL running — the panel
@@ -918,10 +971,16 @@ carried_section() {
 		return
 	fi
 	local from mark snap units shares_by shared_mode attack attack_dir attack_state attack_how attack_share
-	local php_branches php_sites ini_site app app_was app_want fw_kept fw_gone tok_keep tok_gone cert_id cert_serial cert_names
-	local cli own=tbupown dom apa doc c st d got runs
+	local php_branches php_sites ini_site app app_was app_want app_h fw_kept fw_gone tok_keep tok_gone cert_id cert_serial cert_names
+	local cli own=tbupown dom apa doc c st d got runs carried_t0
 	# shellcheck disable=SC1091
 	. /root/tbup.env
+	# When the first run of these checks got here: the first start's jobs
+	# were done (panel_section waited for an empty queue), and nothing of
+	# these checks had acted yet — the end of what the first start did, for
+	# carried_php, on this run and on a later one.
+	[ -s /root/tbup-checked-at ] || date +%s >/root/tbup-checked-at
+	carried_t0=$(cat /root/tbup-checked-at)
 	dom=$own.$vm.test apa=apa.$own.$vm.test doc=$www/$own/data/www/$own.$vm.test
 	info "the site $dom with the folder shared/, the guests tbupsh and tbupsf, the target tbupbak$([ "$deb" = 1 ] && echo ", the Apache site $apa")"
 	cli=$(mp version </dev/null 2>/dev/null | awk 'NR == 1 {print $2}')

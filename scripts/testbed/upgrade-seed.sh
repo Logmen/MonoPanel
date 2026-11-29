@@ -24,8 +24,9 @@
 #             sites.refresh
 #   tbupapp   an app of tbupown's whose command writes a % as %% and %%%%, as
 #             systemd needed up to 0.9.13, and has a specifier (%h) systemd
-#             expanded: 0.9.14 stores it once with a single % and escapes it
-#             in the unit itself
+#             expanded (to /root, the service manager's home): 0.9.14 stores
+#             it once with a single %, names what %h gave, and escapes it in
+#             the unit itself
 #   firewall  three allow rules (TEST-NET-1 sources, ports nothing uses), the
 #             newest removed: up to 0.9.13 the next rule got its id again
 #   tokens    two API tokens of the administrator, the newer revoked: the one
@@ -204,7 +205,10 @@ php_sites="$dom${php2:+ $phpdom}"
 php_branches="$php1${php2:+ $php2}"
 
 # An app whose command writes % for systemd: %%F is date's %F, %%%% the %%
-# it echoes, and %h systemd's home of the account, which it expanded.
+# it echoes, and %h a specifier systemd expanded — to the home of the user
+# the service manager runs as, root's, not to that of the unit's User=
+# (systemd.unit(5)): what it printed for it is kept, and 0.9.14's audit
+# entry has to name that very value.
 app=tbupapp
 app_was="/bin/sh -c 'date +%%F; echo 50%%%%; echo %h; exec sleep 86400'"
 # what 0.9.14 stores instead: each %% a single %, the specifier as typed
@@ -215,7 +219,15 @@ for _ in $(seq 30); do
 	[ "$(systemctl is-active "$app_unit" 2>/dev/null)" != active ] || break
 	sleep 1
 done
-log "$app_unit $(systemctl is-active "$app_unit" 2>&1): it printed $(journalctl -u "$app_unit" -o cat --no-pager 2>/dev/null | grep -v '^Start' | tail -3 | tr '\n' ' ')"
+# app_h: the line it printed for %h, a path (its other lines are a date and
+# 50%%); the journal may take a moment to have it
+app_h=""
+for _ in $(seq 20); do
+	app_h=$(journalctl -u "$app_unit" -o cat --no-pager 2>/dev/null | grep -m1 -xE '/[^[:space:]]*' || true)
+	[ -z "$app_h" ] || break
+	sleep 1
+done
+log "$app_unit $(systemctl is-active "$app_unit" 2>&1): it printed $(journalctl -u "$app_unit" -o cat --no-pager 2>/dev/null | grep -v '^Start' | tail -3 | tr '\n' ' ')(%h: ${app_h:-none})"
 
 # Three firewall rules, the newest removed: rules nobody matches (sources of
 # TEST-NET-1 on ports nothing listens on), kept in the database whether the
@@ -344,6 +356,13 @@ if [ "$seen" = "tbup-victim-$mark" ]; then
 else
 	attack_state=refused
 	log "$attack_how did not mount $victim through $own's symlink in $sf's chroot: $mpt shows $(findmnt -rn -o SOURCE --mountpoint "$mpt" 2>/dev/null | tail -1 || echo nothing); the share: $attack_share"
+	# A release with mount units of its own mounts by path: that it did not
+	# here means the hole was not reproduced, not that the release is safe,
+	# and the upgrade's take-off of such a mount goes untested. The seed goes
+	# on, for the rest; checks.sh fails on it (carried_shares).
+	if [ "$shares_by" = unit ]; then
+		log "WARNING: $from mounts the shared folders by units of its own, yet $attack_how did not mount $victim: the hole the upgrade closes was not reproduced, and checks.sh fails on it"
+	fi
 fi
 # the units again, the swapped share's among them
 units=$(share_units)
@@ -388,6 +407,7 @@ umask 077
 	echo "app=$app"
 	printf 'app_was=%q\n' "$app_was"
 	printf 'app_want=%q\n' "$app_want"
+	printf 'app_h=%q\n' "$app_h"
 	echo "fw_kept=\"$fw_kept\""
 	echo "fw_gone=$fw_gone"
 	echo "tok_keep=$tok_keep"
