@@ -5,7 +5,8 @@
 # Запускается от root на чистой машине, например на площадке:
 #   make testbed-reset VM=ubuntu2404
 #   ssh mp-ubuntu2404 sh -s < scripts/screenshots/seed.sh
-# Повторный запуск после сбоя доделывает недостающее: то, что уже есть, пропускается.
+# Повторный запуск после сбоя доделывает недостающее: то, что уже есть, пропускается,
+# и в журнал панели второй раз ничего не пишется.
 # Пароли аккаунтов, ящиков и репозиториев нигде не печатаются и не сохраняются:
 # скриншоты снимаются по токену, а входы для журнала делаются здесь же.
 # shellcheck disable=SC2086 # $net — два флага адресов сайта
@@ -19,11 +20,31 @@ has() {
 	shift
 	mp "$@" --json 2>/dev/null | grep -q -- "$pat"
 }
-installed() { mp stack list --json | tr -d ' \n' | grep -q "\"name\":\"$1\",\"installed\":true"; }
+# on <строка> <команда mp…>: то же по выводу --json, сжатому в одну строку без
+# пробелов, — для пары полей одного объекта (имя и флаг рядом с ним).
+on() {
+	pat=$1
+	shift
+	mp "$@" --json 2>/dev/null | tr -d ' \n' | grep -qF -- "$pat"
+}
+installed() { on "\"name\":\"$1\",\"installed\":true" stack list; }
 secret() { openssl rand -base64 18 | tr -d '/+='; }
 
 step "hostname"
 hostnamectl set-hostname web-01
+
+step "system updates"
+# На свежей машине unattended-upgrades ставит обновления безопасности в первый час
+# после загрузки, а needrestart перезапускает службы, которым они достались: посреди
+# заполнения это лишние перезапуски юнитов панели в их журналах (снимок service) и
+# перезапуск systemd-networkd. Поэтому обновления ставятся сразу, до панели: прогон
+# запускается сам (или к уже идущему ставится в очередь), а следующий по таймеру будет
+# только через сутки. Ждать его приходится по процессам: обновление systemd
+# перезапускает PID 1, и systemctl start, ждущий по D-Bus, на этом обрывается.
+systemctl start --no-block apt-daily.service apt-daily-upgrade.service
+while pgrep -f /usr/lib/apt/apt.systemd.daily >/dev/null || systemctl list-jobs --no-legend 2>/dev/null | grep -q apt-daily; do
+	sleep 5
+done
 
 step "addresses"
 # Сайты — на адресах из диапазонов для документации (RFC 5737, RFC 3849), чтобы на
@@ -52,13 +73,13 @@ step "panel"
 if ! command -v mp >/dev/null 2>&1; then
 	curl -fsSL https://monopanel.app/install.sh | sh
 fi
-mp setup --hostname panel.example.com
+grep -q '^ *hostname: panel\.example\.com$' /etc/monopanel/config.yaml || mp setup --hostname panel.example.com
 
 step "stack"
 for c in nginx percona; do installed "$c" || mp stack install "$c"; done
 [ -x /usr/sbin/php-fpm8.4 ] || mp php install 8.4
 [ -x /usr/sbin/php-fpm7.4 ] || mp php install 7.4
-mp php ext enable 8.4 redis
+on '"name":"redis","enabled":true' php ext list 8.4 || mp php ext enable 8.4 redis
 for c in apache fail2ban memcached valkey composer git; do installed "$c" || mp stack install "$c"; done
 
 step "certificates"
@@ -128,12 +149,11 @@ step "site certificates"
 has '"name": "example.com"' ssl list || mp ssl import example.com --cert "$ca/example.com.crt" --chain "$ca/tls-ca.crt" --key "$ca/example.com.key" --site example.com
 has '"name": "shop.example.com"' ssl list || mp ssl import shop.example.com --cert "$ca/shop.crt" --chain "$ca/tls-ca.crt" --key "$ca/shop.key" --site shop.example.com
 has '"name": "example.org"' ssl list || mp ssl import example.org --cert "$ca/example.org.crt" --chain "$ca/tls-ca.crt" --key "$ca/example.org.key" --site app.example.org
-mp site set example.com --http3 --default-tls --security-headers --rate-limit 20
+has '"http3": true' site show example.com || mp site set example.com --http3 --default-tls --security-headers --rate-limit 20
 
 step "valkey"
-mp valkey add cache --user alex
-mp valkey add sessions --user alex
-mp site set example.com --sessions valkey
+for v in cache sessions; do has "\"purpose\": \"$v\"" valkey list --user alex || mp valkey add "$v" --user alex; done
+has '"session_store": "valkey"' site show example.com || mp site set example.com --sessions valkey
 
 step "databases"
 has '"name": "alex_analytics"' db list || mp db create analytics --user alex
@@ -149,7 +169,7 @@ step "shared folders"
 has '"name": "uploads"' user share list maria || mp user share add maria --site example.com --path wp-content/uploads --name uploads --no-php --entry
 
 step "mail"
-mp mail install --hostname mail.example.com
+has '"installed": true' mail status || mp mail install --hostname mail.example.com
 has '"name": "example.com"' mail domain list || mp mail domain add example.com --user alex
 has '"name": "example.org"' mail domain list || mp mail domain add example.org --user maria
 has 'ivan@example.com' mail box list || secret | mp mail box add ivan@example.com --name "Ivan Petrov" --quota 2048 --password-stdin
@@ -158,14 +178,14 @@ has 'hello@example.org' mail box list || secret | mp mail box add hello@example.
 has 'sales@example.com' mail alias list || mp mail alias add sales@example.com ivan@example.com info@example.com
 # Вебпочта — отдельный сайт; адреса у него, как у остальных, для документации.
 has '"domain": "webmail.example.com"' site list || mp mail webmail webmail.example.com --user alex --port 2096
-mp site set webmail.example.com $net
+has '"ip": "203.0.113.10"' site show webmail.example.com || mp site set webmail.example.com $net
 has '"name": "webmail.example.com"' ssl list || mp ssl import webmail.example.com --cert "$ca/webmail.crt" --chain "$ca/tls-ca.crt" --key "$ca/webmail.key" --site webmail.example.com
 
 step "firewall"
-mp firewall enable
+on '{"enabled":true' firewall status || mp firewall enable
 has 'MySQL for the office' firewall status || mp firewall allow --port 3306 --source 203.0.113.16/28 --comment "MySQL for the office"
-mp firewall trust 203.0.113.16/28
-mp firewall ban 203.0.113.45
+on '"trusted":["203.0.113.16/28"' firewall status || mp firewall trust 203.0.113.16/28
+has '"source": "203.0.113.45"' firewall status || mp firewall ban 203.0.113.45
 # Баны самого fail2ban — как будто он поставил их за перебор паролей.
 fail2ban-client set sshd banip 203.0.113.66 203.0.113.67 >/dev/null
 fail2ban-client set nginx-http-auth banip 203.0.113.91 >/dev/null
@@ -185,6 +205,24 @@ has '"status": "done"' backup list --target local || mp backup run --target loca
 has '"status": "done"' backup list --target sites || mp backup run --target sites --scope site:example.com
 has '"scope": "user:maria"' backup list --target local || mp backup run --target local --scope user:maria
 
+step "visitors"
+# Визиты на example.com с адресов «посетителей» — для вкладки «Логи» карточки сайта.
+# Сертификат от «Example Corp» машина считает доверенным, поэтому curl без -k.
+visit() { # visit <адрес посетителя> <адрес сайта> <браузер> <путь>…
+	from=$1 to=$2 ua=$3
+	shift 3
+	for p in "$@"; do
+		curl -s -o /dev/null --interface "$from" --resolve "example.com:443:$to" -A "$ua" "https://example.com$p" || true
+		sleep 1
+	done
+}
+if ! mp site logs example.com -n 200 2>/dev/null | grep -q '^203\.0\.113\.50 '; then
+	visit 203.0.113.50 203.0.113.10 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' \
+		/ '/?p=1' /feed/ /wp-login.php /wp-admin/ '/?s=backup'
+	visit 2001:db8::10 '[2001:db8::10]' 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15' \
+		/ '/?page_id=2' '/?p=1' /favicon.ico
+fi
+
 step "sign-ins"
 # Журнал показывает, кто и откуда входил: перебор паролей несуществующего root и
 # администратора, ошибка в пароле и удачные входы аккаунтов — с адресов «посетителя»
@@ -196,17 +234,20 @@ signin() { # signin <адрес посетителя> <адрес панели>,
 }
 v4="203.0.113.50 203.0.113.10"
 v6="2001:db8::10 [2001:db8::10]"
-for u in root admin; do printf '{"login":"%s","password":"%s"}' "$u" "$(secret)" | signin $v4; done
-for u in alex shop maria; do
-	pw=$(secret)
-	printf '%s\n' "$pw" | mp user set "$u" --password-stdin >/dev/null
-	if [ "$u" = maria ]; then
-		printf '{"login":"%s","password":"%s"}' "$u" "$(secret)" | signin $v6
-		printf '{"login":"%s","password":"%s"}' "$u" "$pw" | signin $v6
-	else
-		printf '{"login":"%s","password":"%s"}' "$u" "$pw" | signin $v4
-	fi
-done
+# Входы уже были (повторный запуск) — второй набор в журнале не нужен.
+if ! has '"ip": "203.0.113.50"' audit --action auth.; then
+	for u in root admin; do printf '{"login":"%s","password":"%s"}' "$u" "$(secret)" | signin $v4; done
+	for u in alex shop maria; do
+		pw=$(secret)
+		printf '%s\n' "$pw" | mp user set "$u" --password-stdin >/dev/null
+		if [ "$u" = maria ]; then
+			printf '{"login":"%s","password":"%s"}' "$u" "$(secret)" | signin $v6
+			printf '{"login":"%s","password":"%s"}' "$u" "$pw" | signin $v6
+		else
+			printf '{"login":"%s","password":"%s"}' "$u" "$pw" | signin $v4
+		fi
+	done
+fi
 
 step "done"
 mp status

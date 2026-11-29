@@ -30,7 +30,7 @@ asks for the code from the authenticator app after the password.
 
 ## Dashboard
 
-![Dashboard: load, memory, disk, services, charts and diagnostics](img/dashboard.webp)
+![Dashboard: load, memory, disk, services and charts](img/dashboard.webp)
 
 Load, memory and swap, the disks and the panel — its version, uptime, jobs by status (a
 click opens their list) and the number of accounts; below them, the state of the services
@@ -67,6 +67,8 @@ listed IPs, PHP settings as `key=value` lines, and the flags for the HTTPS redir
 security headers. The "Change IP" button (administrators) moves every site from one
 address of this server to another in a single job — for when the server's address has
 changed; with "From" left empty, the sites on addresses the server no longer has move.
+
+![The new site form with "More settings" open](img/site-new.webp)
 
 ![Site page for example.com](img/site.webp)
 
@@ -107,6 +109,8 @@ was changed)" — rather than blaming nginx. "Logs" shows access, error, php, sl
 from the last 50 to 5000 lines (for a site that has not moved out of `data/logs` since the
 upgrade to 0.9.0, from the file written last: the one in `~/data/logs`, read as the
 account, or the log tree's).
+
+![The site page's "Logs" tab: the access log of example.com](img/site-logs.webp)
 
 ## PHP
 
@@ -202,7 +206,11 @@ an address that does not exist here — is shown under it as a warning. A domain
 has a new DKIM key, "send only", the lenient domain mode, switching off and deletion; a
 mailbox's row has how much it takes on disk, editing of its name, quota (0 — no limit), password and state, a new
 random password and deletion, optionally with the messages; an alias's row has editing of
-its destinations. An administrator installs the mail server, changes its settings,
+its destinations.
+
+![Mail, the "Mailboxes" tab: address, name, quota and disk usage](img/mail-boxes.webp)
+
+An administrator installs the mail server, changes its settings,
 applies the configuration again ("Apply now") and installs the webmail or reinstalls it
 over itself — the Roundcube database with the users' contacts and settings stays. If the
 mail server runs on a self-signed certificate, the panel warns about it (on EL STARTTLS
@@ -357,7 +365,7 @@ The page is for administrators.
 
 ## Backups
 
-![Backups: a restic repository and snapshots](img/backups.webp)
+![Backups: two restic repositories and the backup runs](img/backups.webp)
 
 Backups go to restic repositories — a local directory, SFTP, S3, B2 or a REST server —
 with a schedule (daily or weekly at a set time of the server's clock — its zone is shown
@@ -436,6 +444,9 @@ panel shows its address, the account, the token (once) and a ready `mp migrate p
 command, and below, the migration tokens this administrator has issued: when, until when
 each is valid, and whether the new panel has used it yet; revoke the token as soon as the
 move is over.
+
+![Migration, the "Hand an account over" tab: issuing a token and the token issued for maria](img/migrate-grant.webp)
+
 The "Move an account here" tab is for the new server. The source is another MonoPanel
 (the address, the account and the token; an `mp migrate plan …` line pasted into the
 address field fills the form by itself), FASTPANEL or BitrixVM (ssh as root: a password,
@@ -522,7 +533,7 @@ tokens". Two-factor authentication is in "Settings".
 
 ## Settings
 
-![Settings: theme, language, 2FA, API tokens, panel update](img/settings.webp)
+![Settings: theme, language, 2FA, API tokens and the Panel card](img/settings.webp)
 
 Theme and language, two-factor authentication with a QR code for the authenticator app
 (and the key for typing it in by hand) — it is switched off only with the account's
@@ -555,18 +566,23 @@ overridden by files in `/etc/monopanel/templates/`.
 ## How to retake the screenshots
 
 The screenshots are taken from a real panel on a [testbed](08-testbed.md) machine filled
-with sample data: `scripts/screenshots/seed.sh` installs the latest release with the same
-command as in the README, brings up the stack and creates accounts, sites with WordPress
-and OpenCart, databases and phpMyAdmin, cron, a shared folder, mail with webmail, the
-firewall with bans, tokens, a webhook, a migration token, two backup repositories with
-snapshots and sign-ins to the panel for the audit log, on example.com and example.org. The
+with sample data: `scripts/screenshots/seed.sh` first installs the system updates
+(otherwise unattended-upgrades would restart services in the middle of it), then the
+latest release with the same command as in the README, brings up the stack and creates
+accounts, sites with WordPress and OpenCart, databases and phpMyAdmin, cron, a shared
+folder, mail with webmail, the firewall with bans, tokens, a webhook, a migration token,
+two backup repositories with snapshots, visits to a site for its logs and sign-ins to the
+panel for the audit log, on example.com and example.org. The
 addresses of the sites and of the "visitor" come from the ranges reserved for
 documentation (203.0.113.0/24, 2001:db8::/32), and the certificates are signed by an
 "Example Corp" CA of its own: Let's Encrypt will not issue one for example.com. Run again
-after a failure, it finishes what is missing. `scripts/screenshots/capture.mjs` opens the
-panel in headless Chrome with a temporary API token and captures every page in the light
-and the dark theme into `docs/img/`; with `--lang en`, the English interface goes into
-`docs/en/img/` for the English documentation. Dialogs and tabs are opened before a
+after a failure, it finishes what is missing and does not repeat what is done — nothing is
+written to the panel's audit log twice. `scripts/screenshots/capture.mjs` opens the panel
+in headless Chrome with a temporary API token and captures every page in the light and
+the dark theme: with the Russian interface into `docs/img/`, with the English one into
+`docs/en/img/` for the English documentation. Both languages are taken in one run, shot by
+shot, so they share the capture tokens and the traces the shots themselves leave (the
+phpMyAdmin sign-in); `--lang ru` or `--lang en` takes one. Dialogs and tabs are opened before a
 screenshot by its step — by the button labels from the interface's dictionaries — and the
 "Account" page is taken with an ordinary account's token. With `--ssh` the browser reaches
 the panel through an ssh tunnel from the machine itself, and the audit log records its
@@ -575,9 +591,9 @@ address as 203.0.113.10, not the testbed's.
 ```bash
 make testbed-reset VM=ubuntu2404
 ssh mp-ubuntu2404 sh -s < scripts/screenshots/seed.sh
-node scripts/screenshots/capture.mjs --ssh mp-ubuntu2404          # all pages
-node scripts/screenshots/capture.mjs --ssh mp-ubuntu2404 jobs     # just one
-node scripts/screenshots/capture.mjs --lang en --ssh mp-ubuntu2404  # English
+node scripts/screenshots/capture.mjs --ssh mp-ubuntu2404            # all pages, ru and en
+node scripts/screenshots/capture.mjs --ssh mp-ubuntu2404 jobs       # just one
+node scripts/screenshots/capture.mjs --lang en --ssh mp-ubuntu2404  # English only
 ```
 
 Next to each screenshot lies its dark variant (`<name>.dark.webp`): the documentation site
