@@ -121,8 +121,22 @@ func (s *Server) Serve(ctx context.Context, l *Listeners) error {
 	defer s.holdPort(tcp)()
 	g, gctx := errgroup.WithContext(ctx)
 	// The listeners exist: the host may change now. The refresh ends with
-	// the servers, a failed one as well.
-	go s.startupRefresh(gctx)
+	// the servers, a failed one as well, and Serve returns after it: the
+	// caller closes the store next, and a refresh still at its steps then
+	// logged each of the rest as failed ("sql: database is closed"), as when
+	// an update restarted the API a second after its start.
+	refreshDone := make(chan struct{})
+	go func() {
+		defer close(refreshDone)
+		s.startupRefresh(gctx)
+	}()
+	defer func() {
+		select {
+		case <-refreshDone:
+		case <-time.After(refreshStopWait):
+			s.log.Warn("the API stops while its start-up refresh still runs; what it did not reach runs at the next start", "waited", refreshStopWait)
+		}
+	}()
 	g.Go(func() error {
 		s.log.Info("api listening", "https", tcp.Addr().String(), "from", from, "socket", sock)
 		if err := tlsSrv.ServeTLS(tcp, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -211,6 +225,11 @@ func (s *Server) Serve(ctx context.Context, l *Listeners) error {
 	})
 	return g.Wait()
 }
+
+// refreshStopWait is how long a stopping API waits for its start-up
+// refresh, which ends at the step it is at: every step works through the
+// agent and the store with the context that ended.
+var refreshStopWait = 20 * time.Second
 
 const (
 	// agentWaitStepFirst is the first pause between two pings of an agent
@@ -302,56 +321,74 @@ func (s *Server) startupRefresh(ctx context.Context) {
 		return
 	}
 	if !s.waitForAgent(ctx, "start-up refresh", 0) {
-		s.log.Warn("start-up refresh did not run: the API stopped before the agent answered; it runs at the next start")
+		s.log.Info("start-up refresh did not run: the API stopped before the agent answered; it runs at the next start")
 		return
 	}
-	s.refreshDefaultServers(ctx)
-	s.refreshDBConfig(ctx)
+	// A stop of the API ends the refresh at the step it is at: the steps
+	// after it would only fail on the agent and the store that go with it.
+	skipped := false
+	step := func(f func(context.Context)) {
+		if ctx.Err() != nil {
+			skipped = true
+			return
+		}
+		f(ctx)
+	}
+	step(s.refreshDefaultServers)
+	step(s.refreshDBConfig)
 	// Once: the pattern grants of older databases name them literally.
-	s.refreshLiteralGrants(ctx)
-	s.refreshPHPCLIInis(ctx)
-	s.refreshIdlePHPPools(ctx)
+	step(s.refreshLiteralGrants)
+	step(s.refreshPHPCLIInis)
+	step(s.refreshIdlePHPPools)
 	// Before the sites' re-apply below, whose reload of each branch takes
 	// it up.
-	s.refreshFPMControl(ctx)
-	s.refreshSiteLogrotate(ctx)
+	step(s.refreshFPMControl)
+	step(s.refreshSiteLogrotate)
 	// The label rule for the site log tree before anything is made in it,
 	// then the sites switch to it, before the jails list its files.
-	s.refreshSELinuxSiteLogs(ctx)
-	s.moveSiteLogs(ctx)
+	step(s.refreshSELinuxSiteLogs)
+	step(s.moveSiteLogs)
 	// Once: the logs that sites purged before 0.9.8 left in the tree.
-	s.sweepPurgedSiteLogs(ctx)
+	step(s.sweepPurgedSiteLogs)
 	// Sites of 0.8.19 in Apache mode move off the shared Apache to their
 	// accounts' own; an account's Apache that ran before its backend secret
 	// demands it, once (queued after the move, the same lock).
-	s.refreshApacheInstances(ctx)
-	s.refreshApacheBackends(ctx)
+	step(s.refreshApacheInstances)
+	step(s.refreshApacheBackends)
 	// The sites whose files an older version rendered differently: after
 	// the moves above, which apply what they move themselves.
-	s.refreshSiteConfigs(ctx)
-	s.refreshFail2ban(ctx)
+	step(s.refreshSiteConfigs)
+	step(s.refreshFail2ban)
 	// The table file the next boot loads, where 0.9.13 left one nft refuses.
-	s.refreshFirewallBootFile(ctx)
-	s.refreshSELinuxModule(ctx)
-	s.refreshSELinuxSSH(ctx)
-	s.refreshSFTPHomes(ctx)
+	step(s.refreshFirewallBootFile)
+	step(s.refreshSELinuxModule)
+	step(s.refreshSELinuxSSH)
+	step(s.refreshSFTPHomes)
 	// After the SFTP homes are root's again: folders move in.
-	s.refreshShareMounts(ctx)
-	s.refreshShareFolderModes(ctx)
-	s.refreshCLIGroup(ctx)
-	s.refreshAppUnits(ctx)
-	s.refreshComposerWrapper(ctx)
+	step(s.refreshShareMounts)
+	step(s.refreshShareFolderModes)
+	step(s.refreshCLIGroup)
+	step(s.refreshAppUnits)
+	step(s.refreshComposerWrapper)
 	// A host whose mail server an older panel set up gets the mail policy:
 	// its unit, its file, main.cf with it before opendkim (mail.apply).
-	s.moveMailPolicy(ctx)
+	step(s.moveMailPolicy)
 	// Once on EL: smtpd reads the mail server's self-signed certificate.
-	s.refreshSELinuxMailTLS(ctx)
-	s.refreshRepoSchemes(ctx)
+	step(s.refreshSELinuxMailTLS)
+	step(s.refreshRepoSchemes)
 	// phpMyAdmin's expired temporary accounts, and the move to the pinned
 	// release.
-	s.refreshPHPMyAdmin(ctx)
+	step(s.refreshPHPMyAdmin)
 	// Last: it may wait on packages.sury.org and two index updates.
-	s.switchPHPRepoToSury(ctx)
+	step(s.switchPHPRepoToSury)
+	switch {
+	case skipped:
+		s.log.Info("start-up refresh stopped with the API; the steps it did not reach run at the next start")
+		return
+	case ctx.Err() != nil:
+		s.log.Info("start-up refresh: the API stopped during its last step, which runs again at the next start")
+		return
+	}
 	s.refreshed.Store(true)
 }
 

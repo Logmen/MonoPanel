@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -470,6 +472,86 @@ func TestListenFailsBeforeAnythingStarts(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("Serve did not return")
 	}
+}
+
+// An API stopped in the middle of its start-up refresh — an update restarted
+// it a second after its start — ends the refresh at the step it is at, and
+// Serve returns only once the refresh has ended: its caller closes the store
+// next, and the steps after the stop used to run on, each logging itself as
+// failed ("sql: database is closed"). The log says that the rest runs at the
+// next start, no step after the stop logs a failure, and the refresh does not
+// count as done. The refresh's last line is written slowly here: Serve must
+// not return before it is out.
+func TestServeEndsTheStartupRefreshFirst(t *testing.T) {
+	f := newSiteFixture(t)
+	logs := &logBuffer{}
+	var stopLogged atomic.Bool
+	f.s.log = slog.New(slowStopLog{Handler: slog.NewTextHandler(logs, nil), done: &stopLogged})
+	f.s.cfg.Web.Listen = "127.0.0.1:0"
+	f.s.tls = newCertHolder(f.s.cfg, f.s.log)
+	f.s.activation = func() ([]net.Listener, error) { return nil, nil }
+	ln, err := f.s.Listen(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The refresh's first step asks the package database about nginx: the
+	// stop comes while that call is under way, and the agent does not answer
+	// it before the test ends — the stop ends the call on the API's side.
+	held, release := make(chan struct{}), make(chan struct{})
+	var hold, let sync.Once
+	letGo := func() { let.Do(func() { close(release) }) }
+	t.Cleanup(letGo)
+	f.agent.SetBefore(func(path string, body []byte) {
+		if path == "/v1/pkg" && bytes.Contains(body, []byte(`"query"`)) && bytes.Contains(body, []byte(`"nginx"`)) {
+			hold.Do(func() { close(held); <-release })
+		}
+	})
+	t.Cleanup(func() { f.agent.SetBefore(nil) })
+	ctx, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	served := make(chan error, 1)
+	go func() { served <- f.s.Serve(ctx, ln) }()
+	select {
+	case <-held:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the start-up refresh did not reach its first step, a query of the package database about nginx (refreshDefaultServers): if the steps were reordered, hold the first step's call")
+	}
+	mark := len(logs.String())
+	cancel()
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatalf("serve: %v", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Serve did not return")
+	}
+	if !stopLogged.Load() {
+		t.Fatal("Serve returned before the start-up refresh had ended")
+	}
+	tail := logs.String()[mark:]
+	if f.s.refreshed.Load() || !strings.Contains(tail, "start-up refresh stopped with the API; the steps it did not reach run at the next start") {
+		t.Fatalf("after the stop:\n%s", tail)
+	}
+	if strings.Contains(tail, "level=WARN") || strings.Contains(tail, "level=ERROR") {
+		t.Fatalf("a step after the stop logged a failure:\n%s", tail)
+	}
+}
+
+// slowStopLog writes the start-up refresh's line about a stop slowly, and
+// says when it is out.
+type slowStopLog struct {
+	slog.Handler
+	done *atomic.Bool
+}
+
+func (h slowStopLog) Handle(ctx context.Context, r slog.Record) error {
+	if !strings.HasPrefix(r.Message, "start-up refresh stopped with the API") {
+		return h.Handler.Handle(ctx, r)
+	}
+	time.Sleep(300 * time.Millisecond)
+	defer h.done.Store(true)
+	return h.Handler.Handle(ctx, r)
 }
 
 // The doctor's line on the socket of the panel's port, judged on the API's

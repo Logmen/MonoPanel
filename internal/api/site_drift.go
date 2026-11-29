@@ -222,6 +222,10 @@ func (s *Server) refreshSiteConfigs(ctx context.Context) {
 	var names []string
 	var failed []int64
 	for _, site := range sites {
+		// The API stops: what is left is compared at the next start.
+		if ctx.Err() != nil {
+			return
+		}
 		if retry != nil && !slices.Contains(retry.Sites, site.ID) {
 			continue
 		}

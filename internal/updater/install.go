@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -196,16 +197,16 @@ func (i *Installer) Run(ctx context.Context) (err error) {
 		return finish(StatusFailed, fmt.Errorf("package install failed: %w", err), out)
 	}
 
-	if err := i.restart(ctx); err != nil {
+	if err := i.restart(ctx, true); err != nil {
 		i.restore(ctx, backup)
-		_ = i.restart(ctx)
+		_ = i.restart(ctx, false)
 		return finish(StatusRolledBack, err, out)
 	}
 	if i.Ready != nil {
 		if err := i.wait(ctx); err != nil {
 			i.log().Error("new version did not answer; rolling back", "err", err)
 			i.restore(ctx, backup)
-			if rerr := i.restart(ctx); rerr != nil {
+			if rerr := i.restart(ctx, false); rerr != nil {
 				i.log().Error("restart after rollback", "err", rerr)
 			}
 			return finish(StatusRolledBack, err, out)
@@ -396,8 +397,45 @@ func (i *Installer) restore(ctx context.Context, backup string) {
 	_ = ctx
 }
 
-func (i *Installer) restart(ctx context.Context) error {
-	conn, err := systemd.Connect(ctx)
+// unitManager is what the restart needs of systemd; tests stand in for it.
+type unitManager interface {
+	DaemonReload(ctx context.Context) error
+	Restart(ctx context.Context, unit string) error
+	Status(ctx context.Context, unit string) (systemd.Status, error)
+	MainPID(ctx context.Context, unit string) (uint32, error)
+	JobQueued(ctx context.Context, unit string) (bool, error)
+	Close()
+}
+
+// connectUnits reaches systemd; tests replace it.
+var connectUnits = func(ctx context.Context) (unitManager, error) { return systemd.Connect(ctx) }
+
+// procRoot is where the restart looks at the units' processes; tests point
+// it elsewhere. settlePoll and settleWait pace the wait for a unit that is
+// still starting or stopping, execWait the wait for a process that has not
+// executed its program yet; callWait bounds each question to systemd.
+var (
+	procRoot   = "/proc"
+	settlePoll = 200 * time.Millisecond
+	settleWait = 30 * time.Second
+	execWait   = 2 * time.Second
+	callWait   = 10 * time.Second
+)
+
+// restart restarts i.Units in their order, the API last. After the install
+// (onlyStale) it restarts only a unit whose main process does not run the
+// binary just installed: the package's own scripts restart the agent and the
+// API as they install it (postinstall.sh), and a restart of them both once
+// more cut the first start of the new version short — the API stopped a
+// second after it began its one-time moves —, while the agent's restart
+// alone restarts the API again (its unit Requires= the agent's). Each unit is
+// looked at once the one before has settled: a restart it took from the
+// unit before is not taken for one still due. A unit that is not running,
+// whose process cannot be read or that runs another file restarts as always,
+// and so do all of them after a rollback, which put the previous binary back
+// under the processes of the new one.
+func (i *Installer) restart(ctx context.Context, onlyStale bool) error {
+	conn, err := connectUnits(ctx)
 	if err != nil {
 		return fmt.Errorf("systemd unreachable: %w", err)
 	}
@@ -406,6 +444,14 @@ func (i *Installer) restart(ctx context.Context) error {
 		return fmt.Errorf("daemon-reload: %w", err)
 	}
 	for _, unit := range i.Units {
+		if onlyStale {
+			pid, why := i.runsInstalled(ctx, conn, unit)
+			if why == "" {
+				i.log().Info("runs the version just installed already: the package restarted it", "unit", unit, "pid", pid)
+				continue
+			}
+			i.log().Info("restarting: it does not run the version just installed", "unit", unit, "pid", pid, "why", why)
+		}
 		rctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		err := conn.Restart(rctx, unit)
 		cancel()
@@ -414,6 +460,89 @@ func (i *Installer) restart(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// runsInstalled tells, once unit has settled (no job of it is under way and
+// it is neither starting, nor stopping, nor reloading), whether it is active
+// and its main process runs the file now at Binary — the one the install put
+// there, not the one it replaced, which the kernel keeps for the process as
+// "<path> (deleted)". why is "" when it does, and says what was found when
+// it does not.
+func (i *Installer) runsInstalled(ctx context.Context, conn unitManager, unit string) (pid uint32, why string) {
+	if st := settled(ctx, conn, unit); st != "active" {
+		if st == "" {
+			st = "still on its way, or systemd does not tell"
+		}
+		return 0, "the unit is " + st
+	}
+	installed, err := os.Stat(i.Binary)
+	if err != nil {
+		return 0, err.Error()
+	}
+	// A unit of Type=simple is active from the fork on, before its process
+	// has executed the program: until then /proc shows systemd's executor
+	// there, a moment that a restart of the agent, which restarts the API
+	// with it, may well be looked at in.
+	deadline := time.Now().Add(execWait)
+	for {
+		cctx, cancel := context.WithTimeout(ctx, callWait)
+		pid, err = conn.MainPID(cctx, unit)
+		cancel()
+		if err != nil || pid == 0 {
+			return 0, "no main process"
+		}
+		exe := filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "exe")
+		running, err := os.Stat(exe)
+		if err != nil {
+			return pid, err.Error()
+		}
+		if os.SameFile(running, installed) {
+			return pid, ""
+		}
+		target, _ := os.Readlink(exe)
+		if target == i.Binary || target == i.Binary+" (deleted)" || time.Now().After(deadline) {
+			return pid, "runs " + target
+		}
+		select {
+		case <-ctx.Done():
+			return pid, ctx.Err().Error()
+		case <-time.After(settlePoll):
+		}
+	}
+}
+
+// settled is unit's active state once it is no longer on its way (a job of
+// it waits or runs, or it is starting, stopping or reloading), "" when
+// systemd cannot tell or it is still on its way after settleWait.
+func settled(ctx context.Context, conn unitManager, unit string) string {
+	deadline := time.Now().Add(settleWait)
+	for {
+		cctx, cancel := context.WithTimeout(ctx, callWait)
+		st, err := conn.Status(cctx, unit)
+		var queued bool
+		if err == nil {
+			queued, err = conn.JobQueued(cctx, unit)
+		}
+		cancel()
+		if err != nil {
+			return ""
+		}
+		switch st.ActiveState {
+		case "activating", "deactivating", "reloading", "refreshing":
+		default:
+			if !queued {
+				return st.ActiveState
+			}
+		}
+		if time.Now().After(deadline) {
+			return ""
+		}
+		select {
+		case <-ctx.Done():
+			return ""
+		case <-time.After(settlePoll):
+		}
+	}
 }
 
 // wait polls the panel until it answers with the version just installed.
