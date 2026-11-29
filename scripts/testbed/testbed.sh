@@ -435,8 +435,24 @@ upgrade_one() {
 	log "$vm ($family): $from from its release${extra:+, with $extra}"
 	scp -q "$rel/$oldpkg" "$vm:/tmp/$oldpkg"
 	scp -q "$rel/bootstrap.sh" "$vm:/tmp/bootstrap-$from.sh"
+	# A machine just rolled back boots into unattended-upgrades (Ubuntu's
+	# apt-daily-upgrade at boot), and the previous release's bootstrap.sh runs
+	# apt-get without waiting for the dpkg lock: on this test machine apt
+	# waits for it itself, as the panel's own runs do.
+	[ "$family" != deb ] || ssh -n "$vm" 'echo "DPkg::Lock::Timeout \"600\";" >/etc/apt/apt.conf.d/50monopanel-testbed-lock'
+	# Once more after a failure, with the units' start limits reset: up to
+	# 0.8.19 the panel gave up on php-fpm's start limit, which the PHP
+	# packages' own restarts (one per extension) may reach as they install;
+	# the bootstrap leaves alone what the first run installed.
+	local boot
+	boot="TB_PHP=$(printf %q "${TB_PHP:-}") TB_DB=$(printf %q "${TB_DB:-}") TB_EXTRA=$(printf %q "$extra") bash /tmp/bootstrap-$from.sh /tmp/$oldpkg $addr"
 	# shellcheck disable=SC2029
-	ssh "$vm" "TB_PHP=$(printf %q "${TB_PHP:-}") TB_DB=$(printf %q "${TB_DB:-}") TB_EXTRA=$(printf %q "$extra") bash /tmp/bootstrap-$from.sh /tmp/$oldpkg $addr" </dev/null
+	if ! ssh "$vm" "$boot" </dev/null; then
+		log "$vm: the bootstrap of $from failed; once more, with the start limits of the units reset"
+		ssh -n "$vm" systemctl reset-failed
+		# shellcheck disable=SC2029
+		ssh "$vm" "$boot" </dev/null
+	fi
 	echo "seed" >"$st"
 	log "$vm: the objects the upgrade has to carry, made with mp $from"
 	scp -q "$root/scripts/testbed/upgrade-seed.sh" "$vm:/root/tb-upgrade-seed.sh"

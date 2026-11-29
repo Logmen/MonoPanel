@@ -132,7 +132,7 @@ if want doctor; then
 	expect() { ex_where+=("$1"); ex_name+=("$2"); ex_detail+=("$3"); ex_why+=("$4"); }
 	# shellcheck source=doctor-expected.sh
 	. scripts/testbed/doctor-expected.sh
-	# allowed <"vm kernel context"> <the line after "[WARN] ">: why
+	# allowed <"vm kernel context mail=…"> <the line after "[WARN] ">: why
 	# doctor-expected.sh allows that warning; false when it does not
 	allowed() {
 		local i rest
@@ -148,13 +148,15 @@ if want doctor; then
 		return 1
 	}
 	for vm in $vms; do
-		# the matrix's deploys: context "deploy" for doctor-expected.sh
-		ssh -o BatchMode=yes -o ConnectTimeout=10 "mp-$vm" 'echo "kernel $(uname -r)"; MP_LANG=en mp doctor 2>&1' > "$L/doctor-$vm.log"; rc=$?
+		# the matrix's deploys: context "deploy" for doctor-expected.sh, and
+		# whether the panel's mail server is installed (mail=installed|none)
+		ssh -o BatchMode=yes -o ConnectTimeout=10 "mp-$vm" 'echo "kernel $(uname -r)"; if MP_LANG=en mp --json mail status 2>/dev/null | grep -q "\"installed\": *true"; then echo "mail installed"; else echo "mail none"; fi; MP_LANG=en mp doctor 2>&1' > "$L/doctor-$vm.log"; rc=$?
 		kernel=$(sed -n '1s/^kernel //p' "$L/doctor-$vm.log")
+		mail=$(sed -n '2s/^mail //p' "$L/doctor-$vm.log")
 		unexpected=0
 		lines=()
 		while IFS= read -r line; do
-			if why=$(allowed "$vm $kernel deploy" "${line#\[WARN\] }"); then
+			if why=$(allowed "$vm $kernel deploy mail=${mail:-none}" "${line#\[WARN\] }"); then
 				lines+=("    expected    $line" "                ($why)")
 			else
 				unexpected=$((unexpected + 1))
