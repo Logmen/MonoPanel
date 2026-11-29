@@ -147,37 +147,65 @@ fi
 # Release file or repomd.xml and still the old index (or the other way round)
 # fails every fetch for a few minutes, and neither apt (Acquire::Retries is
 # for network failures) nor dnf (librepo tries again at once) waits that out.
-# Any other failure ends the install at once, with its own words.
+# Any other failure ends the install at once, with its own words. The output
+# shows as it comes and stays in $tmp/pm.out. The testbed's scripts run these
+# three functions as well (scripts/testbed/testbed.sh mid_sync_funcs): their
+# variables have a prefix of their own, as sh has no local ones.
 mid_sync_retry() {
-	check=$1
+	ms_check=$1
 	shift
-	for pause in 20 60 120 -; do
-		{ if "$@" </dev/null 2>&1; then s=0; else s=$?; fi; echo "$s" >"$tmp/status"; } | tee "$tmp/output"
-		s=$(cat "$tmp/status")
-		[ "$s" -ne 0 ] || return 0
-		{ [ "$pause" != - ] && "$check" "$tmp/output"; } || return "$s"
-		echo "a repository's mirror is in the middle of a sync: trying again in ${pause}s" >&2
-		sleep "$pause"
+	for ms_pause in 20 60 120 -; do
+		{ if "$@" </dev/null 2>&1; then ms_status=0; else ms_status=$?; fi; echo "$ms_status" >"$tmp/pm.status"; } | tee "$tmp/pm.out"
+		ms_status=$(cat "$tmp/pm.status")
+		[ "$ms_status" -ne 0 ] || return 0
+		{ [ "$ms_pause" != - ] && "$ms_check" "$tmp/pm.out"; } || return "$ms_status"
+		echo "a repository's mirror is in the middle of a sync: trying again in ${ms_pause}s" >&2
+		sleep "$ms_pause"
 	done
 }
 
 # apt_mid_sync <output>: every error apt-get update printed is a fetch of an
 # index file that does not match the Release file apt had just fetched (or
-# the line that sums those up), and there is one. A key apt lacks, a
-# repository that is gone or a 404 of an index lasts.
+# the line that sums those up), and there is one — the rule of the agent's
+# (internal/osprofile/debian.go IndexMidSync). A key apt lacks, a repository
+# that is gone or a 404 of an index lasts.
 apt_mid_sync() {
-	grep '^E: ' "$1" | grep -v '^E: Some index files failed to download\.' >"$tmp/errors" || return 1
-	! grep -Ev '^E: Failed to fetch [^ ]+ .*(Hash Sum mismatch|File has unexpected size|Mirror sync in progress\?)' "$tmp/errors" >/dev/null
+	grep '^E: ' "$1" | grep -v '^E: Some index files failed to download\.' >"$tmp/pm.errors" || return 1
+	! grep -Ev '^E: Failed to fetch [^ ]+ .*(Hash Sum mismatch|File has unexpected size|Mirror sync in progress\?)' "$tmp/pm.errors" >/dev/null
 }
 
 # dnf_mid_sync <output>: every error dnf printed is a repository's metadata
-# that did not come, of it the files of repodata/ that repomd.xml names. No
+# that did not come, and of it only files of repodata/ that repomd.xml names,
+# each one "Cannot download, all mirrors were already tried without success"
+# — the rule of the agent's (internal/osprofile/rhel.go IndexMidSync). No
 # network, a name that does not resolve and a repository that is gone fail on
-# repomd.xml itself, which lasts.
+# repomd.xml itself, which lasts, and so does a file that failed otherwise.
 dnf_mid_sync() {
-	grep '^Error: ' "$1" >"$tmp/errors" || return 1
-	! grep -Ev "^Error: Failed to download metadata for repo '[^']+': Yum repo downloading error: Downloading error\(s\): repodata/" "$tmp/errors" >/dev/null &&
-		! grep -q 'repodata/repomd\.xml' "$tmp/errors"
+	grep '^[[:space:]]*Error: ' "$1" >"$tmp/pm.errors" || return 1
+	awk -v pre="Failed to download metadata for repo '" -v cut="': " -v files="Yum repo downloading error: Downloading error(s): " \
+		-v failed=" - Cannot download, all mirrors were already tried without success" '
+	{
+		sub(/^[ \t]+/, ""); sub(/[ \t\r]+$/, "")
+		rest = substr($0, length("Error: ") + 1)
+		if (index(rest, pre) != 1) exit 1
+		rest = substr(rest, length(pre) + 1)
+		i = index(rest, cut)
+		if (i <= 1) exit 1
+		rest = substr(rest, i + length(cut))
+		if (index(rest, files) != 1) exit 1
+		rest = substr(rest, length(files) + 1)
+		sub(/;$/, "", rest)
+		n = split(rest, f, "; ")
+		if (n == 0) exit 1
+		for (k = 1; k <= n; k++) {
+			name = f[k]
+			sub(/^[ \t]+/, "", name); sub(/[ \t]+$/, "", name)
+			e = length(name) - length(failed)
+			if (e < 0 || substr(name, e + 1) != failed) exit 1
+			name = substr(name, 1, e)
+			if (index(name, "repodata/") != 1 || name == "repodata/repomd.xml") exit 1
+		}
+	}' "$tmp/pm.errors"
 }
 
 # apt and dnf speak English for the words the checks look for.

@@ -3,8 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
-	"strings"
 	"time"
 
 	"monopanel/internal/osprofile"
@@ -45,7 +43,7 @@ func (s *Server) retryMidSync(ctx, rctx context.Context, pm osprofile.PackageMan
 	}
 	start, tries := time.Now(), len(midSyncPauses)+1
 	for i, pause := range midSyncPauses {
-		s.log.Warn("the package manager met a repository in the middle of a sync of its mirror: it runs again after a pause",
+		s.log.Warn("an index file did not match its repository's Release file or repomd.xml, as on a mirror in the middle of a sync: the package manager runs again after a pause",
 			append([]any{"action", action, "repositories", repos, "try", i + 2, "of", tries, "pause", pause}, where...)...)
 		select {
 		case <-ctx.Done():
@@ -58,7 +56,7 @@ func (s *Server) retryMidSync(ctx, rctx context.Context, pm osprofile.PackageMan
 		next := midSyncOf(pm, out, err)
 		if next == nil {
 			if err == nil {
-				s.log.Info("the package manager's run went through once the mirror had finished its sync", append([]any{"action", action, "try", i + 2}, where...)...)
+				s.log.Info("the package manager's run went through at a later try: the repository's index files matched again", append([]any{"action", action, "try", i + 2}, where...)...)
 			}
 			return out, err
 		}
@@ -90,12 +88,8 @@ func (e *midSyncFailure) Error() string { return e.err.Error() + "; " + e.msg }
 func (e *midSyncFailure) Unwrap() error { return e.err }
 
 // midSyncError is err of the last run, which tries runs met repos in the
-// middle of a sync over took.
+// middle of a sync over took. It does not tell the mirror's sync for a fact
+// (osprofile.MidSyncNote): a proxy serving stale files fails the same way.
 func midSyncError(err error, repos []string, tries int, took time.Duration, then string) error {
-	runs := "1 try"
-	if tries > 1 {
-		runs = fmt.Sprintf("%d tries over %s", tries, took.Round(time.Second))
-	}
-	return &midSyncFailure{err: err, msg: fmt.Sprintf("the mirror of %s was in the middle of a sync (its index files did not match its Release file or repomd.xml) at %s: %s",
-		strings.Join(repos, ", "), runs, then)}
+	return &midSyncFailure{err: err, msg: osprofile.MidSyncNote(repos, tries, took) + ": " + then}
 }

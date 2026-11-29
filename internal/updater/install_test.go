@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,9 @@ import (
 type fakePackages struct {
 	dir, log string
 	env      []string
+	// midSync reads an install's output as IndexMidSync; nil: no failure is
+	// a mirror's sync
+	midSync func(string) []string
 }
 
 func newFakePackages(t *testing.T, file, installed string, env []string) *fakePackages {
@@ -66,6 +70,12 @@ func (f *fakePackages) PackageFileArgv(file string) []string {
 }
 func (f *fakePackages) QueryInstalledArgv(pkgs []string) []string {
 	return append([]string{filepath.Join(f.dir, "query")}, pkgs...)
+}
+func (f *fakePackages) IndexMidSync(out string) []string {
+	if f.midSync == nil {
+		return nil
+	}
+	return f.midSync(out)
 }
 func (f *fakePackages) ParseQuery(out string) map[string]string {
 	res := map[string]string{}
@@ -180,5 +190,58 @@ func TestNameVersion(t *testing.T) {
 		if name != c.name || version != c.version || ok != (c.name != "") {
 			t.Errorf("%q: %q %q %v", c.out, name, version, ok)
 		}
+	}
+}
+
+// dnf fetches what expired of the metadata before it installs the panel's
+// package file: a repository caught in the middle of a sync of its mirror
+// (Remi, EPEL, nginx.org) fails that install for a few minutes, the panel
+// untouched. The install goes again after a pause, as the agent's own runs
+// do; one mid-sync at every try fails the update with dnf's words and the
+// repository's name, and a failure of another kind is not run again.
+func TestInstallerWaitsOutAMirrorSync(t *testing.T) {
+	el, err := osprofile.FromRelease(osprofile.Release{ID: "rocky", IDLike: []string{"rhel", "centos", "fedora"}, VersionID: "9.6"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := midSyncPauses
+	midSyncPauses = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { midSyncPauses = old })
+	const remi = "Error: Failed to download metadata for repo 'remi-safe': Yum repo downloading error: Downloading error(s): repodata/f4e4-primary.xml.gz - Cannot download, all mirrors were already tried without success"
+	const pkg = "/var/lib/monopanel-agent/updates/monopanel-0.9.14-1.x86_64.rpm"
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, c := range []struct {
+		what string
+		// the install's first fails runs print fail and exit 1
+		fail    string
+		fails   int
+		runs    int
+		wantErr string
+	}{
+		{"Remi mid-sync, twice", remi, 2, 3, ""},
+		{"Remi mid-sync at every try", remi, 99, 4, "the index files of remi-safe did not match their Release file or repomd.xml at 4 tries over"},
+		{"no repomd.xml", "Error: Failed to download metadata for repo 'remi-safe': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried", 99, 1, "Cannot download repomd.xml"},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			fake := newFakePackages(t, "monopanel 0.9.14-1", "monopanel 0.9.13-1", nil)
+			fake.midSync = el.Packages().IndexMidSync
+			script := "#!/bin/sh\nd=" + fake.dir + "\nn=$(($(cat $d/installs 2>/dev/null || echo 0) + 1)); echo $n >$d/installs\n" +
+				"if [ $n -le " + strconv.Itoa(c.fails) + " ]; then echo " + strconv.Quote(c.fail) + "; exit 1; fi\necho 'Installed: monopanel'\n"
+			if err := os.WriteFile(filepath.Join(fake.dir, "install"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			i := &Installer{Package: pkg, To: "0.9.14", Packages: fake, Timeout: time.Minute, Log: quiet}
+			out, err := i.install(context.Background())
+			b, _ := os.ReadFile(filepath.Join(fake.dir, "installs"))
+			if runs, _ := strconv.Atoi(strings.TrimSpace(string(b))); runs != c.runs {
+				t.Errorf("%d installs, want %d", runs, c.runs)
+			}
+			switch {
+			case c.wantErr == "" && (err != nil || out != "Installed: monopanel"):
+				t.Fatalf("%v\n%s", err, out)
+			case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr) || !strings.Contains(out, "remi-safe")):
+				t.Fatalf("want an error saying %q: %v\n%s", c.wantErr, err, out)
+			}
+		})
 	}
 }

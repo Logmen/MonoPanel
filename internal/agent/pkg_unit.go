@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -641,14 +642,34 @@ func (s *Server) runPkgTool(ctx context.Context, run string, argv []string, out 
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
 	defer cancel()
+	pm := s.profile.Packages()
 	s.log.Info("package manager", "command", argv, "unit", pkgUnit(run))
-	res, err := s.runPackageUnit(rctx, run, s.profile.Packages().Env(), argv)
-	if err != nil {
-		return 0, err
+	var res *pkgRun
+	try := func() (string, error) {
+		var err error
+		if res, err = s.runPackageUnit(rctx, run, pm.Env(), argv); err != nil {
+			return "", err
+		}
+		if res.failed() {
+			return res.output, errors.New(res.why)
+		}
+		return res.output, nil
+	}
+	// dnf fetches what expired of the metadata before it installs, as
+	// /v1/pkg's install does: a repository caught in the middle of a sync of
+	// its mirror there is run again the same way, in the same unit, and the
+	// output of one mid-sync at every try ends with the note of it.
+	o, err := try()
+	_, err = s.retryMidSync(ctx, rctx, pm, strings.Join(argv, " "), pkgUnit(run), try, o, err)
+	if res == nil {
+		return 0, err // the last run did not start
 	}
 	_, _ = io.WriteString(out, res.output)
 	if res.failed() {
 		fmt.Fprintf(out, "\n[%s: %s]\n", res.unit, res.why)
+	}
+	if mf := (*midSyncFailure)(nil); errors.As(err, &mf) {
+		fmt.Fprintf(out, "[%s]\n", mf.msg)
 	}
 	return res.code, nil
 }

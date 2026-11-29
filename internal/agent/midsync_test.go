@@ -78,10 +78,10 @@ func TestIndexUpdateRunsAgainAfterAMirrorSync(t *testing.T) {
 		t.Fatalf("an index update behind a mirror's sync: %d runs, %v %+v", *runs, err, resp)
 	}
 	log := logs.String()
-	if n := strings.Count(log, "in the middle of a sync of its mirror"); n != 2 || !strings.Contains(log, "repositories=[https://packages.sury.org/php]") {
+	if n := strings.Count(log, "as on a mirror in the middle of a sync"); n != 2 || !strings.Contains(log, "repositories=[https://packages.sury.org/php]") {
 		t.Errorf("the runs again logged %d times, want 2:\n%s", n, log)
 	}
-	if !strings.Contains(log, "went through once the mirror had finished its sync") || !strings.Contains(log, "holds the lock of the index") {
+	if !strings.Contains(log, "went through at a later try") || !strings.Contains(log, "holds the lock of the index") {
 		t.Errorf("the end of the wait, or the lock's, not logged:\n%s", log)
 	}
 
@@ -139,7 +139,7 @@ func TestMirrorSyncTriesHaveAnEnd(t *testing.T) {
 	if !errors.As(err, &ae) || *runs != 4 || ae.Output != suryMidSync {
 		t.Fatalf("a mirror mid-sync at every try: %d runs, %v", *runs, err)
 	}
-	for _, want := range []string{"apt update-index failed: exit status 100", "the mirror of https://packages.sury.org/php was in the middle of a sync", "at 4 tries over", "try again later"} {
+	for _, want := range []string{"apt update-index failed: exit status 100", "the index files of https://packages.sury.org/php did not match their Release file or repomd.xml", "(a mirror in the middle of a sync, or a proxy serving stale files)", "at 4 tries over", "try again later"} {
 		if !strings.Contains(ae.Message, want) {
 			t.Errorf("the error %q does not say %q", ae.Message, want)
 		}
@@ -268,7 +268,7 @@ func TestDnfAvailableAsksAgainAfterAMirrorSync(t *testing.T) {
 	runs = fakeDnf(t, []string{remi}, []int{1})
 	_, err = el.pkg(context.Background(), &PkgRequest{Action: "available", Packages: []string{"php83-php-fpm"}})
 	var ae *Error
-	if !errors.As(err, &ae) || runs() != 4 || !strings.Contains(ae.Message, "the mirror of remi-safe was in the middle of a sync") || !strings.Contains(ae.Output, "remi-safe") {
+	if !errors.As(err, &ae) || runs() != 4 || !strings.Contains(ae.Message, "the index files of remi-safe did not match") || !strings.Contains(ae.Output, "remi-safe") {
 		t.Fatalf("Remi mid-sync at every try: %d runs, %v", runs(), err)
 	}
 
@@ -276,5 +276,56 @@ func TestDnfAvailableAsksAgainAfterAMirrorSync(t *testing.T) {
 	resp, err = el.pkg(context.Background(), &PkgRequest{Action: "available", Packages: []string{"php99-php-fpm"}})
 	if err != nil || runs() != 1 || len(resp.Available) != 0 {
 		t.Fatalf("a branch no repository carries: %d runs, %v %+v", runs(), err, resp)
+	}
+}
+
+// dnf install with CodeReady Builder (planDnf: the mail's install on EL 9)
+// fetches what expired of the metadata first, as /v1/pkg's install does: a
+// repository caught in the middle of a sync there is run again in the same
+// unit, and the install that goes through is the tool's answer. One mid-sync
+// at every try ends with dnf's exit status and its words, and the note that
+// names the repository and the tries.
+func TestPkgToolRunsAgainAfterAMirrorSync(t *testing.T) {
+	withMidSyncPauses(t, time.Millisecond, time.Millisecond, time.Millisecond)
+	const epel = "Error: Failed to download metadata for repo 'epel': Yum repo downloading error: Downloading error(s): repodata/1a2b-primary.xml.zck - Cannot download, all mirrors were already tried without success\n"
+	const installed = "Installed:\n  opendkim-2.11.0-0.35.el9.x86_64\n"
+	s := withTrees(t, policyServer(t, alma9))
+	f := withUnits(t, s)
+	argv := []string{"dnf", "-y", "install", "--enablerepo=crb", "opendkim"}
+	runs, fails := 0, 1
+	f.play = func(systemd.Oneshot) (string, string, systemd.Exit) {
+		runs++
+		if runs <= fails {
+			return epel, "failed", systemd.Exit{Code: 1, Status: 1, Result: "exit-code"}
+		}
+		return installed, "done", systemd.Exit{Code: 1, Result: "success"}
+	}
+	var out bytes.Buffer
+	code, err := s.runPkgTool(context.Background(), testRun, argv, &out)
+	if err != nil || code != 0 || runs != 2 || out.String() != installed {
+		t.Fatalf("dnf behind EPEL's sync: %d runs, exit %d, %v\n%s", runs, code, err, out.String())
+	}
+	for i, o := range f.started {
+		if o.Unit != pkgUnit(testRun) || len(o.Argv) != len(argv) || strings.Join(o.Argv[1:], " ") != strings.Join(argv[1:], " ") {
+			t.Errorf("run %d: %s %v", i+1, o.Unit, o.Argv)
+		}
+	}
+
+	runs, fails = 0, 99
+	out.Reset()
+	code, err = s.runPkgTool(context.Background(), testRun, argv, &out)
+	if err != nil || code != 1 || runs != 4 || !strings.HasPrefix(out.String(), epel) ||
+		!strings.Contains(out.String(), "[the index files of epel did not match their Release file or repomd.xml at 4 tries over") {
+		t.Fatalf("EPEL mid-sync at every try: %d runs, exit %d, %v\n%s", runs, code, err, out.String())
+	}
+
+	runs, fails = 0, 99
+	out.Reset()
+	f.play = func(systemd.Oneshot) (string, string, systemd.Exit) {
+		runs++
+		return "Error: Unable to find a match: opendkim\n", "failed", systemd.Exit{Code: 1, Status: 1, Result: "exit-code"}
+	}
+	if code, err = s.runPkgTool(context.Background(), testRun, argv, &out); err != nil || code != 1 || runs != 1 || strings.Contains(out.String(), "index files") {
+		t.Fatalf("a failure that lasts: %d runs, exit %d, %v\n%s", runs, code, err, out.String())
 	}
 }

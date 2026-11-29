@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"monopanel/internal/osprofile"
 	"monopanel/internal/systemd"
 )
 
@@ -103,7 +104,17 @@ type Packages interface {
 	PackageFileArgv(file string) []string
 	QueryInstalledArgv(pkgs []string) []string
 	ParseQuery(out string) map[string]string
+	// IndexMidSync names the repositories an install failed on only because
+	// their mirrors were caught in the middle of a sync, nil when it failed
+	// otherwise (osprofile.PackageManager.IndexMidSync).
+	IndexMidSync(output string) []string
 }
+
+// midSyncPauses are the pauses before each install again of a package that
+// failed only on repositories caught in the middle of a sync of their
+// mirrors (Packages.IndexMidSync), as long as the agent's own runs pause
+// (internal/agent/midsync.go). Tests shorten them.
+var midSyncPauses = []time.Duration{20 * time.Second, time.Minute, 2 * time.Minute}
 
 // defaultEnv is the package manager's environment when Packages gives none.
 var defaultEnv = []string{"DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_MODE=l", "LC_ALL=C.UTF-8"}
@@ -230,10 +241,52 @@ func (i *Installer) install(ctx context.Context) (string, error) {
 	}
 	i.log().Info("installing panel package", "package", i.Package, "version", i.To, "reinstall", note != "")
 	out, err := i.run(ctx, i.Timeout, argv...)
+	out, err = i.retryMidSync(ctx, argv, out, err)
 	if note != "" {
 		out = strings.TrimSpace(out + "\n" + note)
 	}
 	return out, err
+}
+
+// retryMidSync installs the package again after a pause while the install
+// failed only because a repository was caught in the middle of a sync of its
+// mirror: dnf fetches what expired of the metadata before it installs a
+// package file, and a mirror that serves a new repomd.xml and not yet the
+// files it names (Remi's, EPEL's, nginx.org's) fails every fetch for a few
+// minutes, which librepo's tries at once do not wait out. Such an install
+// changed nothing: the panel runs on as it was. apt installs the file without
+// fetching an index, and never matches. The end of ctx (the update's unit
+// stopped) ends the pauses; the error of an install mid-sync at every try
+// names the repositories and the tries, beside the package manager's words.
+func (i *Installer) retryMidSync(ctx context.Context, argv []string, out string, err error) (string, error) {
+	if err == nil {
+		return out, nil
+	}
+	repos := i.Packages.IndexMidSync(out)
+	if repos == nil {
+		return out, err
+	}
+	start, tries := time.Now(), len(midSyncPauses)+1
+	for n, pause := range midSyncPauses {
+		i.log().Warn("an index file did not match its repository's Release file or repomd.xml, as on a mirror in the middle of a sync: the package is installed again after a pause",
+			"repositories", repos, "try", n+2, "of", tries, "pause", pause)
+		select {
+		case <-ctx.Done():
+			return out, fmt.Errorf("%w; %s: the update stopped before the next try", err, osprofile.MidSyncNote(repos, n+1, time.Since(start)))
+		case <-time.After(pause):
+		}
+		out, err = i.run(ctx, i.Timeout, argv...)
+		if err == nil {
+			i.log().Info("the package went in at a later try: the repository's index files matched again", "try", n+2)
+			return out, nil
+		}
+		next := i.Packages.IndexMidSync(out)
+		if next == nil {
+			return out, err
+		}
+		repos = next
+	}
+	return out, fmt.Errorf("%w; %s: try again later", err, osprofile.MidSyncNote(repos, tries, time.Since(start)))
 }
 
 // installedAlready is Package's version when the package database holds

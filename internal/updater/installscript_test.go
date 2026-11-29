@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"monopanel/internal/osprofile"
 )
 
 // scriptFunctions are the named shell functions of packaging/install.sh, as
@@ -54,6 +56,7 @@ func TestInstallScriptWaitsOutAMirrorSync(t *testing.T) {
 		dnfRepomd = "Error: Failed to download metadata for repo 'baseos': Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried\n"
 		ok        = "Reading package lists...\n"
 	)
+	const dnfInterrupted = "Error: Failed to download metadata for repo 'baseos': Yum repo downloading error: Downloading error(s): repodata/0efd-primary.xml.gz - Interrupted by signal\n"
 	for _, c := range []struct {
 		name  string
 		check string
@@ -75,6 +78,7 @@ func TestInstallScriptWaitsOutAMirrorSync(t *testing.T) {
 		{"dnf: a primary not there yet", "dnf_mid_sync", []string{dnfSync, "Installed:\n"}, []int{1, 0}, 0, 2, "20 "},
 		{"dnf: repomd.xml", "dnf_mid_sync", []string{dnfRepomd}, []int{1}, 1, 1, ""},
 		{"dnf: mid-sync and no match", "dnf_mid_sync", []string{dnfSync + "Error: Unable to find a match: x\n"}, []int{1}, 1, 1, ""},
+		{"dnf: a file that failed otherwise", "dnf_mid_sync", []string{dnfInterrupted}, []int{1}, 1, 1, ""},
 	} {
 		dir := t.TempDir()
 		for i, out := range c.outs {
@@ -116,6 +120,70 @@ cat "$d/out.$i"; exit "$(cat "$d/code.$i")"
 		}
 		if !strings.Contains(string(out), c.outs[min(c.runs, len(c.outs))-1]) {
 			t.Errorf("%s: the package manager's words are not shown:\n%s", c.name, out)
+		}
+	}
+}
+
+// install.sh reads a package manager's output as the agent does: for every
+// output, apt_mid_sync and dnf_mid_sync call it a mirror's sync exactly when
+// osprofile's IndexMidSync names repositories of it, so that the install
+// and the panel it installs wait out the same failures and no other.
+func TestInstallScriptReadsMidSyncAsTheAgent(t *testing.T) {
+	funcs := scriptFunctions(t, "apt_mid_sync", "dnf_mid_sync")
+	apt, err := osprofile.FromRelease(osprofile.Release{ID: "debian", VersionID: "13"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dnf, err := osprofile.FromRelease(osprofile.Release{ID: "rocky", IDLike: []string{"rhel", "centos", "fedora"}, VersionID: "9.6"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		fetch  = "E: Failed to fetch https://packages.sury.org/php/dists/trixie/main/binary-amd64/Packages.xz  "
+		repo   = "Error: Failed to download metadata for repo 'remi-safe': "
+		files  = repo + "Yum repo downloading error: Downloading error(s): "
+		cannot = " - Cannot download, all mirrors were already tried without success"
+	)
+	for _, c := range []struct {
+		check string
+		pm    osprofile.PackageManager
+		out   string
+	}{
+		{"apt_mid_sync", apt.Packages(), fetch + "File has unexpected size (232868 != 232864). Mirror sync in progress? [IP: 2a04:4e42::820 443]\nE: Some index files failed to download. They have been ignored, or old ones used instead.\n"},
+		{"apt_mid_sync", apt.Packages(), fetch + "Hash Sum mismatch\n   Hashes of expected file:\n"},
+		{"apt_mid_sync", apt.Packages(), "E: Failed to fetch store:/var/lib/apt/lists/partial/deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages.xz  Hash Sum mismatch\n"},
+		{"apt_mid_sync", apt.Packages(), fetch + "404  Not Found [IP: 2a04:4e42::820 443]\n"},
+		{"apt_mid_sync", apt.Packages(), fetch + "Hash Sum mismatch\nE: The repository 'https://repo.example.com/apt stable InRelease' is not signed.\n"},
+		{"apt_mid_sync", apt.Packages(), "E: Failed to fetch https://packages.sury.org/php/dists/trixie/InRelease\n"},
+		{"apt_mid_sync", apt.Packages(), "E: Some index files failed to download. They have been ignored, or old ones used instead.\n"},
+		{"apt_mid_sync", apt.Packages(), "W: Failed to fetch https://x.example.com/dists/y/InRelease  Hash Sum mismatch\n"},
+		{"apt_mid_sync", apt.Packages(), "Reading package lists...\n"},
+		{"dnf_mid_sync", dnf.Packages(), files + "repodata/f4e4-primary.xml.gz" + cannot + "\n"},
+		{"dnf_mid_sync", dnf.Packages(), files + "repodata/f4e4-primary.xml.gz" + cannot + "; repodata/9a1b-filelists.xml.gz" + cannot + ";\n"},
+		{"dnf_mid_sync", dnf.Packages(), "  " + files + "repodata/f4e4-primary.xml.gz" + cannot + "  \n"},
+		{"dnf_mid_sync", dnf.Packages(), files + "repodata/repomd.xml.asc" + cannot + "\n"},
+		{"dnf_mid_sync", dnf.Packages(), files + "repodata/repomd.xml" + cannot + "\n"},
+		{"dnf_mid_sync", dnf.Packages(), files + "repodata/f4e4-primary.xml.gz - Interrupted by signal\n"},
+		{"dnf_mid_sync", dnf.Packages(), files + "repodata/f4e4-primary.xml.gz" + cannot + "; repodata/9a1b-filelists.xml.gz - Interrupted by signal\n"},
+		{"dnf_mid_sync", dnf.Packages(), files + "Packages/f4e4.rpm" + cannot + "\n"},
+		{"dnf_mid_sync", dnf.Packages(), files + "\n"},
+		{"dnf_mid_sync", dnf.Packages(), "Error: Failed to download metadata for repo '': Yum repo downloading error: Downloading error(s): repodata/f4e4-primary.xml.gz" + cannot + "\n"},
+		{"dnf_mid_sync", dnf.Packages(), repo + "Cannot download repomd.xml: Cannot download repodata/repomd.xml: All mirrors were tried\n"},
+		{"dnf_mid_sync", dnf.Packages(), files + "repodata/f4e4-primary.xml.gz" + cannot + "\nError: Unable to find a match: x\n"},
+		{"dnf_mid_sync", dnf.Packages(), "Last metadata expiration check: 0:00:01 ago\n"},
+	} {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "out")
+		if err := os.WriteFile(file, []byte(c.out), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", "set -eu\ntmp="+dir+"\n"+funcs+"\n"+c.check+" "+file+"\n")
+		out, err := cmd.CombinedOutput()
+		if _, isExit := err.(*exec.ExitError); err != nil && !isExit {
+			t.Fatal(err)
+		}
+		if script, agent := err == nil, c.pm.IndexMidSync(c.out) != nil; script != agent || len(out) != 0 {
+			t.Errorf("%s says mid-sync %v, the agent %v, of:\n%s%s", c.check, script, agent, c.out, out)
 		}
 	}
 }

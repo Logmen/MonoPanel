@@ -135,6 +135,11 @@ agent_state=${agent_state:-/var/lib/monopanel-agent}
 wesc=$(systemd-escape --path "$www")
 umask 077
 tmp=$(mktemp -d /root/tb-checks.XXXXXX) || exit 2
+# packaging/install.sh's mid_sync_retry, apt_mid_sync and dnf_mid_sync,
+# which testbed.sh checks puts next to this script: a package manager's run
+# that failed only on a mirror caught in the middle of a sync goes again.
+# shellcheck disable=SC1091
+. "$here/tb-midsync.sh" || { echo "checks.sh: no $here/tb-midsync.sh (testbed.sh checks copies it)" >&2; exit 2; }
 
 # The accounts, sites and targets the checks make for themselves.
 A=tbcka B=tbckb SH=tbcksh SF=tbcksf SHARE=froma
@@ -1499,11 +1504,18 @@ phprepo_section() {
 				fail "$pkg: installed $inst (before the upgrade $was), candidate $cand from $chost, the service $(systemctl is-active "$pkg.service" 2>&1)"
 			fi
 		done
-		out=$(LC_ALL=C timeout 600 apt-get -q update </dev/null 2>&1)
+		# A mirror caught in the middle of a sync (packages.sury.org's CDN, the
+		# distribution's) fails apt-get update for a few minutes, whatever
+		# the panel did: it goes again as the installer runs it, and one
+		# still mid-sync after the last try tells nothing of the move.
+		mid_sync_retry apt_mid_sync env LC_ALL=C LANGUAGE= timeout 600 apt-get -q update >/dev/null
 		rc=$?
+		out=$(cat "$tmp/pm.out")
 		bad=$(grep -E '^(Err:|W:|E:)' <<<"$out")
 		if [ "$rc" = 0 ] && ! grep -qiE 'sury|launchpad|ondrej' <<<"$bad"; then
 			pass "apt-get update as an administrator runs it: exit 0, nothing about packages.sury.org or the PPA"
+		elif [ "$rc" != 0 ] && apt_mid_sync "$tmp/pm.out"; then
+			skip "apt-get update: exit $rc, a mirror still in the middle of a sync after 4 tries, not checked: $(grep '^E: ' <<<"$out" | head -2 | tr '\n' ' ' | cut -c1-300)"
 		else
 			fail "apt-get update: exit $rc; $(head -3 <<<"$bad" | tr '\n' ' ' | cut -c1-300)"
 		fi

@@ -47,6 +47,20 @@ self="$root/scripts/testbed/testbed.sh"
 
 log() { printf '\033[36m[%s]\033[0m %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 
+# mid_sync_funcs: packaging/install.sh's mid_sync_retry, apt_mid_sync and
+# dnf_mid_sync, for the VMs' own apt-get update and dnf runs (bootstrap.sh,
+# checks.sh, upgrade_one's install): a repository's mirror caught in the
+# middle of a sync (packages.sury.org's CDN, Remi, EPEL, nginx.org) fails
+# them for a few minutes, and a whole run of the testbed failed on it, the
+# panel's doing or not. They wait it out as the installer and the panel's
+# agent do, with the installer's very code; they want $tmp, a directory.
+mid_sync_funcs() {
+	local f
+	f=$(awk '/^(mid_sync_retry|apt_mid_sync|dnf_mid_sync)\(\) \{$/, /^}$/' "$root/packaging/install.sh")
+	[ "$(grep -c '^[a-z_]*() {$' <<<"$f")" = 3 ] || { echo "testbed.sh: packaging/install.sh defines no mid_sync_retry, apt_mid_sync and dnf_mid_sync" >&2; return 1; }
+	printf '%s\n' "$f"
+}
+
 # vm_family <ssh alias>: deb or rpm
 vm_family() { ssh "$1" '. /etc/os-release; case " $ID $ID_LIKE " in *debian*|*ubuntu*) echo deb;; *) echo rpm;; esac'; }
 
@@ -164,6 +178,7 @@ deploy() {
 		pkg="/tmp/$pkg"
 	fi
 	scp -q "$root/scripts/testbed/bootstrap.sh" "$vm:/tmp/bootstrap.sh"
+	mid_sync_funcs | ssh "$vm" 'cat >/tmp/tb-midsync.sh'
 	# Let's Encrypt allows five certificates per name a week and every reset
 	# would ask for a new one: a certificate issued once is kept here and
 	# put back on the rebuilt VM while it is good for another month.
@@ -207,6 +222,7 @@ checks() {
 	log "$vm: checks${TB_CARRIED:+ (with what the previous release made)}"
 	ssh "$vm" 'mkdir -p /root/tb-checks && chmod 700 /root/tb-checks'
 	scp -q "$root/scripts/testbed/checks.sh" "$root/scripts/testbed/doctor-expected.sh" "$vm:/root/tb-checks/"
+	mid_sync_funcs | ssh "$vm" 'cat >/root/tb-checks/tb-midsync.sh'
 	# shellcheck disable=SC2029
 	ssh -n "$vm" "TB_CARRIED=${TB_CARRIED:+1} bash /root/tb-checks/checks.sh $name"
 }
@@ -435,6 +451,9 @@ upgrade_one() {
 	log "$vm ($family): $from from its release${extra:+, with $extra}"
 	scp -q "$rel/$oldpkg" "$vm:/tmp/$oldpkg"
 	scp -q "$rel/bootstrap.sh" "$vm:/tmp/bootstrap-$from.sh"
+	# a release's bootstrap.sh from 0.9.14 on runs its apt-get update and dnf
+	# with these (an older one does without)
+	mid_sync_funcs | ssh "$vm" 'cat >/tmp/tb-midsync.sh'
 	# shellcheck disable=SC2029
 	ssh "$vm" "TB_PHP=$(printf %q "${TB_PHP:-}") TB_DB=$(printf %q "${TB_DB:-}") TB_EXTRA=$(printf %q "$extra") bash /tmp/bootstrap-$from.sh /tmp/$oldpkg $addr" </dev/null
 	echo "seed" >"$st"
@@ -452,13 +471,19 @@ upgrade_one() {
 	# unattended-upgrades), but for downgrades: a development build
 	# (0.8.19~dirty, 0.8.19~21-g…) sorts below the release it follows, and
 	# its scripts see an upgrade all the same. The script goes as an
-	# argument: on stdin, apt or dnf could read its rest.
-	local script
+	# argument: on stdin, apt or dnf could read its rest. dnf fetches what
+	# expired of the metadata before it installs the file, and a mirror
+	# caught in the middle of a sync is waited out there (mid_sync_funcs);
+	# apt installs the file without fetching an index.
+	local script funcs
+	funcs=$(mid_sync_funcs)
 	script=$(
 		cat <<'UPGRADE'
 set -euo pipefail
 pkg=$1
-export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 LANGUAGE=
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 echo "before: $(mp version | head -1)"
 case "$pkg" in
 *.deb)
@@ -468,10 +493,10 @@ case "$pkg" in
 	;;
 *.rpm)
 	want=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' "$pkg")
-	dnf -q -y install "$pkg" || true
+	mid_sync_retry dnf_mid_sync dnf -q -y install "$pkg" || true
 	have=$(rpm -q --qf '%{VERSION}-%{RELEASE}' monopanel)
 	if [ "$have" != "$want" ]; then
-		dnf -q -y downgrade "$pkg"
+		mid_sync_retry dnf_mid_sync dnf -q -y downgrade "$pkg"
 		have=$(rpm -q --qf '%{VERSION}-%{RELEASE}' monopanel)
 	fi
 	;;
@@ -481,6 +506,7 @@ esac
 echo "after: $(mp version | head -1), package $have"
 UPGRADE
 	)
+	script="$funcs"$'\n'"$script"
 	# shellcheck disable=SC2029
 	ssh -n "$vm" "bash -c $(printf %q "$script") upgrade /tmp/$newpkg"
 	echo "checks" >"$st"

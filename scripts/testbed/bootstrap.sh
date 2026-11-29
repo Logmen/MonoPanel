@@ -27,6 +27,29 @@ command -v cloud-init >/dev/null && cloud-init status --wait >/dev/null 2>&1 || 
 . /etc/os-release
 log "$PRETTY_NAME, kernel $(uname -r)"
 
+# A repository's mirror caught in the middle of a sync (packages.sury.org's
+# CDN, Remi, EPEL, nginx.org) fails apt-get update and dnf's fetch of the
+# metadata for a few minutes — a redeploy of a VM that has Sury's source
+# stopped here, before mp setup. Those runs go again after a pause as the
+# installer and the panel's agent run them, with packaging/install.sh's own
+# mid_sync_retry, apt_mid_sync and dnf_mid_sync, which testbed.sh puts next
+# to this script (tb-midsync.sh). Without them (the script run by hand) a run
+# is a run. Their output stays in $tmp/pm.out.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+if [ -r "$(dirname "$0")/tb-midsync.sh" ]; then
+	# shellcheck disable=SC1091
+	. "$(dirname "$0")/tb-midsync.sh"
+else
+	mid_sync_retry() { shift; "$@" </dev/null 2>&1 | tee "$tmp/pm.out"; }
+fi
+# pm_failed <what>: the end of a package manager's output that failed, and out.
+pm_failed() {
+	echo "--- $1 failed ---" >&2
+	tail -20 "$tmp/pm.out" >&2
+	exit 1
+}
+
 # ------------------------------------------------------------- install ----
 case "$pkg" in
 *.deb)
@@ -35,13 +58,18 @@ case "$pkg" in
 	# panel moves it to packages.sury.org at its start), and the PPA changed
 	# its Label ("PPA for PHP (deprecated)"): apt refuses such a change
 	# until it is accepted.
-	apt-get -q -o Acquire::AllowReleaseInfoChange::Label=true update >/dev/null
+	mid_sync_retry apt_mid_sync env LC_ALL=C.UTF-8 LANGUAGE= apt-get -q -o Acquire::AllowReleaseInfoChange::Label=true update >/dev/null ||
+		pm_failed "apt-get update"
 	# A development build (0.7.0~3-g…) sorts below the release it follows;
 	# on a test VM any direction is fine.
 	apt-get -q -y --allow-downgrades install "$pkg" >/dev/null
 	;;
 *.rpm)
 	log "installing $(basename "$pkg")"
+	# dnf fetches what expired of the metadata before anything else: here,
+	# once, where a mirror's sync is waited out; the install finds it fresh.
+	mid_sync_retry dnf_mid_sync env LC_ALL=C.UTF-8 LANGUAGE= dnf -q -y makecache >/dev/null ||
+		pm_failed "dnf makecache"
 	# The same version cannot be installed twice, a lower one is a downgrade:
 	# take whichever dnf accepts.
 	rpm -q monopanel >/dev/null 2>&1 && dnf -q -y reinstall "$pkg" >/dev/null 2>&1 ||
