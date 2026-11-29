@@ -79,6 +79,13 @@ func newFixture(t *testing.T, tweak func(*config.Config)) *siteFixture {
 	// Nor do its name servers reach nginx's resolver: no resolv.conf here.
 	s.resolvConf = filepath.Join(cfg.RunDir, "resolv.conf")
 	runner.Start(ctx)
+	// A job a test only had accepted (202) may still run as the test ends: a
+	// certificate's issue makes acme/webroot in DataDir. The workers stop
+	// before the database closes and the temporary directories go (cleanups
+	// run last first), or TempDir's RemoveAll met a directory just made and
+	// failed the test now and then.
+	t.Cleanup(runner.Wait)
+	t.Cleanup(cancel)
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
 
