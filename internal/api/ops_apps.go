@@ -128,6 +128,10 @@ func (s *Server) validateApp(ctx context.Context, u *store.User, a *store.App) e
 	if !path.IsAbs(a.WorkDir) || !insideHome(home, a.WorkDir) {
 		return errors.New("workdir must be an absolute path inside " + home)
 	}
+	// WorkingDirectory= expands a % as a specifier; the agent refuses it.
+	if strings.Contains(a.WorkDir, "%") {
+		return errors.New("workdir: a path without %")
+	}
 	if a.EnvFile != "" {
 		a.EnvFile = path.Clean(a.EnvFile)
 		if !path.IsAbs(a.EnvFile) || !insideHome(home, a.EnvFile) {

@@ -60,6 +60,13 @@ func TestAppUnitRefusesInjectedLines(t *testing.T) {
 		}
 	}
 
+	// WorkingDirectory= would expand a %: the API says so, not the agent.
+	var problem struct{ Detail string }
+	f.call(http.MethodPost, "/users/alex/apps", map[string]any{"name": "bot", "command": "/usr/bin/python3 -m http.server", "workdir": "/var/www/alex/data/%u"}, http.StatusUnprocessableEntity, &problem)
+	if problem.Detail != "workdir: a path without %" {
+		t.Errorf("workdir with a %%: %q", problem.Detail)
+	}
+
 	// The same through an edit of an app that exists.
 	f.call(http.MethodPost, "/users/alex/apps", map[string]any{"name": "bot", "command": "/usr/bin/python3 -m http.server"}, http.StatusCreated, nil)
 	before, _ := f.agent.File(appUnitPath)

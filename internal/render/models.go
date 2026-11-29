@@ -313,6 +313,13 @@ func (u AppUnit) ExecCommand() string {
 	return c
 }
 
+// UnitDescription is Description as Description= carries it: systemd reads a
+// % there as a specifier too (a "50% off" made the line fail and dropped it),
+// so a % is written %%.
+func (u AppUnit) UnitDescription() string {
+	return strings.ReplaceAll(u.Description, "%", "%%")
+}
+
 // ValkeyUnit feeds systemd/valkey.service.tmpl: one Valkey (or Redis)
 // instance of an account, configured entirely on its command line. The cache
 // evicts any key and keeps nothing on disk; the sessions instance evicts only
