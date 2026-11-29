@@ -5,13 +5,48 @@
 # Запускается от root на чистой машине, например на площадке:
 #   make testbed-reset VM=ubuntu2404
 #   ssh mp-ubuntu2404 sh -s < scripts/screenshots/seed.sh
-# Пароли, которые печатают --generate, нигде не сохраняются: скриншоты снимаются по токену.
+# Повторный запуск после сбоя доделывает недостающее: то, что уже есть, пропускается.
+# Пароли аккаунтов, ящиков и репозиториев нигде не печатаются и не сохраняются:
+# скриншоты снимаются по токену, а входы для журнала делаются здесь же.
+# shellcheck disable=SC2086 # $net — два флага адресов сайта
 set -eu
 
 step() { printf '\n== %s\n' "$*"; }
+# has <шаблон> <команда mp…>: есть ли шаблон в её выводе --json — так шаги,
+# сделанные в прошлый запуск, не повторяются.
+has() {
+	pat=$1
+	shift
+	mp "$@" --json 2>/dev/null | grep -q -- "$pat"
+}
+installed() { mp stack list --json | tr -d ' \n' | grep -q "\"name\":\"$1\",\"installed\":true"; }
+secret() { openssl rand -base64 18 | tr -d '/+='; }
 
 step "hostname"
 hostnamectl set-hostname web-01
+
+step "addresses"
+# Сайты — на адресах из диапазонов для документации (RFC 5737, RFC 3849), чтобы на
+# скриншотах не было адресов площадки; наружу они не маршрутизируются, nginx просто
+# их слушает. С 203.0.113.50 «посетитель» входит в панель — для журнала. Имя
+# панели машина знает сама: capture.mjs ходит к ней через ssh-туннель с неё же, и
+# панель видит его с 203.0.113.10, а не с адреса площадки.
+dev=$(ip route show default | awk '{print $5; exit}')
+ip addr add 203.0.113.10/32 dev "$dev" 2>/dev/null || true
+ip addr add 203.0.113.50/32 dev "$dev" 2>/dev/null || true
+ip -6 addr add 2001:db8::10/128 dev "$dev" nodad 2>/dev/null || true
+# Перезапуск systemd-networkd (unattended-upgrades обновил systemd) снимает адреса,
+# добавленные руками, — тогда сайты на них не применяются. Дополнение к его файлу сети
+# возвращает их при каждом старте.
+nf=$(networkctl status "$dev" --no-pager 2>/dev/null | awk '/Network File:/ {print $3}')
+if [ -n "$nf" ] && [ "$nf" != n/a ]; then
+	mkdir -p "/etc/systemd/network/${nf##*/}.d"
+	printf '[Address]\nAddress=%s\n\n' 203.0.113.10/32 203.0.113.50/32 >"/etc/systemd/network/${nf##*/}.d/50-docs.conf"
+	printf '[Address]\nAddress=2001:db8::10/128\nDuplicateAddressDetection=none\n' >>"/etc/systemd/network/${nf##*/}.d/50-docs.conf"
+	networkctl reload
+fi
+grep -q ' panel\.example\.com$' /etc/hosts || echo '203.0.113.10 panel.example.com' >>/etc/hosts
+net="--ip 203.0.113.10 --ipv6 2001:db8::10"
 
 step "panel"
 if ! command -v mp >/dev/null 2>&1; then
@@ -20,35 +55,80 @@ fi
 mp setup --hostname panel.example.com
 
 step "stack"
-mp stack install nginx
-mp stack install percona
-mp php install 8.4
-mp php install 7.4
+for c in nginx percona; do installed "$c" || mp stack install "$c"; done
+[ -x /usr/sbin/php-fpm8.4 ] || mp php install 8.4
+[ -x /usr/sbin/php-fpm7.4 ] || mp php install 7.4
 mp php ext enable 8.4 redis
-mp stack install apache
-mp stack install fail2ban
-mp stack install memcached
-mp stack install valkey
-mp stack install composer
-mp stack install git
+for c in apache fail2ban memcached valkey composer git; do installed "$c" || mp stack install "$c"; done
+
+step "certificates"
+# Let's Encrypt для example.com не выпустить, поэтому сертификаты подписывает свой
+# удостоверяющий центр «Example Corp»; он добавлен в доверенные на машине, чтобы
+# панель и почта не считали их самоподписанными. Сроки разные — на странице SSL
+# видно и долгий, и скоро истекающий.
+ca=/root/example-ca
+mkdir -p "$ca"
+cd "$ca"
+if [ ! -s tls-ca.crt ]; then
+	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+		-subj "/O=Example Corp/CN=Example Corp Root CA" -keyout ca.key -out ca.crt 2>/dev/null
+	openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+		-subj "/O=Example Corp/CN=Example Corp TLS CA" -keyout tls-ca.key -out tls-ca.csr 2>/dev/null
+	printf 'basicConstraints=critical,CA:true,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n' >tls-ca.ext
+	openssl x509 -req -in tls-ca.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 -extfile tls-ca.ext -out tls-ca.crt 2>/dev/null
+	cp ca.crt /usr/local/share/ca-certificates/example-corp-root.crt
+	update-ca-certificates >/dev/null 2>&1
+fi
+# leaf <файл> <дней> <имя>…: сертификат на имена от промежуточного центра.
+leaf() {
+	f=$1 days=$2
+	shift 2
+	[ -s "$f.crt" ] && return 0
+	san=$(printf 'DNS:%s,' "$@")
+	printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' "${san%,}" >"$f.ext"
+	openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$1" -keyout "$f.key" -out "$f.csr" 2>/dev/null
+	openssl x509 -req -in "$f.csr" -CA tls-ca.crt -CAkey tls-ca.key -CAcreateserial -days "$days" -extfile "$f.ext" -out "$f.crt" 2>/dev/null
+}
+leaf panel 397 panel.example.com
+leaf example.com 365 example.com www.example.com
+leaf shop 21 shop.example.com
+leaf example.org 180 example.org '*.example.org'
+leaf mail 300 mail.example.com
+leaf webmail 90 webmail.example.com
+cat panel.crt tls-ca.crt >panel-chain.crt
+cd /
+has '"kind": "custom"' ssl panel || mp ssl panel import --cert "$ca/panel-chain.crt" --key "$ca/panel.key"
+# Сертификат почтового хоста — до установки почты: она возьмёт его сама.
+has '"name": "mail.example.com"' ssl list || mp ssl import mail.example.com --cert "$ca/mail.crt" --chain "$ca/tls-ca.crt" --key "$ca/mail.key"
+has '"name": "cloudflare"' dns-provider list ||
+	mp dns-provider add cloudflare --type cloudflare --cred CLOUDFLARE_DNS_API_TOKEN=example-not-a-real-token
 
 step "accounts"
-mp user add alex --email alex@example.com --generate --shell
-mp user add shop --email shop@example.com --generate
-mp user add maria --email maria@example.org --generate
+for u in alex:alex@example.com shop:shop@example.com maria:maria@example.org; do
+	login=${u%%:*}
+	has "\"login\": \"$login\"" user list && continue
+	shell=
+	[ "$login" = alex ] && shell=--shell
+	secret | mp user add "$login" --email "${u#*:}" --password-stdin $shell
+done
 
 step "sites"
-# Сайты — на адресе из диапазона для документации (RFC 5737), чтобы на скриншотах
-# не было адреса площадки; наружу он не маршрутизируется, nginx просто слушает его.
-dev=$(ip route show default | awk '{print $5; exit}')
-ip addr add 203.0.113.10/32 dev "$dev" 2>/dev/null || true
-mp site add example.com --user alex --www --preset wordpress --ssl none --ip 203.0.113.10
-mp cms install example.com wordpress --title "Example Blog"
-mp site add shop.example.com --user shop --preset opencart --ssl none --ip 203.0.113.10
-mp cms install shop.example.com opencart --title "Example Shop"
-mp site add old.example.com --user alex --php 7.4 --mode apache --ssl none --ip 203.0.113.10
-mp app add api --user maria --command "/usr/bin/python3 -m http.server 3000" --description "app.example.org backend"
-mp site add app.example.org --user maria --mode proxy --backend http://127.0.0.1:3000 --ssl none --ip 203.0.113.10
+# И IPv4, и IPv6 сайтов заданы явно: иначе панель взяла бы первые адреса машины.
+has '"domain": "example.com"' site list || mp site add example.com --user alex --www --preset wordpress --ssl none $net
+has '"cms": "wordpress"' site show example.com || mp cms install example.com wordpress --title "Example Blog"
+has '"domain": "shop.example.com"' site list || mp site add shop.example.com --user shop --preset opencart --ssl none $net
+has '"cms": "opencart"' site show shop.example.com || mp cms install shop.example.com opencart --title "Example Shop"
+has '"domain": "old.example.com"' site list || mp site add old.example.com --user alex --php 7.4 --mode apache --ssl none $net
+has '"name": "api"' app list --user maria || mp app add api --user maria --command "/usr/bin/python3 -m http.server 3000" --description "app.example.org backend"
+has '"domain": "app.example.org"' site list || mp site add app.example.org --user maria --mode proxy --backend http://127.0.0.1:3000 --ssl none $net
+
+step "site certificates"
+# Импорт с --site включает сайту HTTPS и оставляет сертификат за ним: wildcard на
+# example.org отдаётся app.example.org.
+has '"name": "example.com"' ssl list || mp ssl import example.com --cert "$ca/example.com.crt" --chain "$ca/tls-ca.crt" --key "$ca/example.com.key" --site example.com
+has '"name": "shop.example.com"' ssl list || mp ssl import shop.example.com --cert "$ca/shop.crt" --chain "$ca/tls-ca.crt" --key "$ca/shop.key" --site shop.example.com
+has '"name": "example.org"' ssl list || mp ssl import example.org --cert "$ca/example.org.crt" --chain "$ca/tls-ca.crt" --key "$ca/example.org.key" --site app.example.org
+mp site set example.com --http3 --default-tls --security-headers --rate-limit 20
 
 step "valkey"
 mp valkey add cache --user alex
@@ -56,28 +136,77 @@ mp valkey add sessions --user alex
 mp site set example.com --sessions valkey
 
 step "databases"
-mp db create analytics --user alex
-mp db create crm --user shop
+has '"name": "alex_analytics"' db list || mp db create analytics --user alex
+has '"name": "shop_crm"' db list || mp db create crm --user shop
+has '"installed": true' db phpmyadmin status || mp db phpmyadmin install
 
 step "cron"
-mp cron add --user alex --schedule "*/5 * * * *" --command "php ~/data/www/example.com/wp-cron.php" --comment "WordPress cron"
-mp cron add --user shop --schedule "@daily" --command "find ~/data/tmp -type f -mtime +7 -delete" --comment "tmp cleanup"
+has 'WordPress cron' cron list --user alex || mp cron add --user alex --schedule "*/5 * * * *" --command "php ~/data/www/example.com/wp-cron.php" --comment "WordPress cron"
+has 'tmp cleanup' cron list --user shop || mp cron add --user shop --schedule "@daily" --command "find ~/data/tmp -type f -mtime +7 -delete" --comment "tmp cleanup"
+
+step "shared folders"
+# Папка загрузок example.com (аккаунт alex) выдана maria, и её SFTP начинается в ней.
+has '"name": "uploads"' user share list maria || mp user share add maria --site example.com --path wp-content/uploads --name uploads --no-php --entry
 
 step "mail"
 mp mail install --hostname mail.example.com
-mp mail domain add example.com --user alex
-mp mail box add ivan@example.com --name "Ivan Petrov" --quota 2048
-mp mail box add info@example.com --name "Example" --quota 1024
-mp mail alias add sales@example.com ivan@example.com info@example.com
+has '"name": "example.com"' mail domain list || mp mail domain add example.com --user alex
+has '"name": "example.org"' mail domain list || mp mail domain add example.org --user maria
+has 'ivan@example.com' mail box list || secret | mp mail box add ivan@example.com --name "Ivan Petrov" --quota 2048 --password-stdin
+has 'info@example.com' mail box list || secret | mp mail box add info@example.com --name "Example" --quota 1024 --password-stdin
+has 'hello@example.org' mail box list || secret | mp mail box add hello@example.org --name "Maria" --quota 512 --password-stdin
+has 'sales@example.com' mail alias list || mp mail alias add sales@example.com ivan@example.com info@example.com
+# Вебпочта — отдельный сайт; адреса у него, как у остальных, для документации.
+has '"domain": "webmail.example.com"' site list || mp mail webmail webmail.example.com --user alex --port 2096
+mp site set webmail.example.com $net
+has '"name": "webmail.example.com"' ssl list || mp ssl import webmail.example.com --cert "$ca/webmail.crt" --chain "$ca/tls-ca.crt" --key "$ca/webmail.key" --site webmail.example.com
 
 step "firewall"
 mp firewall enable
-mp firewall allow --port 3306 --source 10.10.0.0/24 --comment "MySQL for the office"
+has 'MySQL for the office' firewall status || mp firewall allow --port 3306 --source 203.0.113.16/28 --comment "MySQL for the office"
+mp firewall trust 203.0.113.16/28
 mp firewall ban 203.0.113.45
+# Баны самого fail2ban — как будто он поставил их за перебор паролей.
+fail2ban-client set sshd banip 203.0.113.66 203.0.113.67 >/dev/null
+fail2ban-client set nginx-http-auth banip 203.0.113.91 >/dev/null
+
+step "tokens and webhooks"
+# Токены и секрет webhook печатаются один раз — здесь они не нужны.
+has '"name": "billing"' token list || mp token create --name billing --scopes billing --expires 365 >/dev/null
+has '"name": "deploy"' token list --user alex || mp token create --user alex --name deploy --expires 90 >/dev/null
+has 'hooks.example.com' webhook list || mp webhook add --url https://hooks.example.com/monopanel --events 'job.failed,backup.run.*' >/dev/null
+has 'migrate:user:maria' token list || mp migrate grant user:maria --hours 48 >/dev/null
 
 step "backups"
-mp backup target add local --repo /var/backups/monopanel --schedule daily
-mp backup run --target local
+has '"name": "local"' backup target list || mp backup target add local --repo /var/backups/monopanel --schedule "daily 03:00" >/dev/null
+has '"name": "sites"' backup target list ||
+	mp backup target add sites --repo /var/backups/sites --schedule "weekly sun 04:30" --scope site:example.com --keep-daily 14 --keep-weekly 8 --keep-monthly 6 >/dev/null
+has '"status": "done"' backup list --target local || mp backup run --target local
+has '"status": "done"' backup list --target sites || mp backup run --target sites --scope site:example.com
+has '"scope": "user:maria"' backup list --target local || mp backup run --target local --scope user:maria
+
+step "sign-ins"
+# Журнал показывает, кто и откуда входил: перебор паролей несуществующего root и
+# администратора, ошибка в пароле и удачные входы аккаунтов — с адресов «посетителя»
+# 203.0.113.50 и 2001:db8::10. Пароли аккаунтов задаются заново (прежние нигде не
+# сохранились) и уходят в curl через stdin.
+signin() { # signin <адрес посетителя> <адрес панели>, тело запроса — на stdin
+	curl -sk -o /dev/null --interface "$1" --resolve "panel.example.com:8443:$2" \
+		-H 'Content-Type: application/json' -d @- https://panel.example.com:8443/api/v1/auth/login
+}
+v4="203.0.113.50 203.0.113.10"
+v6="2001:db8::10 [2001:db8::10]"
+for u in root admin; do printf '{"login":"%s","password":"%s"}' "$u" "$(secret)" | signin $v4; done
+for u in alex shop maria; do
+	pw=$(secret)
+	printf '%s\n' "$pw" | mp user set "$u" --password-stdin >/dev/null
+	if [ "$u" = maria ]; then
+		printf '{"login":"%s","password":"%s"}' "$u" "$(secret)" | signin $v6
+		printf '{"login":"%s","password":"%s"}' "$u" "$pw" | signin $v6
+	else
+		printf '{"login":"%s","password":"%s"}' "$u" "$pw" | signin $v4
+	fi
+done
 
 step "done"
 mp status

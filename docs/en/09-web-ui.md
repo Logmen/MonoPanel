@@ -16,7 +16,7 @@ dashboard — the server's load and services, without the diagnostics — and, o
 sites, "Account", databases, mail, files, jobs, audit log and settings pages, only its
 own things.
 
-The screenshots were taken on a sample server — Ubuntu 24.04, MonoPanel 0.8.10, sites on
+The screenshots were taken on a sample server — Ubuntu 24.04, MonoPanel 0.9.14, sites on
 example.com. How to retake them: [at the end of the page](#how-to-retake-the-screenshots).
 
 ## Sign-in
@@ -77,10 +77,16 @@ record, like `mp site show`. The last apply error is shown above the tabs. The s
 cover the aliases, the mode (nginx → php-fpm, nginx → Apache or a proxy to an
 application), the PHP branch, the CMS preset, where PHP keeps sessions (files or the
 account's Valkey), the docroot subdirectory, SSL with the certificate's state (an
-administrator issues it from here: HTTP-01, or DNS-01 through a DNS provider), the www
-redirect, the php-fpm pool, `client_max_body_size`, the IPv4 and IPv6 addresses, the
-request limit, access only from the listed IPs and the HTTP/2, HTTP/3, HSTS, static files
-through nginx, exec/system and security header flags. "Save and apply" sends only the
+administrator issues it from here: HTTP-01, or DNS-01 through a DNS provider) and the
+certificate itself — the panel picks it (the one named after the site, then one that has
+its name among its names, then a wildcard) or an administrator does, and then the chosen
+one stays with the site even when another is issued for its names — the www redirect,
+the php-fpm pool, `client_max_body_size`, the IPv4 and IPv6 addresses, the request limit,
+access only from the listed IPs and the HTTP/2, HTTP/3, HSTS, static files through nginx,
+exec/system and security header flags. The "Clients without SNI" flag (administrators)
+gives the site's certificate to TLS clients that come to its address without SNI — a
+reverse proxy that connects by IP — and lets their Host pick the site; one such site per
+address. "Save and apply" sends only the
 fields that changed and queues a job: the configs are rendered again, checked with
 `nginx -t`, `apache2 -t` (the configuration of the account's Apache) and `php-fpm -t` and
 written all at once — or not written at all if the check fails.
@@ -181,6 +187,8 @@ works once, within a minute. A user keeps at most three such sessions per databa
 oldest); deleting the database or the account ends them at once. The ordinary phpMyAdmin login takes a database
 user's name and password.
 
+![phpMyAdmin opened by the button of the alex_wordpress database: already signed in](img/phpmyadmin.webp)
+
 ## Mail
 
 ![Mail: services, ports, webmail and domains](img/mail.webp)
@@ -224,6 +232,8 @@ sql, yaml and ini, find and replace, multiple cursors, folding, the command pale
 
 ## SSL
 
+![SSL: the panel's certificate, the sites' certificates, other certificates and DNS providers](img/ssl.webp)
+
 All the server's certificates on one administrator's page. At the top is the panel's own
 certificate: self-signed, issued over ACME (HTTP-01 or DNS-01, an ECDSA P-256 or RSA-2048
 key, staging if wanted) or imported; it can be renewed, or the self-signed one put back.
@@ -254,6 +264,8 @@ list with its error text. An administrator sees every job, an account the ones i
 started.
 
 ## Audit log
+
+![The audit log with the "Sign-ins" filter: who signed in to the panel, from where and with what result](img/audit.webp)
 
 Who signed in to the panel and from where (failed attempts too), who created tokens,
 who changed what, whose requests to the local socket were refused. An administrator
@@ -303,12 +315,18 @@ is kept even before fail2ban is installed.
 
 ## Services
 
+![Services: the units the panel watches](img/services.webp)
+
 The systemd units the panel watches — the agent, nginx, the Apache of every account with
 sites in apache mode (`monopanel-apache@<login>`), the database server, the php-fpm of
 every installed PHP branch, memcached and Sphinx where they are installed, and the
 accounts' Valkey instances — with their state, autostart and start time;
 any other unit of the server opens by name (postfix, dovecot, fail2ban, a timer or a
-socket). A unit has start, stop, restart, reload (re-read the configuration) and "Reload
+socket).
+
+![The monopanel-apache@alex.service unit — the Apache of the alex account: state, actions and the systemd journal](img/service.webp)
+
+A unit has start, stop, restart, reload (re-read the configuration) and "Reload
 or restart", and its autostart is enabled or disabled, like `mp service …`; its systemd
 journal has the number of last lines, a text filter and a refresh every 5 seconds.
 Before a stop the page says what will stop working: for nginx every site, for the
@@ -342,18 +360,26 @@ The page is for administrators.
 ![Backups: a restic repository and snapshots](img/backups.webp)
 
 Backups go to restic repositories — a local directory, SFTP, S3, B2 or a REST server —
-with a schedule (daily or weekly at a set time of the server's clock, backing up the whole server, an
-account, a site or a database as a run by hand does; the
-pencil button changes it and the retention on an existing repository) or manual runs and
-retention by days, weeks and months — after each run, for each scope (server, account, site,
+with a schedule (daily or weekly at a set time of the server's clock — its zone is shown
+next to it, and the next run in the browser's time; a run missed while the server was off
+happens once it is up; backing up the whole server, an account, a site or a database as a
+run by hand does; the pencil button changes it and the retention on an existing
+repository) or manual runs and retention by days, weeks and months — after each run, for each scope (server, account, site,
 database) on its own; once the account, site or database a repository's schedule backs up is
 deleted, the schedule is turned off (by hand; the scope stays, and a schedule is turned on again only with a scope the
 panel has), and the audit log says so; the repository password is generated and shown once, and the S3, B2 and REST
-credentials are stored encrypted. A backup can be run for the whole server, an account, a
-site or a database; a snapshot is restored alongside, into `/var/lib/monopanel-agent/restore/<snapshot>`
-(root's alone), or in place after an explicit confirmation. What to restore is chosen as
-for a backup: an account (its home and its databases), a site, a database (in place its
-dump is loaded back as the database's own account) — the panel finds the paths and dumps
+credentials are stored encrypted.
+
+![A repository's schedule: weekly, at a time of the server's clock, the example.com site](img/backups-schedule.webp)
+
+A backup can be run for the whole server, an account, a site or a database; a snapshot is
+restored alongside, into `/var/lib/monopanel-agent/restore/<snapshot>` (root's alone), or
+in place after an explicit confirmation.
+
+![Restoring a snapshot: "pick from the snapshot", two wp-content folders ticked](img/backups-restore.webp)
+
+What to restore is chosen as for a backup: an account (its home and its databases), a
+site, a database (in place its dump is loaded back as the database's own account) — the panel finds the paths and dumps
 in the snapshot — or "pick from the snapshot": the snapshot opens a directory at a time,
 and the directories or single files needed are ticked (in place: in the web root, the
 panel's configuration, certificates, the ACME account and dumps); what the snapshot was taken of is preselected. A database dump ticked for an in-place
@@ -401,6 +427,8 @@ same way — the line says what to look at.
 
 ## Migration
 
+![Migration: moving an account here from FASTPANEL](img/migrate.webp)
+
 Moving an account between servers, an administrator's page; how it works is in
 [07. Migration between panels](07-migration.md). The "Hand an account over" tab is for
 the old MonoPanel: the account, a lifetime from 1 to 168 hours, "Issue a token". The
@@ -422,6 +450,8 @@ sites before the DNS switch; for an account from a foreign panel it reminds you 
 password for signing in to the panel.
 
 ## Console
+
+![Console: the output of mp site list](img/console.webp)
 
 `mp` commands as the administrator, with the output arriving as the command runs: the
 same binary and the same commands as over SSH, buttons for frequent commands, a history
@@ -455,6 +485,8 @@ of the account's domains (`/var/mail/monopanel/<domain>`) and their DKIM keys ar
 the home and go without the box as well: the domain they were received for is gone. Keep
 the mail you need before the deletion — a backup of the whole server takes the mailboxes too.
 
+![The shared folders of the maria account: the uploads folder of example.com, the SFTP entry point](img/shares.webp)
+
 The "folders" button is for shared folders: a folder of another account's site,
 bind-mounted into this account's home (for an account with a shell in
 `/var/www/.shares/<login>`, with a symlink in the home; the "In the home" column shows the
@@ -478,6 +510,8 @@ there. A site moves its sessions to Valkey in its own settings — the "PHP sess
 
 ## Account
 
+![The alex account seen by the account itself: its card and tabs](img/account.webp)
+
 Instead of "Users", an ordinary account sees the "Account" page — its own things and
 nothing else. At the top is its card: login, role, access (SFTP or SSH), e-mail (which it
 can change), UID, home directory and the password change, which takes the current password
@@ -500,7 +534,11 @@ name, lifetime and labels. An administrator also has the "Panel" card: the panel
 away; if the panel's address changes, the page shows the new one beforehand, together
 with the command root runs to put the old value back. When the address changes, the
 restart also moves `monopanel-api.socket`, which holds the panel's port while the API
-restarts. Below are the panel update (check,
+restarts.
+
+![Settings: the panel update, webhooks, trusted proxies and the daily upgrade of the stack](img/settings-update.webp)
+
+Below are the panel update (check,
 install the new or any other version, repository, channel, token, schedule and automatic
 installation; the release signing key is changed only on the server, `mp update trust`;
 when an install rolled back while the package database lists that version already, the
@@ -519,11 +557,20 @@ overridden by files in `/etc/monopanel/templates/`.
 The screenshots are taken from a real panel on a [testbed](08-testbed.md) machine filled
 with sample data: `scripts/screenshots/seed.sh` installs the latest release with the same
 command as in the README, brings up the stack and creates accounts, sites with WordPress
-and OpenCart, databases, cron, mail, the firewall and a backup on example.com; the site
-addresses come from the range reserved for documentation.
-`scripts/screenshots/capture.mjs` opens the panel in headless Chrome with a temporary API
-token and captures every page in the light and the dark theme into `docs/img/`; with
-`--lang en`, the English interface goes into `docs/en/img/` for the English documentation.
+and OpenCart, databases and phpMyAdmin, cron, a shared folder, mail with webmail, the
+firewall with bans, tokens, a webhook, a migration token, two backup repositories with
+snapshots and sign-ins to the panel for the audit log, on example.com and example.org. The
+addresses of the sites and of the "visitor" come from the ranges reserved for
+documentation (203.0.113.0/24, 2001:db8::/32), and the certificates are signed by an
+"Example Corp" CA of its own: Let's Encrypt will not issue one for example.com. Run again
+after a failure, it finishes what is missing. `scripts/screenshots/capture.mjs` opens the
+panel in headless Chrome with a temporary API token and captures every page in the light
+and the dark theme into `docs/img/`; with `--lang en`, the English interface goes into
+`docs/en/img/` for the English documentation. Dialogs and tabs are opened before a
+screenshot by its step — by the button labels from the interface's dictionaries — and the
+"Account" page is taken with an ordinary account's token. With `--ssh` the browser reaches
+the panel through an ssh tunnel from the machine itself, and the audit log records its
+address as 203.0.113.10, not the testbed's.
 
 ```bash
 make testbed-reset VM=ubuntu2404
@@ -534,4 +581,5 @@ node scripts/screenshots/capture.mjs --lang en --ssh mp-ubuntu2404  # English
 ```
 
 Next to each screenshot lies its dark variant (`<name>.dark.webp`): the documentation site
-shows the one that matches the selected theme, GitHub shows the light one.
+shows the one that matches the selected theme, GitHub shows the light one. phpMyAdmin has
+no dark theme, so its screenshot is the only one.
