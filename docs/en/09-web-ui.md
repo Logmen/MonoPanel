@@ -281,7 +281,8 @@ with neither would match every packet, and Add stays unavailable until then. A r
 applied before it is stored: if nft refuses it or the table does not load, nothing
 changes — not the rules, not the loaded table, not the file loaded when the server boots.
 Rules that older versions accepted (a port above 65535, a reversed range, an allow with
-neither port nor source) are left out of the table: the page and `mp doctor` name them;
+neither port nor source, an allow from every address, 0.0.0.0/0 or ::/0, with no port) are
+left out of the table: the page and `mp doctor` name them;
 delete them and add what was meant again. The closed ports and whom they are open to are
 shown as tags. The buttons at the top apply the firewall again, enable and disable it, and
 if its nftables table is not loaded, the page warns about it. While it is off, the header

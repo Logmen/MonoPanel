@@ -1188,6 +1188,80 @@ func TestMigrationTakesBareDomainRecipientsOf0913(t *testing.T) {
 	}
 }
 
+// An app of MonoPanel 0.9.13 or older had its command written for systemd:
+// %% for a %, %h expanded. It arrives read the way a command reads here, as
+// the first start of 0.9.14 reads one stored on a server (MoveAppCommands):
+// a single %, the specifier named in the plan and the job, an audit entry by
+// system. An app of 0.9.14 arrives as it is.
+func TestMigrationMovesAppCommandsOf0913(t *testing.T) {
+	const of0913 = "/var/www/evil/data/app/run --stamp +%%F --rate 50%%%% --data %h/data"
+	for _, c := range []struct {
+		panel, command string
+		moved          bool
+	}{
+		{"MonoPanel 0.9.13", "/var/www/evil/data/app/run --stamp +%F --rate 50%% --data %h/data", true},
+		{"MonoPanel 0.9.13-12-gabc1234", "/var/www/evil/data/app/run --stamp +%F --rate 50%% --data %h/data", true},
+		{"MonoPanel 0.9.14", of0913, false},
+	} {
+		t.Run(c.panel, func(t *testing.T) {
+			f := newMigrationTarget(t)
+			src := newFakeMonoPanel(t)
+			bundle := func(secrets bool) *apitypes.MigrationBundle {
+				b := evilBundle(t, false, secrets)
+				b.Panel = c.panel
+				b.Apps[0].Command = of0913
+				return b
+			}
+			src.plan = bundle(false)
+			var plan apitypes.MigrationPlan
+			f.call(http.MethodPost, "/migrate/plan", src.request(), http.StatusOK, &plan)
+			if !plan.OK {
+				t.Fatalf("the plan: conflicts %+v", plan.Conflicts)
+			}
+			if warned := issueWith(plan.Warnings, "app", "web", "the systemd specifiers %h are no longer expanded"); warned != c.moved {
+				t.Fatalf("the plan's warning on the command (want %v): %+v", c.moved, plan.Warnings)
+			}
+			src.plan, src.state = bundle(false), bundle(true)
+			var ref struct {
+				JobID int64 `json:"job_id"`
+			}
+			f.call(http.MethodPost, "/migrate/run", src.request(), http.StatusAccepted, &ref)
+			job := f.waitJob(ref.JobID)
+			if job.Status != store.JobDone {
+				t.Fatalf("job: %s %s\n%s", job.Status, job.Error, job.Log)
+			}
+			u, err := f.db.GetUserByLogin(f.ctx, "evil")
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, err := f.db.GetAppByName(f.ctx, u.ID, "web")
+			if err != nil || a.Command != c.command {
+				t.Fatalf("the app arrived as %+v %v, want the command %q", a, err, c.command)
+			}
+			// Its unit is there, switched off, for mp app start to find.
+			if unit, ok := f.agent.File("/etc/systemd/system/" + a.Unit()); !ok || !strings.Contains(unit, "\nExecStart="+strings.ReplaceAll(c.command, "%", "%%")+"\n") {
+				t.Fatalf("the app's unit (%v):\n%s", ok, unit)
+			}
+			if act := f.agent.UnitAction(a.Unit()); act != "" {
+				t.Errorf("the import acted on the app's service: %q", act)
+			}
+			entries, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Action: "app.update"})
+			if !c.moved {
+				if len(entries) != 0 || strings.Contains(job.Log, "single %") {
+					t.Fatalf("an app of 0.9.14 was moved: %+v\n%s", entries, job.Log)
+				}
+				return
+			}
+			if len(entries) != 1 || entries[0].Actor != "system" || entries[0].Target != "evil/web" || entries[0].Details["was"] != of0913 || entries[0].Details["command"] != c.command {
+				t.Fatalf("audit: %+v", entries)
+			}
+			if !strings.Contains(job.Log, "app web: the command wrote a % as %%") || !strings.Contains(job.Log, "(%h = "+u.Home+")") {
+				t.Fatalf("the job's log does not name the move:\n%s", job.Log)
+			}
+		})
+	}
+}
+
 // A database whose accounts stay behind (here: one for a remote host) keeps
 // the account of the panel's making it was loaded as: its views and triggers
 // name it, and without one the database could not be used or managed. Its

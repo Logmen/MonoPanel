@@ -177,6 +177,15 @@ func updatesScreen(m *model) screen {
 	return h
 }
 
+// auditFileText is log.audit_file as the CLI and the web UI put it: the
+// file, or that the copy is off — not a dash, which reads as "unknown".
+func auditFileText(path string) string {
+	if path == "" {
+		return T("выключен (log.audit_file: none), журнал только в базе", "off (log.audit_file: none), the log is in the database only")
+	}
+	return path
+}
+
 func panelConfigScreen(m *model) screen {
 	h := &hubScreen{screenBase: screenBase{title: T("Конфигурация панели", "Panel configuration")}}
 	h.fetch = func(ctx context.Context, cl *client.Client) (*result, error) {
@@ -189,7 +198,7 @@ func panelConfigScreen(m *model) screen {
 			fmt.Sprintf("web.hostname: %s · web.listen: %s", dash(c.Hostname), dash(c.Listen)),
 			fmt.Sprintf("log.level: %s · log.format: %s · jobs.workers: %d", c.LogLevel, c.LogFormat, c.JobsWorkers),
 			fmt.Sprintf(T("Данные: %s · шаблоны: %s · ключ релизов задан: %s", "Data: %s · templates: %s · release key pinned: %s"), c.DataDir, c.TemplatesDir, yesNo(c.KeyPinned)),
-			T("Журнал аудита в файле: ", "Audit log file: ") + dash(c.AuditFile),
+			T("Журнал аудита в файле: ", "Audit log file: ") + auditFileText(c.AuditFile),
 		}
 		if c.RestartPending {
 			info = append(info, styleWarn.Render(T("Файл изменён: изменения вступят в силу после перезапуска monopanel-api.", "The file changed: the changes take effect once monopanel-api restarts.")))

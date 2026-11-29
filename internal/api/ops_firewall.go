@@ -96,23 +96,20 @@ func ruleFromRequest(in apitypes.FirewallRuleRequest) (*store.FirewallRule, erro
 	if r.Port == "" && r.Source == "" {
 		return nil, errors.New("a rule needs a port or a source: without both it would match every packet — for an allow, the whole firewall would be open")
 	}
+	// A rule with a source alone is rendered without a protocol (ruleLine)
+	// and matches all of them: it is stored as what it does. tcp is both
+	// clients' default and was never more than that; udp asked for less than
+	// the rule would do.
+	if r.Port == "" && r.Proto == "udp" {
+		return nil, errors.New("proto udp needs a port: a rule with a source and no port matches every protocol; give a port (1-65535 for all of them)")
+	}
+	// The table's own refusals, an allow from every address on every port
+	// among them: the bare accept of that family.
 	if p := ruleProblem(r); p != "" {
 		return nil, errors.New(p)
 	}
 	if r.Port == "" {
-		// A rule with a source alone is rendered without a protocol
-		// (ruleLine) and matches all of them: it is stored as what it does.
-		// tcp is both clients' default and was never more than that; udp
-		// asked for less than the rule would do.
-		if r.Proto == "udp" {
-			return nil, errors.New("proto udp needs a port: a rule with a source and no port matches every protocol; give a port (1-65535 for all of them)")
-		}
 		r.Proto = "any"
-		// The whole of an address family on every port, checked before every
-		// deny and ban: the bare accept of that family.
-		if p, ok := sourcePrefix(r.Source); ok && p.Bits() == 0 && r.Kind == "allow" {
-			return nil, fmt.Errorf("source %s is every address: an allow from it on every port would open the whole firewall to everyone; give a port", r.Source)
-		}
 	}
 	return r, nil
 }

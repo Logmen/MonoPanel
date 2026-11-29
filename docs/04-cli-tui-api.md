@@ -39,7 +39,8 @@ mp update check | apply [--version v0.9.13]    # apply ставит заново
 mp update settings [--repo owner/name] [--channel stable|beta] [--check-hours 24] [--auto-apply] [--api …]
                    [--token …|--token-stdin|--clear-token]   # --repo "-" выключает обновления
 mp update trust [--key <ключ форка>] [--restart] | --clear | --off   # только root на сервере; без флагов — какой ключ проверяет подпись
-mp config show [--local]             # имя, адрес HTTPS-порта, журнал, число задач, каталоги, файл журнала аудита (log.audit_file)
+mp config show [--local]             # имя, адрес HTTPS-порта, журнал, число задач, каталоги, файл журнала аудита (log.audit_file:
+                                     # тот, в который пишет работающий monopanel-api; с --local — из файла)
 mp config set <ключ> <значение> [--restart] [--local]   # web.hostname, web.listen, log.level, log.format, jobs.workers
 mp config templates                  # встроенные шаблоны конфигураций и их переопределения
 
@@ -201,7 +202,12 @@ mp app list | show | start | stop | restart | logs [-n 100] | rm <name>   # у c
                                      # ${VAR} в слове и $VAR отдельным словом — переменные app-сервиса и его env-файла, $$ — знак $
                                      # (это правила systemd: $VAR делится на слова по пробелам, кроме кавычек; ${VAR:-по умолчанию}
                                      # и ${VAR:+…} systemd не трогает — их разворачивает shell, если команда — sh -c '…').
-                                     # %% до 0.9.14 давал знак %, теперь доходит до программы как %% — пишите один %.
+                                     # %% до 0.9.14 давал знак %: первый запуск 0.9.14 до того, как API начнёт отвечать, один раз
+                                     # переписывает сохранённые команды с одним % (date +%%F → date +%F; в журнале аудита — app.update
+                                     # от system), а %%, набранный после, доходит до программы как %%. Спецификаторы systemd (%h, %n…)
+                                     # в команде больше не разворачиваются: команды, где они были, тот же запуск называет в логе и в
+                                     # журнале аудита (specifiers: «%h = /var/www/alex»). Так же переезжают app с MonoPanel 0.9.13 и
+                                     # старше (mp migrate): журнал задачи и разбор называют такие команды.
                                      # add, set, start и restart смотрят на сервис ещё полторы секунды: если он сразу остановился
                                      # (команда не запускается, сразу выходит), состояние — failed с причиной, код выхода 1.
                                      # rm и user rm сбрасывают запись systemd об упавшем юните (reset-failed)
@@ -212,6 +218,7 @@ mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]
                                      # без порта — любой протокол (--proto udp тогда не принимается), allow от 0.0.0.0/0 или ::/0 — только с портом
 mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr>   # ban (и deny с источником): не свой адрес, не loopback, не тот,
                                      # что allow с источником пропускает целиком; часть — можно, status называет такой allow
+                                     # начиная с 0.9.14 id правила не выдаётся повторно (и id правил, удалённых раньше, — по журналу аудита)
 
 mp mail install [--hostname …] [--no-pop3] | status | apply   # подробно — 06-mail.md
 mp mail settings [--hostname …] [--max-size МБ] [--pop3 true|false] [--port25 true|false] [--dkim true|false]   # --dkim true после установки без DKIM: затем ещё раз mp mail install (06 §12)

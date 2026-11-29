@@ -7,11 +7,16 @@ package web
 // UTC timestamps shown as local time, and the same field under two names.
 
 import (
+	"bytes"
+	"encoding/json"
 	"io/fs"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -424,5 +429,143 @@ func TestAliasRecipientsListedOnce(t *testing.T) {
 	}
 	if strings.Contains(src, "{addressList(a.destination)") {
 		t.Error("the alias table splits the stored recipients itself again")
+	}
+}
+
+// A one-column field of the new-site form's four-column grid is about 24
+// characters of the monospace font wide at 1280 px, a number field two less
+// for its spinner: a longer placeholder was cut off ("8; 1С-Битрикс — по
+// памяти" of max_children, "the server's first address" of the IPv4
+// address). Every value a placeholder there can show — a literal or a
+// dictionary message, in both languages — fits.
+func TestNewSitePlaceholdersFit(t *testing.T) {
+	b, err := os.ReadFile("src/routes/sites/+page.svelte")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := markup(string(b))
+	en, ru := messages(t, "sites.ts")
+	cell := regexp.MustCompile(`<div><label class="label" for="\w+">[^<]*</label>$`)
+	placeholder := regexp.MustCompile(`\splaceholder=(\{[^}]*\}|"[^"]*")`)
+	message := regexp.MustCompile(`\bt\('([\w.]+)'\)`)
+	literal := regexp.MustCompile(`'([^']*)'`)
+	n := 0
+	tags, offs := inputTags(m)
+	for i, tag := range tags {
+		ph := placeholder.FindStringSubmatch(tag)
+		if ph == nil || !cell.MatchString(m[max(0, offs[i]-200):offs[i]]) {
+			continue
+		}
+		limit := 24
+		if strings.Contains(tag, `type="number"`) {
+			limit = 22
+		}
+		expr := ph[1]
+		if strings.HasPrefix(expr, `"`) {
+			expr = "{'" + strings.Trim(expr, `"`) + "'}"
+		}
+		var values []string
+		for _, k := range message.FindAllStringSubmatch(expr, -1) {
+			if en[k[1]] == "" || ru[k[1]] == "" {
+				t.Errorf("line %d: no message %s in both languages", lineAt(m, offs[i]), k[1])
+			}
+			values = append(values, en[k[1]], ru[k[1]])
+		}
+		for _, lit := range literal.FindAllStringSubmatch(message.ReplaceAllString(expr, ""), -1) {
+			values = append(values, lit[1])
+		}
+		for _, v := range values {
+			n++
+			if len([]rune(v)) > limit {
+				t.Errorf("line %d: the placeholder %q is cut off in a one-column field (%d characters fit)", lineAt(m, offs[i]), v, limit)
+			}
+		}
+	}
+	if n < 4 {
+		t.Fatalf("%d placeholders of one-column fields found: the scan is broken", n)
+	}
+}
+
+// The jobs table's message column gives up its width first, and the header
+// "Requested by" broke into two lines at 1280 px for it.
+func TestJobsHeaderStaysOnOneLine(t *testing.T) {
+	b, err := os.ReadFile("src/routes/jobs/+page.svelte")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(markup(string(b)), `<th class="whitespace-nowrap">{t('jobs.colWho')}</th>`) {
+		t.Error("the jobs table's 'Requested by' header may wrap: keep it whitespace-nowrap")
+	}
+}
+
+// nodeReadsTypeScript says whether a node version runs a .ts file as it is:
+// 22.18, 23.6 and later strip the types themselves.
+func nodeReadsTypeScript(version string) bool {
+	f := strings.Split(strings.TrimPrefix(strings.TrimSpace(version), "v"), ".")
+	if len(f) < 2 {
+		return false
+	}
+	major, err1 := strconv.Atoi(f[0])
+	minor, err2 := strconv.Atoi(f[1])
+	return err1 == nil && err2 == nil && (major > 23 || major == 23 && minor >= 6 || major == 22 && minor >= 18)
+}
+
+// The firewall page compares a typed address with the stored rules and the
+// trusted list through canonicalAddr (src/lib/addr.ts), which writes it as
+// the API stores it — Go's net.IP and net.IPNet — the way mp compares it. Run
+// by node, where there is one that reads TypeScript.
+func TestCanonicalAddrIsTheAPIs(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("no node")
+	}
+	if v, err := exec.Command(node, "--version").Output(); err != nil || !nodeReadsTypeScript(string(v)) {
+		t.Skipf("node %s does not run TypeScript (22.18 does)", strings.TrimSpace(string(v)))
+	}
+	inputs := []string{
+		"198.51.100.7", " 198.51.100.7 ", "198.51.100.7/24", "198.51.100.7/32", "0.0.0.0/0", "10.1.2.3/8", "1.2.3.4/024",
+		"198.051.100.7", "256.1.1.1", "1.2.3", "1.2.3.4.5", "1..2.3", "1.2.3.4/33", "1.2.3.4/", "1.2.3.4/-1", "1.2.3.4/+8", "1.2.3.4:80", "abc", "",
+		"2001:DB8::1", "2001:db8:0:0:1:0:0:1", "2001:0db8:0000:0000:0000:0000:0000:0001", "2001:db8::/32", "2001:db8::1/64", "::/0",
+		"::", "::1", "1::", "1:0:0:2:0:0:0:3", "0:0:1:0:0:1:0:0", "1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7::", "::2:3:4:5:6:7:8",
+		"::ffff:198.51.100.7", "::FFFF:198.51.100.7/120", "::ffff:198.51.100.7/100", "::ffff:198.51.100.7/96", "::ffff:198.51.100.7/90", "::198.51.100.7", "64:ff9b::198.51.100.7",
+		"1:2:3:4:5:6:1.2.3.4", "1:2:3:4:5:1.2.3.4", "1:2:3:4:5:6:7:1.2.3.4", "1.2.3.4::", "::1.2.3.4:5",
+		"1:2:3:4:5:6:7:8::", "::1:2:3:4:5:6:7:8", "1::2::3", ":::", ":1::2", "1::2:", "12345::1", "fe80::1%eth0", "fe80::1/64%eth0", "::/129", "g::1",
+	}
+	want := make([]any, len(inputs))
+	for i, in := range inputs {
+		// normalizeSource (internal/api) and normalizeAddr (internal/cli).
+		v := strings.TrimSpace(in)
+		switch ip, _, err := net.ParseCIDR(v); {
+		case net.ParseIP(v) != nil:
+			want[i] = net.ParseIP(v).String()
+		case err == nil && ip != nil:
+			_, n, _ := net.ParseCIDR(v)
+			want[i] = n.String()
+		}
+	}
+	lib, err := filepath.Abs("src/lib/addr.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `import { canonicalAddr } from ` + strconv.Quote("file://"+filepath.ToSlash(lib)) + `;
+let input = ''; for await (const c of process.stdin) input += c;
+console.log(JSON.stringify(JSON.parse(input).map(canonicalAddr)));`
+	cmd := exec.Command(node, "--input-type=module", "-e", script)
+	in, _ := json.Marshal(inputs)
+	cmd.Stdin = bytes.NewReader(in)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, stderr.String())
+	}
+	var got []any
+	if err := json.Unmarshal(out, &got); err != nil || len(got) != len(inputs) {
+		t.Fatalf("node said %q: %v", out, err)
+	}
+	for i := range inputs {
+		if got[i] != want[i] {
+			t.Errorf("%q: canonicalAddr gives %v, the API %v", inputs[i], got[i], want[i])
+		}
 	}
 }

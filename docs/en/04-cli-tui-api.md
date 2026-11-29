@@ -39,7 +39,8 @@ mp update check | apply [--version v0.9.13]    # apply installs a version whose 
 mp update settings [--repo owner/name] [--channel stable|beta] [--check-hours 24] [--auto-apply] [--api …]
                    [--token …|--token-stdin|--clear-token]   # --repo "-" turns updates off
 mp update trust [--key <fork key>] [--restart] | --clear | --off   # root on the server only; no flags — which key checks the signature
-mp config show [--local]             # name, HTTPS address, logging, job workers, directories, the audit log file (log.audit_file)
+mp config show [--local]             # name, HTTPS address, logging, job workers, directories, the audit log file (log.audit_file:
+                                     # the one the running monopanel-api writes; with --local, the file's)
 mp config set <key> <value> [--restart] [--local]       # web.hostname, web.listen, log.level, log.format, jobs.workers
 mp config templates                  # the built-in configuration templates and their overrides
 
@@ -203,7 +204,12 @@ mp app list | show | start | stop | restart | logs [-n 100] | rm <name>   # cron
                                      # (date +%F), ${VAR} in a word and $VAR as a word of its own are the app's variables and its
                                      # env file's, $$ is a $ (systemd's rules: $VAR splits into words at whitespace, not in quotes;
                                      # ${VAR:-default} and ${VAR:+…} systemd leaves alone, a shell expands them when the command is
-                                     # sh -c '…'). A %% gave a % before 0.9.14 and now reaches the program as %%: write one %.
+                                     # sh -c '…'). A %% gave a % before 0.9.14: the first start of 0.9.14, before the API answers,
+                                     # rewrites the stored commands once with a single % (date +%%F becomes date +%F; app.update by
+                                     # system in the audit log), and a %% typed after that reaches the program as %%. systemd specifiers
+                                     # (%h, %n…) are no longer expanded: the same start names the commands that had them in the log and
+                                     # the audit log (specifiers: "%h = /var/www/alex"). Apps from MonoPanel 0.9.13 and older move the
+                                     # same way (mp migrate): the plan and the job's log name those commands.
                                      # add, set, start and restart watch the service for another second and
                                      # a half: one that stopped right away (the command does not run, exits at once) is failed, with
                                      # why, and the exit code is 1. rm and user rm reset systemd's record of a failed unit (reset-failed)
@@ -214,6 +220,7 @@ mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]
                                      # with no port any protocol (so no --proto udp), an allow from 0.0.0.0/0 or ::/0 only with a port
 mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr>   # ban (and a deny with a source): not your own address, not loopback, not one an
                                      # allow with a source lets in whole; a part is fine, and status names that allow
+                                     # from 0.9.14 on, a rule id is never given again (nor, going by the audit log, one of a rule deleted before)
 
 mp mail install [--hostname …] [--no-pop3] | status | apply   # details in 06-mail.md
 mp mail settings [--hostname …] [--max-size MB] [--pop3 true|false] [--port25 true|false] [--dkim true|false]   # --dkim true after an install without DKIM: then mp mail install again (06 §12)

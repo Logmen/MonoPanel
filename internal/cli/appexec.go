@@ -64,8 +64,8 @@ func appExecCmd() *cobra.Command {
 	return c
 }
 
-// mergeEnv is env with vars added, each name once: a later entry replaces an
-// earlier one of the same name where the earlier one stood.
+// mergeEnv is env with vars added, each name once: of two entries with one
+// name the later one is kept, where it stands, and the earlier one goes.
 func mergeEnv(env, vars []string) []string {
 	all := append(slices.Clip(env), vars...)
 	last := map[string]int{}

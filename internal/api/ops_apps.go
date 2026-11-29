@@ -342,9 +342,10 @@ func (s *Server) removeApp(ctx context.Context, a *store.App) error {
 // account, and since 0.9.14 the command runs as typed — Type=exec, a % no
 // systemd specifier, and with an env file its ${VAR} expanded with the
 // file's variables, as before 0.9.0, instead of coming out empty
-// (render.AppUnit.ExecCommand). A unit already as the template writes it
-// is left alone. The services keep running; the next start uses the new
-// unit.
+// (render.AppUnit.ExecCommand); a stored command that wrote a % as %% for
+// systemd was written with a single % before the API served (MoveAppCommands).
+// A unit already as the template writes it is left alone. The services keep
+// running; the next start uses the new unit.
 func (s *Server) refreshAppUnits(ctx context.Context) {
 	apps, err := s.db.ListApps(ctx, 0)
 	if err != nil {
@@ -357,12 +358,6 @@ func (s *Server) refreshAppUnits(ctx context.Context) {
 		if err != nil {
 			s.log.Warn("apps: cannot refresh the unit", "unit", a.Unit(), "err", err)
 			continue
-		}
-		// A command written for systemd's specifiers — %% for a %, the
-		// way around "Invalid slot" up to 0.9.13 — now reaches the
-		// program as typed, %% and all: say so, once, as the unit changes.
-		if changed && strings.Contains(a.Command, "%%") {
-			s.log.Warn("apps: the command has %%, which now reaches the program as it is: a % is written as a single % since 0.9.14 (mp app set --command)", "unit", a.Unit())
 		}
 		reload = reload || changed
 	}

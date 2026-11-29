@@ -90,6 +90,19 @@ func (d *DB) UpdateApp(ctx context.Context, a *App) error {
 	return nil
 }
 
+// SetAppCommand writes an app's command alone: a change made meanwhile to
+// another field (its environment, its status) stays.
+func (d *DB) SetAppCommand(ctx context.Context, id int64, command string) error {
+	res, err := d.sql.ExecContext(ctx, `UPDATE apps SET command=?, updated_at=? WHERE id=?`, command, now(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // SetAppStatus records the last observed state.
 func (d *DB) SetAppStatus(ctx context.Context, id int64, status, lastError string) error {
 	_, err := d.sql.ExecContext(ctx, `UPDATE apps SET status=?, last_error=?, updated_at=? WHERE id=?`, status, lastError, now(), id)
