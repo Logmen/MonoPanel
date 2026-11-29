@@ -337,10 +337,15 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) (err error) {
 	// the download failed — gives the site back the preset it had, applied
 	// by a site.apply after this job. This runs after the site's lock below
 	// is let go (deferred before it), which that apply takes. A site gone
-	// or being removed by then (site nil) gets nothing back.
+	// or being removed by then (site nil) gets nothing back, and neither
+	// does one whose install a shutdown broke off (as siteFail): the runner
+	// queues the job again after the restart, and its run applies the
+	// CMS's preset the site still has and goes on with the install — the
+	// old one put back here would be what the CMS is installed and recorded
+	// with.
 	delivered := false
 	defer func() {
-		if err != nil && !delivered && site != nil {
+		if err != nil && !delivered && site != nil && !errors.Is(ctx.Err(), context.Canceled) {
 			s.cmsPresetBack(ctx, jc, p, site)
 		}
 	}()

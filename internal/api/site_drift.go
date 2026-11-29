@@ -3,6 +3,7 @@ package api
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -196,52 +197,113 @@ func siteConfFiles(site *store.Site) int {
 // proxy sites whose pool still runs. One job, sites.refresh, applies them
 // all and reloads each server once (jobSitesRefresh); a site whose apply
 // failed before (status error) is left to its owner, and so is one being
-// removed. The version is remembered once every site was compared and the
-// job is queued: a site that could not be compared — the agent slow or
-// restarting while the API starts — is compared again at the next start.
+// removed. A suspended or proxy site of a suspended account is not applied
+// (refreshable), but the pool it left running is stopped all the same
+// (poolStoppable). The version is remembered once the job is queued. A site
+// that could not be compared — the agent slow or restarting while the API
+// starts — is compared again, alone, at the next starts, sitesCompareTries
+// in all: one that never can be (the doctor's drift line names it) does not
+// have every start compare all the sites again and apply over what was
+// edited by hand since.
 func (s *Server) refreshSiteConfigs(ctx context.Context) {
 	version := buildinfo.Version
+	var retry *uncomparedSites
 	if v, _ := s.db.GetSetting(ctx, settingSitesRendered); v == version {
-		return
+		if retry = s.uncomparedSites(ctx); retry == nil {
+			return
+		}
 	}
 	sites, err := s.db.ListSites(ctx, 0)
 	if err != nil {
 		s.log.Warn("sites against the templates: the sites cannot be listed", "err", err)
 		return
 	}
-	var ids []int64
+	var p sitesRefreshPayload
 	var names []string
-	compared := true
+	var failed []int64
 	for _, site := range sites {
+		if retry != nil && !slices.Contains(retry.Sites, site.ID) {
+			continue
+		}
 		u, ok := s.refreshable(ctx, site)
 		if !ok {
+			if u, ok = s.poolStoppable(ctx, site); ok && s.poolListens(s.layoutFor(site, u).socket) {
+				p.StalePools, names = append(p.StalePools, site.ID), append(names, site.Domain+" (its pool)")
+			}
 			continue
 		}
 		d, err := s.siteDrift(ctx, site, u)
 		if err != nil {
-			s.log.Warn("sites against the templates: not compared; the next start compares again", "site", site.Domain, "err", err)
-			compared = false
+			s.log.Warn("sites against the templates: not compared; the next start compares it again", "site", site.Domain, "err", err)
+			failed = append(failed, site.ID)
 			continue
 		}
 		if !d.any() {
 			continue
 		}
-		ids, names = append(ids, site.ID), append(names, site.Domain)
+		p.SiteIDs, names = append(p.SiteIDs, site.ID), append(names, site.Domain)
 	}
-	if len(ids) > 0 {
-		job, err := s.jobs.Enqueue(ctx, "sites.refresh", sitesRefreshPayload{SiteIDs: ids}, jobs.WithLockKey("sites.refresh"), jobs.WithRequestedBy("system"))
+	if len(names) > 0 {
+		job, err := s.jobs.Enqueue(ctx, "sites.refresh", p, jobs.WithLockKey("sites.refresh"), jobs.WithRequestedBy("system"))
 		if err != nil {
 			s.log.Warn("sites against the templates: the applies are not queued; the next start tries again", "sites", strings.Join(names, ", "), "err", err)
 			return
 		}
 		s.log.Info("sites applied again: their configuration differs from what this version renders; each server reloads once", "version", version, "job", job.ID, "sites", strings.Join(names, ", "))
 	}
-	if !compared {
+	next := uncomparedSites{Tries: 1, Sites: failed}
+	if retry != nil {
+		next.Tries = retry.Tries + 1
+	}
+	if len(failed) > 0 && next.Tries >= sitesCompareTries {
+		s.log.Warn("sites against the templates: not compared at "+strconv.Itoa(next.Tries)+" starts; left as they are (mp doctor names them, mp site apply puts them right)", "sites", len(failed))
+		next = uncomparedSites{}
+	}
+	if err := s.setUncomparedSites(ctx, next); err != nil {
+		s.log.Warn("sites against the templates: not remembered; the next start compares again", "err", err)
+		return
+	}
+	if retry != nil {
 		return
 	}
 	if err := s.db.SetSetting(ctx, settingSitesRendered, version); err != nil {
 		s.log.Warn("sites against the templates: not remembered; the next start compares again", "err", err)
 	}
+}
+
+// settingSitesUncompared holds the sites the start that compared them with
+// this version's templates (settingSitesRendered) could not compare, and at
+// how many starts that was tried (uncomparedSites, JSON).
+const settingSitesUncompared = "sites.uncompared"
+
+// sitesCompareTries is at how many starts the refresh tries to compare a
+// site before it leaves it to the doctor.
+const sitesCompareTries = 3
+
+type uncomparedSites struct {
+	Tries int     `json:"tries"`
+	Sites []int64 `json:"sites"`
+}
+
+// uncomparedSites are the sites still to compare, nil when there are none.
+func (s *Server) uncomparedSites(ctx context.Context) *uncomparedSites {
+	v, _ := s.db.GetSetting(ctx, settingSitesUncompared)
+	var u uncomparedSites
+	if v == "" || json.Unmarshal([]byte(v), &u) != nil || len(u.Sites) == 0 {
+		return nil
+	}
+	return &u
+}
+
+func (s *Server) setUncomparedSites(ctx context.Context, u uncomparedSites) error {
+	if len(u.Sites) == 0 {
+		return s.db.SetSetting(ctx, settingSitesUncompared, "")
+	}
+	b, err := json.Marshal(u)
+	if err != nil {
+		return err
+	}
+	return s.db.SetSetting(ctx, settingSitesUncompared, string(b))
 }
 
 // refreshable tells whether the start-up refresh may apply a site again,
@@ -261,9 +323,28 @@ func (s *Server) refreshable(ctx context.Context, site *store.Site) (*store.User
 	return u, true
 }
 
-// sitesRefreshPayload lists the sites the start-up refresh applies again.
+// poolStoppable tells whether the start-up refresh may stop the pool a
+// suspended or proxy site has left running, though it does not apply the
+// site (refreshable): its account is suspended — by an administrator, who
+// suspended the site under 0.9.13 too, or by a removal that failed, whose
+// home an apply would partly make again (siteTree). The branches that may
+// hold the pool are reloaded, nothing of the site is written.
+func (s *Server) poolStoppable(ctx context.Context, site *store.Site) (*store.User, bool) {
+	if site.Status != store.SiteSuspended && (site.Status != store.SiteActive || site.Mode != store.ModeProxy) {
+		return nil, false
+	}
+	u, err := s.db.GetUserByID(ctx, site.UserID)
+	if err != nil || u.Status != store.UserSuspended || u.UnixUID == nil {
+		return nil, false
+	}
+	return u, s.layoutFor(site, u).poolConf != ""
+}
+
+// sitesRefreshPayload lists the sites the start-up refresh applies again,
+// and those whose pool it only stops (poolStoppable).
 type sitesRefreshPayload struct {
-	SiteIDs []int64 `json:"site_ids"`
+	SiteIDs    []int64 `json:"site_ids"`
+	StalePools []int64 `json:"stale_pools,omitempty"`
 }
 
 // siteReloads gathers the checks and reloads of the sites a sites.refresh
@@ -278,7 +359,14 @@ type siteReloads struct {
 	reload   []string
 	// after is what each apply does once the servers reloaded: wait for its
 	// pool's socket, and for nginx to answer the site.
-	after []func()
+	after []settleStep
+}
+
+// settleStep is a site's wait after the reload of a sites.refresh; an error
+// is the site's failure (it has status error then).
+type settleStep struct {
+	domain string
+	run    func() error
 }
 
 // add takes the checks and reloads of one site's set, each once, in the
@@ -311,7 +399,7 @@ func (s *Server) jobSitesRefresh(ctx context.Context, jc *jobs.Context) error {
 		return err
 	}
 	reloads := &siteReloads{}
-	var applied, failed []string
+	var applied, failed, stopped []string
 	for i, id := range p.SiteIDs {
 		lo := i * 90 / len(p.SiteIDs)
 		step := jc.Step(lo, max((i+1)*90/len(p.SiteIDs), lo+1))
@@ -337,9 +425,43 @@ func (s *Server) jobSitesRefresh(ctx context.Context, jc *jobs.Context) error {
 			applied = append(applied, site.Domain)
 		}
 	}
+	for _, id := range p.StalePools {
+		site, err := s.db.GetSite(ctx, id)
+		if err != nil {
+			continue
+		}
+		u, ok := s.poolStoppable(ctx, site)
+		if !ok {
+			continue
+		}
+		l := s.layoutFor(site, u)
+		holders := s.poolHolders(ctx, site, l, false)
+		if len(holders) == 0 {
+			continue
+		}
+		var units []string
+		for _, h := range holders {
+			reloads.add([][]string{h.FPMCheckArgv}, []string{h.FPMService})
+			units = append(units, h.FPMService)
+		}
+		jc.Logf("%s: its account %s is suspended, so the site is not applied; the pool it left running stops with the reload of %s", site.Domain, u.Login, strings.Join(units, ", "))
+		stopped = append(stopped, site.Domain)
+		reloads.after = append(reloads.after, settleStep{domain: site.Domain, run: func() error {
+			deadline := time.Now().Add(s.poolSocketWait)
+			for s.poolSocketWait > 0 && s.poolListens(l.socket) {
+				if time.Now().After(deadline) {
+					jc.Logf("warning: pool socket %s still listens after %s", l.socket, s.poolSocketWait)
+					return nil
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+			jc.Logf("%s: the pool of %s is stopped", strings.Join(units, ", "), site.Domain)
+			return nil
+		}})
+	}
 	if len(reloads.reload) > 0 {
 		jc.Progress(90, "reloading "+strings.Join(reloads.reload, ", "))
-		pending := s.fpmReloadsPending(reloads.reload)
+		pending := s.fpmReloadsPending(ctx, reloads.reload)
 		if len(pending) > 0 {
 			s.waitPoolsIdle(ctx, jc, fpmControlWait)
 		}
@@ -348,17 +470,25 @@ func (s *Server) jobSitesRefresh(ctx context.Context, jc *jobs.Context) error {
 			return fmt.Errorf("the sites' configuration is in place, but the reload failed: %w (mp site apply %s)", err, strings.Join(append(applied, failed...), " "))
 		}
 		for _, v := range pending {
-			s.fpmPending.Delete(v)
+			s.markFPMControl(ctx, v)
 		}
 		jc.Logf("reloaded once for %d sites: %s", len(applied), strings.Join(res.Reloaded, ", "))
 	}
 	for _, settle := range reloads.after {
-		settle()
+		if err := settle.run(); err != nil {
+			jc.Logf("%s: %v", settle.domain, err)
+			applied = slices.DeleteFunc(applied, func(d string) bool { return d == settle.domain })
+			failed = append(failed, settle.domain)
+		}
 	}
 	if len(failed) > 0 {
 		return fmt.Errorf("applied again: %d sites; failed: %s (status error, mp site apply <domain> after the cause is fixed)", len(applied), strings.Join(failed, ", "))
 	}
-	jc.Progress(100, fmt.Sprintf("%d sites applied again with this version's configuration", len(applied)))
+	msg := fmt.Sprintf("%d sites applied again with this version's configuration", len(applied))
+	if len(stopped) > 0 {
+		msg += fmt.Sprintf("; the pools left running of %d sites of suspended accounts stopped", len(stopped))
+	}
+	jc.Progress(100, msg)
 	return nil
 }
 
@@ -368,15 +498,21 @@ func (s *Server) jobSitesRefresh(ctx context.Context, jc *jobs.Context) error {
 const fpmControlWait = 30 * time.Second
 
 // fpmReloadsPending are the branches among the units to reload whose master
-// still runs without the panel's process_control_timeout (fpmPending).
-func (s *Server) fpmReloadsPending(units []string) []string {
+// still runs without the panel's process_control_timeout (fpmControlPending).
+func (s *Server) fpmReloadsPending(ctx context.Context, units []string) []string {
+	versions, err := s.db.ListPHPVersions(ctx)
+	if err != nil {
+		return nil
+	}
 	var out []string
-	s.fpmPending.Range(func(k, _ any) bool {
-		if l := phpLayout(s, k.(string)); l != nil && slices.Contains(units, l.FPMService) {
-			out = append(out, k.(string))
+	for _, v := range versions {
+		if l := phpLayout(s, v.Version); l == nil || !slices.Contains(units, l.FPMService) {
+			continue
 		}
-		return true
-	})
+		if st, _ := s.db.GetSetting(ctx, settingFPMControl(v.Version)); st == fpmControlPending {
+			out = append(out, v.Version)
+		}
+	}
 	return out
 }
 
@@ -484,19 +620,126 @@ func (s *Server) poolHolders(ctx context.Context, site *store.Site, l *siteLayou
 	if removed {
 		return out
 	}
+	return append(out, s.runningBranches(ctx, site.PHPVersion)...)
+}
+
+// runningBranches are the installed PHP branches but except whose php-fpm
+// runs: one that does not holds no pool, and reload-or-restart would start
+// it.
+func (s *Server) runningBranches(ctx context.Context, except string) []*osprofile.PHPLayout {
 	versions, err := s.db.ListPHPVersions(ctx)
 	if err != nil {
-		return out
+		return nil
 	}
+	var out []*osprofile.PHPLayout
 	for _, v := range versions {
 		other := phpLayout(s, v.Version)
-		if v.Version == site.PHPVersion || v.Status != store.PHPInstalled || other == nil {
+		if v.Version == except || v.Status != store.PHPInstalled || other == nil {
 			continue
 		}
 		if st, err := s.agent.Service(ctx, other.FPMService, "status"); err != nil || st.Status.ActiveState != "active" {
 			continue
 		}
 		out = append(out, other)
+	}
+	return out
+}
+
+// poolFileState is what the pool file p of a site's branch is before its
+// apply writes want there: not there (gone), or the same (same). An answer
+// the agent does not give is neither: the apply reloads, as it always did.
+func (s *Server) poolFileState(ctx context.Context, p, want string) (gone, same bool) {
+	res, err := s.agent.ReadFile(ctx, p, driftMaxRead)
+	var ae *agent.Error
+	switch {
+	case errors.As(err, &ae) && ae.Status == http.StatusNotFound:
+		return true, false
+	case err != nil:
+		return false, false
+	case res.Missing:
+		return true, false
+	}
+	return false, !res.Truncated && res.Content == want
+}
+
+// poolReleaseWaitDefault is how long an apply waits for another php-fpm
+// master to let go of a site's pool socket (freePoolSocket): a reload lets
+// the requests that run finish first (process_control_timeout, 30 s), and
+// only then does the master drop the pools it no longer has.
+const poolReleaseWaitDefault = fpmControlWait + 5*time.Second
+
+// freePoolSocket sees that no other php-fpm master holds the socket a live
+// site's branch is about to listen on. Two masters cannot listen on one
+// path: one that finds it taken stops — on a reload too, which executes
+// the master anew —, every site of its branch with it, and systemd gives
+// up after a few tries. A master keeps listening on the socket of a pool it
+// no longer has until its reload is through, and the reload lets the
+// requests that run finish first (process_control_timeout, php_pools.go):
+// after a switch of the site's PHP version (released, the branches this
+// apply took the pool from and reloaded), and after a removal of the site
+// just before it is made again. 0.9.13 also removed a suspended site's pool
+// file with nginx's reload alone, so a master may hold a pool that has no
+// file at all. The site's own branch holding the socket is no matter, its
+// reload takes the socket over: what is waited for is a socket that listens
+// while the branch has no pool file of the site yet (gone), or after a
+// release — up to poolReleaseWait, and once more after the other branches
+// that run are reloaded, should one of them hold it. taken tells that the
+// socket listened: the caller looks at the branch after its reload.
+func (s *Server) freePoolSocket(ctx context.Context, jc *jobs.Context, site *store.Site, l *siteLayout, released []string, gone bool) (taken bool, err error) {
+	if !s.poolListens(l.socket) || (len(released) == 0 && !gone) {
+		return false, nil
+	}
+	if s.waitPoolSocketFree(ctx, jc, l.socket, released) {
+		return true, nil
+	}
+	if more := s.reloadPoolHolders(ctx, jc, site, released); len(more) > 0 && s.waitPoolSocketFree(ctx, jc, l.socket, more) {
+		return true, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return true, err
+	}
+	jc.Logf("warning: %s still listens: %s itself is taken to hold it, and its reload takes it over", l.socket, l.php.FPMService)
+	return true, nil
+}
+
+// waitPoolSocketFree waits up to poolReleaseWait until no master listens on
+// sock any more, the units having been reloaded (none: whichever holds it),
+// and tells whether it came to that.
+func (s *Server) waitPoolSocketFree(ctx context.Context, jc *jobs.Context, sock string, units []string) bool {
+	who := "the php-fpm master that holds it"
+	if len(units) > 0 {
+		who = strings.Join(units, ", ")
+	}
+	jc.Logf("php-fpm: waiting for %s to let go of %s: a reload lets the requests that run finish first (%s at most)", who, sock, s.poolReleaseWait)
+	start := time.Now()
+	for s.poolListens(sock) {
+		if time.Since(start) >= s.poolReleaseWait || ctx.Err() != nil {
+			jc.Logf("php-fpm: %s still listens after %s", sock, time.Since(start).Round(time.Second))
+			return false
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	jc.Logf("%s released the pool socket after %s", who, time.Since(start).Round(time.Second))
+	return true
+}
+
+// reloadPoolHolders reloads the branches that run, but the site's own and
+// those reloaded already (except), as one of them may hold the site's pool
+// without its file (poolHolders), and names them.
+func (s *Server) reloadPoolHolders(ctx context.Context, jc *jobs.Context, site *store.Site, except []string) []string {
+	var out []string
+	for _, b := range s.runningBranches(ctx, site.PHPVersion) {
+		if slices.Contains(except, b.FPMService) {
+			continue
+		}
+		if _, err := s.agent.Service(ctx, b.FPMService, "reload-or-restart"); err != nil {
+			jc.Logf("warning: %s: %v", b.FPMService, err)
+			continue
+		}
+		out = append(out, b.FPMService)
+	}
+	if len(out) > 0 {
+		jc.Logf("reloaded %s: a master that runs may hold the pool of %s without its file", strings.Join(out, ", "), site.Domain)
 	}
 	return out
 }

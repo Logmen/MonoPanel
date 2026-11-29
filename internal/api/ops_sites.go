@@ -1360,14 +1360,20 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	validate := [][]string{web.NginxCheckArgv}
 	reload := []string{web.NginxService}
 	remove := []string{}
+	live := !suspended && !proxy
+	// poolGone, poolSame: the site's pool file of its branch before this
+	// apply — not there yet (a new site, a switch of the PHP version), or
+	// what the apply writes again. php-fpm is reloaded below only for a pool
+	// that changes.
+	poolGone, poolSame := false, false
 	if suspended || proxy {
 		if l.poolConf != "" {
 			remove = append(remove, l.poolConf)
 		}
 	} else {
+		poolGone, poolSame = s.poolFileState(ctx, l.poolConf, conf.pool)
 		files = append(files, agent.FileSpec{Path: l.poolConf, Content: conf.pool, Mode: 0o644})
 		validate = append(validate, l.php.FPMCheckArgv)
-		reload = append(reload, l.php.FPMService)
 	}
 	// poolReload: the branches this apply takes the site's own pool off (the
 	// site is suspended, or serves a backend now). A branch's master keeps a
@@ -1390,11 +1396,11 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 			}
 		}
 	}
+	// Освобождение сокета старой ветки должно случиться до того, как новая
+	// попытается его занять: пул слушает один и тот же путь, и мастер новой
+	// версии не стартует, пока сокет держит мастер прежней (freePoolSocket).
+	var staleReload []string
 	if len(remove) > 0 {
-		// Освобождение сокета старой ветки должно случиться до того, как новая
-		// попытается его занять: пул слушает один и тот же путь, и мастер новой
-		// версии не стартует, пока файл держит мастер прежней.
-		staleReload := []string{}
 		probe, err := s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: remove})
 		if err != nil {
 			return s.siteFail(ctx, site, err)
@@ -1427,7 +1433,28 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 			if _, err := s.agent.Service(ctx, unit, "reload-or-restart"); err != nil {
 				return s.siteFail(ctx, site, err)
 			}
-			jc.Logf("%s released the pool socket", unit)
+			jc.Logf("%s reloaded without the pool of %s", unit, site.Domain)
+		}
+	}
+	// taken: another master held the socket the site's branch is about to
+	// listen on; the branch is looked at after its reload (settle).
+	taken := false
+	if live {
+		if taken, err = s.freePoolSocket(ctx, jc, site, l, staleReload, poolGone); err != nil {
+			return s.siteFail(ctx, site, err)
+		}
+		// A reload of php-fpm stops every worker of the branch, and the
+		// branch takes no new request until the requests that run are over
+		// (process_control_timeout, php_pools.go): a pool that stays as it
+		// is, loaded and listening, is not worth that for the branch's other
+		// sites — mp site apply of an unchanged site by an account looping
+		// it would hold all of them up. The start-up refresh reloads every
+		// branch it applied (jobSitesRefresh): a run cut off between the
+		// files and the reload left the masters with the old pools.
+		if p.reloads != nil || !poolSame || taken || !s.poolListens(l.socket) {
+			reload = append(reload, l.php.FPMService)
+		} else {
+			jc.Logf("%s: the pool of %s is unchanged and listens; not reloaded", l.php.FPMService, site.Domain)
 		}
 	}
 	// The logs exist, in the root-owned tree, before nginx, Apache or php-fpm
@@ -1470,6 +1497,9 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		jc.Logf("configuration: %d written, %d unchanged; %s reload once with the other sites", len(apply.Written), len(apply.Unchanged), strings.Join(reload, ", "))
 	} else {
 		jc.Logf("configuration: %d written, %d unchanged; reloaded %s", len(apply.Written), len(apply.Unchanged), strings.Join(apply.Reloaded, ", "))
+		if live && slices.Contains(apply.Reloaded, l.php.FPMService) {
+			s.fpmReloaded(ctx, l.php.Version)
+		}
 	}
 	s.syncHTTP3(ctx, jc.Logf)
 	if !apacheMode {
@@ -1500,8 +1530,9 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	if s.siteMoved(ctx, site.ID, s.siteLogsRoot()) {
 		jc.Logf("the servers write the logs into %s from now on, not into %s: root opens them, and that directory is the account's; the old files stay there as the account's own, nothing writes or rotates them any more", s.siteLogDir(login), path.Join(l.data, "logs"))
 	}
-	settle := func() {
-		if !suspended && !proxy && s.poolSocketWait > 0 {
+	settle := func() error {
+		appeared := true
+		if live && s.poolSocketWait > 0 {
 			// systemd's reload returns once the signal is sent; give php-fpm a
 			// moment to open the pool socket (a reload waits for the requests
 			// that run, process_control_timeout, before the new pools listen).
@@ -1509,9 +1540,20 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 			for !s.poolListens(l.socket) {
 				if time.Now().After(deadline) {
 					jc.Logf("warning: pool socket %s did not appear within %s", l.socket, s.poolSocketWait)
+					appeared = false
 					break
 				}
 				time.Sleep(200 * time.Millisecond)
+			}
+		}
+		// A socket that listens is not yet the site's own branch serving
+		// it: after a switch of the PHP version, or with another master on
+		// the socket before (freePoolSocket), the branch may have failed to
+		// take it — php-fpm stops when it finds the socket taken — and every
+		// site of it is down. Its state says.
+		if live && (taken || len(staleReload) > 0 || !appeared) {
+			if st, err := s.agent.Service(ctx, l.php.FPMService, "status"); err == nil && st.Status.ActiveState != "active" {
+				return fmt.Errorf("%s is %s after its reload, so the pool of %s is not served (journalctl -u %s; another php-fpm master may still hold %s)", l.php.FPMService, st.Status.ActiveState, site.Domain, l.php.FPMService, l.socket)
 			}
 		}
 		if len(poolReload) > 0 && s.poolSocketWait > 0 {
@@ -1538,11 +1580,17 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 				jc.Logf("warning: %v", err)
 			}
 		}
+		return nil
 	}
 	if p.reloads != nil {
-		p.reloads.after = append(p.reloads.after, settle)
-	} else {
-		settle()
+		p.reloads.after = append(p.reloads.after, settleStep{domain: site.Domain, run: func() error {
+			if err := settle(); err != nil {
+				return s.siteFail(ctx, site, err)
+			}
+			return nil
+		}})
+	} else if err := settle(); err != nil {
+		return s.siteFail(ctx, site, err)
 	}
 
 	jc.Progress(90, "saving")
@@ -2019,16 +2067,22 @@ func (s *Server) removeSiteConfig(ctx context.Context, jc *jobs.Context, site *s
 	// The shared Apache's virtual host of 0.8.19 too, should the site still
 	// have one: nothing reloads that Apache any more.
 	paths := []string{l.nginxConf, l.nginxDir, l.apacheConf, path.Join(web.ApacheConfDir, "monopanel", "sites", site.Domain+".d")}
-	reload := []string{web.NginxService}
+	// The branches the site's pool goes from (pools: its file → the
+	// branch): only they are reloaded, after nginx. A reload of php-fpm
+	// holds up every site of the branch until the requests that run are
+	// over (process_control_timeout), so the branches the site never ran on
+	// are left alone.
+	pools := map[string]string{}
 	for _, v := range osprofileVersions() {
 		if other := osprofile.PHP(s.profile, v); other != nil {
-			paths = append(paths, path.Join(other.PoolDir, site.Domain+".conf"))
+			p := path.Join(other.PoolDir, site.Domain+".conf")
+			paths = append(paths, p)
 			if pv, err := s.db.GetPHPVersion(ctx, v); err == nil && pv.Status == store.PHPInstalled {
-				reload = append(reload, other.FPMService)
+				pools[p] = other.FPMService
 			}
 		}
 	}
-	rr, err := s.removeSitePaths(ctx, jc, site, &agent.RemovePathsRequest{Paths: paths, Recursive: true, Validate: [][]string{web.NginxCheckArgv}, Reload: reload})
+	rr, err := s.removeSitePaths(ctx, jc, site, &agent.RemovePathsRequest{Paths: paths, Recursive: true, Validate: [][]string{web.NginxCheckArgv}, Reload: []string{web.NginxService}})
 	if err != nil {
 		return err
 	}
@@ -2040,6 +2094,25 @@ func (s *Server) removeSiteConfig(ctx context.Context, jc *jobs.Context, site *s
 		jc.Logf("%s: removed %s", site.Domain, strings.Join(rr.Removed, ", "))
 	} else {
 		jc.Logf("%s: no configuration left to remove", site.Domain)
+	}
+	var fpm []string
+	for _, r := range rr.Removed {
+		if unit, ok := pools[r]; ok && !slices.Contains(fpm, unit) {
+			fpm = append(fpm, unit)
+		}
+	}
+	if len(fpm) == 0 && s.poolListens(l.socket) {
+		// No pool file, and a master still runs the pool (a site suspended
+		// under 0.9.13): whichever branch runs may hold it.
+		for _, b := range s.runningBranches(ctx, "") {
+			fpm = append(fpm, b.FPMService)
+		}
+	}
+	for _, unit := range fpm {
+		if _, err := s.agent.Service(ctx, unit, "reload-or-restart"); err != nil {
+			return fmt.Errorf("%s: %w", unit, err)
+		}
+		jc.Logf("%s reloaded without the pool of %s", unit, site.Domain)
 	}
 	// nginx no longer sends the site anywhere: off its account's Apache with
 	// its custom directives; the Apache reloads, or stops with no site left

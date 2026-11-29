@@ -81,14 +81,13 @@ type Server struct {
 	// is what tests with a fake agent want.
 	poolSocketWait time.Duration
 	nginxWait      time.Duration
+	// poolReleaseWait is how long an apply waits for another master to let
+	// go of a site's pool socket (freePoolSocket); zero in tests, which set
+	// their own.
+	poolReleaseWait time.Duration
 	// poolListens tells whether a php-fpm master listens on a pool's socket
 	// (unixListening); tests have no php-fpm.
 	poolListens func(path string) bool
-	// fpmPending holds the PHP branches (version → true) whose php-fpm.conf
-	// got the panel's process_control_timeout at this start
-	// (refreshFPMControl): their master still runs with php-fpm's default 0,
-	// and its next reload cuts the requests that run.
-	fpmPending sync.Map
 	// apacheWait is how long an account's Apache that has just started may
 	// take to answer on its address before nginx is sent there; apacheDial
 	// connects to it (tests answer elsewhere).
@@ -253,6 +252,7 @@ type Server struct {
 // and for nginx and an account's Apache to answer. Intended for tests.
 func (s *Server) SetReadinessWaits(poolSocket, nginx time.Duration) {
 	s.poolSocketWait, s.nginxWait, s.apacheWait = poolSocket, nginx, nginx
+	s.poolReleaseWait = min(s.poolReleaseWait, poolSocket)
 	s.mailPolicyWait = min(s.mailPolicyWait, nginx)
 }
 
@@ -325,6 +325,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	// process_control_timeout (30 s, php_pools.go): only then do the new
 	// pools listen and the removed ones stop.
 	s.poolSocketWait, s.nginxWait, s.apacheWait = 40*time.Second, 15*time.Second, apacheWaitDefault
+	s.poolReleaseWait = poolReleaseWaitDefault
 	s.poolListens = unixListening
 	s.mailPolicyWait, s.mailPolicyUpdateStep = 200*time.Millisecond, 5*time.Second
 	s.mailSizes.fresh, s.mailSizes.wait = mailboxSizeFresh, mailboxSizeWait

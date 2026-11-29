@@ -211,6 +211,34 @@ func TestRequestTimeoutFollowsTheLayers(t *testing.T) {
 			t.Errorf("requestTimeout(%v) = %d, want %d", c.values, got, c.want)
 		}
 	}
+
+	// Stored by 0.9.13, which took any number: a site's own
+	// max_execution_time=99999 ("no limit") keeps a day, not the layer
+	// below's 200 s, and -1 is 0, no limit to PHP. The apply says so.
+	for _, c := range []struct {
+		stored, takes string
+		secs          int
+	}{{"99999", "86400", 86430}, {"-1", "0", 3600}} {
+		cur := mustSite(t, f, "plain.example.com")
+		cur.PHPIni = map[string]string{"max_execution_time": c.stored}
+		if err := f.db.UpdateSite(f.ctx, cur); err != nil {
+			t.Fatal(err)
+		}
+		f.siteJob(http.MethodPost, "/sites/plain.example.com/apply", nil)
+		expect("plain.example.com", c.secs)
+		if pool, _ := conf("plain.example.com"); !strings.Contains(pool, "[max_execution_time] = "+c.takes+"\n") {
+			t.Errorf("stored %s: the pool takes %s:\n%s", c.stored, c.takes, pool)
+		}
+		if log := f.lastJobLog("site.apply"); !strings.Contains(log, "the pool takes max_execution_time="+c.takes+" (mp site set plain.example.com --ini max_execution_time="+c.takes+" stores that)") {
+			t.Errorf("stored %s: the apply must say so:\n%s", c.stored, log)
+		}
+	}
+	if c, ok := iniClamped("max_input_time", "-5"); !ok || c != "-1" {
+		t.Errorf("max_input_time=-5: %q %v", c, ok)
+	}
+	if _, ok := iniClamped("max_execution_time", "abc"); ok {
+		t.Error("a value that is no number is not brought into the range")
+	}
 }
 
 // A php_ini value PHP cannot read for its key is refused (memory_limit=abc
@@ -490,25 +518,30 @@ func TestStartupRefreshReloadsEachBranchOnce(t *testing.T) {
 }
 
 // A site the start could not compare — the agent slow or restarting while
-// the API starts — is compared again at the next start: the version is not
-// remembered as done. The doctor names the sites it could not compare,
-// also next to the ones that differ.
+// the API starts — is compared again, alone, at the next start. One that
+// never can be is tried at three starts and then left to the doctor, which
+// names it, also next to the ones that differ: the starts in between do not
+// compare every site again and apply over a hand-edited file each time.
 func TestStartupRefreshComparesAgainAfterAFailure(t *testing.T) {
 	f := newSiteFixture(t)
-	f.createSite(map[string]any{"domain": "r.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	r := f.createSite(map[string]any{"domain": "r.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
 	pool := "/etc/php/8.4/fpm/pool.d/r.example.com.conf"
 	cur, _ := f.agent.File(pool)
-	if _, err := f.s.agent.ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: pool, Content: cur + "; old\n", Mode: 0o644}}}); err != nil {
-		t.Fatal(err)
+	edit := func() {
+		t.Helper()
+		if _, err := f.s.agent.ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: pool, Content: cur + "; old\n", Mode: 0o644}}}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	edit()
 	f.agent.Fail = map[string]string{"/v1/file/read": "the agent restarts"}
 	before, _ := f.db.ListJobs(f.ctx, 1000, "")
 	f.s.refreshSiteConfigs(f.ctx)
 	if now, _ := f.db.ListJobs(f.ctx, 1000, ""); len(now) != len(before) {
 		t.Fatal("a site not compared is not applied")
 	}
-	if v, _ := f.db.GetSetting(f.ctx, settingSitesRendered); v != "" {
-		t.Fatalf("a start that compared nothing remembered the version: %q", v)
+	if u := f.s.uncomparedSites(f.ctx); u == nil || u.Tries != 1 || !slices.Equal(u.Sites, []int64{r.ID}) {
+		t.Fatalf("the site to compare at the next start: %+v", u)
 	}
 	if got := f.doctorCheck("drift"); !strings.Contains(got, "not compared: r.example.com") {
 		t.Fatalf("drift: %q", got)
@@ -520,15 +553,12 @@ func TestStartupRefreshComparesAgainAfterAFailure(t *testing.T) {
 		t.Fatal("the next start compares again and applies the site")
 	}
 	f.waitJob(now[0].ID)
-	if v, _ := f.db.GetSetting(f.ctx, settingSitesRendered); v != buildinfo.Version {
-		t.Fatalf("not remembered once compared: %q", v)
+	if v, _ := f.db.GetSetting(f.ctx, settingSitesRendered); v != buildinfo.Version || f.s.uncomparedSites(f.ctx) != nil {
+		t.Fatalf("not remembered once compared: %q %+v", v, f.s.uncomparedSites(f.ctx))
 	}
 
-	// A site that differs and one that cannot be compared (an account
-	// whose uid has no address for its Apache): the line names both.
-	if _, err := f.s.agent.ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: pool, Content: cur + "; old\n", Mode: 0o644}}}); err != nil {
-		t.Fatal(err)
-	}
+	// A site that can never be compared (an account whose uid has no
+	// address for its Apache), at the first start of another version.
 	uid := 20 << 20
 	odd := &store.User{Login: "odd", Role: store.RoleUser, Status: store.UserActive, UnixUID: &uid, UnixGID: &uid, Home: "/var/www/odd"}
 	if err := f.db.CreateUser(f.ctx, odd); err != nil {
@@ -536,6 +566,28 @@ func TestStartupRefreshComparesAgainAfterAFailure(t *testing.T) {
 	}
 	if err := f.db.CreateSite(f.ctx, &store.Site{UserID: odd.ID, Domain: "odd.example.com", Mode: store.ModeApache, PHPVersion: "8.4", SSL: "none", Status: store.SiteActive}); err != nil {
 		t.Fatal(err)
+	}
+	if err := f.db.SetSetting(f.ctx, settingSitesRendered, "0.9.13"); err != nil {
+		t.Fatal(err)
+	}
+	f.s.refreshSiteConfigs(f.ctx)
+	if v, _ := f.db.GetSetting(f.ctx, settingSitesRendered); v != buildinfo.Version {
+		t.Fatalf("the version is remembered with the sites to compare again: %q", v)
+	}
+	before, _ = f.db.ListJobs(f.ctx, 1000, "")
+	edit()
+	for start := 2; start <= 4; start++ {
+		f.s.refreshSiteConfigs(f.ctx)
+		u := f.s.uncomparedSites(f.ctx)
+		if start < 3 && (u == nil || u.Tries != start) || start >= 3 && u != nil {
+			t.Fatalf("start %d: %+v", start, u)
+		}
+	}
+	if now, _ := f.db.ListJobs(f.ctx, 1000, ""); len(now) != len(before) {
+		t.Fatalf("the starts after the first applied again: %d jobs", len(now)-len(before))
+	}
+	if got, _ := f.agent.File(pool); got != cur+"; old\n" {
+		t.Fatal("a hand edit after the first start is left to the doctor")
 	}
 	got := f.doctorCheck("drift")
 	if !strings.Contains(got, pool) || !strings.Contains(got, "(mp site apply r.example.com)") || !strings.Contains(got, "not compared: odd.example.com (") {

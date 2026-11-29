@@ -194,8 +194,9 @@ func siteCmd() *cobra.Command {
 	add.Flags().StringVar(&req.FPMPM, "pm", "", T("ondemand, dynamic или static", "ondemand, dynamic or static"))
 	add.Flags().IntVar(&req.FPMMaxChildren, "max-children", 0, "pm.max_children")
 	add.Flags().StringVar(&req.ClientMaxBody, "max-body", "", T("client_max_body_size, например 128m", "client_max_body_size, for example 128m"))
-	// An array, not a slice: a value may hold commas (disable_functions,
-	// error_reporting lists), and a slice flag would cut it there.
+	// An array, not a slice: a slice flag cuts at every comma, a value's own
+	// among them. parseIni splits each value only at a comma that starts
+	// another key=value (iniPairs), the comma list 0.9.13 took.
 	add.Flags().StringArrayVar(&ini, "ini", nil, T("php_value key=value (можно несколько раз или через запятую: a=1,b=2)", "php_value key=value (repeatable, or a comma list: a=1,b=2)"))
 	add.Flags().Bool("http2", true, "HTTP/2")
 	add.Flags().Bool("static-by-nginx", true, T("в режиме apache отдавать статику через nginx", "in apache mode, serve static files through nginx"))

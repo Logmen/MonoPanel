@@ -135,7 +135,7 @@ Common to both (implemented in the `DBEngine` provider):
 | Client shells | `/bin/bash`, `/usr/sbin/nologin` | `/bin/bash`, `/sbin/nologin` |
 | Certificates bundle | `/etc/ssl/certs/ca-certificates.crt` | `/etc/pki/tls/certs/ca-bundle.crt` |
 
-On both layouts the package's stock `www` pool is the panel's idle pool (made so once per branch, see [03 §5](03-web-stack.md#5-php-fpm-pool-template)). On EL the php-fpm master logs to syslog, not into `/var/opt/remi/phpXY/log/php-fpm/` (that directory is apache's). On both layouts the branch's `php-fpm.conf` gets `process_control_timeout = 30s` (once per branch too): a reload of php-fpm lets the requests that run finish. The panel neither installs nor touches AppStream PHP.
+On both layouts the package's stock `www` pool is the panel's idle pool (made so once per branch, see [03 §5](03-web-stack.md#5-php-fpm-pool-template)). On EL the php-fpm master logs to syslog, not into `/var/opt/remi/phpXY/log/php-fpm/` (that directory is apache's). On both layouts the branch's `php-fpm.conf` gets `process_control_timeout = 30s` (once per branch too): a reload of php-fpm lets the requests that run finish. On Debian and Ubuntu that file is a dpkg conffile, as `www.conf` is: a manual `apt upgrade` may ask about it, keep your version ([03 §5](03-web-stack.md#5-php-fpm-pool-template)). The panel neither installs nor touches AppStream PHP.
 
 The interface in code:
 

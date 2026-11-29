@@ -1929,9 +1929,6 @@ func TestFirewallExceptedLines(t *testing.T) {
 	}
 }
 
-// --ini takes a value with commas whole (a slice flag cut it there), a
-// proxy site is created without "PHP ,", lists without a PHP version, and a
-// log nothing wrote is not shown as 0 bytes.
 // 0.9.13 read --ini memory_limit=192M,upload_max_filesize=64M as two pairs
 // (a comma list), and so does mp now: a comma that starts another key=value
 // splits, one inside a value stays for the API to judge.
@@ -1950,6 +1947,9 @@ func TestIniCommaList(t *testing.T) {
 	}
 }
 
+// --ini takes a value with commas whole (a slice flag cut it there), a
+// proxy site is created without "PHP ,", lists without a PHP version, and a
+// log nothing wrote is not shown as 0 bytes.
 func TestSitePHPFlagsAndProxy(t *testing.T) {
 	t.Setenv("MP_LANG", "en")
 	proxySite := map[string]any{"id": 7, "domain": "px.example.com", "login": "alex", "mode": "proxy", "backend": "http://127.0.0.1:38123", "php_version": "8.4", "status": "active"}

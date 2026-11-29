@@ -145,14 +145,43 @@ func iniKindError(k, v string) error {
 	return nil
 }
 
+// iniClamped is v brought into the range of k (iniRanges), ok false unless
+// v is a whole number outside it. 0.9.13 took any number: a site's own
+// max_execution_time=99999, the common way to say "no limit", gave its pool
+// some 28 hours, and leaving it out at the first apply of a later version
+// would cut the site's long imports at the layer below's 150 s. So a stored
+// one keeps the nearest value the range has, a day; -1 is 0, no limit, as
+// PHP reads it.
+func iniClamped(k, v string) (string, bool) {
+	r, bounded := iniRanges[k]
+	if !bounded || !iniIntRe.MatchString(v) {
+		return "", false
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	switch {
+	case err != nil:
+		return "", false
+	case n < r[0]:
+		n = r[0]
+	case n > r[1]:
+		n = r[1]
+	default:
+		return "", false
+	}
+	return strconv.FormatInt(n, 10), true
+}
+
 // validIniLayer is a layer of php.ini values without those PHP cannot read
 // (iniValueError): a value stored before the check is left out, and the
-// layer below it applies.
+// layer below it applies — but a whole number outside its key's range,
+// which keeps the nearest one inside (iniClamped).
 func validIniLayer(values map[string]string) map[string]string {
 	out := make(map[string]string, len(values))
 	for k, v := range values {
 		if iniValueError(k, v) == nil {
 			out[k] = v
+		} else if c, ok := iniClamped(k, v); ok {
+			out[k] = c
 		}
 	}
 	return out
@@ -160,22 +189,30 @@ func validIniLayer(values map[string]string) map[string]string {
 
 // invalidIniValues names the stored values of a site's layers — its own and
 // the server-wide one — that PHP cannot read and its pool therefore leaves
-// out, with how to clear them.
+// out, with how to clear them, and those out of their key's range, which it
+// takes at the range's end (iniClamped).
 func (s *Server) invalidIniValues(ctx context.Context, site *store.Site) []string {
 	var out []string
 	for _, l := range []struct {
 		values map[string]string
 		fix    string
-	}{{s.globalIni(ctx), "mp php ini set %s="}, {site.PHPIni, "mp site set " + site.Domain + " --ini %s="}} {
+	}{{s.globalIni(ctx), "mp php ini set "}, {site.PHPIni, "mp site set " + site.Domain + " --ini "}} {
 		keys := make([]string, 0, len(l.values))
 		for k := range l.values {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			if err := iniValueError(k, l.values[k]); err != nil {
-				out = append(out, strings.TrimPrefix(err.Error(), "php_ini: ")+"; left out of the pool ("+fmt.Sprintf(l.fix, k)+" clears it)")
+			err := iniValueError(k, l.values[k])
+			if err == nil {
+				continue
 			}
+			why := strings.TrimPrefix(err.Error(), "php_ini: ")
+			if c, ok := iniClamped(k, l.values[k]); ok {
+				out = append(out, fmt.Sprintf("%s; the pool takes %s=%s (%s%s=%s stores that)", why, k, c, l.fix, k, c))
+				continue
+			}
+			out = append(out, why+"; left out of the pool ("+l.fix+k+"= clears it)")
 		}
 	}
 	return out

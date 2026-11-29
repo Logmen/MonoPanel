@@ -157,8 +157,15 @@ func fpmSyslog(conf string) (out string, changed bool) {
 const fpmControlTimeout = "30s"
 
 // settingFPMControl is "yes" once the branch's php-fpm.conf has its
-// process_control_timeout: the panel's, or one that was there.
+// process_control_timeout: the panel's, or one that was there. From the
+// panel writing it at a start until the branch's next reload it is
+// fpmControlPending: the master still runs with php-fpm's default 0, and
+// that first reload cuts the requests that run — a sites.refresh waits for
+// them first (waitPoolsIdle), also when it runs again after a restart of
+// the API, which a mark kept in memory would not outlive.
 func settingFPMControl(version string) string { return "php.fpm_control_timeout." + version }
+
+const fpmControlPending = "pending"
 
 // fpmControl is php-fpm.conf conf with the panel's process_control_timeout
 // when no line outside the pools sets one: after [global], or first in the
@@ -233,7 +240,7 @@ func (s *Server) refreshFPMControl(ctx context.Context) {
 		if v.Status != store.PHPInstalled || l == nil {
 			continue
 		}
-		if done, _ := s.db.GetSetting(ctx, settingFPMControl(v.Version)); done == "yes" {
+		if done, _ := s.db.GetSetting(ctx, settingFPMControl(v.Version)); done == "yes" || done == fpmControlPending {
 			continue
 		}
 		conf, err := s.fpmControlConf(ctx, l, nil)
@@ -247,17 +254,32 @@ func (s *Server) refreshFPMControl(ctx context.Context) {
 				continue
 			}
 			s.log.Info("php: a reload of php-fpm lets the requests that run finish from the branch's next reload on", "version", v.Version, "process_control_timeout", fpmControlTimeout, "conf", l.FPMConf)
-			s.fpmPending.Store(v.Version, true)
+			s.setFPMControl(ctx, v.Version, fpmControlPending)
+			continue
 		}
 		s.markFPMControl(ctx, v.Version)
 	}
 }
 
 // markFPMControl remembers that the branch's php-fpm.conf has its
-// process_control_timeout: from then on the line is the administrator's.
+// process_control_timeout and its master runs with it: from then on the
+// line is the administrator's.
 func (s *Server) markFPMControl(ctx context.Context, version string) {
-	if err := s.db.SetSetting(context.WithoutCancel(ctx), settingFPMControl(version), "yes"); err != nil {
+	s.setFPMControl(ctx, version, "yes")
+}
+
+// setFPMControl stores the branch's mark (settingFPMControl).
+func (s *Server) setFPMControl(ctx context.Context, version, value string) {
+	if err := s.db.SetSetting(context.WithoutCancel(ctx), settingFPMControl(version), value); err != nil {
 		s.log.Warn("php: process_control_timeout is not remembered; the next start checks it again", "version", version, "err", err)
+	}
+}
+
+// fpmReloaded notes a reload of the branch: its master runs with the
+// panel's process_control_timeout from now on, should it have been pending.
+func (s *Server) fpmReloaded(ctx context.Context, version string) {
+	if v, _ := s.db.GetSetting(ctx, settingFPMControl(version)); v == fpmControlPending {
+		s.markFPMControl(ctx, version)
 	}
 }
 

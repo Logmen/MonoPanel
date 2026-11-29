@@ -1259,16 +1259,23 @@ func TestMigrationDatabaseWithoutAccountsGetsOne(t *testing.T) {
 // A php_ini value 0.9.13 stored and the check of its kind refuses now —
 // memory_limit=abc, display_errors=maybe — leaves the site behind no more:
 // the value stays behind, with a warning in the plan, and the site comes
-// with the rest of its values. A key a site may not set, or characters no
-// version took, still refuse it (ini.example.org above).
+// with the rest of its values; a number outside the range this panel takes
+// (max_execution_time=99999) comes as the nearest one inside. A key a site
+// may not set, or characters no version took, still refuse it
+// (ini.example.org above).
 func TestMigrationDropsIniValuesOfTheWrongKind(t *testing.T) {
 	f := newMigrationTarget(t)
 	src := newFakeMonoPanel(t)
 	lax := func(b *apitypes.MigrationBundle) *apitypes.MigrationBundle {
-		b.Sites[0].PHPIni = map[string]string{"memory_limit": "abc", "display_errors": "maybe", "upload_max_filesize": "64M"}
+		b.Sites[0].PHPIni = map[string]string{"memory_limit": "abc", "display_errors": "maybe", "upload_max_filesize": "64M", "max_execution_time": "99999"}
 		return b
 	}
-	src.plan = lax(evilBundle(t, false, false))
+	// A site refused for something else (a name of another site of the
+	// bundle) is not named for the values it would come without: it does
+	// not come.
+	plan0 := lax(evilBundle(t, false, false))
+	plan0.Sites = append(plan0.Sites, &store.Site{Domain: "dup.example.org", Aliases: []string{"www.good.example.org"}, Mode: store.ModeFPM, PHPVersion: "8.4", SSL: "none", PHPIni: map[string]string{"memory_limit": "abc"}})
+	src.plan = plan0
 	var plan apitypes.MigrationPlan
 	f.call(http.MethodPost, "/migrate/plan", src.request(), http.StatusOK, &plan)
 	for _, c := range plan.Conflicts {
@@ -1276,10 +1283,16 @@ func TestMigrationDropsIniValuesOfTheWrongKind(t *testing.T) {
 			t.Fatalf("the site is refused for its php_ini: %+v", c)
 		}
 	}
-	for _, text := range []string{"memory_limit=abc is not a value PHP takes", "display_errors=maybe is not a value PHP takes"} {
+	for _, text := range []string{"memory_limit=abc is not a value PHP takes", "display_errors=maybe is not a value PHP takes", "the site comes with max_execution_time=86400"} {
 		if !issueWith(plan.Warnings, "site", "good.example.org", text) {
 			t.Errorf("no warning %q: %+v", text, plan.Warnings)
 		}
+	}
+	if !issueWith(plan.Conflicts, "site", "dup.example.org", "also a name of the site good.example.org") {
+		t.Errorf("dup.example.org is refused: %+v", plan.Conflicts)
+	}
+	if issueWith(plan.Warnings, "site", "dup.example.org", "") {
+		t.Errorf("a refused site is named in the warnings: %+v", plan.Warnings)
 	}
 
 	src.plan, src.state = lax(evilBundle(t, false, false)), lax(evilBundle(t, false, true))
@@ -1291,7 +1304,7 @@ func TestMigrationDropsIniValuesOfTheWrongKind(t *testing.T) {
 		t.Fatalf("job: %s %s\n%s", job.Status, job.Error, job.Log)
 	}
 	site, err := f.db.GetSiteByDomain(f.ctx, "good.example.org")
-	if err != nil || len(site.PHPIni) != 1 || site.PHPIni["upload_max_filesize"] != "64M" {
+	if err != nil || len(site.PHPIni) != 2 || site.PHPIni["upload_max_filesize"] != "64M" || site.PHPIni["max_execution_time"] != "86400" {
 		t.Fatalf("the site's php_ini: %+v %v", site, err)
 	}
 }

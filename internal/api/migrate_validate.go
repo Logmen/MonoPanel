@@ -590,13 +590,10 @@ func (s *Server) vetSites(ctx context.Context, v *migrateVet, b *apitypes.Migrat
 	own := s.panelNames(ctx)
 	for _, site := range b.Sites {
 		target := shown(site.Domain)
-		dropped, err := s.vetSite(site)
+		changed, err := s.vetSite(site)
 		if err != nil {
 			v.refuse(site, "site", target, err.Error())
 			continue
-		}
-		for _, d := range dropped {
-			v.warn("site", target, d+"; the site comes without it, and the panel's value applies", "set it here after the migration: mp site set "+site.Domain+" --ini <key>=<value>")
 		}
 		mine := ""
 		for _, name := range append([]string{site.Domain}, site.Aliases...) {
@@ -639,6 +636,12 @@ func (s *Server) vetSites(ctx context.Context, v *migrateVet, b *apitypes.Migrat
 			v.refuse(site, "site", target, dup)
 			continue
 		}
+		// The site comes: the plan names the php_ini values it comes
+		// without, or with another, only now — a site refused above does
+		// not come at all.
+		for _, c := range changed {
+			v.warn("site", target, c, "set it here after the migration: mp site set "+site.Domain+" --ini <key>=<value>")
+		}
 		for _, name := range append([]string{site.Domain}, site.Aliases...) {
 			taken[name], names[name] = site.Domain, true
 		}
@@ -651,10 +654,12 @@ func (s *Server) vetSites(ctx context.Context, v *migrateVet, b *apitypes.Migrat
 // and nginx would not start with them. A php_ini value that is not the kind
 // its key takes — 0.9.13 stored memory_limit=abc, and its apply still
 // writes the pool without it (validIniLayer) — is dropped from the site
-// rather than refusing it whole; dropped says which, for the plan's
-// warnings. A key a site may not set, or a value with characters no
-// version took, refuses the site.
-func (s *Server) vetSite(site *store.Site) (dropped []string, err error) {
+// rather than refusing it whole, and a whole number outside its key's range
+// (max_execution_time=99999, which 0.9.13 took) comes as the nearest one
+// inside (iniClamped), as this panel's pool would take it; changed says
+// which, for the plan's warnings. A key a site may not set, or a value with
+// characters no version took, refuses the site.
+func (s *Server) vetSite(site *store.Site) (changed []string, err error) {
 	if site.Domain != acme.NormalizeName(site.Domain) {
 		return nil, fmt.Errorf("domain %q is not in the form the panel keeps names in (lower case, no trailing dot)", shown(site.Domain))
 	}
@@ -689,7 +694,13 @@ func (s *Server) vetSite(site *store.Site) (dropped []string, err error) {
 			return nil, err
 		}
 		if err := iniKindError(k, site.PHPIni[k]); err != nil {
-			dropped = append(dropped, strings.TrimPrefix(err.Error(), "php_ini: "))
+			why := strings.TrimPrefix(err.Error(), "php_ini: ")
+			if c, ok := iniClamped(k, site.PHPIni[k]); ok {
+				changed = append(changed, fmt.Sprintf("%s; the site comes with %s=%s", why, k, c))
+				site.PHPIni[k] = c
+				continue
+			}
+			changed = append(changed, why+"; the site comes without it, and the panel's value applies")
 			delete(site.PHPIni, k)
 		}
 	}
@@ -724,7 +735,7 @@ func (s *Server) vetSite(site *store.Site) (dropped []string, err error) {
 			site.IPv6 = v6[0]
 		}
 	}
-	return dropped, nil
+	return changed, nil
 }
 
 // migratedNginxName is where the custom nginx directives of a site from a

@@ -135,7 +135,7 @@ systemd: monopanel-php-fpm@8.4.service
 | Shell клиентов | `/bin/bash`, `/usr/sbin/nologin` | `/bin/bash`, `/sbin/nologin` |
 | Корневые сертификаты | `/etc/ssl/certs/ca-certificates.crt` | `/etc/pki/tls/certs/ca-bundle.crt` |
 
-Штатный пул `www` пакета на обеих раскладках — пустой пул панели (панель делает его таким один раз на ветку, см. [03 §5](03-web-stack.md#5-шаблон-пула-php-fpm)). На EL мастер php-fpm пишет журнал в syslog, а не в `/var/opt/remi/phpXY/log/php-fpm/` (каталог принадлежит apache). На обеих раскладках `php-fpm.conf` ветки получает `process_control_timeout = 30s` (тоже один раз на ветку): перезагрузка php-fpm даёт текущим запросам закончиться. PHP из AppStream панель не ставит и не трогает.
+Штатный пул `www` пакета на обеих раскладках — пустой пул панели (панель делает его таким один раз на ветку, см. [03 §5](03-web-stack.md#5-шаблон-пула-php-fpm)). На EL мастер php-fpm пишет журнал в syslog, а не в `/var/opt/remi/phpXY/log/php-fpm/` (каталог принадлежит apache). На обеих раскладках `php-fpm.conf` ветки получает `process_control_timeout = 30s` (тоже один раз на ветку): перезагрузка php-fpm даёт текущим запросам закончиться. В Debian и Ubuntu этот файл — conffile dpkg, как и `www.conf`: ручной `apt upgrade` может о нём спросить, оставьте свою версию ([03 §5](03-web-stack.md#5-шаблон-пула-php-fpm)). PHP из AppStream панель не ставит и не трогает.
 
 Интерфейс в коде:
 
