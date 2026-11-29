@@ -254,7 +254,7 @@ mp metrics [--range 1h|6h|24h|7d|30d]
 mp job list [--status …] [--limit …] | show <id> | wait <id>
 mp audit [-n 50] [--actor <login>] [--action auth.|token.|site.]   # audit log: sign-ins, tokens, changes; --action is a literal prefix (% and _ are plain characters)
 mp token create [--name …] [--scopes …] [--expires <days>] [--user <login>]
-mp token list [--user …] | revoke <id>   # from 0.9.14 on, token ids are never given again; token.revoke in the audit log names the token and its account
+mp token list [--user …] | revoke <id>   # from 0.9.14 on, token ids are never given again (nor, going by the audit log, one of a token revoked before); token.revoke in the audit log names the token and its account
 mp webhook add --url … [--events job.failed,backup.run.*] [--secret …|--secret-stdin]   # the secret is printed only when the panel generated it
 mp webhook list | test <id> | rm <id>   # an id from before 0.9.14 that begins with "-": mp webhook rm -- <id>
 mp completion bash|zsh|fish|powershell   # shell completion script
