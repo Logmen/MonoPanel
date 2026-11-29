@@ -149,3 +149,66 @@ func TestMigrationTokenIDsOnUpgrade(t *testing.T) {
 		t.Fatalf("id %d given again after the upgrade", next.ID)
 	}
 }
+
+// The newest token of 0.9.13, revoked before the upgrade (mp token revoke, or
+// a console's token, gone as its command ended), left no row, and 0025's
+// AUTOINCREMENT counted on from the rows there were: its id was given once
+// more. The audit log lists every action that made a token, and the count
+// starts above their number (0028); a fresh database starts at 1.
+func TestMigrationTokenIDsRevokedBeforeUpgrade(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "panel.db")
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Back to the schema before 0025, as 0.9.13 left it: #1 kept, #2 revoked,
+	// #3 the console's, #4 the newest, revoked.
+	for _, stmt := range []string{
+		`DELETE FROM schema_migrations WHERE version >= 25`,
+		`DROP TABLE api_tokens`,
+		`CREATE TABLE api_tokens (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL DEFAULT '[]', last_used_at TEXT, expires_at TEXT, created_at TEXT NOT NULL)`,
+		`ALTER TABLE users DROP COLUMN totp_last_step`,
+		`INSERT INTO users(id, login, role, created_at, updated_at) VALUES(7, 'alex', 'admin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO api_tokens(id, user_id, name, hash, created_at) VALUES(1, 7, 'billing', 'h1', '2026-01-01T00:00:00Z')`,
+		`INSERT INTO audit_log(ts, actor, action, target, details) VALUES('2026-01-01T00:00:00Z', 'alex', 'token.create', 'billing', '{"account":"alex"}')`,
+		`INSERT INTO audit_log(ts, actor, action, target, details) VALUES('2026-01-02T00:00:00Z', 'alex', 'token.create', 'ci', '{"account":"alex"}')`,
+		`INSERT INTO audit_log(ts, actor, action) VALUES('2026-01-03T00:00:00Z', 'alex', 'token.revoke')`,
+		`INSERT INTO audit_log(ts, actor, action, target) VALUES('2026-01-04T00:00:00Z', 'alex', 'console.run', 'site list')`,
+		`INSERT INTO audit_log(ts, actor, action, target, details) VALUES('2026-01-05T00:00:00Z', 'alex', 'token.create', 'deploy', 'not json')`,
+		`INSERT INTO audit_log(ts, actor, action) VALUES('2026-01-06T00:00:00Z', 'alex', 'token.revoke')`,
+	} {
+		if _, err := db.SQL().ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	db.Close()
+	db, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if tok, err := db.GetAPITokenByHash(ctx, "h1"); err != nil || tok.ID != 1 || tok.Name != "billing" {
+		t.Fatalf("token after the upgrade: %+v %v", tok, err)
+	}
+	next := &APIToken{UserID: 7, Name: "new", Hash: "h5"}
+	if err := db.CreateAPIToken(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if next.ID <= 4 {
+		t.Fatalf("id %d given again after the upgrade: 0.9.13 gave #4 (revoked) before it", next.ID)
+	}
+
+	fresh := openTest(t)
+	u := &User{Login: "alex", Role: RoleAdmin}
+	if err := fresh.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	first := &APIToken{UserID: u.ID, Name: "first", Hash: "hf"}
+	if err := fresh.CreateAPIToken(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if first.ID != 1 {
+		t.Fatalf("the first token of a new install: #%d", first.ID)
+	}
+}

@@ -595,7 +595,7 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 		var move appCommandMove
 		moved := false
 		if forSystemd {
-			move, moved = s.importAppCommand(&app, u, jc.Logf)
+			move, moved = s.importAppCommand(&app, jc.Logf)
 		}
 		if err := s.db.CreateApp(ctx, &app); err != nil {
 			jc.Logf("app %s: %v", a.Name, err)

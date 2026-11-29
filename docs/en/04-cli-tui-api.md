@@ -208,7 +208,9 @@ mp app list | show | start | stop | restart | logs [-n 100] | rm <name>   # cron
                                      # rewrites the stored commands once with a single % (date +%%F becomes date +%F; app.update by
                                      # system in the audit log), and a %% typed after that reaches the program as %%. systemd specifiers
                                      # (%h, %n…) are no longer expanded: the same start names the commands that had them in the log and
-                                     # the audit log (specifiers: "%h = /var/www/alex"). Apps from MonoPanel 0.9.13 and older move the
+                                     # the audit log with what systemd gave for them (specifiers: "%h = /root": an app's unit is a system
+                                     # unit, and %h, %u, %U, %g, %G are those of root, whom systemd runs as, not of the account's
+                                     # User=; who expected the account's home writes its path). Apps from MonoPanel 0.9.13 and older move the
                                      # same way (mp migrate): the plan and the job's log name those commands.
                                      # add, set, start and restart watch the service for another second and
                                      # a half: one that stopped right away (the command does not run, exits at once) is failed, with
@@ -254,7 +256,7 @@ mp metrics [--range 1h|6h|24h|7d|30d]
 mp job list [--status …] [--limit …] | show <id> | wait <id>
 mp audit [-n 50] [--actor <login>] [--action auth.|token.|site.]   # audit log: sign-ins, tokens, changes; --action is a literal prefix (% and _ are plain characters)
 mp token create [--name …] [--scopes …] [--expires <days>] [--user <login>]
-mp token list [--user …] | revoke <id>   # from 0.9.14 on, token ids are never given again; token.revoke in the audit log names the token and its account
+mp token list [--user …] | revoke <id>   # from 0.9.14 on, token ids are never given again (nor, going by the audit log, one of a token revoked before); token.revoke in the audit log names the token and its account
 mp webhook add --url … [--events job.failed,backup.run.*] [--secret …|--secret-stdin]   # the secret is printed only when the panel generated it
 mp webhook list | test <id> | rm <id>   # an id from before 0.9.14 that begins with "-": mp webhook rm -- <id>
 mp completion bash|zsh|fish|powershell   # shell completion script

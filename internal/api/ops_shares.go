@@ -628,7 +628,11 @@ func (s *Server) strayShareNotes(recs []agent.ShareRecordState, named map[string
 // binds them at its start — and a folder the agent refuses to bind (its
 // owner swapped it for a symlink, say) stays unmounted: the line says which,
 // and why — as it does one where the agent keeps another folder than the
-// share's (refreshShareMounts binds the share's own there). It also names a
+// share's (refreshShareMounts binds the share's own there). A share whose
+// last apply failed while the folder was bound — the owner swapped it for a
+// symlink since, and mp site fix or the panel's start was refused — keeps
+// the directory bound before, which is not at the share's path any more:
+// it is named too, with why, as its status says. The line also names a
 // folder the agent still keeps that no share names any more: the panel's
 // start unbinds those, all but one in use, say. nil without either.
 func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
@@ -673,10 +677,15 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 			c := check("shared folders", "warn", fmt.Sprintf("the agent does not say whether they are mounted: %v", err))
 			return &c
 		}
-		var missing []string
+		// missing: nothing of the folder's at its mount point; failing: the
+		// folder's last apply failed while it stays mounted (the agent
+		// refused it once it was bound, or its mode or ACLs could not be
+		// set), which is no "not mounted".
+		var missing, failing []string
 		for i, e := range res.Entries {
 			sh := listed[i]
 			var why string
+			bad := &missing
 			switch other, another := keptOther(kept, points[i], targets[i]); {
 			case !e.Mounted:
 				why = "not mounted"
@@ -688,16 +697,29 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 				if sh.LastError != "" {
 					why += " (" + sh.LastError + ")"
 				}
+			case sh.Status == "failed":
+				bad = &failing
+				why = "its last apply failed, and the directory bound before stays mounted"
+				if sh.LastError != "" {
+					why = sh.LastError + "; the directory bound before stays mounted"
+				}
 			default:
 				continue
 			}
-			missing = append(missing, fmt.Sprintf("%s of %s (%s/%s): %s", sh.Name, sh.Login, sh.Domain, sh.Path, why))
+			*bad = append(*bad, fmt.Sprintf("%s of %s (%s/%s): %s", sh.Name, sh.Login, sh.Domain, sh.Path, why))
 		}
-		if len(missing) == 0 {
+		if len(missing) == 0 && len(failing) == 0 {
 			parts = append(parts, fmt.Sprintf("%d mounted", len(points)))
 		} else {
 			status = "warn"
-			parts = append(parts, fmt.Sprintf("%d of %d not mounted — %s; mp site fix <the site's domain> mounts a site's folders again", len(missing), len(points), strings.Join(missing, "; ")))
+			var bad []string
+			if len(missing) > 0 {
+				bad = append(bad, fmt.Sprintf("%d of %d not mounted — %s", len(missing), len(points), strings.Join(missing, "; ")))
+			}
+			if len(failing) > 0 {
+				bad = append(bad, fmt.Sprintf("%d of %d failed at the last apply, still mounted — %s", len(failing), len(points), strings.Join(failing, "; ")))
+			}
+			parts = append(parts, strings.Join(bad, "; ")+"; mp site fix <the site's domain> mounts a site's folders again")
 		}
 	}
 	if len(strays) > 0 {

@@ -6,9 +6,11 @@
 #
 #   expect <where> <check> <detail> <why>
 #
-#   where   an extended regex on "<vm> <kernel release> <context>": context is
-#           deploy (a fresh deploy of this build, as the matrix makes) or
-#           upgrade (the package upgrade from the previous release)
+#   where   an extended regex on "<vm> <kernel release> <context> mail=<mail>":
+#           context is deploy (a fresh deploy of this build, as the matrix
+#           makes) or upgrade (the package upgrade from the previous release);
+#           mail is installed when the panel's mail server is (mp mail
+#           status), none when it is not
 #   check   the name of the doctor's check, exactly as it prints it
 #   detail  an extended regex on the check's detail
 #   why     one line for the logs: what the host lacks and where that is told
@@ -26,3 +28,22 @@
 # self-test in its sandbox — a failure, or a warning that it took too long
 # to start — comes before that in the detail: this rule never covers it.
 expect 'el[0-9]+uek' 'restic sandbox' '^no Landlock' "UEK boots without landlock in lsm=: restic runs without its Landlock sandbox (grubby --update-kernel=ALL --args=lsm=<the list>,landlock, or boot the Red Hat compatible kernel)"
+
+# A testbed VM gets nginx, PHP, the database and (Debian, Ubuntu) Apache,
+# but a mail server only where a run installs one (TB_EXTRA=mail, a
+# migration that brings mailboxes): elsewhere no MTA provides
+# /usr/sbin/sendmail, and the doctor (0.9.14 on) says that the PHP sites'
+# mail() fails quietly. Only without the panel's mail server: with it,
+# postfix brings sendmail, and the same warning is a failure.
+expect ' mail=none$' 'sendmail' '^PHP sites send mail through /usr/sbin/sendmail, which is not there' "no mail server on this VM (mp mail install brings postfix and its sendmail): PHP's mail() has nothing to hand mail to"
+
+# No rule for a certificate that a migration from a foreign source brings
+# along and that nears its end ("certificate wp.fastpanel… expires …" on the
+# FASTPANEL target): it is the source's Let's Encrypt certificate, issued
+# once when sources.sh seeded the source and imported as it is, and the
+# doctor is right to say that it runs out — an imported certificate the
+# panel does not renew is exactly what it has to name. A rule would only put
+# the day off: once it has run out while a site serves it, the doctor fails
+# the line ([FAIL] … expired …), and no rule here can allow a failure. The
+# cure is at the source: seed it again (sources.sh seed fastpanel <a VM reset
+# since>, which issues a new certificate) before it has two weeks left.

@@ -14,10 +14,23 @@
 #   carried       TB_CARRIED=1: what upgrade-seed.sh made with the previous
 #                 release came along (shares moved, the Apache site on its
 #                 account's Apache, the old backup restorable); the units of
-#                 0.8.19's shares taken over, each once, none left, records
-#                 for the folders; the folder its owner swapped for a symlink
-#                 that 0.8.19's unit mounted by path taken off, failed, named
-#                 by the doctor, and mounted again once the swap is undone
+#                 0.8.19's shares taken over, each once, none left (nothing
+#                 to take over from a release whose agent bound them),
+#                 records for the folders; the folder its owner swapped for a
+#                 symlink — that 0.8.19's unit mounted by path taken off, the
+#                 refusal of 0.9.x kept —, failed, named by the doctor, and
+#                 mounted again once the swap is undone; what the first start
+#                 of 0.9.14 moves once: the app command with %% stored with a
+#                 single % (one app.update by system, the unit escaping it,
+#                 nothing moved again at the next start), the firewall rule
+#                 ids kept and never given again, the API token signing in
+#                 (the revoked one not, its id not given again), each PHP
+#                 branch's process_control_timeout with one reload in one
+#                 sites.refresh, max_execution_time=99999 taken as 86400, the
+#                 certificate's serial in whole bytes and its names once, the
+#                 shared folder's setgid bit, zz-monopanel.cnf rewritten with
+#                 MySQL left running (the doctor says a restart is due; after
+#                 mp db engine tune the X Protocol listens on the loopback)
 #   api socket    monopanel-api.socket holds the port: the API serves on it,
 #                 the port stays bound through restarts, nobody cannot take it
 #                 meanwhile, a connection starts a stopped API
@@ -61,7 +74,8 @@
 #                 and aside that would bring them back are refused naming the
 #                 node, with nothing staged; a subtree beside them restores
 #   package files the tmpfiles lines of the run directory (monopanel-php.conf
-#                 kept after an upgrade), no "Duplicate line"; no copy of the
+#                 kept after an upgrade from a release that wrote it), no
+#                 "Duplicate line"; no copy of the
 #                 panel's units in /etc/systemd/system; the package's modprobe
 #                 rule alone, and sctp cannot load (from a bare binary: mp
 #                 setup's own units, rule and monopanel-php.conf)
@@ -89,11 +103,11 @@
 #                 cannot take the other account's mail domain as a site alias;
 #                 its own domain arrives signed; the doctor's line ok
 #   selinux       EL: no AVC denial since boot in the audit log (ausearch
-#                 --input-logs); after an upgrade the one upgrade-seed.sh
-#                 makes itself under the previous release is EXPECTED, and
-#                 only that one: PID 1 refused to read the symlink it swapped
-#                 in for a share's folder, as it restarted the share's mount
-#                 unit
+#                 --input-logs); after an upgrade from a release whose own
+#                 unit mounted the shares (0.8.19) the one upgrade-seed.sh
+#                 makes itself under it is EXPECTED, and only that one: PID 1
+#                 refused to read the symlink it swapped in for a share's
+#                 folder, as it restarted the share's mount unit
 #
 # What the checks make goes again at the end, also after a failure: the
 # accounts tbcka, tbckb, tbcksh and tbcksf with their sites and shares (and
@@ -101,8 +115,10 @@
 # set-uid file), the tmpfs mounts tbck-tmpfs, the backup targets tbck and
 # tbckmix with /var/backups/tbck, the snapshots restored aside, composer when
 # the checks installed it. Leftovers of a run that was cut short go first.
-# What upgrade-seed.sh made (tbup*) stays. The passwords of the accounts and
-# repositories are random, go to mp on stdin and are printed nowhere.
+# What upgrade-seed.sh made (tbup*) stays; a firewall rule and an API token
+# the carried checks add go again at once. The passwords of the accounts and
+# repositories are random, go to mp on stdin and are printed nowhere; the
+# seed's API tokens are read from their root 0600 files by curl alone.
 #
 # shellcheck disable=SC2012,SC2016,SC2329 # ls -l only in messages; the awk, python and sh -c programs are single-quoted on purpose; wait_until runs functions by name
 set -u
@@ -118,6 +134,8 @@ www=$(top www_root)
 www=${www:-/var/www}
 run=$(top run_dir)
 run=${run:-/run/monopanel}
+datadir=$(top data_dir)
+datadir=${datadir:-/var/lib/monopanel}
 webgroup=$(top web_group)
 webgroup=${webgroup:-monopanel-web}
 ip=$(hostname -I | cut -d' ' -f1)
@@ -320,13 +338,22 @@ if [ -r "$here/doctor-expected.sh" ]; then
 	# shellcheck source-path=SCRIPTDIR source=doctor-expected.sh
 	. "$here/doctor-expected.sh"
 fi
+# host_where: the host as doctor-expected.sh's rules see it, "<vm> <kernel>
+# <context> mail=<installed|none>": the last whether the panel's mail server
+# is installed (mp mail status), read when asked — the checks install none
+host_where() {
+	local mail=none
+	[ "$(mp --json mail status </dev/null 2>/dev/null | pj 'd.get("installed", False)')" != true ] || mail=installed
+	echo "$vm $kernel $context mail=$mail"
+}
 # expected_why <check> <detail>: why doctor-expected.sh allows this warning on
-# this host ("<vm> <kernel> <context>"); false when it does not
+# this host (host_where); false when it does not
 expected_why() {
-	local i
+	local i where
+	where=$(host_where)
 	for i in "${!ex_name[@]}"; do
 		[ "${ex_name[$i]}" = "$1" ] || continue
-		[[ "$vm $kernel $context" =~ ${ex_where[$i]} ]] || continue
+		[[ "$where" =~ ${ex_where[$i]} ]] || continue
 		[[ $2 =~ ${ex_detail[$i]} ]] || continue
 		echo "${ex_why[$i]}"
 		return 0
@@ -335,9 +362,10 @@ expected_why() {
 }
 # rule_for <check>: whether doctor-expected.sh has a rule for it on this host
 rule_for() {
-	local i
+	local i where
+	where=$(host_where)
 	for i in "${!ex_name[@]}"; do
-		[ "${ex_name[$i]}" = "$1" ] && [[ "$vm $kernel $context" =~ ${ex_where[$i]} ]] && return 0
+		[ "${ex_name[$i]}" = "$1" ] && [[ "$where" =~ ${ex_where[$i]} ]] && return 0
 	done
 	return 1
 }
@@ -428,32 +456,54 @@ panel_section() {
 
 # --------------------------------------------------------------- carried ----
 # carried_shares <docroot> <domain>: what the agent made of the previous
-# release's shared folders at its first start (H19a): each mount unit taken
-# over, once, as its journal says, and none left; a record for each folder;
-# and the folder tbupown swapped for a symlink to a directory of tbupsh's,
-# which the previous release's unit mounted by path in tbupsf's chroot
-# (upgrade-seed.sh): taken off, the share failed with why, the doctor naming
-# it. Then the swap is undone and mp site fix mounts the folder again — the
-# end of the scenario, and what keeps the doctor's verdicts at the end free
-# of a warning that only this planted folder gives (no rule for it in
-# doctor-expected.sh). A run after the first finds the swap undone.
+# release's shared folders at its first start (H19a). A release that mounted
+# them by units of its own (shares_by=unit, up to 0.8.19): each mount unit
+# taken over, once, as its journal says, and none left; one whose agent
+# bound them (shares_by=agent, 0.9.0 and later): nothing to take over. A
+# record for each folder either way. Then the folder tbupown swapped for a
+# symlink to a directory of tbupsh's (upgrade-seed.sh): where the previous
+# release's unit mounted that directory by path in tbupsf's chroot
+# (attack=mounted), the mount is taken off; where the previous release
+# refused it already (attack=refused), nothing of the directory shows there
+# after the upgrade either — the mount point is empty or still shows the
+# folder bound before the swap —, and this build's first start tried the
+# share again and refused it, as its journal says (a release with units of
+# its own that the seed could not have mount it fails: the hole was not
+# reproduced). Both ways the share is failed with why and the doctor names
+# it. Then the swap is undone and mp site fix mounts the
+# folder again — the end of the scenario, and what keeps the doctor's
+# verdicts at the end free of a warning that only this planted folder gives
+# (no rule for it in doctor-expected.sh). A run after the first finds the
+# swap undone.
 carried_shares() {
-	local doc=$1 dom=$2 left u n mpt folder st order got=""
+	local doc=$1 dom=$2 left u n mpt folder st order first got=""
 	left=$(unit_files)
 	if [ -z "$left" ]; then
 		pass "no mount unit of a shared folder left in /etc/systemd/system or its .wants directories"
 	else
 		fail "mount units below $www left after the upgrade: $(tr '\n' ' ' <<<"$left" | cut -c1-200)"
 	fi
-	[ -n "${units:-}" ] || fail "/root/tbup.env names no unit of the previous release's shared folders (units=): an upgrade-seed.sh older than these checks"
-	for u in ${units:-}; do
-		n=$(journalctl -u monopanel-agent --no-pager -o cat 2>/dev/null | grep 'shared folder was taken over' | grep -cF "unit=$u ")
-		if [ "$n" = 1 ]; then
-			pass "journalctl -u monopanel-agent: $u of the previous release taken over, once"
+	case "${shares_by:-unit}" in
+	agent)
+		n=$(journalctl -u monopanel-agent --no-pager -o cat 2>/dev/null | grep -c 'shared folder was taken over')
+		if [ -z "${units:-}" ] && [ "$n" = 0 ]; then
+			pass "the previous release's agent bound the shared folders itself: no unit of its own to take over, and no line 'taken over' in the agent's journal"
 		else
-			fail "journalctl -u monopanel-agent: $n lines 'taken over' for $u, not one"
+			fail "the previous release's agent bound the shared folders, yet units '${units:-}' and $n lines 'taken over' in the agent's journal"
 		fi
-	done
+		;;
+	*)
+		[ -n "${units:-}" ] || fail "/root/tbup.env names no unit of the previous release's shared folders (units=): an upgrade-seed.sh older than these checks"
+		for u in ${units:-}; do
+			n=$(journalctl -u monopanel-agent --no-pager -o cat 2>/dev/null | grep 'shared folder was taken over' | grep -cF "unit=$u ")
+			if [ "$n" = 1 ]; then
+				pass "journalctl -u monopanel-agent: $u of the previous release taken over, once"
+			else
+				fail "journalctl -u monopanel-agent: $n lines 'taken over' for $u, not one"
+			fi
+		done
+		;;
+	esac
 	record_check "$www/.shares/tbupsh/fromown" "$doc/shared"
 	record_check "$www/tbupsf/fromown" "$doc/shared" taken
 	if [ -z "${attack:-}" ]; then
@@ -463,15 +513,36 @@ carried_shares() {
 	# the share's name is $attack, the folder it shows the site's attack/
 	# (upgrade-seed.sh: --path attack --name $attack)
 	mpt=$www/tbupsf/$attack folder=$doc/${attack_dir:-attack}
-	# the line numbers of the first "taken off" for it and of the first
-	# "taken over": the mounts are checked before the slow removals
-	order=$(journalctl -u monopanel-agent --no-pager -o cat 2>/dev/null | awk -v m="mount_point=$mpt " '/was taken off/ && index($0, m) && !off { off = NR } /shared folder was taken over/ && !over { over = NR } END { print off + 0, over + 0 }')
-	if [ "${order% *}" = 0 ]; then
-		fail "journalctl -u monopanel-agent: no line 'taken off' for $mpt, where the previous release's unit mounted the target of tbupown's symlink"
-	elif [ "${order#* }" != 0 ] && [ "${order% *}" -gt "${order#* }" ]; then
-		fail "journalctl -u monopanel-agent: the mount at $mpt was taken off after the units were taken over (lines $order)"
+	if [ "${attack_state:-mounted}" = refused ] && [ "${shares_by:-unit}" = unit ]; then
+		# a release that mounts by units of its own mounts by path: the seed
+		# did not reproduce the hole, so the take-off below went untested
+		fail "the previous release mounts the shared folders by units of its own, yet the seed's $attack_how did not mount tbupsh's directory through tbupown's symlink (the share then: ${attack_share:-?}): the hole the upgrade closes was not reproduced, and its take-off went untested"
+	elif [ "${attack_state:-mounted}" = refused ]; then
+		info "the previous release refused to mount tbupsh's directory through tbupown's symlink already ($attack_how; the share then: ${attack_share:-?})"
+		# The share was failed before the upgrade already: what shows that
+		# this build's first start tried it again and refused it is its own
+		# line (refreshShareMounts applies a failed share again).
+		first=$(api_first_start)
+		got=$([ -z "$first" ] || journalctl -u monopanel-api --since "@$first" -o cat --no-pager 2>/dev/null | grep -F 'msg="shared folder not mounted" guest=tbupsf name='"$attack"' ' | head -1)
+		if [ -z "$first" ]; then
+			fail "the journal does not say when this build's API first started: its refusal of tbupsf's $attack cannot be told from the previous release's"
+		elif grep -qi symlink <<<"$got"; then
+			pass "the first start of this build tried tbupsf's $attack again and refused it: $(cut -c1-220 <<<"$got")"
+		else
+			fail "no line 'shared folder not mounted' for tbupsf's $attack, for the symlink, since this build first started ($(date -u -d "@$first" '+%H:%M:%S UTC')): ${got:-none}"
+		fi
+		got=""
 	else
-		pass "journalctl -u monopanel-agent: the mount at $mpt, which showed another directory than the folder, taken off before the units went"
+		# the line numbers of the first "taken off" for it and of the first
+		# "taken over": the mounts are checked before the slow removals
+		order=$(journalctl -u monopanel-agent --no-pager -o cat 2>/dev/null | awk -v m="mount_point=$mpt " '/was taken off/ && index($0, m) && !off { off = NR } /shared folder was taken over/ && !over { over = NR } END { print off + 0, over + 0 }')
+		if [ "${order% *}" = 0 ]; then
+			fail "journalctl -u monopanel-agent: no line 'taken off' for $mpt, where the previous release's unit mounted the target of tbupown's symlink"
+		elif [ "${order#* }" != 0 ] && [ "${order% *}" -gt "${order#* }" ]; then
+			fail "journalctl -u monopanel-agent: the mount at $mpt was taken off after the units were taken over (lines $order)"
+		else
+			pass "journalctl -u monopanel-agent: the mount at $mpt, which showed another directory than the folder, taken off before the units went"
+		fi
 	fi
 	if [ -L "$folder" ]; then
 		if wait_until 240 share_failed tbupsf "$attack"; then
@@ -480,10 +551,14 @@ carried_shares() {
 		else
 			fail "tbupsf's $attack is not failed four minutes after the upgrade: $(share_state tbupsf "$attack" | cut -c1-200)"
 		fi
-		if ! mounted_at "$mpt" && [ ! -e "$mpt/tbup-victim.txt" ]; then
-			pass "nothing mounted at $mpt, where the previous release's unit mounted tbupsh's directory through tbupown's symlink"
+		if [ -e "$mpt/tbup-victim.txt" ]; then
+			fail "$mpt shows tbupsh's directory after the upgrade: $(mount_top "$mpt" | cut -c1-160)"
+		elif ! mounted_at "$mpt"; then
+			pass "nothing mounted at $mpt, where tbupown's symlink points at tbupsh's directory"
+		elif [ "${attack_state:-mounted}" = refused ] && [ "$(as_user tbupsf cat "$mpt/tbup-attack.txt" 2>/dev/null)" = "tbup-attack-${mark:-}" ]; then
+			pass "$mpt still shows the folder bound before the swap, nothing of tbupsh's directory: the refusal of the previous release holds"
 		else
-			fail "$mpt after the upgrade: $(mount_top "$mpt" | cut -c1-160); tbup-victim.txt $([ -e "$mpt/tbup-victim.txt" ] && echo shows || echo does not show)"
+			fail "$mpt after the upgrade: $(mount_top "$mpt" | cut -c1-160), neither the folder bound before the swap nor nothing"
 		fi
 		st=$(doctor_line "shared folders")
 		if [ "${st%% *}" = warn ] && grep -qF "$attack" <<<"$st" && grep -qF tbupsf <<<"$st"; then
@@ -507,15 +582,410 @@ carried_shares() {
 	fi
 	record_check "$mpt" "$folder"
 }
+# ------------------------------------------------- the first start's moves
+# What the first start of 0.9.14 moves once on a host of an older release,
+# on what upgrade-seed.sh made for it: the app commands, the firewall rule
+# ids, the API tokens, each PHP branch's process_control_timeout with one
+# reload, a max_execution_time out of range, the certificate records, the
+# shared folders' setgid bit, and MySQL's zz-monopanel.cnf, which it
+# rewrites without a restart.
+
+# setting <key>: a setting as the panel keeps it, "" when unset — read from
+# its database, read-only: the API has no call for its internal marks
+setting() {
+	python3 -c 'import sqlite3, sys
+c = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+r = c.execute("SELECT value FROM settings WHERE key = ?", (sys.argv[2],)).fetchone()
+print(r[0] if r else "")' "$datadir/panel.db" "$1" 2>/dev/null
+}
+# panel_base: https://<address>:<port> of the panel as monopanel-api.socket
+# holds it, an address a local client reaches
+panel_base() {
+	local listen port host
+	listen=$(systemctl show -p Listen --value monopanel-api.socket 2>/dev/null)
+	port=$(sed -nE 's/.*:([0-9]+) \(Stream\).*/\1/p' <<<"$listen" | head -1)
+	host=$(sed -nE 's/^\[?([^] ]*)\]?:[0-9]+ \(Stream\).*/\1/p' <<<"$listen" | head -1)
+	case "$host" in '' | '::' | 0.0.0.0) host=127.0.0.1 ;; *:*) host="[$host]" ;; esac
+	echo "https://$host:${port:-8443}"
+}
+# app_command: tbupapp's command as the API stores it
+app_command() { mp --json app show "$app" --user tbupown </dev/null 2>/dev/null | pj 'd["app"]["command"]'; }
+# app_moves: the app.update entries by system for tbupapp, one line each:
+# "<was> | <command> | <specifiers>"
+app_moves() { mp --json audit --actor system --action app.update -n 1000 </dev/null 2>/dev/null | pj '[(e.get("details") or {}).get("was", "") + " | " + (e.get("details") or {}).get("command", "") + " | " + ", ".join((e.get("details") or {}).get("specifiers") or []) for e in d if e.get("target") == "tbupown/'"$app"'"]'; }
+# app_printed <unit> <since>: the unit printed, since then, %h, 50%% and a
+# date: its command reached the shell as typed
+app_printed() {
+	local out
+	out=$(journalctl -u "$1" --since "@$2" -o cat --no-pager 2>/dev/null)
+	grep -qx '%h' <<<"$out" && grep -qx '50%%' <<<"$out" && grep -qxE '[0-9]{4}-[0-9]{2}-[0-9]{2}' <<<"$out"
+}
+# carried_apps: tbupapp's command wrote a % as %% for systemd, and %h
+# systemd expanded (MoveAppCommands): it is stored once with each %% a single
+# %, the specifier as typed; one app.update by system in the audit log names
+# what it was and the specifier with the value the unit printed for it under
+# the previous release (app_h); the unit carries each % as %% (written anew
+# by the start-up refresh, which leaves the running service alone); the app
+# runs, and restarted it prints %h, 50%% and the date — the shell got the
+# command as typed. A restart of the API moves nothing again.
+carried_apps() {
+	local unit=monopanel-app-tbupown-$app.service file cmd moves since want_exec
+	file=/etc/systemd/system/$unit
+	want_exec="ExecStart=${app_want//\%/%%}"
+	cmd=$(app_command)
+	if [ "$cmd" = "$app_want" ]; then pass "$app: stored as it runs now, each %% a single %, %h as typed: $cmd"; else fail "$app: the command is '$cmd', want '$app_want' (it was '$app_was')"; fi
+	moves=$(app_moves)
+	# the specifier with what systemd gave for it under the previous release,
+	# as the seed saw the unit print it: the service manager's home (/root),
+	# whatever the unit's User= — the value the entry tells the
+	# administrator to put in its place
+	if [ -z "${app_h:-}" ]; then
+		fail "/root/tbup.env does not say what %h gave under the previous release (app_h=): an upgrade-seed.sh older than these checks"
+	elif [ "$(grep -c . <<<"$moves")" = 1 ] && [ "$moves" = "$app_was | $app_want | %h = $app_h" ]; then
+		pass "audit: one app.update of tbupown/$app by system, %h named with what it gave under the previous release: $moves"
+	else
+		fail "audit: the app.update entries of tbupown/$app by system: $(tr '\n' ';' <<<"${moves:-none}" | cut -c1-300); want '$app_was | $app_want | %h = $app_h'"
+	fi
+	if wait_until 120 grep -qxF "$want_exec" "$file"; then
+		pass "$file: $want_exec"
+	else
+		fail "$file: $(grep -m1 '^ExecStart=' "$file" 2>&1 | cut -c1-200), want $want_exec"
+	fi
+	if unit_active "$unit"; then pass "$unit runs after the upgrade"; else fail "$unit after the upgrade: $(systemctl is-active "$unit" 2>&1)"; fi
+	since=$(date +%s)
+	if timeout 120 mp app restart "$app" --user tbupown </dev/null >"$tmp/out" 2>&1 && wait_until 30 app_printed "$unit" "$since"; then
+		pass "$app restarted with the new unit: it printed %h, 50%% and the date, as typed"
+	else
+		fail "$app restarted: $(last "$tmp/out"); it printed $(journalctl -u "$unit" --since "@$since" -o cat --no-pager 2>/dev/null | tail -4 | tr '\n' '|' | cut -c1-200)"
+	fi
+	if systemctl restart monopanel-api.service && settle; then
+		cmd=$(app_command)
+		moves=$(app_moves)
+		if [ "$cmd" = "$app_want" ] && [ "$(grep -c . <<<"$moves")" = 1 ]; then
+			pass "the API restarted: $app's command stays '$cmd', still one app.update by system"
+		else
+			fail "the API restarted: $app's command '$cmd', $(grep -c . <<<"$moves") app.update entries by system"
+		fi
+	else
+		fail "systemctl restart monopanel-api.service: the panel did not settle again"
+	fi
+}
+# carried_firewall: the rules of the previous release keep their ids, the
+# one it removed stays gone, and a new rule gets an id above every one it
+# gave — up to 0.9.13 the next rule got the removed one's id again
+# (migration 0027). The new rule goes again.
+carried_firewall() {
+	local st id i=0 got want max new
+	st=$(mp --json firewall status </dev/null 2>/dev/null)
+	for id in ${fw_kept:-}; do
+		i=$((i + 1))
+		got=$(pj "[('%s %s %s' % (r['port'], r.get('source', ''), r.get('comment', ''))) for r in d['rules'] if r['id'] == $id][0]" <<<"$st")
+		want="6500$i 192.0.2.1$i tbup-$i"
+		if [ "$got" = "$want" ]; then pass "firewall rule #$id of the previous release kept: $got"; else fail "firewall rule #$id: '${got:-missing}', want '$want'"; fi
+	done
+	[ -n "${fw_kept:-}" ] || fail "/root/tbup.env names no firewall rule (fw_kept=): an upgrade-seed.sh older than these checks"
+	if [ -n "$(pj "[r['id'] for r in d['rules'] if r['id'] == ${fw_gone:-0}]" <<<"$st")" ]; then fail "firewall rule #$fw_gone, removed before the upgrade, is back"; fi
+	max=${fw_gone:-0}
+	for id in ${fw_kept:-}; do [ "$id" -le "$max" ] || max=$id; done
+	new=$(mp --json firewall allow --port 65009 --source 192.0.2.19 --comment tbck-fw </dev/null 2>"$tmp/err" | pj 'd["id"]')
+	if [ -z "$new" ]; then
+		fail "mp firewall allow after the upgrade: $(last "$tmp/err")"
+	elif [ "$new" -gt "$max" ]; then
+		pass "a new firewall rule gets #$new, above every id the previous release gave (#$max the highest, #${fw_gone:-?} removed)"
+	else
+		fail "a new firewall rule got #$new: the previous release gave #$max already (#${fw_gone:-?} removed before the upgrade)"
+	fi
+	[ -z "$new" ] || mp firewall rm "$new" </dev/null >/dev/null 2>&1 || info "cleanup: mp firewall rm $new failed"
+}
+# carried_tokens: the API token the previous release made still signs in
+# over HTTPS, as itself (migration 0025 rebuilt the table); the one it
+# revoked does not; and a new token gets an id above both — the revoked one
+# was the newest, and its id would otherwise be given again. The token goes
+# again. The tokens travel in their header files (curl -H @file), never on a
+# command line.
+carried_tokens() {
+	local base code who id
+	base=$(panel_base)
+	code=$(curl -sk -m 20 -o "$tmp/me" -w '%{http_code}' -H @/root/tbup-token-keep "$base/api/v1/auth/me" </dev/null)
+	who=$(pj '"%s %s %s" % (d.get("via"), d.get("role"), d.get("token_id"))' <"$tmp/me" 2>/dev/null)
+	if [ "$code" = 200 ] && [ "$who" = "token admin ${tok_keep:-}" ]; then
+		pass "the API token #$tok_keep of the previous release signs in over $base: $who"
+	else
+		fail "the API token #${tok_keep:-?} of the previous release over $base: $code, $(head -c 160 "$tmp/me")"
+	fi
+	code=$(curl -sk -m 20 -o "$tmp/me" -w '%{http_code}' -H @/root/tbup-token-gone "$base/api/v1/auth/me" </dev/null)
+	if [ "$code" = 401 ]; then pass "the token #$tok_gone it revoked does not: 401"; else fail "the token #${tok_gone:-?} revoked before the upgrade: $code"; fi
+	id=$(mp --json token create --name tbck-token </dev/null 2>"$tmp/err" | pj 'd["record"]["id"]')
+	if [ -z "$id" ]; then
+		fail "mp token create after the upgrade: $(last "$tmp/err")"
+	elif [ "$id" -gt "${tok_gone:-0}" ] && [ "$id" -gt "${tok_keep:-0}" ]; then
+		pass "a new token gets #$id, above #$tok_gone, the newest token of the previous release, revoked before the upgrade"
+	else
+		fail "a new token got #$id: the previous release gave #${tok_gone:-?} already (revoked before the upgrade)"
+	fi
+	[ -z "$id" ] || mp token revoke "$id" </dev/null >/dev/null 2>&1 || info "cleanup: mp token revoke $id failed"
+}
+# carried_php: the first start with the sites of the previous release on
+# php_branches: each branch's php-fpm.conf has the panel's
+# process_control_timeout once (refreshFPMControl) and the branch's mark is
+# yes; the sites answer; the site with max_execution_time=99999, which the
+# previous release took, has 86400 in its pool. Then what the first start's
+# jobs did (carried_php_start), once: a later run finds the mark of the run
+# that saw it all pass.
+carried_php() {
+	local list v pool_dir svc conf n val mark site pool fails svcs="" done_mark=/root/tbup-php-checked
+	[ -n "${php_branches:-}" ] || {
+		fail "/root/tbup.env names no PHP branch (php_branches=): an upgrade-seed.sh older than these checks"
+		return
+	}
+	[ "$(wc -w <<<"$php_branches")" -ge 2 ] || info "one PHP branch only ($php_branches): the previous release offered no second one here"
+	list=$(mp --json php list </dev/null 2>/dev/null)
+	for v in $php_branches; do
+		pool_dir=$(pj "[x.get('pool_dir') or '' for x in d.get('installed') or [] if x['version'] == '$v'][0]" <<<"$list")
+		svc=$(pj "[x.get('fpm_service') or '' for x in d.get('installed') or [] if x['version'] == '$v'][0]" <<<"$list")
+		if [ -z "$pool_dir" ] || [ -z "$svc" ]; then
+			fail "PHP $v of the previous release is not installed now: $(pj "[x.get('status') for x in d.get('installed') or [] if x['version'] == '$v']" <<<"$list")"
+			continue
+		fi
+		svcs+="${svcs:+ }$v=$svc"
+		conf=${pool_dir%/*}/php-fpm.conf
+		n=$(grep -cE '^[[:space:]]*process_control_timeout[[:space:]]*=' "$conf" 2>/dev/null)
+		val=$(sed -nE 's/^[[:space:]]*process_control_timeout[[:space:]]*=[[:space:]]*([^[:space:];]*).*/\1/p' "$conf" 2>/dev/null | head -1)
+		if [ "$n" = 1 ] && [ "$val" = 30s ]; then
+			pass "PHP $v: $conf has process_control_timeout = 30s, once"
+		else
+			fail "PHP $v: $conf has ${n:-no} process_control_timeout lines$([ -z "$val" ] || echo ", the first $val")"
+		fi
+		mark=$(setting "php.fpm_control_timeout.$v")
+		if [ "$mark" = yes ]; then pass "PHP $v: php.fpm_control_timeout.$v = yes, its master reloaded with it"; else fail "PHP $v: php.fpm_control_timeout.$v = '${mark}'"; fi
+	done
+	for site in ${php_sites:-}; do
+		if wait_until 60 tbup_answers "$site"; then pass "$site answers through nginx: $(head -c 80 "$tmp/body")"; else fail "$site: $(get "$site" /tbup.php) $(head -c 160 "$tmp/body")"; fi
+	done
+	if [ -n "${ini_site:-}" ]; then
+		pool=$(pj "[x.get('pool_dir') or '' for x in d.get('installed') or [] if x['version'] == '$(mp --json site show "$ini_site" </dev/null 2>/dev/null | pj 'd.get("php_version") or ""')'][0]" <<<"$list")/$ini_site.conf
+		if grep -qE '^php_value\[max_execution_time\] *= *86400$' "$pool" 2>/dev/null; then
+			pass "$ini_site: max_execution_time=99999 of the previous release, the pool takes 86400 ($pool)"
+		else
+			fail "$ini_site: $pool has $(grep -m1 'max_execution_time' "$pool" 2>&1 | cut -c1-120)"
+		fi
+	fi
+	if [ -s "$done_mark" ]; then
+		info "what the first start's jobs did was checked by an earlier run of these checks: $(cut -c1-240 "$done_mark")"
+		return 0
+	fi
+	fails=$nfail
+	carried_php_start "$svcs" "$done_mark"
+	[ "$nfail" = "$fails" ] || rm -f "$done_mark"
+}
+# carried_php_start <version=unit ...> <mark>: what the first start's jobs
+# did to PHP. Every site was applied again in one sites.refresh by system,
+# which reloaded each branch once at its end: its log names each unit once,
+# and from the API's first start of this build until its jobs were done
+# (carried_t0: the first run of these checks came after its queue went
+# empty) the unit's journal has that one reload — the package's own
+# scriptlets come before the API's start and are not counted, the reloads
+# of these checks after it. The job's log warns of max_execution_time=99999.
+# From a release whose sites the first start moves (0.8.19: their logs into
+# the log tree, Apache mode onto the account's own Apache), the moves' own
+# site.apply jobs by system apply them and reload their branches as well:
+# only then is a branch the sites.refresh does not reload, or one reloaded
+# more than once, an INFO. What passed goes into the mark.
+carried_php_start() {
+	local svcs=$1 done_mark=$2 applies id job st line first n r v svc moves seen=""
+	first=$(api_first_start)
+	# the applies by system: the first start's (the seed's own were the
+	# administrator's), their logs together for the warnings
+	applies=$(mp --json job list --limit 500 </dev/null 2>/dev/null | pj '[str(j["id"]) + " " + j["type"] for j in sorted(d, key=lambda j: j["id"]) if j.get("requested_by") == "system" and j["type"] in ("sites.refresh", "site.apply")]')
+	moves=$(grep -c ' site.apply$' <<<"$applies")
+	: >"$tmp/applies"
+	while read -r id _; do
+		[ -z "$id" ] || mp --json job show "$id" </dev/null 2>/dev/null | pj 'd.get("log") or ""' >>"$tmp/applies"
+	done <<<"$applies"
+	job=$(awk '$2 == "sites.refresh" {print $1; exit}' <<<"$applies")
+	line=""
+	if [ -n "$job" ]; then
+		mp --json job show "$job" </dev/null >"$tmp/job" 2>/dev/null
+		pj 'd.get("log") or ""' <"$tmp/job" >"$tmp/joblog"
+		st=$(pj 'd["status"]' <"$tmp/job")
+		line=$(grep -m1 '^reloaded once for ' "$tmp/joblog")
+		if [ "$st" = "done" ] && [ -n "$line" ]; then
+			pass "sites.refresh #$job by system: $(pj 'd.get("message") or ""' <"$tmp/job" | cut -c1-120); $line"
+		else
+			fail "sites.refresh #$job by system: $st, $(pj 'd.get("error") or ""' <"$tmp/job" | cut -c1-200); $(last "$tmp/joblog" 2)"
+		fi
+	elif [ "$moves" -gt 0 ]; then
+		info "no sites.refresh by system: the first start applied the sites in the site.apply jobs of its moves ($moves)"
+	else
+		fail "no sites.refresh by system, nor a site.apply: the first start did not apply the sites of the previous release again"
+	fi
+	if [ -z "$first" ]; then
+		fail "the journal does not say when this build's API first started: the reloads of its first start cannot be counted"
+	fi
+	for v in $svcs; do
+		svc=${v#*=} v=${v%%=*}
+		n=0
+		[ -z "$line" ] || n=$(tr ',' '\n' <<<"${line#*: }" | sed 's/^ *//' | grep -cxF "$svc")
+		r=""
+		[ -z "$first" ] || r=$(journalctl -u "$svc" --since "@$first" --until "@$((${carried_t0:-$(date +%s)} + 1))" -o cat --no-pager 2>/dev/null | grep -c '^Reloaded ')
+		if [ "$moves" -gt 0 ]; then
+			info "PHP $v: sites.refresh${job:+ #$job} names $svc $n times, and the first start reloaded it ${r:-?} times: the site.apply jobs of its moves ($moves) reload their branches too"
+			continue
+		fi
+		if [ "$n" = 1 ]; then
+			pass "PHP $v: sites.refresh #$job reloaded $svc once"
+		else
+			fail "PHP $v: sites.refresh${job:+ #$job} names $svc $n times${line:+ in '$line'}: each branch is reloaded once, by it"
+		fi
+		[ -n "$first" ] || continue
+		if [ "$r" = 1 ]; then
+			pass "PHP $v: journalctl -u $svc: one reload from this build's first start ($(date -u -d "@$first" '+%H:%M:%S UTC')) until its jobs were done"
+			seen+="${seen:+, }$svc once"
+		else
+			fail "PHP $v: journalctl -u $svc: $r reloads from this build's first start ($(date -u -d "@$first" '+%H:%M:%S UTC')) until its jobs were done ($(date -u -d "@${carried_t0:-0}" '+%H:%M:%S UTC')), not one: $(journalctl -u "$svc" --since "@$first" --until "@$((${carried_t0:-$(date +%s)} + 1))" -o cat --no-pager 2>/dev/null | grep -E '^Reload|^Start|^Stop' | tr '\n' '|' | cut -c1-200)"
+		fi
+	done
+	if [ -n "${ini_site:-}" ]; then
+		if grep -qF 'max_execution_time=99999' "$tmp/applies" && grep -qF 'max_execution_time=86400' "$tmp/applies"; then
+			pass "the first start's apply warns: $(grep -m1 -F 'max_execution_time=99999' "$tmp/applies" | cut -c1-220)"
+		else
+			fail "no apply of the first start says anything of max_execution_time=99999 on $ini_site"
+		fi
+	fi
+	echo "$(date -u '+%F %T UTC'): sites.refresh${job:+ #$job}, ${moves} site.apply of moves; ${seen:-no reload counted}" >"$done_mark"
+}
+# carried_certs: the certificate the previous release imported: its serial
+# as openssl writes it, whole bytes in upper case (migration 0026: the
+# leading zero it dropped is back), and each of its names once
+# (CertNamesOnce: the first, listed twice, once)
+carried_certs() {
+	local got want
+	got=$(mp --json ssl list </dev/null 2>/dev/null | pj "[('%s %s' % (c.get('serial') or '-', ','.join(c.get('names') or []))) for c in d if c['id'] == ${cert_id:-0}][0]")
+	want="0A1B2C3D4E5F60 tbupcert.$vm.test,www.tbupcert.$vm.test"
+	if [ "$got" = "$want" ]; then
+		pass "certificate #$cert_id: serial and names $got (the previous release: $cert_serial $cert_names)"
+	else
+		fail "certificate #${cert_id:-?}: '${got:-missing}', want '$want' (the previous release: ${cert_serial:-?} ${cert_names:-?})"
+	fi
+}
+# carried_share_mode: the shared folder of the previous release has its
+# setgid bit (refreshShareFolderModes, once; 0770 up to 0.9.13), so a
+# guest's files take the folder's group
+carried_share_mode() {
+	local doc=$1 st
+	st=$(stat -c %a "$doc/shared" 2>&1)
+	if [ "$st" = 2770 ]; then
+		pass "$doc/shared: 2770 ($shared_mode under the previous release; shares.folder_modes=$(setting shares.folder_modes))"
+	else
+		fail "$doc/shared: $st, want 2770 (${shared_mode:-?} under the previous release)"
+	fi
+}
+# api_first_start: when the API of this build first started here, in whole
+# seconds since the epoch ("" when the journal does not say): the upgrade's
+# first start
+api_first_start() {
+	local v
+	v=$(mp version </dev/null 2>/dev/null | awk 'NR == 1 {print $2}')
+	journalctl -u monopanel-api -o short-unix --no-pager 2>/dev/null | grep -F "msg=\"monopanel api starting\" version=$v " | head -1 | cut -d. -f1
+}
+# unit_since <unit>: since when the unit is active, in whole seconds since
+# the epoch ("" when it is not). From its monotonic stamp, which every
+# systemd has: --timestamp=unix needs systemd 251 (Ubuntu 22.04 has 249),
+# and the plain stamp names the zone as the host's locale writes it.
+unit_since() {
+	local mono
+	mono=$(systemctl show -p ActiveEnterTimestampMonotonic --value "$1" 2>/dev/null)
+	[[ $mono =~ ^[1-9][0-9]*$ ]] || return 0
+	python3 -c 'import sys, time
+print(int(time.time() - (time.clock_gettime(time.CLOCK_MONOTONIC) - int(sys.argv[1]) / 1e6)))' "$mono"
+}
+# carried_mysql: the first start rewrote zz-monopanel.cnf (0.9.14 binds the
+# X Protocol to the loopback as well) and left MySQL running — the panel
+# never restarts it of itself: MySQL runs since before the API's first start
+# of this build, and the doctor says that a restart is due (mysql config)
+# and, where the X Plugin listens, that it listens beyond the loopback until
+# then (mysql network). Then it is restarted as the doctor says (mp db
+# engine tune), and both lines are ok: nothing of MySQL listens beyond the
+# loopback. A later run finds it restarted by the first ($mark).
+carried_mysql() {
+	local eng svc since first st mark=/root/tbup-mysql-tuned out
+	eng=$(mp --json db engine </dev/null 2>/dev/null)
+	if [ "$(pj 'd.get("installed", False)' <<<"$eng")" != true ]; then
+		skip "no database server here"
+		return
+	fi
+	svc=$(pj 'd["instance"]["service"]' <<<"$eng")
+	if [ ! -e "$mark" ]; then
+		first=$(api_first_start)
+		since=$(unit_since "$svc")
+		if [ -n "$first" ] && [ -n "$since" ] && [ "$since" -lt "$first" ]; then
+			pass "$svc runs since $(date -u -d "@$since" '+%H:%M:%S UTC'), before the first start of this build ($(date -u -d "@$first" '+%H:%M:%S UTC')): the upgrade did not restart MySQL"
+		else
+			fail "$svc runs since ${since:-?}, the first start of this build was at ${first:-?}: the upgrade restarted MySQL, or the journal does not tell"
+		fi
+		st=$(doctor_line "mysql config")
+		if [ "${st%% *}" = warn ] && grep -qF 'zz-monopanel.cnf changed after MySQL started' <<<"$st"; then
+			pass "doctor: mysql config: the first start rewrote the file, a restart is due: $(cut -c1-160 <<<"${st#warn }")"
+		else
+			fail "doctor: mysql config after the upgrade: ${st:-no line} (the first start did not rewrite zz-monopanel.cnf?)"
+		fi
+		st=$(doctor_line "mysql network")
+		case "${st%% *}" in
+		warn) pass "doctor: mysql network names what listens until the restart: $(cut -c1-160 <<<"${st#warn }")" ;;
+		ok) info "doctor: mysql network ok before the restart: ${st#ok }" ;;
+		*) fail "doctor: mysql network: ${st:-no line}" ;;
+		esac
+		if timeout 600 mp db engine tune </dev/null >"$tmp/out" 2>&1; then
+			date +%s >"$mark"
+			info "mp db engine tune, as the doctor says: $(last "$tmp/out")"
+		else
+			fail "mp db engine tune: $(last "$tmp/out" 2)"
+			return
+		fi
+	else
+		info "MySQL was restarted by an earlier run of these checks ($(cat "$mark")): mp db engine tune"
+	fi
+	wait_until 60 unit_active "$svc"
+	st=$(doctor_line "mysql config")
+	if [ -z "$st" ]; then pass "doctor: no mysql config line once MySQL restarted"; else fail "doctor: mysql config after the restart: $st"; fi
+	st=$(doctor_line "mysql network")
+	if [ "${st%% *}" = ok ]; then pass "doctor: mysql network ok: ${st#ok }"; else fail "doctor: mysql network after the restart: ${st:-no line}"; fi
+	out=$(ss -Hltn 'sport = :33060' 2>/dev/null | awk '{print $4}' | sort -u | tr '\n' ' ')
+	if ! tr ' ' '\n' <<<"$out" | grep -v -E '^(127\.0\.0\.1|\[::1\]):33060$' | grep -q .; then
+		pass "the X Protocol listens on the loopback only: ${out:-nothing on 33060}"
+	else
+		fail "the X Protocol listens on $out"
+	fi
+}
+firstrun_checks() {
+	if [ -z "${app:-}" ]; then
+		fail "/root/tbup.env names none of what the first start of 0.9.14 moves (app=): an upgrade-seed.sh older than these checks"
+		return
+	fi
+	carried_apps
+	carried_firewall
+	carried_tokens
+	carried_php
+	carried_certs
+	carried_mysql
+}
 carried_section() {
 	section "carried over from the previous release (upgrade-seed.sh)"
 	if [ ! -r /root/tbup.env ]; then
 		fail "/root/tbup.env is missing: upgrade-seed.sh did not run here"
 		return
 	fi
-	local from mark snap units attack cli own=tbupown dom apa doc c st d got
+	local from mark snap units shares_by shared_mode attack attack_dir attack_state attack_how attack_share
+	local php_branches php_sites ini_site app app_was app_want app_h fw_kept fw_gone tok_keep tok_gone cert_id cert_serial cert_names
+	local cli own=tbupown dom apa doc c st d got runs carried_t0
 	# shellcheck disable=SC1091
 	. /root/tbup.env
+	# When the first run of these checks got here: the first start's jobs
+	# were done (panel_section waited for an empty queue), and nothing of
+	# these checks had acted yet — the end of what the first start did, for
+	# carried_php, on this run and on a later one.
+	[ -s /root/tbup-checked-at ] || date +%s >/root/tbup-checked-at
+	carried_t0=$(cat /root/tbup-checked-at)
 	dom=$own.$vm.test apa=apa.$own.$vm.test doc=$www/$own/data/www/$own.$vm.test
 	info "the site $dom with the folder shared/, the guests tbupsh and tbupsf, the target tbupbak$([ "$deb" = 1 ] && echo ", the Apache site $apa")"
 	cli=$(mp version </dev/null 2>/dev/null | awk 'NR == 1 {print $2}')
@@ -527,6 +997,9 @@ carried_section() {
 	info "units: $(for u in monopanel-agent.service monopanel-api.service monopanel-api.socket; do printf '%s=%s ' "$u" "$(systemctl show -p FragmentPath --value "$u" 2>/dev/null)"; done)"
 	info "drop-ins: $(systemctl show -p DropInPaths --value monopanel-api.service monopanel-api.socket 2>/dev/null | tr '\n' ' ')"
 
+	# before anything applies the share again (mp site fix below gives it
+	# the bit as well)
+	carried_share_mode "$doc"
 	share_checks tbupsh tbupsf fromown "$doc/shared" tbup-shared.txt
 	carried_shares "$doc" "$dom"
 
@@ -545,8 +1018,16 @@ carried_section() {
 		apache2_off
 	fi
 
-	if [ -n "${snap:-}" ]; then
-		got=$(mp backup snapshots --target tbupbak --json </dev/null 2>/dev/null | pj '[s["id"] for s in d]')
+	firstrun_checks
+
+	# the runs of tbupbak, the seed's first: a later one is an earlier run's
+	# of these checks, whose backup of the same day the target's retention
+	# (keep_daily) kept in place of the seed's snapshot
+	runs=$(mp backup list --target tbupbak --json </dev/null 2>/dev/null | pj 'len([b for b in d if b.get("status") == "done"])')
+	got=$(mp backup snapshots --target tbupbak --json </dev/null 2>/dev/null | pj '[s["id"] for s in d]')
+	if [ -n "${snap:-}" ] && ! grep -q "^$snap" <<<"$got" && [ "${runs:-0}" -gt 1 ]; then
+		info "the snapshot ${snap:0:8} that $from made is gone: an earlier run of these checks backed up into tbupbak the same day, and the target keeps one snapshot a day ($(tr '\n' ' ' <<<"$got" | cut -c1-120))"
+	elif [ -n "${snap:-}" ]; then
 		# restic up to 0.14 (Debian 12, Ubuntu 22.04) names a backup's snapshot
 		# by its short id in the summary the run keeps; the listing has the
 		# whole one, which starts with it (a hex id: no regex characters)
@@ -1730,7 +2211,7 @@ nodes_section() {
 # rule in /etc/modprobe.d, and monopanel-php.conf for the way back
 pkgfiles_section() {
 	section "the package's files: tmpfiles, unit copies, the modprobe rule (H17, H19b)"
-	local f=/etc/tmpfiles.d/monopanel.conf p=/etc/tmpfiles.d/monopanel-php.conf line dup u left="" frag out loaded=0 c rc pkg=0
+	local f=/etc/tmpfiles.d/monopanel.conf p=/etc/tmpfiles.d/monopanel-php.conf line dup u left="" frag out loaded=0 c rc pkg=0 before
 	line="d $run/php 0755 root root -"
 	if [ "$deb" = 1 ]; then
 		case "$(dpkg-query -W -f '${Status}' monopanel 2>/dev/null)" in *" installed") pkg=1 ;; esac
@@ -1738,6 +2219,11 @@ pkgfiles_section() {
 		pkg=1
 	fi
 	[ "$pkg" = 1 ] || info "no package monopanel here: the panel came as a bare binary, and mp setup's own files stand for the package's"
+	# whether the previous release left monopanel-php.conf (upgrade-seed.sh):
+	# its API wrote it up to 0.8.19, and the package keeps it; a package of
+	# 0.9.0 or later never wrote one
+	before=""
+	[ "$context" != upgrade ] || before=$(sed -n 's/^php_tmpfiles=//p' /root/tbup.env 2>/dev/null | tail -1)
 	if grep -qxF "$line" "$f" 2>/dev/null && grep -qE "^d $run 1771 root [^ ]+ -\$" "$f"; then
 		pass "$f: the run directory 1771 and its php/ line"
 	else
@@ -1747,8 +2233,10 @@ pkgfiles_section() {
 		if [ "$(cat "$p")" = "$line" ]; then pass "$p kept, exactly '$line': what a version before 0.9.0 needs at boot"; else fail "$p: $(tr '\n' '|' <"$p" | cut -c1-200)"; fi
 	elif [ -e "$p" ] || [ -L "$p" ]; then
 		fail "$p is no plain file: $(ls -ld "$p" 2>&1 | cut -c1-160)"
-	elif [ "$context" = upgrade ]; then
+	elif [ "$context" = upgrade ] && [ "$before" != absent ]; then
 		fail "$p is gone: the previous release's API wrote it with PHP, and the package keeps it for the way back below 0.9.0"
+	elif [ "$context" = upgrade ] && [ "$pkg" = 1 ]; then
+		pass "no $p after the upgrade, nor before it: the previous release did not write one, nor does this build ($f holds the line)"
 	elif [ "$pkg" = 0 ]; then
 		fail "no $p: mp setup writes it on a host without the package, for the way back below 0.9.0, which no preremove writes there"
 	else
@@ -2169,6 +2657,8 @@ PY
 # that restart (attack_from and attack_to, milliseconds since the epoch; a
 # second's slack for the kernel's coarse clock): the same denial at any
 # other time — this build taking the share over, say — is not expected.
+# A release whose agent binds the folders (0.9.0 and later) has no unit of
+# its own to restart: the seed leaves no window then, and expects none.
 avc_expected() {
 	local line=$1 dir ino label from to at
 	if [ "$context" != upgrade ] || [ ! -r /root/tbup.env ]; then return 1; fi

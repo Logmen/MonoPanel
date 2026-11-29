@@ -422,6 +422,24 @@ upgrade_skip() {
 	return 1
 }
 
+# apt_idle <vm>: wait, up to ten minutes, until apt-daily's runs on a Debian
+# or Ubuntu VM are done (apt-daily.service: apt-get update, which holds the
+# lists lock; apt-daily-upgrade.service: unattended-upgrades, the dpkg
+# lock). Both are oneshot units, active or activating only while they run.
+# One still running then is said, and the caller goes on.
+apt_idle() {
+	# shellcheck disable=SC2016 # expanded on the machine
+	ssh -n "$1" 'for i in $(seq 120); do
+		busy=$(systemctl is-active apt-daily.service apt-daily-upgrade.service 2>/dev/null | grep -cxE "active|activating|deactivating")
+		if [ "$busy" = 0 ]; then
+			[ "$i" = 1 ] || echo "apt-daily done after $(((i - 1) * 5)) s" >&2
+			exit 0
+		fi
+		sleep 5
+	done
+	echo "apt-daily still runs after 10 minutes: $(systemctl is-active apt-daily.service apt-daily-upgrade.service | tr "\n" " ")" >&2' || true
+}
+
 # upgrade_one <name>: the whole upgrade of one VM, in a process of its own
 # (testbed.sh upgrade-one): reset; the previous release with its own
 # bootstrap.sh (no Cloudflare token: up to 0.8.19 it passed the token on a
@@ -454,8 +472,35 @@ upgrade_one() {
 	# a release's bootstrap.sh from 0.9.14 on runs its apt-get update and dnf
 	# with these (an older one does without)
 	mid_sync_funcs | ssh "$vm" 'cat >/tmp/tb-midsync.sh'
+	# A machine just rolled back boots into apt-daily and unattended-upgrades
+	# (their timers are persistent and missed their time), and the previous
+	# release's bootstrap.sh runs apt-get without waiting for apt's locks.
+	# Each run of it waits until apt-daily's own runs are done (apt_idle: the
+	# lists lock of their apt-get update as well), and while it runs, apt
+	# waits for the dpkg lock itself, as the panel's own runs do. That file
+	# goes right after the bootstrap: the seed, the upgrade and the checks
+	# run as on any server, the panel's own wait for the lock included.
+	local lockconf=/etc/apt/apt.conf.d/50monopanel-testbed-lock
 	# shellcheck disable=SC2029
-	ssh "$vm" "TB_PHP=$(printf %q "${TB_PHP:-}") TB_DB=$(printf %q "${TB_DB:-}") TB_EXTRA=$(printf %q "$extra") bash /tmp/bootstrap-$from.sh /tmp/$oldpkg $addr" </dev/null
+	[ "$family" != deb ] || ssh -n "$vm" "echo 'DPkg::Lock::Timeout \"600\";' >$lockconf"
+	# Once more after a failure, with the units' start limits reset: up to
+	# 0.8.19 the panel gave up on php-fpm's start limit, which the PHP
+	# packages' own restarts (one per extension) may reach as they install;
+	# the bootstrap leaves alone what the first run installed.
+	local boot ok=1
+	boot="TB_PHP=$(printf %q "${TB_PHP:-}") TB_DB=$(printf %q "${TB_DB:-}") TB_EXTRA=$(printf %q "$extra") bash /tmp/bootstrap-$from.sh /tmp/$oldpkg $addr"
+	[ "$family" != deb ] || apt_idle "$vm"
+	# shellcheck disable=SC2029
+	if ! ssh "$vm" "$boot" </dev/null; then
+		log "$vm: the bootstrap of $from failed; once more, with the start limits of the units reset"
+		ssh -n "$vm" systemctl reset-failed
+		[ "$family" != deb ] || apt_idle "$vm"
+		# shellcheck disable=SC2029
+		ssh "$vm" "$boot" </dev/null || ok=0
+	fi
+	# shellcheck disable=SC2029
+	[ "$family" != deb ] || ssh -n "$vm" "rm -f $lockconf"
+	[ "$ok" = 1 ] || return 1
 	echo "seed" >"$st"
 	log "$vm: the objects the upgrade has to carry, made with mp $from"
 	scp -q "$root/scripts/testbed/upgrade-seed.sh" "$vm:/root/tb-upgrade-seed.sh"

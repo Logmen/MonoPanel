@@ -206,7 +206,9 @@ mp app list | show | start | stop | restart | logs [-n 100] | rm <name>   # у c
                                      # переписывает сохранённые команды с одним % (date +%%F → date +%F; в журнале аудита — app.update
                                      # от system), а %%, набранный после, доходит до программы как %%. Спецификаторы systemd (%h, %n…)
                                      # в команде больше не разворачиваются: команды, где они были, тот же запуск называет в логе и в
-                                     # журнале аудита (specifiers: «%h = /var/www/alex»). Так же переезжают app с MonoPanel 0.9.13 и
+                                     # журнале аудита со значением, которое давал systemd (specifiers: «%h = /root»: юнит app —
+                                     # системный, и %h, %u, %U, %g, %G — это root, от чьего имени работает systemd, а не User=
+                                     # аккаунта; кто ждал дом аккаунта, пишет его путь). Так же переезжают app с MonoPanel 0.9.13 и
                                      # старше (mp migrate): журнал задачи и разбор называют такие команды.
                                      # add, set, start и restart смотрят на сервис ещё полторы секунды: если он сразу остановился
                                      # (команда не запускается, сразу выходит), состояние — failed с причиной, код выхода 1.
@@ -251,7 +253,7 @@ mp metrics [--range 1h|6h|24h|7d|30d]
 mp job list [--status …] [--limit …] | show <id> | wait <id>
 mp audit [-n 50] [--actor <login>] [--action auth.|token.|site.]   # журнал действий: входы, токены, изменения; --action — начало имени как есть (% и _ — просто символы)
 mp token create [--name …] [--scopes …] [--expires <дней>] [--user <login>]
-mp token list [--user …] | revoke <id>   # начиная с 0.9.14 id токена не выдаётся повторно; token.revoke в журнале называет токен и его аккаунт
+mp token list [--user …] | revoke <id>   # начиная с 0.9.14 id токена не выдаётся повторно (и id токенов, отозванных раньше, — по журналу аудита); token.revoke в журнале называет токен и его аккаунт
 mp webhook add --url … [--events job.failed,backup.run.*] [--secret …|--secret-stdin]   # секрет печатается, только если его сгенерировала панель
 mp webhook list | test <id> | rm <id>   # id до 0.9.14, начинающийся с «-»: mp webhook rm -- <id>
 mp completion bash|zsh|fish|powershell   # скрипт автодополнения

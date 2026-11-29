@@ -894,6 +894,74 @@ func TestShareRefusedAfterARebootShowsInTheDoctor(t *testing.T) {
 	}
 }
 
+// A folder its owner swaps for a symlink while it is bound: mp site fix is
+// refused and marks the share failed, but the directory bound before stays
+// mounted — and is not at the share's path any more. The doctor names the
+// share all the same, with why (it said "1 mounted", ok, as the testbed's
+// upgrade from 0.9.13 showed); once the swap is undone and the site fixed,
+// it is ok again.
+func TestShareRefusedWhileBoundShowsInTheDoctor(t *testing.T) {
+	f := newSiteFixture(t)
+	f.createSite(map[string]any{"domain": "shop.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	var created struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodPost, "/users", map[string]any{"login": "guest", "password": "guest-password-1", "role": "user"}, http.StatusAccepted, &created)
+	f.waitJob(created.JobID)
+	f.call(http.MethodPost, "/users/guest/shares", map[string]any{"site": "shop.example.com", "path": "kaspy"}, http.StatusCreated, nil)
+	shares := func() apitypes.Check {
+		t.Helper()
+		for _, c := range f.s.doctor(f.ctx).Checks {
+			if c.Name == "shared folders" {
+				return c
+			}
+		}
+		t.Fatal("the doctor has no line on the shared folders")
+		return apitypes.Check{}
+	}
+	fix := func() {
+		t.Helper()
+		var ref struct {
+			JobID int64 `json:"job_id"`
+		}
+		f.call(http.MethodPost, "/sites/shop.example.com/fix", nil, http.StatusAccepted, &ref)
+		f.waitJob(ref.JobID)
+	}
+	guest, err := f.db.GetUserByLogin(f.ctx, "guest")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const folder = "/var/www/alex/data/www/shop.example.com/kaspy"
+	f.agent.SetSymlink(folder, "/var/www/bob")
+	fix()
+	if !f.agent.Mounted("var-www-guest-kaspy.mount") {
+		t.Fatal("the bind from before the swap went: the agent keeps it, and so must the fake for this test")
+	}
+	sh, err := f.db.GetShare(f.ctx, guest.ID, "kaspy")
+	if err != nil || sh.Status != "failed" || !strings.Contains(sh.LastError, "symlink") {
+		t.Fatalf("share after mp site fix with the folder swapped: %+v %v", sh, err)
+	}
+	// Named as failed, still mounted: the folder bound before is there, so
+	// "not mounted" would be wrong.
+	if c := shares(); c.Status != "warn" || !strings.Contains(c.Detail, "1 of 1 failed at the last apply, still mounted — kaspy of guest (shop.example.com/kaspy): ") ||
+		strings.Contains(c.Detail, "not mounted") || !strings.Contains(c.Detail, "symlink") || !strings.Contains(c.Detail, "the directory bound before stays mounted") {
+		t.Fatalf("doctor with the share failed and the old bind still there: %+v", c)
+	}
+
+	// the owner puts the folder back
+	if _, err := f.s.agent.RemovePaths(f.ctx, &agent.RemovePathsRequest{Paths: []string{folder}}); err != nil {
+		t.Fatal(err)
+	}
+	fix()
+	if sh, err := f.db.GetShare(f.ctx, guest.ID, "kaspy"); err != nil || sh.Status != "active" {
+		t.Fatalf("share after the swap was undone: %+v %v", sh, err)
+	}
+	if c := shares(); c.Status != "ok" || c.Detail != "1 mounted" {
+		t.Fatalf("doctor after the swap was undone: %+v", c)
+	}
+}
+
 // A shared folder is 2770: setgid keeps the site owner's group on what the
 // guest makes there. Up to 0.9.13 the agent dropped the bit and a folder bound
 // already is not applied again at the start: the first start after the
