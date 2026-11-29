@@ -569,12 +569,19 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	if certs, err := s.db.ListCertificates(actx); err == nil {
 		s.decorateCertUsage(actx, certs)
 		now := time.Now()
+		// The mail server keeps the files of the certificate of its name
+		// until mail is applied again, an expired one too: that one is
+		// meant for it while no valid certificate covers the name.
+		mailHost := ""
+		if mc := s.loadMailConfig(actx); mc.Installed && mc.Hostname != "" && s.systemCert(actx, mc.Hostname) == nil {
+			mailHost = mc.Hostname
+		}
 		for _, c := range certs {
 			switch {
 			case c.Status == store.CertPending && store.CertExpiredAt(c.NotAfter, now):
 				add(check("certificate "+c.Name, "warn", "expired on "+store.CertDay(*c.NotAfter)+"; a new order is under way"))
 			case store.CertExpiredAt(c.NotAfter, now):
-				add(certExpiredCheck(c))
+				add(certExpiredCheck(c, mailHost != "" && certCovers(c.Names, mailHost)))
 			case c.Status == store.CertError:
 				add(check("certificate "+c.Name, "warn", c.LastError))
 			case c.NotAfter != nil && c.NotAfter.Sub(now) < 14*24*time.Hour:
@@ -649,6 +656,9 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 		add(*c)
 	}
 	if c := s.shareDoctorCheck(actx); c != nil {
+		add(*c)
+	}
+	if c := s.keptFilesCheck(actx); c != nil {
 		add(*c)
 	}
 	if c := s.mailPolicyCheck(actx); c != nil {
@@ -906,15 +916,19 @@ func jobWork(j *store.Job) string {
 }
 
 // certExpiredCheck is the doctor's line for a certificate that has run out
-// (decorated: its usage is known). One the panel or a site would serve has
-// failed them — they fall back to another certificate or to HTTP; one
-// nobody uses is only clutter.
-func certExpiredCheck(c *store.Certificate) apitypes.Check {
+// (decorated: its usage is known; mail: it is the mail server's). One the
+// panel, a site or the mail server would serve has failed them — they fall
+// back to another certificate or to HTTP, the mail server to its
+// self-signed one at its next apply; one nobody uses is only clutter.
+func certExpiredCheck(c *store.Certificate, mail bool) apitypes.Check {
 	detail := "expired on " + store.CertDay(*c.NotAfter)
 	if c.LastError != "" {
 		detail += "; the last renewal failed: " + firstLine(c.LastError)
 	}
 	users := append([]string{}, c.UsedBySites...)
+	if mail {
+		users = append([]string{"the mail server"}, users...)
+	}
 	if c.UsedByPanel {
 		users = append([]string{"the panel"}, users...)
 	}

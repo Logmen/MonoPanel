@@ -50,10 +50,19 @@ func Check(repo, wwwRoot, configDir string) error {
 		if !cleanAbs(repo) || repo == "/" {
 			return errors.New("a clean absolute directory")
 		}
-		dirs := append(append([]string{}, systemDirs...), wwwRoot, configDir, AgentStateDir, AgentCacheDir)
-		for _, d := range dirs {
-			if d != "" && atOrBelow(repo, d) {
-				return errors.New("restic writes into the repository as root, and " + filepath.Clean(d) + " is the system's")
+		for _, d := range []struct {
+			dirs  []string
+			whose string
+		}{
+			{systemDirs, "the system's"},
+			{[]string{wwwRoot}, "the web root, the accounts' homes"},
+			{[]string{configDir}, "the panel's configuration"},
+			{[]string{AgentStateDir, AgentCacheDir}, "the agent's own (restored snapshots, restic's cache)"},
+		} {
+			for _, dir := range d.dirs {
+				if dir != "" && atOrBelow(repo, dir) {
+					return errors.New("restic writes into the repository as root, and " + filepath.Clean(dir) + " is " + d.whose)
+				}
 			}
 		}
 	case strings.HasPrefix(repo, "sftp:"):
@@ -63,6 +72,20 @@ func Check(repo, wwwRoot, configDir string) error {
 	case strings.HasPrefix(repo, "s3:"), strings.HasPrefix(repo, "b2:"), strings.HasPrefix(repo, "rest:"):
 	default:
 		return errors.New("the panel's backends are a local directory, sftp, s3, b2 and rest")
+	}
+	return nil
+}
+
+// CheckNew says why repo may not be registered as a new target's repository
+// beyond Check: a local directory in the panel's data directory (dataDir) —
+// the panel's database, its certificates, restic's cache and the backups'
+// staging, which the panel removes itself (the cache of a target that goes,
+// the staging at every start), and which goes with the panel's data. Only
+// the API checks it, as a target is registered: a target an older panel
+// registered there keeps running.
+func CheckNew(repo, dataDir string) error {
+	if dataDir != "" && strings.HasPrefix(repo, "/") && atOrBelow(repo, dataDir) {
+		return errors.New(filepath.Clean(dataDir) + " is the panel's data directory (its database, certificates, restic's cache and the backups' staging, which the panel clears itself): keep the repository outside it, e.g. /var/backups/monopanel")
 	}
 	return nil
 }

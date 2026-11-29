@@ -412,8 +412,10 @@ func (s *Server) waitSiteApplies(ctx context.Context, logf func(string, ...any),
 
 // panelCertFollowsHost loads the panel's certificate again after the host's
 // addresses changed: its own self-signed one names them, and is made again
-// now (certHolder.Reload) rather than at the next start of the API — an
-// address the host gave up goes from it once the host no longer has it.
+// now (certHolder.Reload) rather than at the next start of the API when one
+// of the host's current addresses is missing from it. Addresses the host
+// gave up stay in it until it is made again for another reason
+// (acme.SelfSignedStale).
 func (s *Server) panelCertFollowsHost(logf func(string, ...any)) {
 	before := s.tls.Info().Certificate.Fingerprint
 	if err := s.tls.Reload(); err != nil {

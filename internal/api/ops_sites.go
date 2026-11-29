@@ -1023,10 +1023,15 @@ func (s *Server) certOwnerFits(ctx context.Context, c *store.Certificate, site *
 
 // adminCert says whether a certificate is the panel's or an administrator's.
 func (s *Server) adminCert(ctx context.Context, c *store.Certificate) bool {
+	return adminCertIn(ctx, s.db, c)
+}
+
+// adminCertIn is adminCert by the accounts of db.
+func adminCertIn(ctx context.Context, db *store.DB, c *store.Certificate) bool {
 	if c.UserID == nil {
 		return true
 	}
-	u, err := s.db.GetUserByID(ctx, *c.UserID)
+	u, err := db.GetUserByID(ctx, *c.UserID)
 	return err == nil && u.Role == store.RoleAdmin
 }
 
@@ -1036,11 +1041,17 @@ func (s *Server) adminCert(ctx context.Context, c *store.Certificate) bool {
 // or an administrator's: an account's key never serves the panel's
 // services. Its files must be there.
 func (s *Server) systemCert(ctx context.Context, host string) *store.Certificate {
+	return systemCertIn(ctx, s.db, host)
+}
+
+// systemCertIn is systemCert by the records of db (mp setup, which has no
+// Server: PanelServesIssued).
+func systemCertIn(ctx context.Context, db *store.DB, host string) *store.Certificate {
 	host = acme.NormalizeName(host)
 	if host == "" || net.ParseIP(host) != nil {
 		return nil
 	}
-	certs, err := s.db.ListCertificates(ctx)
+	certs, err := db.ListCertificates(ctx)
 	if err != nil {
 		return nil
 	}
@@ -1051,7 +1062,7 @@ func (s *Server) systemCert(ctx context.Context, host string) *store.Certificate
 		if r == 0 || !certUsable(c) || (best != nil && (r > bestRank || (r == bestRank && !c.NotAfter.After(*best.NotAfter)))) {
 			continue
 		}
-		if r > 1 && !s.adminCert(ctx, c) {
+		if r > 1 && !adminCertIn(ctx, db, c) {
 			continue
 		}
 		if _, err := os.Stat(c.CertPath); err != nil {

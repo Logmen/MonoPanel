@@ -110,50 +110,34 @@ func (s *Server) decorateCertUsage(ctx context.Context, certs []*store.Certifica
 	}
 }
 
-// certInUse refuses to delete a certificate somebody serves.
+// certInUse refuses to delete a certificate somebody serves. Another
+// certificate (--cert <id|name>) or none (--ssl none) frees a site; --cert
+// auto would not free one whose record this is — the next apply picks the
+// record of the site's own name again.
 func (s *Server) certInUse(ctx context.Context, c *store.Certificate) error {
 	s.decorateCertUsage(ctx, []*store.Certificate{c})
+	named, serves, them, their := certSiteWords(c.UsedBySites)
 	switch {
 	case c.UsedByPanel && len(c.UsedBySites) > 0:
-		return huma.Error409Conflict(fmt.Sprintf("the panel and %s serve this certificate; switch the panel to self-signed (mp ssl panel self-signed) and give %s another certificate (mp site set <site> --cert <id|name|auto>) or turn %s SSL off (--ssl none) first",
-			sitesNamed(c.UsedBySites), them(c.UsedBySites), their(c.UsedBySites)))
+		return huma.Error409Conflict(fmt.Sprintf("the panel and %s serve this certificate; switch the panel to self-signed (mp ssl panel self-signed) and give %s another certificate (mp site set <site> --cert <id|name>) or turn %s SSL off (--ssl none) first",
+			named, them, their))
 	case c.UsedByPanel:
 		return huma.Error409Conflict("the panel serves this certificate on its HTTPS port; switch it to self-signed first (mp ssl panel self-signed)")
 	case len(c.UsedBySites) > 0:
-		return huma.Error409Conflict(fmt.Sprintf("%s %s this certificate; give %s another certificate (mp site set <site> --cert <id|name|auto>) or turn %s SSL off (--ssl none) first",
-			sitesNamed(c.UsedBySites), serve(c.UsedBySites), them(c.UsedBySites), their(c.UsedBySites)))
+		return huma.Error409Conflict(fmt.Sprintf("%s %s this certificate; give %s another certificate (mp site set <site> --cert <id|name>) or turn %s SSL off (--ssl none) first",
+			named, serves, them, their))
 	}
 	return nil
 }
 
-// sitesNamed, serve, them and their put the sites in a message: one site
-// or several (the site a.example.com serves, the sites a, b serve).
-func sitesNamed(sites []string) string {
+// certSiteWords put the sites that serve a certificate in a message: one
+// site or several (the site a.example.com serves it, the sites a, b serve
+// them).
+func certSiteWords(sites []string) (named, serves, them, their string) {
 	if len(sites) == 1 {
-		return "the site " + sites[0]
+		return "the site " + sites[0], "serves", "it", "its"
 	}
-	return "the sites " + strings.Join(sites, ", ")
-}
-
-func serve(sites []string) string {
-	if len(sites) == 1 {
-		return "serves"
-	}
-	return "serve"
-}
-
-func them(sites []string) string {
-	if len(sites) == 1 {
-		return "it"
-	}
-	return "them"
-}
-
-func their(sites []string) string {
-	if len(sites) == 1 {
-		return "its"
-	}
-	return "their"
+	return "the sites " + strings.Join(sites, ", "), "serve", "them", "their"
 }
 
 func (s *Server) panelTLS(ctx context.Context) apitypes.PanelTLS {
@@ -237,7 +221,8 @@ func (s *Server) registerPanelTLS() {
 			if len(c.UsedBySites) == 1 {
 				has = "it has"
 			}
-			return nil, huma.Error409Conflict(fmt.Sprintf("%s %s this certificate too; it stays until %s another one", sitesNamed(c.UsedBySites), serve(c.UsedBySites), has))
+			named, serves, _, _ := certSiteWords(c.UsedBySites)
+			return nil, huma.Error409Conflict(fmt.Sprintf("%s %s this certificate too; it stays until %s another one", named, serves, has))
 		}
 		if err := s.acme.Remove(c.Name); err != nil {
 			return nil, err

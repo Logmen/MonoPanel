@@ -1,11 +1,14 @@
 package api
 
 import (
+	"crypto/tls"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -107,6 +110,33 @@ func TestHTTPOnlySiteDoesNotHoldItsCertificate(t *testing.T) {
 	}
 }
 
+// The 409 for a certificate a site serves names only what frees the site:
+// --cert auto does not when the certificate is the record of the site's own
+// name, which the next apply picks again (mp ssl rm went on refusing after
+// the advice was followed).
+func TestCertInUseHintFreesTheSite(t *testing.T) {
+	f := newSiteFixture(t)
+	site := f.createSite(map[string]any{"domain": "b.ttl.example.net", "user": "alex", "php_version": "8.4", "ssl": "auto"})
+	cert, key := testCert(t, "b.ttl.example.net")
+	var c certUsage
+	f.call(http.MethodPost, "/certificates/import", map[string]any{"certificate": cert, "private_key": key}, http.StatusCreated, &c)
+	status, raw := f.do(http.MethodDelete, "/certificates/"+itoa(c.ID), nil)
+	if status != http.StatusConflict || !strings.Contains(string(raw), "(mp site set <site> --cert <id|name>) or turn its SSL off (--ssl none)") || strings.Contains(string(raw), "auto") {
+		t.Fatalf("the advice: %d %s", status, raw)
+	}
+	var out struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodPatch, "/sites/"+site.Domain, map[string]any{"certificate": "auto"}, http.StatusAccepted, &out)
+	f.waitJob(out.JobID)
+	if status, raw := f.do(http.MethodDelete, "/certificates/"+itoa(c.ID), nil); status != http.StatusConflict {
+		t.Fatalf("--cert auto freed the record of the site's name: %d %s", status, raw)
+	}
+	f.call(http.MethodPatch, "/sites/"+site.Domain, map[string]any{"ssl": "none"}, http.StatusAccepted, &out)
+	f.waitJob(out.JobID)
+	f.call(http.MethodDelete, "/certificates/"+itoa(c.ID), nil, http.StatusNoContent, nil)
+}
+
 // A certificate past its NotAfter is reported as expired — by the list, by
 // id and by the doctor, which said "expires <date>" and "valid" after it had
 // (toolkit). The dates are the UTC day, named so.
@@ -156,6 +186,35 @@ func TestExpiredCertificateSaysSo(t *testing.T) {
 	}
 }
 
+// An expired certificate of the mail server's name is the mail server's
+// while no valid one covers the name: postfix and dovecot keep its files
+// until mail is applied again, so it is not "nothing uses it".
+func TestExpiredMailCertificateIsTheMailServers(t *testing.T) {
+	f := newSiteFixture(t)
+	if err := f.s.saveMailConfig(f.ctx, mailConfig{Installed: true, Hostname: "mail.ttl.example.net"}); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Date(2026, 11, 28, 16, 47, 52, 0, time.UTC)
+	for _, c := range []*store.Certificate{
+		{Name: "mail.ttl.example.net", Names: []string{"mail.ttl.example.net"}, Kind: store.CertKindACME, Status: store.CertValid, NotAfter: &past, CertPath: "/x/fullchain.pem", KeyPath: "/x/privkey.pem"},
+		{Name: "old.ttl.example.net", Names: []string{"old.ttl.example.net"}, Kind: store.CertKindCustom, Status: store.CertValid, NotAfter: &past, CertPath: "/y/fullchain.pem", KeyPath: "/y/privkey.pem"},
+	} {
+		if err := f.db.UpsertCertificate(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mail, _ := f.db.GetCertificateByName(f.ctx, "mail.ttl.example.net")
+	old, _ := f.db.GetCertificateByName(f.ctx, "old.ttl.example.net")
+	for name, want := range map[string]string{
+		"mail.ttl.example.net": "fail: expired on 2026-11-28 UTC; meant for the mail server: renew it (mp ssl renew " + itoa(mail.ID) + ")",
+		"old.ttl.example.net":  "warn: expired on 2026-11-28 UTC; nothing uses it: delete it (mp ssl rm " + itoa(old.ID) + ") or import a renewed one",
+	} {
+		if got := f.doctorCheck("certificate " + name); got != want {
+			t.Errorf("doctor %s: %q, want %q", name, got, want)
+		}
+	}
+}
+
 // mp site set --cert <name> means what mp ssl show <name> means: the record
 // of that name, else the one certificate that carries the name; several
 // carrying it is refused with their ids.
@@ -196,7 +255,9 @@ func TestSiteCertificateByName(t *testing.T) {
 
 // The panel's own self-signed certificate follows the host's names and
 // addresses (new.qaj.kz: after mp site move-ip it named the address the host
-// had given up); a certificate somebody else put in its place stays.
+// had given up, not the new one): made again when one of them is missing
+// from it, not for one it carries that the host no longer has; a
+// certificate somebody else put in its place stays.
 func TestSelfSignedPanelCertificateFollowsTheHost(t *testing.T) {
 	f := newFixture(t, func(c *config.Config) { c.Web.Hostname = "panel.example.com" })
 	if err := f.s.tls.Reload(); err != nil {
@@ -207,9 +268,8 @@ func TestSelfSignedPanelCertificateFollowsTheHost(t *testing.T) {
 	if first.Source != "selfsigned" || !slices.Contains(first.Certificate.Names, "panel.example.com") {
 		t.Fatalf("first: %+v", first)
 	}
-	// What the host had before: another address.
-	stale := append(LocalNames(cfg.Web.Hostname), "203.0.113.163")
-	if err := acme.WriteSelfSigned(cfg.TLSCertPath(), cfg.TLSKeyPath(), stale); err != nil {
+	// What the host had before: another name and another address.
+	if err := acme.WriteSelfSigned(cfg.TLSCertPath(), cfg.TLSKeyPath(), []string{"old.example.com", "203.0.113.163"}); err != nil {
 		t.Fatal(err)
 	}
 	var logged []string
@@ -227,6 +287,22 @@ func TestSelfSignedPanelCertificateFollowsTheHost(t *testing.T) {
 	if f.s.tls.Info().Certificate.Fingerprint != now.Certificate.Fingerprint || len(logged) != 0 {
 		t.Errorf("made again without a change: %v", logged)
 	}
+	// An address the certificate names and the host gave up (a VIP that
+	// went to the other node, a tunnel that is down) is no reason: it is
+	// served as it is, its fingerprint the one browsers accepted.
+	extra := append(LocalNames(cfg.Web.Hostname), "203.0.113.164")
+	if err := acme.WriteSelfSigned(cfg.TLSCertPath(), cfg.TLSKeyPath(), extra); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.tls.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	kept := f.s.tls.Info()
+	logged = nil
+	f.s.panelCertFollowsHost(func(format string, args ...any) { logged = append(logged, format) })
+	if f.s.tls.Info().Certificate.Fingerprint != kept.Certificate.Fingerprint || !slices.Contains(kept.Certificate.Names, "203.0.113.164") || len(logged) != 0 {
+		t.Errorf("made again for an address the host lost: %v %v", f.s.tls.Info().Certificate.Names, logged)
+	}
 
 	// An administrator's certificate under the name is served as it is.
 	cert, key := testCertOrg(t, "Example Ops", "panel.example.com")
@@ -241,6 +317,246 @@ func TestSelfSignedPanelCertificateFollowsTheHost(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(cfg.TLSCertPath()); string(b) != cert {
 		t.Error("an administrator's certificate was replaced")
+	}
+}
+
+// At its first start after the upgrade the API lists each name of a stored
+// certificate once (OpenSSL 4 copies the CN into the SAN, and 0.9.13 kept
+// both); once: the setting marks it done.
+func TestCertNamesRepairedOnceAtStart(t *testing.T) {
+	f := newSiteFixture(t)
+	dup := &store.Certificate{Name: "dup.example.com", Names: []string{"dup.example.com", "dup.example.com", "www.dup.example.com"}, Kind: store.CertKindCustom, Status: store.CertValid}
+	if err := f.db.UpsertCertificate(f.ctx, dup); err != nil {
+		t.Fatal(err)
+	}
+	f.s.repairCertNames(f.ctx)
+	if c, _ := f.db.GetCertificateByName(f.ctx, dup.Name); !slices.Equal(c.Names, []string{"dup.example.com", "www.dup.example.com"}) {
+		t.Errorf("names after the repair: %v", c.Names)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingCertNamesOnce); v != "1" {
+		t.Errorf("the setting: %q", v)
+	}
+	// Done once: a later start does not go through the records again.
+	if err := f.db.UpsertCertificate(f.ctx, dup); err != nil {
+		t.Fatal(err)
+	}
+	f.s.repairCertNames(f.ctx)
+	if c, _ := f.db.GetCertificateByName(f.ctx, dup.Name); len(c.Names) != 3 {
+		t.Errorf("repaired again: %v", c.Names)
+	}
+}
+
+// The addresses of virtual interfaces — Docker's and Podman's bridges and
+// veth pairs, libvirt's bridge, tunnels and WireGuard — are not the host's
+// names: each one that came or went made the certificate again. A bridge of
+// the host's own (br0) and an ordinary interface count.
+func TestHostAddrsLeaveVirtualInterfacesOut(t *testing.T) {
+	ipn := func(s string) net.Addr {
+		ip, n, err := net.ParseCIDR(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.IP = ip
+		return n
+	}
+	ifaces := []ifaceAddrs{
+		{name: "lo", addrs: []net.Addr{ipn("127.0.0.1/8"), ipn("::1/128")}},
+		{name: "eth0", addrs: []net.Addr{ipn("203.0.113.10/24"), ipn("fe80::1/64"), ipn("2001:db8::10/64"), ipn("2001:db8::99/64")}},
+		{name: "br0", addrs: []net.Addr{ipn("198.51.100.7/24")}},
+		{name: "docker0", addrs: []net.Addr{ipn("172.17.0.1/16")}},
+		{name: "br-3f2a9c1d0e4b", addrs: []net.Addr{ipn("172.18.0.1/16")}},
+		{name: "veth1a2b3c", addrs: []net.Addr{ipn("169.254.3.3/16")}},
+		{name: "podman0", addrs: []net.Addr{ipn("10.88.0.1/16")}},
+		{name: "virbr0", addrs: []net.Addr{ipn("192.168.122.1/24")}},
+		{name: "wg0", addrs: []net.Addr{ipn("10.8.0.1/24")}},
+		{name: "tun0", addrs: []net.Addr{ipn("10.9.0.1/24")}},
+		{name: "tap0", addrs: []net.Addr{ipn("10.10.0.1/24")}},
+		{name: "lxdbr0", addrs: []net.Addr{ipn("10.11.0.1/24")}},
+		{name: "incusbr0", addrs: []net.Addr{ipn("10.12.0.1/24")}},
+		{name: "lxcbr0", addrs: []net.Addr{ipn("10.0.3.1/24")}},
+		{name: "cni0", addrs: []net.Addr{ipn("10.42.0.1/24")}},
+		{name: "flannel.1", addrs: []net.Addr{ipn("10.42.0.0/32")}},
+		{name: "cali1a2b3c4d5e6", addrs: []net.Addr{ipn("10.43.0.1/32")}},
+		{name: "vxlan.calico", addrs: []net.Addr{ipn("10.44.0.1/32")}},
+		{name: "tunl0", addrs: []net.Addr{ipn("10.45.0.1/32")}},
+		{name: "cilium_host", addrs: []net.Addr{ipn("10.46.0.1/32")}},
+		{name: "kube-ipvs0", addrs: []net.Addr{ipn("10.96.0.1/32"), ipn("10.96.0.10/32")}},
+		{name: "tailscale0", addrs: []net.Addr{ipn("100.64.0.7/32")}},
+		{name: "ztabcdef12", addrs: []net.Addr{ipn("10.147.17.5/24")}},
+		// a VIP bound to lo (LVS-DR, a routed /32) is the host's
+		{name: "lo", addrs: []net.Addr{ipn("192.0.2.80/32")}},
+	}
+	got := hostAddrs(ifaces, map[string]bool{"2001:db8::99": true})
+	if want := []string{"203.0.113.10", "2001:db8::10", "198.51.100.7", "192.0.2.80"}; !slices.Equal(got, want) {
+		t.Errorf("addresses %v, want %v", got, want)
+	}
+}
+
+// mp setup says the self-signed certificate was made again only when the
+// panel serves it: behind a valid certificate of the hostname's own name, or
+// an administrator's wildcard in the database that covers it, it changes
+// nothing anybody sees.
+func TestPanelServesIssued(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) { c.Web.Hostname = "panel.wild.example.com" })
+	if PanelServesIssued(f.ctx, f.s.cfg, f.db) {
+		t.Fatal("no certificate at all")
+	}
+	// An account's wildcard does not serve the panel, nor does one whose
+	// key is not there.
+	uid, gid := 1501, 1501
+	bob := &store.User{Login: "bob", Role: store.RoleUser, Status: store.UserActive, UnixUID: &uid, UnixGID: &gid, Home: "/var/www/bob"}
+	if err := f.db.CreateUser(f.ctx, bob); err != nil {
+		t.Fatal(err)
+	}
+	wdir := t.TempDir()
+	wcert, wkey := testCert(t, "*.wild.example.com")
+	wc, wk := filepath.Join(wdir, "w.pem"), filepath.Join(wdir, "wk.pem")
+	_ = os.WriteFile(wc, []byte(wcert), 0o600)
+	_ = os.WriteFile(wk, []byte(wkey), 0o600)
+	until := time.Now().Add(30 * 24 * time.Hour)
+	if err := f.db.UpsertCertificate(f.ctx, &store.Certificate{Name: "bob.wild.example.com", Names: []string{"*.wild.example.com"}, Kind: store.CertKindCustom, Status: store.CertValid,
+		CertPath: wc, KeyPath: wk, NotAfter: &until, UserID: &bob.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if PanelServesIssued(f.ctx, f.s.cfg, f.db) {
+		t.Error("an account's wildcard")
+	}
+	if err := f.db.UpsertCertificate(f.ctx, &store.Certificate{Name: "wild.example.com", Names: []string{"*.wild.example.com"}, Kind: store.CertKindCustom, Status: store.CertValid,
+		CertPath: wc, KeyPath: wdir + "/none.pem", NotAfter: &until}); err != nil {
+		t.Fatal(err)
+	}
+	if PanelServesIssued(f.ctx, f.s.cfg, f.db) {
+		t.Error("a wildcard without its key")
+	}
+	if err := f.db.UpsertCertificate(f.ctx, &store.Certificate{Name: "wild.example.com", Names: []string{"*.wild.example.com"}, Kind: store.CertKindCustom, Status: store.CertValid,
+		CertPath: wc, KeyPath: wk, NotAfter: &until}); err != nil {
+		t.Fatal(err)
+	}
+	if !PanelServesIssued(f.ctx, f.s.cfg, f.db) {
+		t.Error("the administrator's wildcard that covers the hostname is not seen")
+	}
+	if err := f.s.tls.Reload(); err != nil || f.s.tls.Info().Source != "acme" {
+		t.Errorf("Reload serves %s (%v): it and PanelServesIssued disagree", f.s.tls.Info().Source, err)
+	}
+	if PanelServesIssued(f.ctx, f.s.cfg, nil) {
+		t.Error("without the database the wildcard is seen")
+	}
+
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.Web.Hostname = "Panel.Example.com."
+	if PanelServesIssued(f.ctx, cfg, nil) {
+		t.Fatal("no certificate at all")
+	}
+	dir := filepath.Join(cfg.DataDir, "certs", "panel.example.com")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cert, key := testCert(t, "panel.example.com")
+	if err := os.WriteFile(filepath.Join(dir, "fullchain.pem"), []byte(cert), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if PanelServesIssued(f.ctx, cfg, nil) {
+		t.Error("a certificate without its key")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "privkey.pem"), []byte(key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !PanelServesIssued(f.ctx, cfg, nil) {
+		t.Error("the hostname's certificate is not seen")
+	}
+	cfg.Web.Hostname = ""
+	if PanelServesIssued(f.ctx, cfg, nil) {
+		t.Error("no hostname")
+	}
+}
+
+// The address web.listen binds goes into the self-signed certificate
+// whatever its interface: a panel bound to its WireGuard address is opened
+// there and nowhere else, and LocalNames leaves wg0 out. Binding every
+// address adds nothing.
+func TestPanelNamesCarryTheListenAddress(t *testing.T) {
+	cfg := config.Default()
+	cfg.Web.Hostname = "panel.example.com"
+	for listen, want := range map[string]string{
+		"10.8.0.1:8443":      "10.8.0.1",
+		"[fd00:8::1]:8443":   "fd00:8::1",
+		":8443":              "",
+		"0.0.0.0:8443":       "",
+		"[::]:8443":          "",
+		"panel.example:8443": "",
+		"8443":               "",
+	} {
+		if got := listenAddr(listen); got != want {
+			t.Errorf("listenAddr(%q) = %q, want %q", listen, got, want)
+		}
+		cfg.Web.Listen = listen
+		names := PanelNames(cfg)
+		if names[0] != "panel.example.com" || (want != "" && !slices.Contains(names, want)) {
+			t.Errorf("listen %s: names %v", listen, names)
+		}
+	}
+	// A remake keeps the listen address: one missing from the certificate
+	// makes it stale, one there keeps it.
+	cfg.Web.Listen = "10.8.0.1:8443"
+	dir := t.TempDir()
+	cp, kp := filepath.Join(dir, "panel.crt"), filepath.Join(dir, "panel.key")
+	if err := acme.WriteSelfSigned(cp, kp, LocalNames(cfg.Web.Hostname)); err != nil {
+		t.Fatal(err)
+	}
+	if !acme.SelfSignedFileStale(cp, kp, PanelNames(cfg)) {
+		t.Error("a certificate without the listen address is not stale")
+	}
+	if err := acme.WriteSelfSigned(cp, kp, PanelNames(cfg)); err != nil {
+		t.Fatal(err)
+	}
+	if acme.SelfSignedFileStale(cp, kp, PanelNames(cfg)) {
+		t.Error("a certificate with the listen address is stale")
+	}
+}
+
+// Reloads run one at a time: one may write the self-signed fallback, and
+// two writing at once could leave the key of one next to the certificate of
+// the other.
+func TestCertHolderReloadsOneAtATime(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) { c.Web.Hostname = "panel.example.com" })
+	h := f.s.tls
+	h.mu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- h.Reload() }()
+	select {
+	case err := <-done:
+		h.mu.Unlock()
+		t.Fatalf("a Reload ran while another held the holder: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	h.mu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	// Many at once with a stale fallback, which the first makes again: each
+	// one succeeds, and the pair on disk goes together.
+	if err := acme.WriteSelfSigned(f.s.cfg.TLSCertPath(), f.s.cfg.TLSKeyPath(), []string{"old.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- h.Reload()
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := tls.LoadX509KeyPair(f.s.cfg.TLSCertPath(), f.s.cfg.TLSKeyPath()); err != nil {
+		t.Errorf("the pair on disk: %v", err)
 	}
 }
 

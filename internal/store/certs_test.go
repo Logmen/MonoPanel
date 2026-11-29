@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 )
@@ -145,6 +146,43 @@ func TestCertSerialMigration(t *testing.T) {
 		if c, err := db.GetCertificateByName(ctx, name); err != nil || c.Serial != want {
 			t.Errorf("%s: serial %q (%v), want %q", name, c.Serial, err, want)
 		}
+	}
+}
+
+// Records of certificates OpenSSL 4 made list their first name twice (it
+// copies the CN into the SAN): CertNamesOnce lists each name once, the first
+// spelling kept, and leaves the other records as they are.
+func TestCertNamesOnce(t *testing.T) {
+	ctx := context.Background()
+	db := openTest(t)
+	for name, names := range map[string][]string{
+		"a.example.com": {"a.example.com", "a.example.com", "www.a.example.com"},
+		"b.example.com": {"B.example.com", "www.b.example.com", "b.example.com.", "2001:db8::1", "2001:db8:0::1"},
+		"c.example.com": {"c.example.com", "www.c.example.com"},
+	} {
+		if err := db.UpsertCertificate(ctx, &Certificate{Name: name, Names: names}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, _ := db.GetCertificateByName(ctx, "c.example.com")
+	changed, err := db.CertNamesOnce(ctx)
+	if err != nil || !slices.Equal(changed, []string{"a.example.com", "b.example.com"}) && !slices.Equal(changed, []string{"b.example.com", "a.example.com"}) {
+		t.Fatalf("changed %v (%v)", changed, err)
+	}
+	for name, want := range map[string][]string{
+		"a.example.com": {"a.example.com", "www.a.example.com"},
+		"b.example.com": {"B.example.com", "www.b.example.com", "2001:db8::1"},
+		"c.example.com": {"c.example.com", "www.c.example.com"},
+	} {
+		if c, err := db.GetCertificateByName(ctx, name); err != nil || !slices.Equal(c.Names, want) {
+			t.Errorf("%s: %v (%v), want %v", name, c.Names, err, want)
+		}
+	}
+	if after, _ := db.GetCertificateByName(ctx, "c.example.com"); after.UpdatedAt != before.UpdatedAt {
+		t.Error("a record without a repeat was written")
+	}
+	if changed, err := db.CertNamesOnce(ctx); err != nil || len(changed) != 0 {
+		t.Errorf("again: %v %v", changed, err)
 	}
 }
 

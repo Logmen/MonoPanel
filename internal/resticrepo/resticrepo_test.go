@@ -1,6 +1,9 @@
 package resticrepo
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The rules the API registers a target by and the agent runs restic by: a
 // local directory clean, without whitespace and outside the system's
@@ -31,5 +34,30 @@ func TestCheck(t *testing.T) {
 	}
 	if r, err := ParseSFTP("sftp://backup@backup.example.com:2222//srv/restic"); err != nil || r.User != "backup" || r.Host != "backup.example.com" || r.Port != "2222" {
 		t.Errorf("sftp URL: %+v %v", r, err)
+	}
+}
+
+// A new target's repository is not in the panel's data directory (the agent
+// does not check it: one registered before keeps running); the agent's
+// directories are refused by Check already.
+func TestCheckNew(t *testing.T) {
+	const data = "/var/lib/monopanel"
+	for _, repo := range []string{data, data + "/backups", data + "/backups/cache/x"} {
+		if err := CheckNew(repo, data); err == nil {
+			t.Errorf("%q accepted", repo)
+		}
+	}
+	for _, repo := range []string{"/var/lib/monopanel-backups", "/var/backups/monopanel", "s3:https://s3.example.com/var/lib/monopanel", "sftp:backup@host:/var/lib/monopanel"} {
+		if err := CheckNew(repo, data); err != nil {
+			t.Errorf("%q refused: %v", repo, err)
+		}
+	}
+	if err := Check("/var/lib/monopanel-agent", "/var/www", "/etc/monopanel"); err == nil || !strings.Contains(err.Error(), "/var/lib/monopanel-agent is the agent's own") {
+		t.Errorf("the agent's state directory: %v", err)
+	}
+	// What the agent runs restic by: a target of an older panel in the
+	// data directory keeps working.
+	if err := Check(data+"/backups/repo", "/var/www", "/etc/monopanel"); err != nil {
+		t.Errorf("the agent refuses a repository it ran before: %v", err)
 	}
 }

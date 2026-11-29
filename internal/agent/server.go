@@ -131,6 +131,7 @@ func (s *Server) Handler() http.Handler {
 	r.Post("/v1/file/read", handle(s.readFile))
 	r.Post("/v1/user/password", handle(s.setUnixPassword))
 	r.Post("/v1/user/remove", handle(s.removeUnixUser))
+	r.Post("/v1/users/kept", handle(s.keptFiles))
 	r.Post("/v1/runas", handle(s.runAsUser))
 	r.Post("/v1/service", handle(s.service))
 	r.Post("/v1/pkg", handle(s.pkg))

@@ -147,6 +147,44 @@ type EnsureUnixUserResponse struct {
 	HomeKept bool `json:"home_kept,omitempty"`
 }
 
+// KeptFilesRequest asks what the web root holds that no account owns (the
+// doctor's "kept files").
+type KeptFilesRequest struct{}
+
+// KeptFile is an entry of the web root, at most two levels deep (where the
+// id allocator looks), that no account owns: a home as a removal left it
+// (Home), or an entry whose owner or group is a number no user or group has.
+// A home named like a login nobody has whose numbers are another account's
+// is one too (Home, Account).
+type KeptFile struct {
+	Path string `json:"path"`
+	UID  int    `json:"uid"`
+	GID  int    `json:"gid"`
+	// NoUser and NoGroup: no user has UID, no group GID.
+	NoUser  bool `json:"no_user,omitempty"`
+	NoGroup bool `json:"no_group,omitempty"`
+	// Mode is the entry's permission bits, with setuid, setgid and sticky.
+	Mode  uint32 `json:"mode"`
+	IsDir bool   `json:"is_dir"`
+	// Home: a directory of the web root itself named like a login, as a
+	// removal left it — root:root 0700 (retireKept), or its top owned by a
+	// number nobody has (older panels) — which an account made under that
+	// login takes back. What lies in it is not listed.
+	Home bool `json:"home,omitempty"`
+	// Account: the home of a login no user has, its owner or group being
+	// the numbers of this other account — a home kept when up to 0.9.13
+	// useradd gave the removed account's numbers to the next account made,
+	// and with them the home.
+	Account string `json:"account,omitempty"`
+}
+
+// KeptFilesResponse lists them, the first KeptFilesMax; More counts the
+// rest.
+type KeptFilesResponse struct {
+	Entries []KeptFile `json:"entries"`
+	More    int        `json:"more,omitempty"`
+}
+
 // ServiceRequest acts on a systemd unit.
 type ServiceRequest struct {
 	Unit   string `json:"unit"`

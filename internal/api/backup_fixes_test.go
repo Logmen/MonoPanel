@@ -96,8 +96,15 @@ func TestBackupTargetCreateChecks(t *testing.T) {
 		json.Unmarshal(raw, &res) //nolint:errcheck // checked by the caller
 		return res
 	}
-	for _, repo := range []string{"/run/tbk", "/var/backups/tbk r2", f.s.cfg.WWWRoot, f.s.cfg.WWWRoot + "/alex/bk", "/var/backups/x/", "/var/backups//x", "/", "/etc/backups", "/var/lib/monopanel-agent/repo", "relative"} {
+	for _, repo := range []string{"/run/tbk", "/var/backups/tbk r2", f.s.cfg.WWWRoot, f.s.cfg.WWWRoot + "/alex/bk", "/var/backups/x/", "/var/backups//x", "/", "/etc/backups", "/var/lib/monopanel-agent/repo", "/var/lib/monopanel-agent", "relative"} {
 		create(map[string]any{"name": "tbk", "repository": repo}, http.StatusUnprocessableEntity)
+	}
+	// The panel's data directory, and anything in it: restic's cache and
+	// the backups' staging are there, which the panel clears itself.
+	for _, repo := range []string{f.s.cfg.DataDir, filepath.Join(f.s.cfg.DataDir, "backups", "repo")} {
+		if status, raw := f.do(http.MethodPost, "/backups/targets", map[string]any{"name": "tbk", "type": "local", "repository": repo}); status != http.StatusUnprocessableEntity || !strings.Contains(string(raw), "is the panel's data directory") {
+			t.Errorf("%s: %d %s", repo, status, raw)
+		}
 	}
 	create(map[string]any{"name": "tbk", "type": "sftp", "repository": "sftp:-oProxyCommand=id:/x"}, http.StatusUnprocessableEntity)
 	create(map[string]any{"name": "tbk", "type": "sftp", "repository": "/var/backups/tbk"}, http.StatusUnprocessableEntity)
@@ -115,6 +122,40 @@ func TestBackupTargetCreateChecks(t *testing.T) {
 	}
 	create(map[string]any{"name": "s3", "type": "s3", "repository": "s3:https://s3.example.com/bucket"}, http.StatusCreated)
 	create(map[string]any{"name": "tbk2", "type": "sftp", "repository": "sftp:backup@203.0.113.7:/srv/restic"}, http.StatusCreated)
+	// What the panel sets itself is not taken from the extra environment,
+	// which would win: a RESTIC_REPOSITORY there sent the runs into the
+	// data directory past the checks above.
+	for k, v := range map[string]string{"RESTIC_REPOSITORY": filepath.Join(f.s.cfg.DataDir, "bypass"), "RESTIC_PASSWORD": "other", "RESTIC_CACHE_DIR": "/tmp/c"} {
+		if status, raw := f.do(http.MethodPost, "/backups/targets", map[string]any{"name": "tbk-env", "type": "local", "repository": "/var/backups/tbk-env", "env": map[string]string{k: v}}); status != http.StatusUnprocessableEntity || !strings.Contains(string(raw), "env "+k+": the panel ") {
+			t.Errorf("env %s: %d %s", k, status, raw)
+		}
+	}
+	if _, err := f.db.GetBackupTarget(f.ctx, "tbk-env"); err == nil {
+		t.Error("a target with the panel's own variables in its environment was registered")
+	}
+	create(map[string]any{"name": "s3-env", "type": "s3", "repository": "s3:https://s3.example.com/b2", "env": map[string]string{"AWS_ACCESS_KEY_ID": "id", "RESTIC_COMPRESSION": "max"}}, http.StatusCreated)
+}
+
+// A target an older panel registered in the panel's data directory, which a
+// new one may not be, keeps backing up there.
+func TestBackupTargetInTheDataDirectoryKeepsRunning(t *testing.T) {
+	f := newSiteFixture(t)
+	r := &resticCalls{}
+	f.agent.ToolHook = r.hook
+	pw, err := f.s.secrets.Encrypt("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := filepath.Join(f.s.cfg.DataDir, "repo")
+	if err := f.db.CreateBackupTarget(f.ctx, &store.BackupTarget{Name: "old", Type: "local", Repository: repo, PasswordEnc: pw, KeepDaily: 7, KeepWeekly: 4, KeepMonthly: 3, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if j := f.runBackup("old", "user:alex"); j.Status != store.JobDone {
+		t.Fatalf("backup: %s %s", j.Status, j.Error)
+	}
+	if calls := r.list(); len(calls) == 0 || !strings.HasPrefix(calls[0], repo+" ") {
+		t.Errorf("restic calls: %v", calls)
+	}
 }
 
 // A target is found by its name before its id, and the jobs find theirs by

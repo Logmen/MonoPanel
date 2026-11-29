@@ -197,6 +197,9 @@ type Agent struct {
 	RunAsHook func(req agent.RunAsUserRequest) *agent.RunAsUserResponse
 	// Dirs answers agent.ListDir: directory path -> names inside it.
 	DirEntries map[string][]string
+	// Kept answers agent.KeptFiles: what the web root holds that no
+	// account owns (none by default).
+	Kept []agent.KeptFile
 	// MemTotalBytes is the RAM agent.SystemInfo reports (0 by default),
 	// Container the container it says it runs in ("" for none).
 	MemTotalBytes uint64
@@ -882,6 +885,9 @@ func (a *Agent) respond(path string, body []byte) any {
 			a.aptUpdated(out, true)
 		}
 		return agent.PkgResponse{Installed: versions, Output: out}
+
+	case "/v1/users/kept":
+		return agent.KeptFilesResponse{Entries: append([]agent.KeptFile{}, a.Kept...)}
 
 	case "/v1/dir/list":
 		var req agent.ListDirRequest

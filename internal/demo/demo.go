@@ -140,7 +140,7 @@ func Prepare(ctx context.Context, o Options) error {
 	if err := os.WriteFile(cfg.SecretKeyFile, []byte(hex.EncodeToString(key)+"\n"), 0o600); err != nil {
 		return err
 	}
-	if _, err := api.EnsureSelfSigned(cfg.TLSCertPath(), cfg.TLSKeyPath(), api.LocalNames(cfg.Web.Hostname)); err != nil {
+	if _, err := api.EnsureSelfSigned(cfg.TLSCertPath(), cfg.TLSKeyPath(), api.PanelNames(cfg)); err != nil {
 		return err
 	}
 	db, err := store.Open(ctx, cfg.DBPath())

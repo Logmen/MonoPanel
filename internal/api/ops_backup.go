@@ -188,6 +188,9 @@ func (s *Server) registerBackups() {
 		if err := resticrepo.Check(b.Repository, s.cfg.WWWRoot, s.cfg.ConfigDir); err != nil {
 			return nil, huma.Error422UnprocessableEntity("the repository " + strconv.Quote(b.Repository) + " is not allowed: " + err.Error())
 		}
+		if err := resticrepo.CheckNew(b.Repository, s.cfg.DataDir); err != nil {
+			return nil, huma.Error422UnprocessableEntity("the repository " + strconv.Quote(b.Repository) + " is not allowed: " + err.Error())
+		}
 		keep := func(v *int, def int) int {
 			if v == nil {
 				return def
@@ -201,6 +204,20 @@ func (s *Server) registerBackups() {
 		for k := range b.Env {
 			if !envKeyRe.MatchString(k) {
 				return nil, huma.Error422UnprocessableEntity("invalid env key " + k)
+			}
+			// The panel sets these itself (resticEnv), and one in the extra
+			// environment would win: RESTIC_REPOSITORY would send the runs
+			// to a repository the checks above never saw (the panel's data
+			// directory), with the target listing another, and
+			// RESTIC_PASSWORD would make the password the panel keeps — and
+			// says it generated — not the one that opens it.
+			switch k {
+			case "RESTIC_REPOSITORY":
+				return nil, huma.Error422UnprocessableEntity("env RESTIC_REPOSITORY: the panel sets it from the target's repository; give the repository with --repo")
+			case "RESTIC_PASSWORD":
+				return nil, huma.Error422UnprocessableEntity("env RESTIC_PASSWORD: the panel sets it from the target's password; give it with --password-stdin")
+			case "RESTIC_CACHE_DIR":
+				return nil, huma.Error422UnprocessableEntity("env RESTIC_CACHE_DIR: the panel keeps restic's cache in a directory of its own")
 			}
 		}
 		password := b.Password
