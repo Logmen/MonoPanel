@@ -628,7 +628,11 @@ func (s *Server) strayShareNotes(recs []agent.ShareRecordState, named map[string
 // binds them at its start — and a folder the agent refuses to bind (its
 // owner swapped it for a symlink, say) stays unmounted: the line says which,
 // and why — as it does one where the agent keeps another folder than the
-// share's (refreshShareMounts binds the share's own there). It also names a
+// share's (refreshShareMounts binds the share's own there). A share whose
+// last apply failed while the folder was bound — the owner swapped it for a
+// symlink since, and mp site fix or the panel's start was refused — keeps
+// the directory bound before, which is not at the share's path any more:
+// it is named too, with why, as its status says. The line also names a
 // folder the agent still keeps that no share names any more: the panel's
 // start unbinds those, all but one in use, say. nil without either.
 func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
@@ -687,6 +691,11 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 				why = "another folder is mounted there, " + other
 				if sh.LastError != "" {
 					why += " (" + sh.LastError + ")"
+				}
+			case sh.Status == "failed":
+				why = "its last apply failed, and the directory bound before stays mounted"
+				if sh.LastError != "" {
+					why = sh.LastError + "; the directory bound before stays mounted"
 				}
 			default:
 				continue
