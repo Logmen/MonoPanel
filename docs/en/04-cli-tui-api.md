@@ -208,7 +208,9 @@ mp app list | show | start | stop | restart | logs [-n 100] | rm <name>   # cron
                                      # rewrites the stored commands once with a single % (date +%%F becomes date +%F; app.update by
                                      # system in the audit log), and a %% typed after that reaches the program as %%. systemd specifiers
                                      # (%h, %n…) are no longer expanded: the same start names the commands that had them in the log and
-                                     # the audit log (specifiers: "%h = /var/www/alex"). Apps from MonoPanel 0.9.13 and older move the
+                                     # the audit log with what systemd gave for them (specifiers: "%h = /root": an app's unit is a system
+                                     # unit, and %h, %u, %U, %g, %G are those of root, whom systemd runs as, not of the account's
+                                     # User=; who expected the account's home writes its path). Apps from MonoPanel 0.9.13 and older move the
                                      # same way (mp migrate): the plan and the job's log name those commands.
                                      # add, set, start and restart watch the service for another second and
                                      # a half: one that stopped right away (the command does not run, exits at once) is failed, with

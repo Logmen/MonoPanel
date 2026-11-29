@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"monopanel/internal/apitypes"
@@ -56,27 +55,21 @@ func unescapeAppCommand(command string) (string, []string) {
 }
 
 // specifierHint is a specifier with what systemd gave for it in the app's
-// unit — a system service run as the account (User=, Group=) — where that is
-// a fixed value: "%h = /var/www/alex". The others (the boot id, the kernel,
-// os-release fields …) are named alone.
-func (s *Server) specifierHint(a *store.App, u *store.User, spec string) string {
+// unit where that is a fixed value: "%h = /root". The unit is a system service
+// run as the account (User=, Group=), and systemd.unit(5) resolves the
+// specifiers of a user (%u, %U, %g, %G, %h, %s) to the user running the
+// service manager, not to User=: for the system manager that is root, so a
+// command of 0.9.13 that said %h got /root, not the account's home (the
+// testbed's upgrade from 0.9.13 shows it). The others (the boot id, the
+// kernel, os-release fields …) are named alone.
+func (s *Server) specifierHint(a *store.App, spec string) string {
 	unit := a.Unit()
 	values := map[string]string{
 		"%n": unit, "%N": strings.TrimSuffix(unit, ".service"), "%p": strings.TrimSuffix(unit, ".service"),
-		"%u": a.Login, "%g": a.Login, "%i": "", "%I": "",
+		"%u": "root", "%g": "root", "%U": "0", "%G": "0", "%h": "/root", "%s": "/bin/sh",
+		"%i": "", "%I": "",
 		"%t": "/run", "%S": "/var/lib", "%C": "/var/cache", "%L": "/var/log", "%E": "/etc",
 		"%T": "/tmp", "%V": "/var/tmp", "%D": "/usr/share",
-	}
-	if u != nil {
-		if u.Home != "" {
-			values["%h"] = u.Home
-		}
-		if u.UnixUID != nil {
-			values["%U"] = strconv.Itoa(*u.UnixUID)
-		}
-		if u.UnixGID != nil {
-			values["%G"] = strconv.Itoa(*u.UnixGID)
-		}
 	}
 	if s.machineName != nil {
 		if host, err := s.machineName(); err == nil {
@@ -103,12 +96,12 @@ type appCommandMove struct {
 	specifiers []string
 }
 
-func (s *Server) appCommandMove(a *store.App, u *store.User) (appCommandMove, bool) {
+func (s *Server) appCommandMove(a *store.App) (appCommandMove, bool) {
 	m := appCommandMove{was: a.Command}
 	var specs []string
 	m.command, specs = unescapeAppCommand(a.Command)
 	for _, spec := range specs {
-		m.specifiers = append(m.specifiers, s.specifierHint(a, u, spec))
+		m.specifiers = append(m.specifiers, s.specifierHint(a, spec))
 	}
 	return m, m.command != m.was || len(m.specifiers) > 0
 }
@@ -154,8 +147,7 @@ func (s *Server) MoveAppCommands(ctx context.Context) {
 		return
 	}
 	for _, a := range apps {
-		u, _ := s.db.GetUserByID(ctx, a.UserID)
-		m, moved := s.appCommandMove(a, u)
+		m, moved := s.appCommandMove(a)
 		if !moved {
 			continue
 		}
@@ -191,8 +183,8 @@ func bundleAppsForSystemd(b *apitypes.MigrationBundle) bool {
 // importAppCommand moves the command of an app that comes from MonoPanel 0.9.13
 // or older (bundleAppsForSystemd) as MoveAppCommands moves a stored one, before
 // the app is made here: the lines say what changed and what to check.
-func (s *Server) importAppCommand(app *store.App, u *store.User, logf func(string, ...any)) (appCommandMove, bool) {
-	m, moved := s.appCommandMove(app, u)
+func (s *Server) importAppCommand(app *store.App, logf func(string, ...any)) (appCommandMove, bool) {
+	m, moved := s.appCommandMove(app)
 	if !moved {
 		return m, false
 	}

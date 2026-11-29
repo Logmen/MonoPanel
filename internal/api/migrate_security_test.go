@@ -1255,7 +1255,7 @@ func TestMigrationMovesAppCommandsOf0913(t *testing.T) {
 			if len(entries) != 1 || entries[0].Actor != "system" || entries[0].Target != "evil/web" || entries[0].Details["was"] != of0913 || entries[0].Details["command"] != c.command {
 				t.Fatalf("audit: %+v", entries)
 			}
-			if !strings.Contains(job.Log, "app web: the command wrote a % as %%") || !strings.Contains(job.Log, "(%h = "+u.Home+")") {
+			if !strings.Contains(job.Log, "app web: the command wrote a % as %%") || !strings.Contains(job.Log, "(%h = /root)") {
 				t.Fatalf("the job's log does not name the move:\n%s", job.Log)
 			}
 		})

@@ -173,10 +173,13 @@ func TestMoveAppCommandsUnescapesPercentsOnce(t *testing.T) {
 	if len(entries) != 2 || bot.Details["was"] != bot0913 || bot.Details["command"] != botMoved || spec.Details["command"] != spec0913 || spec.Details["was"] != nil {
 		t.Fatalf("audit: %+v", entries)
 	}
-	if got := fmt.Sprint(bot.Details["specifiers"]); got != "[%h = "+u.Home+" %n = monopanel-app-alex-bot.service]" {
+	// What systemd gave them in the app's unit, a system service: %h and %u
+	// are those of the service manager's user, root, whatever User= says
+	// (systemd.unit(5)), not the account's home and login.
+	if got := fmt.Sprint(bot.Details["specifiers"]); got != "[%h = /root %n = monopanel-app-alex-bot.service]" {
 		t.Errorf("the specifiers of bot: %s", got)
 	}
-	if got := fmt.Sprint(spec.Details["specifiers"]); got != "[%u = alex]" {
+	if got := fmt.Sprint(spec.Details["specifiers"]); got != "[%u = root]" {
 		t.Errorf("the specifiers of spec: %s", got)
 	}
 	// Once: the %% left now is a % 0.9.13 wrote as %%%%, and one typed since
