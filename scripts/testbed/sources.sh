@@ -8,6 +8,8 @@
 #   sources.sh install bitrixvm|bitrixvm7|fastpanel        put the panel on a fresh VM (testbed.sh up <name> first)
 #   sources.sh seed bitrixvm|bitrixvm7|fastpanel [FROM]    populate it with sites taken from a MonoPanel VM
 #                                                          (FROM defaults to alma9; needs `testbed.sh cms FROM` there)
+#   sources.sh renew fastpanel [FROM]                      a new Let's Encrypt certificate for the seeded wp. site
+#                                                          (DNS-01 through FROM, alma9 by default), in place
 #   sources.sh migrate bitrixvm|bitrixvm7|fastpanel DST    mp migrate plan + run from the MonoPanel VM DST, with checks
 #
 # Passwords the seeding invents land in .dev/sources.txt (git-ignored).
@@ -253,6 +255,37 @@ CRON"
 	log "fastpanel: seeded (account shop, sites wp.$(fqdn fastpanel) and app.$(fqdn fastpanel), database shop_wp)"
 }
 
+# renew_fastpanel gives the seeded wp. site a new Let's Encrypt certificate
+# in place, through FROM (DNS-01), as the seed got the first one. The seed
+# issues it once, and FASTPANEL, licence-locked here, renews nothing: some
+# 76 days on, the migration carries a certificate near its end and the
+# doctor of its target warns, once it has run out it fails. A new seed is no
+# cure, since the rows are there already. The files under /var/www/httpd-cert
+# keep the name the certificate's row gives them, and the row gets the new
+# certificate's end, as FASTPANEL keeps it.
+renew_fastpanel() {
+	local from=$1 h name cert end
+	h=$(vm fastpanel); name="wp.$(fqdn fastpanel)"
+	cert=$(ssh -o BatchMode=yes "$h" "sqlite3 /usr/local/fastpanel2/app/db/fastpanel2.db \"SELECT name FROM certificate WHERE type='letsencrypt' AND common_name='$name'\"")
+	[ -n "$cert" ] && [ "$(wc -l <<<"$cert")" = 1 ] || die "fastpanel: no single Let's Encrypt certificate row for $name: seed it first (sources.sh seed fastpanel)"
+	log "fastpanel: a new Let's Encrypt certificate for $name through $from (DNS-01)"
+	# FROM is reset by every run of the matrix; one a renew left there before is renewed
+	ssh -o BatchMode=yes "$(vm "$from")" "if test -f /var/lib/monopanel/certs/$name/fullchain.pem; then mp ssl renew $name; else mp ssl issue $name --dns cf; fi >/dev/null"
+	ssh -o BatchMode=yes "$(vm "$from")" "cat /var/lib/monopanel/certs/$name/fullchain.pem" | ssh -o BatchMode=yes "$h" "cat > /var/www/httpd-cert/$cert.crt.new"
+	ssh -o BatchMode=yes "$(vm "$from")" "cat /var/lib/monopanel/certs/$name/privkey.pem" | ssh -o BatchMode=yes "$h" "umask 077; cat > /var/www/httpd-cert/$cert.key.new"
+	# the pair goes in only when the key is the certificate's, and both whole
+	end=$(ssh -o BatchMode=yes "$h" "set -e; cd /var/www/httpd-cert
+[ \"\$(openssl x509 -in $cert.crt.new -noout -pubkey)\" = \"\$(openssl pkey -in $cert.key.new -pubout)\" ]
+chmod 644 $cert.crt.new; chmod 600 $cert.key.new
+mv -f $cert.crt.new $cert.crt; mv -f $cert.key.new $cert.key
+date -u -d \"\$(openssl x509 -in $cert.crt -noout -enddate | cut -d= -f2)\" '+%F %T+00:00'") || {
+		ssh -o BatchMode=yes "$h" "rm -f /var/www/httpd-cert/$cert.crt.new /var/www/httpd-cert/$cert.key.new"
+		die "fastpanel: the certificate from $from did not go in (its key does not match, or a file came short)"
+	}
+	ssh -o BatchMode=yes "$h" "sqlite3 /usr/local/fastpanel2/app/db/fastpanel2.db \"UPDATE certificate SET expired_at='$end' WHERE name='$cert'\""
+	log "fastpanel: $name renewed, good until $end"
+}
+
 # ------------------------------------------------------------- migrate ----
 
 # key_access lets DST's root ssh into the source VM (the migration runs
@@ -323,6 +356,7 @@ cmd=${1:-}; shift || true
 case "$cmd" in
 install) case "${1:-}" in bitrixvm | bitrixvm7) install_bitrixvm "$1" ;; fastpanel) install_fastpanel ;; *) die "install bitrixvm|bitrixvm7|fastpanel" ;; esac ;;
 seed) case "${1:-}" in bitrixvm | bitrixvm7) seed_bitrixvm "$1" "${2:-alma9}" ;; fastpanel) seed_fastpanel "${2:-alma9}" ;; *) die "seed bitrixvm|bitrixvm7|fastpanel [FROM]" ;; esac ;;
+renew) [ "${1:-}" = fastpanel ] || die "renew fastpanel [FROM]"; renew_fastpanel "${2:-alma9}" ;;
 migrate) [ $# -eq 2 ] || die "migrate bitrixvm|bitrixvm7|fastpanel DST"; case "$1" in bitrixvm | bitrixvm7) migrate_bitrixvm "$1" "$2" ;; fastpanel) migrate_fastpanel "$2" ;; *) die "migrate bitrixvm|bitrixvm7|fastpanel DST" ;; esac ;;
-*) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+*) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

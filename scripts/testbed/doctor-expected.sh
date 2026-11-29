@@ -45,5 +45,6 @@ expect ' mail=none$' 'sendmail' '^PHP sites send mail through /usr/sbin/sendmail
 # panel does not renew is exactly what it has to name. A rule would only put
 # the day off: once it has run out while a site serves it, the doctor fails
 # the line ([FAIL] … expired …), and no rule here can allow a failure. The
-# cure is at the source: seed it again (sources.sh seed fastpanel <a VM reset
-# since>, which issues a new certificate) before it has two weeks left.
+# cure is at the source: sources.sh renew fastpanel gives it a new
+# certificate in place (a new seed stops at the rows already there), before
+# it has two weeks left.

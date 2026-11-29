@@ -4,6 +4,12 @@
 # substituted there); the panel itself is licence-locked on the testbed.
 import sqlite3, datetime, subprocess, os
 subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-keyout","/tmp/app-self.key","-out","/tmp/app-self.crt","-days","30","-subj","/CN=app.@ZONE@"], check=True, capture_output=True)
+# expired_at as FASTPANEL keeps it: the certificate's own end (a date
+# written here once went stale with the first new certificate)
+def not_after(pem):
+    out = subprocess.run(["openssl", "x509", "-in", pem, "-noout", "-enddate"], check=True, capture_output=True, text=True).stdout
+    end = datetime.datetime.strptime(out.strip().split("=", 1)[1], "%b %d %H:%M:%S %Y %Z")
+    return end.strftime("%Y-%m-%d %H:%M:%S+00:00")
 c = sqlite3.connect("/usr/local/fastpanel2/app/db/fastpanel2.db")
 cur = c.cursor()
 now = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
@@ -27,9 +33,9 @@ dbid = cur.lastrowid
 cur.execute("INSERT INTO database_user (owner_id, server_id, login, crypted_password, allow_remote_connection, created_at) VALUES (?,?,?,?,?,?)", (owner, 1, "shop_wp", "encrypted-in-fastpanel", 0, now))
 uid = cur.lastrowid
 cur.execute("INSERT INTO datbases_users (user_id, database_id) VALUES (?,?)", (uid, dbid))
-cur.execute("INSERT INTO certificate (owner_id, name, wildcard, type, common_name, alternative_names, virtualhost_id, enabled, created_at, expired_at) VALUES (?,?,?,?,?,?,?,?,?,?)", (owner, "@CERT@", 0, "letsencrypt", "wp.@ZONE@", "", wp, 1, now, "2026-12-11 00:00:00+00:00"))
+cur.execute("INSERT INTO certificate (owner_id, name, wildcard, type, common_name, alternative_names, virtualhost_id, enabled, created_at, expired_at) VALUES (?,?,?,?,?,?,?,?,?,?)", (owner, "@CERT@", 0, "letsencrypt", "wp.@ZONE@", "", wp, 1, now, not_after("/var/www/httpd-cert/@CERT@.crt")))
 cur.execute("UPDATE site SET certificate_id=? WHERE id=?", (cur.lastrowid, wp))
-cur.execute("INSERT INTO certificate (owner_id, name, wildcard, type, common_name, alternative_names, private_key, certificate, chain, virtualhost_id, enabled, created_at, expired_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (owner, "app.@ZONE@_self_02", 0, "exists", "app.@ZONE@", "", open("/tmp/app-self.key").read(), open("/tmp/app-self.crt").read(), "", app, 1, now, "2026-10-12 00:00:00+00:00"))
+cur.execute("INSERT INTO certificate (owner_id, name, wildcard, type, common_name, alternative_names, private_key, certificate, chain, virtualhost_id, enabled, created_at, expired_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (owner, "app.@ZONE@_self_02", 0, "exists", "app.@ZONE@", "", open("/tmp/app-self.key").read(), open("/tmp/app-self.crt").read(), "", app, 1, now, not_after("/tmp/app-self.crt")))
 cur.execute("UPDATE site SET certificate_id=? WHERE id=?", (cur.lastrowid, app))
 cur.execute("INSERT INTO task (minute, hour, day_of_month, month, day_of_week, command, enabled, owner_id, vhost_id, commentss, createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?)", ("*/10", "*", "*", "*", "*", "/var/www/shop/data/bin/php /var/www/shop/data/www/wp.@ZONE@/wp-cron.php", 1, owner, wp, "", now))
 cur.execute("INSERT INTO email_domain (owner_id, site_id, name, dkim, enabled, created_at) VALUES (?,?,?,?,?,?)", (owner, wp, "wp.@ZONE@", 0, 1, now))
