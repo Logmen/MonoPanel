@@ -677,10 +677,15 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 			c := check("shared folders", "warn", fmt.Sprintf("the agent does not say whether they are mounted: %v", err))
 			return &c
 		}
-		var missing []string
+		// missing: nothing of the folder's at its mount point; failing: the
+		// folder's last apply failed while it stays mounted (the agent
+		// refused it once it was bound, or its mode or ACLs could not be
+		// set), which is no "not mounted".
+		var missing, failing []string
 		for i, e := range res.Entries {
 			sh := listed[i]
 			var why string
+			bad := &missing
 			switch other, another := keptOther(kept, points[i], targets[i]); {
 			case !e.Mounted:
 				why = "not mounted"
@@ -693,6 +698,7 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 					why += " (" + sh.LastError + ")"
 				}
 			case sh.Status == "failed":
+				bad = &failing
 				why = "its last apply failed, and the directory bound before stays mounted"
 				if sh.LastError != "" {
 					why = sh.LastError + "; the directory bound before stays mounted"
@@ -700,13 +706,20 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 			default:
 				continue
 			}
-			missing = append(missing, fmt.Sprintf("%s of %s (%s/%s): %s", sh.Name, sh.Login, sh.Domain, sh.Path, why))
+			*bad = append(*bad, fmt.Sprintf("%s of %s (%s/%s): %s", sh.Name, sh.Login, sh.Domain, sh.Path, why))
 		}
-		if len(missing) == 0 {
+		if len(missing) == 0 && len(failing) == 0 {
 			parts = append(parts, fmt.Sprintf("%d mounted", len(points)))
 		} else {
 			status = "warn"
-			parts = append(parts, fmt.Sprintf("%d of %d not mounted — %s; mp site fix <the site's domain> mounts a site's folders again", len(missing), len(points), strings.Join(missing, "; ")))
+			var bad []string
+			if len(missing) > 0 {
+				bad = append(bad, fmt.Sprintf("%d of %d not mounted — %s", len(missing), len(points), strings.Join(missing, "; ")))
+			}
+			if len(failing) > 0 {
+				bad = append(bad, fmt.Sprintf("%d of %d failed at the last apply, still mounted — %s", len(failing), len(points), strings.Join(failing, "; ")))
+			}
+			parts = append(parts, strings.Join(bad, "; ")+"; mp site fix <the site's domain> mounts a site's folders again")
 		}
 	}
 	if len(strays) > 0 {

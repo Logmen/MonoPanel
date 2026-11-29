@@ -942,8 +942,10 @@ func TestShareRefusedWhileBoundShowsInTheDoctor(t *testing.T) {
 	if err != nil || sh.Status != "failed" || !strings.Contains(sh.LastError, "symlink") {
 		t.Fatalf("share after mp site fix with the folder swapped: %+v %v", sh, err)
 	}
-	if c := shares(); c.Status != "warn" || !strings.Contains(c.Detail, "1 of 1 not mounted") || !strings.Contains(c.Detail, "kaspy of guest (shop.example.com/kaspy): ") ||
-		!strings.Contains(c.Detail, "symlink") || !strings.Contains(c.Detail, "the directory bound before stays mounted") {
+	// Named as failed, still mounted: the folder bound before is there, so
+	// "not mounted" would be wrong.
+	if c := shares(); c.Status != "warn" || !strings.Contains(c.Detail, "1 of 1 failed at the last apply, still mounted — kaspy of guest (shop.example.com/kaspy): ") ||
+		strings.Contains(c.Detail, "not mounted") || !strings.Contains(c.Detail, "symlink") || !strings.Contains(c.Detail, "the directory bound before stays mounted") {
 		t.Fatalf("doctor with the share failed and the old bind still there: %+v", c)
 	}
 
