@@ -361,6 +361,7 @@ func (s *Server) registerSites() {
 		if list == nil {
 			list = []*store.Site{}
 		}
+		s.withSiteSizes(ctx, list, uid, false)
 		return &sitesOutput{Body: list}, nil
 	})
 
@@ -536,6 +537,8 @@ func (s *Server) registerSites() {
 		if err != nil {
 			return nil, err
 		}
+		s.withSiteSizes(ctx, []*store.Site{site}, site.UserID, false)
+		s.withSiteLogs(ctx, site)
 		return &siteOutput{Body: site}, nil
 	})
 

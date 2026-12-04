@@ -21,11 +21,18 @@
   let pwdBusy = $state(false);
   let ask = $state<Ask | null>(null);
   // auth: '' — панель решает по сайтам владельца, native / sha2 — явно.
-  let form = $state({ name: '', user: '', password: '', auth: '' as '' | 'native' | 'sha2', remote: false });
+  let form = $state({ name: '', user: '', password: '', auth: '' as '' | 'native' | 'sha2', remote: false, site: '' });
   const admin = $derived(auth.me?.role === 'admin');
   const fail = (e: unknown) => { error = e instanceof ApiError ? e.text : String(e); notify(error, 'err'); };
+  // Сайты — для связи базы с сайтом её владельца: размер сайта учитывает базу.
+  let sites = $state<any[]>([]);
+  const sitesOf = (login: string) => sites.filter((s) => s.login === login && s.status !== 'deleting');
   async function load() {
-    try { engine = await api('/db/engine'); dbs = await api('/databases'); if (admin) users = ((await api('/users')) as any[]).filter((u) => u.role === 'user'); } catch (e: any) { error = e.text || String(e); }
+    try {
+      const [e, d, s] = await Promise.all([api('/db/engine'), api('/databases'), api('/sites').catch(() => [])]);
+      engine = e; dbs = d as any[]; sites = s as any[];
+      if (admin) users = ((await api('/users')) as any[]).filter((u) => u.role === 'user');
+    } catch (e: any) { error = e.text || String(e); }
     try { pma = await api('/db/phpmyadmin'); if (pma && !pmaForm.touched) pmaForm = { port: pma.port || 2083, php_version: '', touched: false }; } catch { pma = null; }
     if (admin && pmaPHP === null) { try { pmaPHP = ((await api('/php/versions')) as any).installed.filter((v: any) => v.status === 'installed'); } catch { pmaPHP = []; } }
   }
@@ -72,7 +79,18 @@
     if (form.password) body.password = form.password;
     if (form.auth) body.legacy_auth = form.auth === 'native';
     if (form.remote) body.remote = true;
-    try { created = await api('/databases', { method: 'POST', json: body }); form = { name: '', user: form.user, password: '', auth: '', remote: false }; showForm = false; await load(); } catch (e) { fail(e); }
+    if (form.site && formSites.some((s) => s.domain === form.site)) body.site = form.site;
+    try { created = await api('/databases', { method: 'POST', json: body }); form = { name: '', user: form.user, password: '', auth: '', remote: false, site: '' }; showForm = false; await load(); } catch (e) { fail(e); }
+  }
+  const formSites = $derived(owner ? sitesOf(owner) : []);
+  // Связь с сайтом меняется сразу, выбором в строке; пустое значение развязывает.
+  async function setSite(d: any, site: string) {
+    error = '';
+    try {
+      const r: any = await api(`/databases/${d.name}`, { method: 'PATCH', json: { site } });
+      notify(r.database?.site ? t('databases.siteLinked', { name: d.name, site: r.database.site }) : t('databases.siteUnlinked', { name: d.name }));
+    } catch (e) { fail(e); }
+    await load();
   }
   // Учётка MySQL с правами на базу, о которой панель не знает (перенос старой
   // версии записывал учётки только в самом конце): запись не меняет MySQL, но
@@ -146,6 +164,7 @@
       <div><label class="label" for="n">{t('databases.nameSuffix')}</label><input id="n" class="input font-mono" bind:value={form.name} pattern="[a-z0-9_]{'{'}1,24{'}'}" title={t('databases.nameHint')} maxlength="24" required />{#if fullName}<p class="text-[11px] mt-1 font-mono {fullName.length > 32 ? 'text-danger' : 'text-muted'}">{fullName.length > 32 ? t('databases.tooLong', { name: fullName }) : fullName}</p>{/if}{#if exists}<p class="text-[11px] mt-1 text-warn">{t('databases.exists')}</p>{/if}</div>
       {#if admin}<div><label class="label" for="u">{t('databases.owner')}</label><select id="u" class="input" bind:value={form.user} required><option value="">—</option>{#each users as u}<option value={u.login}>{u.login}</option>{/each}</select></div>{/if}
       <div><label class="label" for="pw">{t('databases.password')}</label><input id="pw" class="input" bind:value={form.password} minlength="8" maxlength="128" autocomplete="off" placeholder={t('databases.generated')} /></div>
+      <div><label class="label" for="ds">{t('databases.siteOf')}</label><select id="ds" class="input" bind:value={form.site} title={t('databases.siteHint')}><option value="">{t('databases.siteNone')}</option>{#each formSites as s}<option value={s.domain}>{s.domain}</option>{/each}</select></div>
       <div class="lg:col-span-2"><label class="label" for="au">{t('databases.auth')}</label><select id="au" class="input" bind:value={form.auth}><option value="">{t('databases.authAuto')}</option><option value="native" disabled={nativeLocked}>{t('databases.authNative')}</option><option value="sha2">{t('databases.authSha2')}</option></select>{#if form.auth === 'native' && !engine.instance.native_password}<p class="text-[11px] mt-1 text-warn">{t('databases.authNativeRestart')}</p>{:else if form.auth === ''}<p class="text-[11px] mt-1 text-muted">{t('databases.authAutoHint')}</p>{/if}{#if nativeLocked}<p class="text-[11px] mt-1 text-muted">{t('databases.authNativeAdmin')}</p>{/if}</div>
       <div class="flex flex-col gap-2 md:pt-5"><button class="btn btn-primary self-start" disabled={fullName.length > 32}>{t('databases.createNamed')}</button></div>
       <!-- Поле видно, но выключено: API пока отклоняет remote (MySQL слушает только localhost). -->
@@ -155,10 +174,10 @@
   {#if created}<div class="card mb-4 text-sm font-mono rise border-accent/40">{#if created.rekeyed}<div class="font-sans text-warn mb-1">{t('databases.rekeyed', { name: created.database.name })}</div>{/if}{created.reset || created.rekeyed ? t('databases.newPassword') : t('databases.database')} <b>{created.database.name}</b>{#if created.database.login}{' · '}{t('databases.ownerIs', { login: created.database.login })}{/if}{#each created.database.users ?? [] as u}{' · '}{u.name}@{u.host} ({u.auth_plugin}){/each}{#if created.password}{' · '}{t('databases.passwordIs')} <b class="select-all">{created.password}</b>{/if}{#if created.dsn}<div class="text-xs text-muted mt-1 select-all">{created.dsn}</div>{/if}{#if created.password}<div class="text-xs text-muted">{t('databases.shownOnce')}</div>{/if}</div>{/if}
   <div class="card overflow-x-auto p-0 rise">
     <!-- Сравнение — строкой под именем базы, а не своей колонкой: с ней кнопки строки уезжали за край таблицы уже на 1024px. -->
-    <table class="tbl"><thead><tr><th>{t('databases.colDatabase')}</th><th>{t('databases.owner')}</th><th>{t('databases.accounts')}</th><th>{t('databases.size')}</th><th></th></tr></thead>
+    <table class="tbl"><thead><tr><th>{t('databases.colDatabase')}</th><th>{t('databases.owner')}</th><th title={t('databases.siteHint')}>{t('databases.site')}</th><th>{t('databases.accounts')}</th><th>{t('databases.size')}</th><th></th></tr></thead>
       <tbody>
-        {#each dbs as d, i (d.id)}<tr class="rise" style="--i:{i}"><td data-label={t('databases.colDatabase')}><div class="min-w-0"><div class="font-mono font-medium">{d.name}</div>{#if d.collation}<div class="font-mono text-xs text-muted" title={[t('databases.collation') + ': ' + d.collation, d.charset].filter(Boolean).join(' · ')}>{d.collation}</div>{/if}</div></td><td data-label={t('databases.owner')}>{d.login}</td><td data-label={t('databases.accounts')} class="font-mono text-xs text-muted">{(d.users ?? []).map((u: any) => u.name + '@' + u.host + ' (' + u.auth_plugin + ')').join(', ')}{#each d.unrecorded_accounts ?? [] as acc}<div class="text-warn" title={t('databases.unrecordedHint')}>{acc} · {t('databases.unrecorded')}{#if admin}<button class="btn btn-ghost btn-sm ml-1" onclick={() => (ask = askAdopt(d.name, acc, d.login))}>{t('databases.adopt')}</button>{/if}</div>{/each}</td><td data-label={t('databases.size')} class="tabular-nums">{#if d.missing}<span class="tag tag-warn" title={t('databases.missingHint')}>{t('databases.missing')}</span>{:else}{bytes(d.size_bytes)}{/if}</td><td data-label=""><div class="row-actions">{#if pma?.installed}<button class="btn btn-sm" title={t('databases.pmaOpenTitle')} onclick={() => pmaOpen(d.name)}><Icon name="external" size={13} /> {t('databases.pmaOpen')}</button>{/if}<button class="btn btn-sm" onclick={() => (pwd = { name: d.name, value: '' })}><Icon name="key" size={13} /> {t('databases.passwordBtn')}</button><button class="btn btn-danger btn-sm" title={t('common.delete')} aria-label={t('common.delete')} onclick={() => (del = d)}><Icon name="trash" size={13} /></button></div></td></tr>{/each}
-        {#if !dbs.length}<Empty text={t('databases.empty')} cols={5} />{/if}
+        {#each dbs as d, i (d.id)}<tr class="rise" style="--i:{i}"><td data-label={t('databases.colDatabase')}><div class="min-w-0"><div class="font-mono font-medium">{d.name}</div>{#if d.collation}<div class="font-mono text-xs text-muted" title={[t('databases.collation') + ': ' + d.collation, d.charset].filter(Boolean).join(' · ')}>{d.collation}</div>{/if}</div></td><td data-label={t('databases.owner')}>{d.login}</td><td data-label={t('databases.site')}><select class="input py-1 text-xs w-40 max-w-full" value={d.site ?? ''} title={t('databases.siteHint')} aria-label={t('databases.site')} onchange={(e) => setSite(d, (e.target as HTMLSelectElement).value)}><option value="">{t('databases.siteNone')}</option>{#if d.site && !sitesOf(d.login).some((s) => s.domain === d.site)}<option value={d.site}>{d.site}</option>{/if}{#each sitesOf(d.login) as s}<option value={s.domain}>{s.domain}</option>{/each}</select></td><td data-label={t('databases.accounts')} class="font-mono text-xs text-muted">{(d.users ?? []).map((u: any) => u.name + '@' + u.host + ' (' + u.auth_plugin + ')').join(', ')}{#each d.unrecorded_accounts ?? [] as acc}<div class="text-warn" title={t('databases.unrecordedHint')}>{acc} · {t('databases.unrecorded')}{#if admin}<button class="btn btn-ghost btn-sm ml-1" onclick={() => (ask = askAdopt(d.name, acc, d.login))}>{t('databases.adopt')}</button>{/if}</div>{/each}</td><td data-label={t('databases.size')} class="tabular-nums">{#if d.missing}<span class="tag tag-warn" title={t('databases.missingHint')}>{t('databases.missing')}</span>{:else}{bytes(d.size_bytes)}{/if}</td><td data-label=""><div class="row-actions">{#if pma?.installed}<button class="btn btn-sm" title={t('databases.pmaOpenTitle')} onclick={() => pmaOpen(d.name)}><Icon name="external" size={13} /> {t('databases.pmaOpen')}</button>{/if}<button class="btn btn-sm" onclick={() => (pwd = { name: d.name, value: '' })}><Icon name="key" size={13} /> {t('databases.passwordBtn')}</button><button class="btn btn-danger btn-sm" title={t('common.delete')} aria-label={t('common.delete')} onclick={() => (del = d)}><Icon name="trash" size={13} /></button></div></td></tr>{/each}
+        {#if !dbs.length}<Empty text={t('databases.empty')} cols={6} />{/if}
       </tbody></table>
   </div>
   {#if admin && pma}

@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import { slide } from 'svelte/transition';
   import { page } from '$app/state';
-  import { api, ApiError } from '$lib/api';
+  import { api, ApiError, bytes, when } from '$lib/api';
   import { auth, notify, dur } from '$lib/state.svelte';
   import JobLog from '$lib/components/JobLog.svelte';
   import PageHead from '$lib/components/PageHead.svelte';
@@ -52,9 +52,23 @@
   let moved = $state<{ to: string; sites: string[] } | null>(null);
   const siteIPs = $derived([...new Set((sites ?? []).map((s) => s.ip).filter(Boolean))].sort() as string[]);
   const onFrom = $derived(move.from.trim() ? (sites ?? []).filter((s) => s.ip === move.from.trim()).map((s) => s.domain) : []);
+  // Sizes: the server measures the sites' directories in the background and
+  // answers with what it measured last; while one is being measured the list
+  // asks again now and then, so the new size shows up without a reload.
+  let again: ReturnType<typeof setTimeout> | undefined;
+  onDestroy(() => clearTimeout(again));
+  async function loadSites() {
+    sites = await api('/sites');
+    clearTimeout(again);
+    if ((sites ?? []).some((s) => s.files_measuring)) again = setTimeout(() => loadSites().catch(() => {}), 10000);
+  }
+  const sizeTitle = (s: any) => [
+    s.files_bytes != null ? t('sites.sizeFiles', { size: bytes(s.files_bytes), when: when(s.files_measured_at) }) : t('sites.sizeFilesNever'),
+    ...(s.databases ?? []).map((d: any) => t('sites.sizeDb', { name: d.name, size: bytes(d.size_bytes) }))
+  ].join('\n');
   async function load() {
     try {
-      sites = await api('/sites');
+      await loadSites();
       if (admin) users = ((await api('/users')) as any[]).filter((u) => u.role === 'user' && u.unix_uid);
       php = ((await api('/php/versions')) as any).installed.filter((v: any) => v.status === 'installed');
       presets = await api('/sites/presets');
@@ -236,7 +250,7 @@
 <div class="card overflow-x-auto p-0 rise">
   {#if !sites}<Skeleton rows={5} />{:else}
   <table class="tbl">
-    <thead><tr><th>{t('sites.domain')}</th><th>{t('sites.owner')}</th><th>PHP</th><th>{t('sites.mode')}</th><th>IP</th><th>SSL</th><th>{t('common.status')}</th><th></th></tr></thead>
+    <thead><tr><th>{t('sites.domain')}</th><th>{t('sites.owner')}</th><th>PHP</th><th>{t('sites.mode')}</th><th>IP</th><th>SSL</th><th title={t('sites.sizeHint')}>{t('sites.size')}</th><th>{t('common.status')}</th><th></th></tr></thead>
     <tbody>
       {#each sites as s, i}
         <tr class="rise" style="--i:{i}">
@@ -245,6 +259,8 @@
           <td data-label={t('sites.mode')} class="text-muted">{s.mode}{#if s.preset}<span class="tag tag-accent ml-1">{s.preset}</span>{/if}{#if s.cms}<div class="text-xs mt-0.5">{t('sites.cmsLine', { cms: (s.cms + ' ' + (s.cms_version ?? '')).trim() })}</div>{/if}</td>
           <td data-label="IP" class="font-mono text-xs">{s.ip || '—'}{#if s.ipv6}<div class="text-muted break-all">{s.ipv6}</div>{/if}</td>
           <td data-label="SSL"><span class="tag {s.certificate_id ? 'tag-ok' : 'tag-muted'}">{s.certificate_id ? 'https' : s.ssl}</span></td>
+          <!-- Всего (файлы и базы) и под ним разбивка; пока каталог не измерен — прочерк или «считается», не ноль. -->
+          <td data-label={t('sites.size')} class="tabular-nums whitespace-nowrap" title={sizeTitle(s)}>{#if s.total_bytes != null}{bytes(s.total_bytes)}{#if s.files_measuring}<Icon name="refresh" size={11} class="inline ml-1 text-muted animate-spin" />{/if}{:else if s.files_measuring}<span class="text-muted">{t('sites.sizeMeasuring')}</span>{:else}<span class="text-muted">—</span>{/if}{#if s.databases?.length}<div class="text-[11px] text-muted">{t('sites.sizeSplit', { files: s.files_bytes != null ? bytes(s.files_bytes) : '—', dbs: bytes(s.databases_bytes) })}</div>{/if}</td>
           <td data-label={t('common.status')}><span class="tag {s.status === 'active' ? 'tag-ok' : s.status === 'error' ? 'tag-err' : 'tag-warn'}">{s.status}</span>{#if s.last_error}<div class="text-xs text-danger max-w-xs truncate" title={s.last_error}>{s.last_error}</div>{/if}</td>
           <td data-label=""><div class="row-actions">
             <button class="btn btn-sm" onclick={() => (ask = askApply(s))} title={t('sites.applyTitle')}><Icon name="refresh" size={13} /></button>
@@ -254,7 +270,7 @@
           </div></td>
         </tr>
       {/each}
-      {#if !sites.length}<Empty text={t('sites.empty')} cols={8} />{/if}
+      {#if !sites.length}<Empty text={t('sites.empty')} cols={9} />{/if}
     </tbody>
   </table>
   {/if}

@@ -349,6 +349,12 @@ type DatabaseRequest struct {
 	Password   string `json:"password,omitempty" minLength:"8" maxLength:"128"`
 	LegacyAuth *bool  `json:"legacy_auth,omitempty" doc:"Use mysql_native_password (PHP < 7.4); default: auto by the owner's sites"`
 	Remote     bool   `json:"remote,omitempty" doc:"Also allow connections from other hosts: not supported yet (MySQL listens on localhost only), the request is refused"`
+	Site       string `json:"site,omitempty" doc:"Link the database with this site of the owner (its domain): the site then counts the database's size; it changes nothing else, a backup of the site takes every database of its account"`
+}
+
+// DatabaseUpdateRequest changes what the panel records about a database.
+type DatabaseUpdateRequest struct {
+	Site *string `json:"site,omitempty" doc:"The site of the database's owner (its domain) the database belongs to, for the site's size; empty unlinks it, absent leaves it as it is"`
 }
 
 // DatabaseResponse returns the database and, once, the generated password.

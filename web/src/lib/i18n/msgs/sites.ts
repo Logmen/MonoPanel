@@ -71,7 +71,14 @@ export const sites = frag({
     'sites.askMoveNoteFrom': 'Every site on {from} moves to {to}.',
     'sites.askMoveNoteGone': 'Every site on an address this server no longer has moves to {to}.',
     'sites.askMoveNote': "The panel rewrites their nginx configuration for the new address, drops the default servers of the addresses the server no longer has and applies each site again. The sites' DNS records must point to {to}.",
-    'sites.moving': 'Moving to {to}: {list}'
+    'sites.moving': 'Moving to {to}: {list}',
+    'sites.size': 'Size',
+    'sites.sizeHint': 'The site\'s directory and the databases linked with it; the panel measures the directory in the background when the last measuring is over an hour old',
+    'sites.sizeMeasuring': 'measuring…',
+    'sites.sizeSplit': 'files {files} · databases {dbs}',
+    'sites.sizeFiles': 'Files: {size}, measured {when}',
+    'sites.sizeFilesNever': 'Files: not measured yet',
+    'sites.sizeDb': 'Database {name}: {size}'
   },
   ru: {
     'sites.presetUniversal': 'Универсальный PHP',
@@ -143,6 +150,13 @@ export const sites = frag({
     'sites.askMoveNoteFrom': 'Все сайты с {from} переедут на {to}.',
     'sites.askMoveNoteGone': 'Все сайты с адресов, которых на сервере больше нет, переедут на {to}.',
     'sites.askMoveNote': 'Панель перепишет их конфигурацию nginx под новый адрес, уберёт default-серверы пропавших адресов и заново применит каждый сайт. DNS-записи сайтов должны указывать на {to}.',
-    'sites.moving': 'Переезжают на {to}: {list}'
+    'sites.moving': 'Переезжают на {to}: {list}',
+    'sites.size': 'Размер',
+    'sites.sizeHint': 'Каталог сайта и связанные с ним базы; каталог панель измеряет в фоне, когда прошлому замеру больше часа',
+    'sites.sizeMeasuring': 'считается…',
+    'sites.sizeSplit': 'файлы {files} · базы {dbs}',
+    'sites.sizeFiles': 'Файлы: {size}, замер {when}',
+    'sites.sizeFilesNever': 'Файлы: ещё не измерены',
+    'sites.sizeDb': 'База {name}: {size}'
   }
 });

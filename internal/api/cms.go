@@ -456,10 +456,17 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) (err error) {
 			return fmt.Errorf("drop database %s: %w", p.Database, err)
 		}
 	}
-	if _, _, _, err := s.createDatabase(ctx, inst, owner, p.Database, dbPassword, nil); err != nil {
+	db, _, _, err := s.createDatabase(ctx, inst, owner, p.Database, dbPassword, nil)
+	if err != nil {
 		return fmt.Errorf("database %s: %w", p.Database, err)
 	}
 	jc.Logf("database %s and its account are ready", p.Database)
+	// The database is the site's: the site's size counts it. Nothing of
+	// the install depends on the link, so a failure to make it is noted
+	// and the install goes on (mp db set --site makes it later).
+	if err := s.db.SetDatabaseSite(ctx, db.ID, &site.ID); err != nil {
+		jc.Logf("database %s: not linked with site %s: %v", p.Database, site.Domain, err)
+	}
 
 	jc.Progress(25, "downloading "+def.Name)
 	version, err := s.cmsDeliver(ctx, jc, def, p.Edition, l, owner.Login)

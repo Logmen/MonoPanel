@@ -47,7 +47,7 @@ func sitePrefill() map[string]string {
 type siteActions struct {
 	set, ini, apply, fix, suspend, unsuspend, tls, cms                *act
 	logAccess, logError, logPHP, logOther, php, nginx, nginxGen, show *act
-	nginxEdit, nginxClear, rm                                         *act
+	nginxEdit, nginxClear, size, rm                                   *act
 }
 
 func siteActs() siteActions {
@@ -75,18 +75,19 @@ func siteActs() siteActions {
 		nginxEdit:  &act{path: "site nginx", key: "E", args: d, edit: "nginx", admin: true, label: T("Редактировать nginx-директивы в $EDITOR", "Edit the nginx directives in $EDITOR")},
 		nginxClear: &act{path: "site nginx", args: d, flags: map[string]string{"clear": "=true"}, admin: true, label: T("Удалить свои nginx-директивы", "Delete the custom nginx directives")},
 		show:       &act{path: "site show", args: d, quick: true},
+		size:       &act{path: "site size", key: "z", args: d, quick: true, label: T("Измерить сайт сейчас", "Measure the site now")},
 		rm:         &act{path: "site rm", key: "d", args: d},
 	}
 }
 
 func (a siteActions) list() []*act {
 	return []*act{a.set, a.ini, a.apply, a.fix, a.suspend, a.unsuspend, a.tls, a.cms, a.logAccess, a.logError, a.logPHP, a.logOther,
-		a.php, a.nginx, a.nginxGen, a.nginxEdit, a.nginxClear, a.show, a.rm}
+		a.php, a.nginx, a.nginxGen, a.nginxEdit, a.nginxClear, a.show, a.size, a.rm}
 }
 
 func openSites(m *model, a *area) screen {
 	s := &listScreen{screenBase: screenBase{title: a.title},
-		cols: []column{{title: T("Домен", "Domain"), min: 14}, {title: T("Владелец", "Owner")}, {title: "PHP"}, {title: T("Режим", "Mode")}, {title: "SSL"}, {title: T("Статус", "Status")}, {title: T("Ошибка", "Error")}}}
+		cols: []column{{title: T("Домен", "Domain"), min: 14}, {title: T("Владелец", "Owner")}, {title: "PHP"}, {title: T("Режим", "Mode")}, {title: "SSL"}, {title: T("Размер", "Size"), right: true}, {title: T("Статус", "Status")}, {title: T("Ошибка", "Error")}}}
 	s.fetch = func(ctx context.Context, cl *client.Client, _ map[string]string) (*result, error) {
 		list, err := cl.Sites(ctx)
 		if err != nil {
@@ -103,8 +104,8 @@ func openSites(m *model, a *area) screen {
 			if len(st.Aliases) > 0 {
 				name += " +" + strconv.Itoa(len(st.Aliases))
 			}
-			res.rows = append(res.rows, row{cells: []string{name, st.Login, sitePHP(st), mode, v["ssl-state"], st.Status, firstLine(st.LastError, "")},
-				tones: []tone{toneNone, toneNone, toneNone, toneMuted, stateTone(v["ssl-state"]), stateTone(st.Status), toneErr}, vals: v})
+			res.rows = append(res.rows, row{cells: []string{name, st.Login, sitePHP(st), mode, v["ssl-state"], siteSize(st), st.Status, firstLine(st.LastError, "")},
+				tones: []tone{toneNone, toneNone, toneNone, toneMuted, stateTone(v["ssl-state"]), toneMuted, stateTone(st.Status), toneErr}, vals: v})
 		}
 		return res, nil
 	}
@@ -130,7 +131,7 @@ func sitePage(m *model, domain string) screen {
 	e := func(x *act) entry { return entry{act: x, key: x.key} }
 	h.entries = []entry{
 		{section: T("Настройки", "Settings")}, e(a.set), e(a.ini), e(a.tls), e(a.cms),
-		{section: T("Просмотр", "View")}, e(a.show), e(a.php), e(a.logAccess), e(a.logError), e(a.logPHP), e(a.logOther), e(a.nginx), e(a.nginxGen),
+		{section: T("Просмотр", "View")}, e(a.show), e(a.size), e(a.php), e(a.logAccess), e(a.logError), e(a.logPHP), e(a.logOther), e(a.nginx), e(a.nginxGen),
 		{section: T("Управление", "Manage")}, e(a.apply), e(a.fix), e(a.suspend), e(a.unsuspend), e(a.nginxEdit), e(a.nginxClear), e(a.rm),
 		{section: T("Файлы", "Files")},
 		{label: T("Файлы сайта", "The site's files"), key: "f", open: func(m *model) screen {
@@ -193,6 +194,55 @@ func siteInfo(s *store.Site) []string {
 			cms += " (" + s.CMSAt + ")"
 		}
 		out = append(out, cms)
+	}
+	return append(out, siteSizeInfo(s)...)
+}
+
+// siteSize is the Size of the list of sites: the site's directory and its
+// linked databases together, once the directory is measured.
+func siteSize(s *store.Site) string {
+	switch {
+	case s.TotalBytes != nil:
+		return humanBytes(uint64(*s.TotalBytes))
+	case s.FilesMeasuring:
+		return T("считается…", "measuring…")
+	}
+	return "—"
+}
+
+// siteSizeInfo are the lines of the site's page about what it takes.
+func siteSizeInfo(s *store.Site) []string {
+	files := T("ещё не измерен", "not measured yet")
+	if s.FilesBytes != nil {
+		files = humanBytes(uint64(*s.FilesBytes))
+	}
+	if s.FilesMeasuredAt != nil {
+		files += fmt.Sprintf(T(" (замер %s)", " (measured %s)"), whenPtr(s.FilesMeasuredAt))
+	}
+	if s.FilesMeasuring {
+		files += T(" · идёт замер", " · being measured")
+	}
+	line := T("Размер: каталог ", "Size: directory ") + files
+	if s.LogsBytes != nil {
+		line += T(" · журналы ", " · logs ") + humanBytes(uint64(*s.LogsBytes))
+	}
+	if s.TotalBytes != nil {
+		line += T(" · всего с базами ", " · with the databases ") + humanBytes(uint64(*s.TotalBytes))
+	}
+	out := []string{line}
+	if len(s.Databases) > 0 {
+		dbs := make([]string, 0, len(s.Databases))
+		for _, db := range s.Databases {
+			size := humanBytes(uint64(db.SizeBytes))
+			if db.Missing {
+				size = T("нет в MySQL", "not in MySQL")
+			}
+			dbs = append(dbs, db.Name+" "+size)
+		}
+		out = append(out, T("Базы сайта: ", "The site's databases: ")+strings.Join(dbs, ", "))
+	}
+	if s.FilesError != "" {
+		out = append(out, styleErr.Render(T("Замер не удался: ", "The measuring failed: ")+firstLine(s.FilesError, "")))
 	}
 	return out
 }

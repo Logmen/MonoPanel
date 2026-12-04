@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Site statuses and modes.
@@ -80,17 +81,49 @@ type Site struct {
 	// tree is <home>/data/www/<domain>. Empty for an account without its
 	// unix user yet.
 	Home string `json:"home,omitempty" doc:"The owner's home directory (read-only); the site's files are in <home>/data/www/<domain>"`
+
+	// FilesBytes is what the site's tree, <home>/data/www/<domain>, takes
+	// on disk as du -sb measured it at FilesMeasuredAt; nil until it is
+	// measured. The API measures it in the background (site_sizes.go).
+	FilesBytes      *int64     `json:"files_bytes,omitempty" doc:"What the site's directory <home>/data/www/<domain> takes, in bytes, as measured at files_measured_at (read-only); absent until it is measured"`
+	FilesMeasuredAt *time.Time `json:"files_measured_at,omitempty" doc:"When files_bytes was measured (read-only); the panel measures each site's directory again once an hour, at the idle priority"`
+	// The rest the API fills in; none of it is stored.
+	//
+	// FilesMeasuring: a measuring of the tree is under way, and its result
+	// replaces files_bytes once it is done. FilesError is why the last one
+	// failed.
+	FilesMeasuring bool   `json:"files_measuring,omitempty" doc:"The site's directory is being measured now (read-only)"`
+	FilesError     string `json:"files_error,omitempty" doc:"Why the last measuring of the site's directory failed (read-only)"`
+	// Databases are the databases linked with the site (mp db set --site),
+	// with their sizes; DatabasesBytes is their sum.
+	Databases      []*SiteDatabase `json:"databases,omitempty" doc:"The databases linked with the site, with their sizes (read-only; mp db set --site links one)"`
+	DatabasesBytes int64           `json:"databases_bytes,omitempty" doc:"The sum of the sizes of the linked databases (read-only)"`
+	// TotalBytes is the files and the linked databases together, once the
+	// files are measured.
+	TotalBytes *int64 `json:"total_bytes,omitempty" doc:"files_bytes and databases_bytes together (read-only); absent while the files are not measured"`
+	// LogsBytes is what the site's logs take in the log directory, the
+	// rotated ones too (the site's page only).
+	LogsBytes *int64 `json:"logs_bytes,omitempty" doc:"What the site's logs take in the panel's log directory, rotated ones included (read-only; GET /sites/{domain} only)"`
 }
 
-const siteCols = `s.id, s.user_id, s.domain, s.aliases, s.mode, s.php_version, s.docroot, s.ip, s.http2, s.http3, s.ssl, s.redirect_https, s.redirect_www, s.static_by_nginx, s.fpm_pm, s.fpm_max_children, s.php_ini, s.allow_exec, s.client_max_body, s.certificate_id, s.status, s.last_error, s.created_at, s.updated_at, u.login, s.backend, s.allow_from, s.preset, s.cms, s.cms_version, s.cms_at, s.cms_database, s.session_store, s.ipv6, s.security_headers, s.rate_limit, s.cert_pinned, s.default_tls, COALESCE(u.home,'')`
+// SiteDatabase is a database linked with a site, as the site shows it.
+type SiteDatabase struct {
+	Name      string `json:"name"`
+	SizeBytes int64  `json:"size_bytes"`
+	// Missing: MySQL no longer has it (dropped outside the panel).
+	Missing bool `json:"missing,omitempty"`
+}
+
+const siteCols = `s.id, s.user_id, s.domain, s.aliases, s.mode, s.php_version, s.docroot, s.ip, s.http2, s.http3, s.ssl, s.redirect_https, s.redirect_www, s.static_by_nginx, s.fpm_pm, s.fpm_max_children, s.php_ini, s.allow_exec, s.client_max_body, s.certificate_id, s.status, s.last_error, s.created_at, s.updated_at, u.login, s.backend, s.allow_from, s.preset, s.cms, s.cms_version, s.cms_at, s.cms_database, s.session_store, s.ipv6, s.security_headers, s.rate_limit, s.cert_pinned, s.default_tls, COALESCE(u.home,''), s.files_bytes, s.files_measured_at`
 const siteFrom = ` FROM sites s JOIN users u ON u.id = s.user_id`
 
 func scanSite(sc scanner) (*Site, error) {
 	var s Site
 	var aliases, ini, allow, created, updated string
 	var http2, http3, redir, static, exec, headers, pinned, defTLS int
-	var cert sql.NullInt64
-	if err := sc.Scan(&s.ID, &s.UserID, &s.Domain, &aliases, &s.Mode, &s.PHPVersion, &s.Docroot, &s.IP, &http2, &http3, &s.SSL, &redir, &s.RedirectWWW, &static, &s.FPMPM, &s.FPMMaxChildren, &ini, &exec, &s.ClientMaxBody, &cert, &s.Status, &s.LastError, &created, &updated, &s.Login, &s.Backend, &allow, &s.Preset, &s.CMS, &s.CMSVersion, &s.CMSAt, &s.CMSDatabase, &s.SessionStore, &s.IPv6, &headers, &s.RateLimit, &pinned, &defTLS, &s.Home); err != nil {
+	var cert, files sql.NullInt64
+	var measured sql.NullString
+	if err := sc.Scan(&s.ID, &s.UserID, &s.Domain, &aliases, &s.Mode, &s.PHPVersion, &s.Docroot, &s.IP, &http2, &http3, &s.SSL, &redir, &s.RedirectWWW, &static, &s.FPMPM, &s.FPMMaxChildren, &ini, &exec, &s.ClientMaxBody, &cert, &s.Status, &s.LastError, &created, &updated, &s.Login, &s.Backend, &allow, &s.Preset, &s.CMS, &s.CMSVersion, &s.CMSAt, &s.CMSDatabase, &s.SessionStore, &s.IPv6, &headers, &s.RateLimit, &pinned, &defTLS, &s.Home, &files, &measured); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -114,6 +147,11 @@ func scanSite(sc scanner) (*Site, error) {
 		s.CertificateID = &v
 	}
 	s.CreatedAt, s.UpdatedAt = Time(parseTime(created)), Time(parseTime(updated))
+	if files.Valid {
+		n := files.Int64
+		s.FilesBytes = &n
+		s.FilesMeasuredAt = parseTimePtr(measured)
+	}
 	return &s, nil
 }
 
@@ -178,6 +216,29 @@ func (s *Site) Clone() *Site {
 	if s.CertificateID != nil {
 		id := *s.CertificateID
 		c.CertificateID = &id
+	}
+	if s.FilesBytes != nil {
+		n := *s.FilesBytes
+		c.FilesBytes = &n
+	}
+	if s.FilesMeasuredAt != nil {
+		at := *s.FilesMeasuredAt
+		c.FilesMeasuredAt = &at
+	}
+	if s.TotalBytes != nil {
+		n := *s.TotalBytes
+		c.TotalBytes = &n
+	}
+	if s.LogsBytes != nil {
+		n := *s.LogsBytes
+		c.LogsBytes = &n
+	}
+	if s.Databases != nil {
+		c.Databases = make([]*SiteDatabase, 0, len(s.Databases))
+		for _, db := range s.Databases {
+			d := *db
+			c.Databases = append(c.Databases, &d)
+		}
 	}
 	return &c
 }
@@ -453,6 +514,13 @@ func (d *DB) DeleteSite(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// SetSiteFilesSize records what the site's tree measured, and when. It is
+// a measurement, not a change of the site: updated_at stays.
+func (d *DB) SetSiteFilesSize(ctx context.Context, id, bytes int64, at time.Time) error {
+	_, err := d.sql.ExecContext(ctx, `UPDATE sites SET files_bytes=?, files_measured_at=? WHERE id=?`, bytes, timePtrStr(&at), id)
+	return err
 }
 
 // ClearDefaultTLS takes default_tls off the other sites of an address: one

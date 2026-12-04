@@ -458,6 +458,14 @@ func (c *Client) SiteAction(ctx context.Context, domain, action string) (*apityp
 	return &out, c.do(ctx, http.MethodPost, "/sites/"+domain+"/"+action, nil, &out)
 }
 
+// MeasureSite asks for a measuring of the site's directory now and returns
+// the site as it is after the 2 s the API waits for it (FilesMeasuring: the
+// measuring goes on).
+func (c *Client) MeasureSite(ctx context.Context, domain string) (*store.Site, error) {
+	var out store.Site
+	return &out, c.do(ctx, http.MethodPost, "/sites/"+domain+"/size", nil, &out)
+}
+
 // DeleteSite removes a site.
 func (c *Client) DeleteSite(ctx context.Context, domain string, purge bool) (*apitypes.JobRef, error) {
 	var out apitypes.JobRef
@@ -521,6 +529,13 @@ func (c *Client) Databases(ctx context.Context) ([]*store.Database, error) {
 func (c *Client) CreateDatabase(ctx context.Context, req apitypes.DatabaseRequest) (*apitypes.DatabaseResponse, error) {
 	var out apitypes.DatabaseResponse
 	return &out, c.do(ctx, http.MethodPost, "/databases", req, &out)
+}
+
+// UpdateDatabase changes what the panel records about a database: the site
+// it belongs to.
+func (c *Client) UpdateDatabase(ctx context.Context, name string, req apitypes.DatabaseUpdateRequest) (*apitypes.DatabaseResponse, error) {
+	var out apitypes.DatabaseResponse
+	return &out, c.do(ctx, http.MethodPatch, "/databases/"+name, req, &out)
 }
 
 // DeleteDatabase drops a database.

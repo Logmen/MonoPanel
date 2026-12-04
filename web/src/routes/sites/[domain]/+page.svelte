@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import { page } from '$app/state';
   import { slide } from 'svelte/transition';
-  import { api, ApiError, bytes, certDay } from '$lib/api';
+  import { api, ApiError, bytes, certDay, when } from '$lib/api';
   import { auth, notify, dur } from '$lib/state.svelte';
   import JobLog from '$lib/components/JobLog.svelte';
   import PageHead from '$lib/components/PageHead.svelte';
@@ -79,9 +79,32 @@
   }
   async function loadSite() {
     try {
-      take(await api(`/sites/${domain}`));
+      const r: any = await api(`/sites/${domain}`);
+      take(r);
+      sized(r);
       if (admin) certs = await api('/certificates');
     } catch (e: any) { error = e.text || String(e); }
+  }
+  /* Size: the site's directory as measured last, its linked databases, its
+     logs. Kept apart from saved: a PATCH answers with the site's settings
+     alone. While a measuring goes on the card asks again every few seconds. */
+  let size = $state.raw<any>(null);
+  let measuring = $state(false);
+  let sizePoll: ReturnType<typeof setTimeout> | undefined;
+  onDestroy(() => clearTimeout(sizePoll));
+  function sized(r: any, announce = false) {
+    size = r;
+    clearTimeout(sizePoll);
+    if (r.files_measuring) sizePoll = setTimeout(async () => { try { sized(await api(`/sites/${domain}`), announce); } catch { /* the next load shows it */ } }, 3000);
+    else if (announce && r.files_bytes != null && !r.files_error) notify(t('site.sizeMeasured', { domain, size: bytes(r.total_bytes ?? r.files_bytes) }));
+  }
+  async function measure() {
+    measuring = true; error = '';
+    try {
+      const r: any = await api(`/sites/${domain}/size`, { method: 'POST' });
+      if (r.files_measuring) notify(t('site.sizeStarted', { domain }));
+      sized(r, true);
+    } catch (e) { error = e instanceof ApiError ? e.text : String(e); notify(error, 'err'); } finally { measuring = false; }
   }
   // Lists for the selects; they do not change when a job of this site ends.
   async function loadRefs() {
@@ -264,6 +287,24 @@
 {#if saved?.last_error}<div class="card mb-4 border-danger/40 text-sm flex items-start gap-2 rise"><Icon name="alert" size={15} class="text-danger shrink-0 mt-0.5" /><span class="min-w-0 break-words">{t('site.lastError', { error: saved.last_error })}</span></div>{/if}
 {#if job}<div class="mb-4"><JobLog jobId={job} onfinish={() => loadSite()} /></div>{/if}
 {#if site}
+  {#if size}
+    <!-- Размер: каталог сайта (последний замер и его время), связанные базы со ссылкой на «Базы данных», журналы и всего; на телефоне блоки переносятся. -->
+    <div class="card mb-4 rise text-sm flex flex-wrap items-start gap-x-6 gap-y-2">
+      <div>
+        <div class="text-xs text-muted">{t('site.sizeFiles')}</div>
+        <div class="font-medium tabular-nums">{size.files_bytes != null ? bytes(size.files_bytes) : size.files_measuring ? t('site.sizeMeasuring') : '—'}</div>
+        <div class="text-[11px] text-muted">{#if size.files_measured_at}{t('site.sizeMeasuredAt', { when: when(size.files_measured_at) })}{:else if !size.files_measuring}{t('site.sizeNever')}{/if}{#if size.files_measuring && size.files_bytes != null}{' · '}{t('site.sizeMeasuring')}{/if}</div>
+      </div>
+      <div class="min-w-0">
+        <div class="text-xs text-muted">{t('site.sizeDatabases')}</div>
+        {#each size.databases ?? [] as d}<div class="tabular-nums break-all"><a class="link font-mono text-xs" href="/databases">{d.name}</a> {d.missing ? t('site.sizeMissing') : bytes(d.size_bytes)}</div>{:else}<div class="text-muted">{t('site.sizeNoDatabases')} · <a class="link" href="/databases">{t('site.sizeLink')}</a></div>{/each}
+      </div>
+      {#if size.logs_bytes != null}<div title={t('site.sizeLogsHint')}><div class="text-xs text-muted">{t('site.sizeLogs')}</div><div class="tabular-nums">{bytes(size.logs_bytes)}</div></div>{/if}
+      <div title={t('site.sizeTotalHint')}><div class="text-xs text-muted">{t('site.sizeTotal')}</div><div class="font-medium tabular-nums">{size.total_bytes != null ? bytes(size.total_bytes) : '—'}</div></div>
+      <div class="ml-auto self-center"><button class="btn btn-sm" onclick={measure} disabled={measuring || size.files_measuring} title={t('site.sizeMeasureHint')}><Icon name="refresh" size={13} class={measuring || size.files_measuring ? 'animate-spin' : ''} /> {t('site.sizeMeasureNow')}</button></div>
+      {#if size.files_error}<div class="basis-full text-xs text-danger break-words">{t('site.sizeFailed', { error: size.files_error })}</div>{/if}
+    </div>
+  {/if}
   <div class="tabs rise">
     {#each tabs as [id, title, icon]}<button class="tab {tab === id ? 'tab-on' : ''} inline-flex items-center gap-1.5" onclick={() => (tab = id)}><Icon name={icon} size={14} /> {t(title)}</button>{/each}
   </div>

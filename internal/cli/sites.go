@@ -233,9 +233,9 @@ func siteCmd() *cobra.Command {
 			if s.Mode == "proxy" || php == "" {
 				php = "-"
 			}
-			rows = append(rows, []string{s.Domain, s.Login, php, s.Mode, s.Preset, cms, ssl, s.IP, s.Status, firstLine(s.LastError, "")})
+			rows = append(rows, []string{s.Domain, s.Login, php, s.Mode, s.Preset, cms, ssl, s.IP, siteSizeCell(s), s.Status, firstLine(s.LastError, "")})
 		}
-		table([]string{"DOMAIN", "USER", "PHP", "MODE", "PRESET", "CMS", "SSL", "IP", "STATUS", "ERROR"}, rows)
+		table([]string{"DOMAIN", "USER", "PHP", "MODE", "PRESET", "CMS", "SSL", "IP", "SIZE", "STATUS", "ERROR"}, rows)
 		return nil
 	}}
 
@@ -435,7 +435,7 @@ func siteCmd() *cobra.Command {
 		table([]string{"PRESET", "NAME", "DESCRIPTION"}, rows)
 		return nil
 	}}
-	c.AddCommand(add, list, show, set, moveIP, rm, siteLogsCmd(), siteNginxCmd(), sitePHPCmd(), siteTLSCmd(), presets)
+	c.AddCommand(add, list, show, set, moveIP, rm, siteLogsCmd(), siteNginxCmd(), sitePHPCmd(), siteTLSCmd(), siteSizeCmd(), presets)
 	return c
 }
 

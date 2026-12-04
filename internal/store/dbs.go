@@ -50,6 +50,12 @@ type Database struct {
 	// and the owner's purge leave them alone until mp db adopt records one.
 	// The list fills it in for administrators; it is not stored.
 	Unrecorded []string `json:"unrecorded_accounts,omitempty"`
+	// SiteID is the site of the same account the database belongs to, for
+	// the sizes of the site; nil is none. Site is its domain (joined,
+	// read-only). The link changes nothing else: a backup of the site
+	// still takes every database of its account.
+	SiteID *int64 `json:"site_id,omitempty" doc:"The site of the same account the database belongs to (mp db set --site); none when absent"`
+	Site   string `json:"site,omitempty" doc:"The domain of that site (read-only)"`
 }
 
 // DBUser is a MySQL account bound to a database.
@@ -98,18 +104,26 @@ func (d *DB) UpsertDBInstance(ctx context.Context, i *DBInstance) error {
 	return err
 }
 
-const dbCols = `d.id, d.user_id, u.login, d.name, d.charset, d.collation, d.size_bytes, d.created_at, d.updated_at`
+const dbCols = `d.id, d.user_id, u.login, d.name, d.charset, d.collation, d.size_bytes, d.created_at, d.updated_at, d.site_id, COALESCE(s.domain,'')`
+
+// dbFrom joins a database's owner and its site.
+const dbFrom = ` FROM databases d JOIN users u ON u.id=d.user_id LEFT JOIN sites s ON s.id=d.site_id`
 
 func scanDatabase(s scanner) (*Database, error) {
 	var db Database
 	var created, updated string
-	if err := s.Scan(&db.ID, &db.UserID, &db.Login, &db.Name, &db.Charset, &db.Collation, &db.SizeBytes, &created, &updated); err != nil {
+	var site sql.NullInt64
+	if err := s.Scan(&db.ID, &db.UserID, &db.Login, &db.Name, &db.Charset, &db.Collation, &db.SizeBytes, &created, &updated, &site, &db.Site); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
 	db.CreatedAt, db.UpdatedAt = Time(parseTime(created)), Time(parseTime(updated))
+	if site.Valid {
+		id := site.Int64
+		db.SiteID = &id
+	}
 	return &db, nil
 }
 
@@ -137,7 +151,7 @@ func (d *DB) CreateDatabase(ctx context.Context, db *Database) error {
 
 // GetDatabaseByName returns a database with its users.
 func (d *DB) GetDatabaseByName(ctx context.Context, name string) (*Database, error) {
-	db, err := scanDatabase(d.sql.QueryRowContext(ctx, `SELECT `+dbCols+` FROM databases d JOIN users u ON u.id=d.user_id WHERE d.name=?`, name))
+	db, err := scanDatabase(d.sql.QueryRowContext(ctx, `SELECT `+dbCols+dbFrom+` WHERE d.name=?`, name))
 	if err != nil {
 		return nil, err
 	}
@@ -147,13 +161,26 @@ func (d *DB) GetDatabaseByName(ctx context.Context, name string) (*Database, err
 
 // ListDatabases returns databases (all or of one user) with their users.
 func (d *DB) ListDatabases(ctx context.Context, userID int64) ([]*Database, error) {
-	var rows *sql.Rows
+	var out []*Database
 	var err error
 	if userID > 0 {
-		rows, err = d.sql.QueryContext(ctx, `SELECT `+dbCols+` FROM databases d JOIN users u ON u.id=d.user_id WHERE d.user_id=? ORDER BY d.name`, userID)
+		out, err = d.queryDatabases(ctx, `SELECT `+dbCols+dbFrom+` WHERE d.user_id=? ORDER BY d.name`, userID)
 	} else {
-		rows, err = d.sql.QueryContext(ctx, `SELECT `+dbCols+` FROM databases d JOIN users u ON u.id=d.user_id ORDER BY d.name`)
+		out, err = d.queryDatabases(ctx, `SELECT `+dbCols+dbFrom+` ORDER BY d.name`)
 	}
+	if err != nil {
+		return nil, err
+	}
+	for _, db := range out {
+		if db.Users, err = d.ListDBUsers(ctx, db.ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (d *DB) queryDatabases(ctx context.Context, query string, args ...any) ([]*Database, error) {
+	rows, err := d.sql.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -166,15 +193,42 @@ func (d *DB) ListDatabases(ctx context.Context, userID int64) ([]*Database, erro
 		}
 		out = append(out, db)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	return out, rows.Err()
+}
+
+// ListSiteDatabases returns the databases linked with a site, of one
+// account or of all (0), without their accounts: what the sizes of the
+// sites need.
+func (d *DB) ListSiteDatabases(ctx context.Context, userID int64) ([]*Database, error) {
+	if userID > 0 {
+		return d.queryDatabases(ctx, `SELECT `+dbCols+dbFrom+` WHERE d.site_id IS NOT NULL AND d.user_id=? ORDER BY d.name`, userID)
 	}
-	for _, db := range out {
-		if db.Users, err = d.ListDBUsers(ctx, db.ID); err != nil {
-			return nil, err
-		}
+	return d.queryDatabases(ctx, `SELECT `+dbCols+dbFrom+` WHERE d.site_id IS NOT NULL ORDER BY d.name`)
+}
+
+// ErrOtherAccount is the refusal of a site named for a database that is not
+// a site of the database's account.
+var ErrOtherAccount = errors.New("the site belongs to another account")
+
+// SetDatabaseSite links the database with a site of its own account, or
+// unlinks it (nil). A site of another account is ErrOtherAccount, and so is
+// one that is gone meanwhile; a database gone meanwhile is ErrNotFound.
+func (d *DB) SetDatabaseSite(ctx context.Context, id int64, siteID *int64) error {
+	res, err := d.sql.ExecContext(ctx, `UPDATE databases SET site_id=?, updated_at=? WHERE id=? AND (? IS NULL OR EXISTS (SELECT 1 FROM sites WHERE sites.id=? AND sites.user_id=databases.user_id))`,
+		nullInt64Ptr(siteID), now(), id, nullInt64Ptr(siteID), nullInt64Ptr(siteID))
+	if err != nil {
+		return err
 	}
-	return out, nil
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	var one int
+	if err := d.sql.QueryRowContext(ctx, `SELECT 1 FROM databases WHERE id=?`, id).Scan(&one); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	return ErrOtherAccount
 }
 
 // SetDatabaseSize records the measured size.

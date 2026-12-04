@@ -237,7 +237,7 @@ func (s *Server) registerMetrics() {
 		if err != nil {
 			return nil, err
 		}
-		suffix := map[string]string{"access": ".access.log", "error": ".error.log", "php": ".php.error.log", "slow": ".php.slow.log", "apache-access": ".apache.access.log", "apache-error": ".apache.error.log"}[in.Type]
+		suffix := siteLogSuffix[in.Type]
 		limit := int64(in.Lines) * 400
 		p := path.Join(s.siteLogDir(user.Login), site.Domain+suffix)
 		if s.siteLogsPending(ctx, site.ID) {

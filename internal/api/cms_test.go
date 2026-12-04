@@ -398,6 +398,10 @@ func TestCMSInstallJoomla(t *testing.T) {
 	if stored.CMS != "joomla" || stored.CMSVersion != "6.1.3" || stored.Preset != "joomla" || stored.CMSDatabase != "alex_joomla" {
 		t.Fatalf("site record: %+v", stored)
 	}
+	// The database the installer made is the site's: its size counts it.
+	if db, err := f.db.GetDatabaseByName(f.ctx, "alex_joomla"); err != nil || db.SiteID == nil || *db.SiteID != site.ID || db.Site != site.Domain {
+		t.Fatalf("the CMS database is not linked with its site: %+v %v", db, err)
+	}
 }
 
 // OpenCart comes as a zip: it is transcoded to a tar stream with the

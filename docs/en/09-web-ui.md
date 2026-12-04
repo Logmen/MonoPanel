@@ -52,7 +52,13 @@ replaced, have a "To the upgrade" link to the Extensions page.
 ![Site list: owner, PHP, mode, CMS preset, SSL and status](img/sites.webp)
 
 The list shows the owner, the PHP branch, the mode and CMS preset (and the CMS itself if
-the panel installed it), the IPv4 and IPv6 addresses, SSL and the status. A site can be
+the panel installed it), the IPv4 and IPv6 addresses, SSL, the size and the status. "Size"
+is the site's directory together with the databases linked with it, with "files · databases"
+under it and, in its tooltip, when the directory was measured and each database. The panel
+measures the directory by itself, in the background and at the lowest priority, when the last
+measuring is over an hour old ([03 §2](03-web-stack.md#2-file-layout-on-the-server)); the
+list waits for it a couple of seconds at most, a site never measured shows "measuring…" or a
+dash, never zero, and while a measuring goes on the list refreshes by itself. A site can be
 applied again, suspended — a 503 page is served in its place — and deleted; suspending
 and enabling is for administrators, and deleting with the files asks you to type the
 domain.
@@ -75,7 +81,12 @@ changed; with "From" left empty, the sites on addresses the server no longer has
 The site page has the "Settings", "CMS", "PHP", "nginx", "Files" and "Logs" tabs, and its
 header has "Apply", "Fix files" (owner, modes, ACLs and SELinux labels, like
 `mp site fix`), suspending and enabling (administrators) and "JSON" — the whole site
-record, like `mp site show`. The last apply error is shown above the tabs. The settings
+record, like `mp site show`. The last apply error is shown above the tabs, and above them
+the site's size: the files (the last measuring of the directory and its time), each linked
+database with its size (a link to "Databases", where a database is linked with a site), the
+site's logs with the rotated ones, and the total — files and databases. "Measure now" asks
+for a new measuring of the directory, as `mp site size`; a big site takes minutes, and the
+page waits for it by itself. The settings
 cover the aliases, the mode (nginx → php-fpm, nginx → Apache or a proxy to an
 application), the PHP branch, the CMS preset, where PHP keeps sessions (files or the
 account's Valkey), the docroot subdirectory, SSL with the certificate's state (an
@@ -168,7 +179,12 @@ that it passes `validate_password`, or you set your own; a new password is set r
 the list, and a generated one is shown once. The form marks the name of an existing
 database right away: creating it again gives its user a new password, and the card after it
 says that the database existed already and the old password no longer works. An empty
-database weighs 0 B; one that MySQL no longer has is marked "not in MySQL". An
+database weighs 0 B; one that MySQL no longer has is marked "not in MySQL". In the "Site"
+column a database is linked with a site of its owner or unlinked ("— none"), as
+`mp db set --site`, and the form of a new database picks the site at once: the site's size,
+in the list of sites and on its page, then counts the database. The link changes nothing
+else — a site's backup still takes every database of its account. The database the CMS
+installer made the panel links with its site by itself. An
 administrator also sees, among the accounts, MySQL accounts with privileges on the
 database that the panel has no record of ("not in the panel"); "Record" adds one to the
 database without changing anything in MySQL (`mp db adopt`) — from then on changing the

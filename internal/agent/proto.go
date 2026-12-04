@@ -436,6 +436,12 @@ type ToolRequest struct {
 	// install), which goes on in monopanel-pkg-<run>.service as /v1/pkg's
 	// changes do (PkgRequest.Run).
 	Run string `json:"run,omitempty"`
+	// Idle runs the tool at the lowest priority there is: nice 19 and the
+	// idle I/O class. The background measurings of the sites' trees ask for
+	// it (internal/api/site_sizes.go): a du of a big 1C-Bitrix tree walks it
+	// for minutes and must not slow the sites down meanwhile. Only du takes
+	// it (planTool).
+	Idle bool `json:"idle,omitempty"`
 }
 
 // ToolResponse returns the exit status and output.
