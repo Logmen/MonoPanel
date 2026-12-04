@@ -78,6 +78,9 @@ func newFixture(t *testing.T, tweak func(*config.Config)) *siteFixture {
 	s.SetUnprivilegedPortStart(func() int { return 1024 })
 	// Nor do its name servers reach nginx's resolver: no resolv.conf here.
 	s.resolvConf = filepath.Join(cfg.RunDir, "resolv.conf")
+	// Nor its vendor sources and keyrings (repokeys.go): an empty host root,
+	// which a test fills with hostFiles.
+	s.hostRoot = t.TempDir()
 	runner.Start(ctx)
 	// A job a test only had accepted (202) may still run as the test ends: a
 	// certificate's issue makes acme/webroot in DataDir. The workers stop

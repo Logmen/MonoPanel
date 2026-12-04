@@ -1,6 +1,7 @@
 package osprofile
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -87,5 +88,23 @@ func TestPackageQueryParsing(t *testing.T) {
 	}
 	if strings.Join(apt.InstallArgv([]string{"nginx"}), " ") != "apt-get -q -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confold --no-install-recommends install nginx" {
 		t.Fatalf("apt install argv: %v", apt.InstallArgv([]string{"nginx"}))
+	}
+	// The database servers on EL come without weak dependencies (their
+	// recommends pull in AppStream's conflicting mysql8.4-server on EL 10);
+	// everything else keeps them.
+	for pkgs, want := range map[string]string{
+		"nginx":                  "dnf -q -y install nginx",
+		"php83-php-fpm postfix":  "dnf -q -y install php83-php-fpm postfix",
+		"mysql-community-server": "dnf -q -y --setopt=install_weak_deps=False install mysql-community-server",
+		"percona-server-server":  "dnf -q -y --setopt=install_weak_deps=False install percona-server-server",
+	} {
+		if got := strings.Join(dnf.InstallArgv(strings.Fields(pkgs)), " "); got != want {
+			t.Errorf("dnf install argv of %s: %s, want %s", pkgs, got, want)
+		}
+	}
+	for _, engine := range []string{"mysql", "percona"} {
+		if got := dnf.InstallArgv(DB(&rhelProfile{rel: Release{ID: "rocky", VersionID: "10.1"}}, engine).Packages); !slices.Contains(got, "--setopt=install_weak_deps=False") {
+			t.Errorf("the %s server on EL is installed with weak dependencies: %v", engine, got)
+		}
 	}
 }

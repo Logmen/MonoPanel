@@ -29,6 +29,44 @@ const (
 	PerconaReleaseDebURL = "https://repo.percona.com/apt/percona-release_latest.generic_all.deb"
 )
 
+// MySQLRPMKey is the name rpm gives the key of repo.mysql.com it keeps
+// (gpg-pubkey-<short key ID>), the key of "MySQL Release Engineering"
+// (internal/api/repokeys.go mysqlKeyFingerprint).
+const MySQLRPMKey = "gpg-pubkey-a8d3785c"
+
+// MySQLKeyURL is Oracle's file of that key, valid until 2027-10-23: the
+// gpgkey of the panel's yum repository of repo.mysql.com and the keyring of
+// its apt source (internal/api/repokeys.go mysqlKeyURL).
+const MySQLKeyURL = "https://repo.mysql.com/RPM-GPG-KEY-mysql-2025"
+
+// MySQLRPMKeyQuery and the two below, MySQLRPMKeyRemove and
+// MySQLRPMKeyImport, are the three rpm commands the API may have run
+// (planRPM).
+func MySQLRPMKeyQuery() []string  { return []string{"-q", "--qf", "%{DESCRIPTION}\n", MySQLRPMKey} }
+func MySQLRPMKeyRemove() []string { return []string{"-e", "--allmatches", MySQLRPMKey} }
+func MySQLRPMKeyImport() []string { return []string{"--import", MySQLKeyURL} }
+
+// planRPM: on EL, the key rpm keeps for repo.mysql.com — read, and renewed
+// once it runs out (internal/api/repokeys.go). dnf imports no key whose ID
+// rpm has already, an expired copy included, and rpm 4.19 does not replace
+// one on import: so the copy goes, and rpm imports Oracle's renewed key
+// from MySQLKeyURL right after — dnf-automatic imports no key at all and
+// would fail every run while an update of MySQL waits. That is all this
+// allows: reading the public key, removing trust in this one key (which
+// runs no scriptlet), and trusting the file at this one URL, which rpm
+// fetches over TLS itself. That file is what dnf imports with -y from the
+// gpgkey of the panel's repository at any MySQL transaction, and confcheck
+// lets that gpgkey name only repo.mysql.com, nginx.org or /etc/pki/rpm-gpg:
+// no trust the API could not have had dnf give already. No --import of a
+// file or of another URL (a key of the API's choosing would be trusted for
+// every package), no -i, -U, --define or --dbpath, no other package.
+func (s *Server) planRPM(c *toolCall) (*toolPlan, error) {
+	if s.profile.Family() != osprofile.FamilyRHEL {
+		return nil, notAllowed("rpm", "this is not an EL host")
+	}
+	return exactShapes(c, MySQLRPMKeyQuery(), MySQLRPMKeyRemove(), MySQLRPMKeyImport())
+}
+
 // releasePackages maps the URLs this host may install to the package each
 // one must be.
 func (s *Server) releasePackages() map[string]string {

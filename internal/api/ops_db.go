@@ -25,7 +25,6 @@ import (
 const (
 	perconaReleaseDeb = agent.PerconaReleaseDebURL
 	perconaReleaseRPM = "https://repo.percona.com/yum/percona-release-latest.noarch.rpm"
-	mysqlKeyURL       = "https://repo.mysql.com/RPM-GPG-KEY-mysql-2023"
 	settingDB         = "stack.db"
 )
 
@@ -828,19 +827,19 @@ func (s *Server) installDB(ctx context.Context, jc *jobs.Context, engine string)
 			}
 			jc.Logf("repository: repo.percona.com ps-84-lts (%s)", rel.Codename)
 		} else {
-			key, err := fetchText(ctx, mysqlKeyURL)
+			key, k, err := fetchMySQLKey(ctx)
 			if err != nil {
-				return fail(fmt.Errorf("download MySQL key: %w", err))
+				return fail(err)
 			}
 			distro := strings.ToLower(rel.ID)
 			files := []agent.FileSpec{
-				{Path: "/etc/apt/keyrings/mysql.asc", Content: key, Mode: 0o644},
-				{Path: "/etc/apt/sources.list.d/mysql.list", Content: fmt.Sprintf("deb [signed-by=/etc/apt/keyrings/mysql.asc] https://repo.mysql.com/apt/%s/ %s mysql-8.4-lts mysql-tools\n", distro, rel.Codename), Mode: 0o644},
+				{Path: mysqlKeyring, Content: string(key), Mode: 0o644},
+				{Path: mysqlAptSource, Content: fmt.Sprintf("deb [signed-by=%s] https://repo.mysql.com/apt/%s/ %s mysql-8.4-lts mysql-tools\n", mysqlKeyring, distro, rel.Codename), Mode: 0o644},
 			}
 			if _, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Files: files, Origin: "db:repo"}); err != nil {
 				return fail(err)
 			}
-			jc.Logf("repository: repo.mysql.com mysql-8.4-lts (%s)", rel.Codename)
+			jc.Logf("repository: repo.mysql.com mysql-8.4-lts (%s), key %s until %s", rel.Codename, k.KeyID(), keyUntil(k))
 		}
 		if res, err := s.agent.Pkg(ctx, "update-index"); err != nil {
 			return fail(err)
@@ -856,10 +855,26 @@ func (s *Server) installDB(ctx context.Context, jc *jobs.Context, engine string)
 				return fail(fmt.Errorf("percona-release setup failed"))
 			}
 		} else {
-			repo := fmt.Sprintf("[mysql-8.4-lts-community]\nname=MySQL 8.4 LTS Community Server\nbaseurl=https://repo.mysql.com/yum/mysql-8.4-community/el/%s/$basearch/\nenabled=1\ngpgcheck=1\ngpgkey=%s\n", rel.MajorVersion(), mysqlKeyURL)
-			if _, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: "/etc/yum.repos.d/mysql-community.repo", Content: repo, Mode: 0o644}}, Origin: "db:repo"}); err != nil {
+			// dnf imports the key from gpgkey itself; it is checked here
+			// first, so that a file there that is not Oracle's key, or an
+			// expired one, fails with that said rather than in dnf's GPG
+			// check of every package.
+			_, fresh, err := fetchMySQLKey(ctx)
+			if err != nil {
 				return fail(err)
 			}
+			repo := fmt.Sprintf("[mysql-8.4-lts-community]\nname=MySQL 8.4 LTS Community Server\nbaseurl=https://repo.mysql.com/yum/mysql-8.4-community/el/%s/$basearch/\nenabled=1\ngpgcheck=1\ngpgkey=%s\n", rel.MajorVersion(), mysqlKeyURL)
+			if _, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: mysqlYumRepo, Content: repo, Mode: 0o644}}, Origin: "db:repo"}); err != nil {
+				return fail(err)
+			}
+			// An expired copy of the key that rpm kept — from an install
+			// that failed on it under 0.9.15, or a MySQL installed and
+			// removed before — would fail dnf as the old key did. The
+			// install's dnf imports the renewed one.
+			if err := s.renewMySQLRPMKey(ctx, &fresh, true); err != nil {
+				return fail(fmt.Errorf("MySQL repository key: %w", err))
+			}
+			jc.Logf("repository: repo.mysql.com mysql-8.4-community el%s, key %s until %s", rel.MajorVersion(), fresh.KeyID(), keyUntil(fresh))
 		}
 	default:
 		return fail(errors.New("no database packages for this OS"))

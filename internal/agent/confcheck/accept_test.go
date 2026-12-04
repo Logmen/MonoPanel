@@ -571,7 +571,11 @@ func TestRepositoryContentPasses(t *testing.T) {
 	add("nginx key", "/etc/apt/keyrings/nginx.asc", "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmQINBGO...\n-----END PGP PUBLIC KEY BLOCK-----\n")
 	for _, major := range []string{"9", "10"} {
 		add("nginx.repo EL"+major, "/etc/yum.repos.d/nginx.repo", fmt.Sprintf("[nginx-stable]\nname=nginx stable repo\nbaseurl=https://nginx.org/packages/centos/%s/$basearch/\ngpgcheck=1\nenabled=1\ngpgkey=https://nginx.org/keys/nginx_signing.key\nmodule_hotfixes=true\n", major))
-		add("mysql.repo EL"+major, "/etc/yum.repos.d/mysql-community.repo", fmt.Sprintf("[mysql-8.4-lts-community]\nname=MySQL 8.4 LTS Community Server\nbaseurl=https://repo.mysql.com/yum/mysql-8.4-community/el/%s/$basearch/\nenabled=1\ngpgcheck=1\ngpgkey=%s\n", major, "https://repo.mysql.com/RPM-GPG-KEY-mysql-2023"))
+		// ops_db.go installDB, and the start's move of 0.9.15's file
+		// (repokeys.go refreshMySQLYumKey) from the key of 2023
+		for _, key := range []string{"https://repo.mysql.com/RPM-GPG-KEY-mysql-2025", "https://repo.mysql.com/RPM-GPG-KEY-mysql-2023"} {
+			add("mysql.repo EL"+major+" "+key, "/etc/yum.repos.d/mysql-community.repo", fmt.Sprintf("[mysql-8.4-lts-community]\nname=MySQL 8.4 LTS Community Server\nbaseurl=https://repo.mysql.com/yum/mysql-8.4-community/el/%s/$basearch/\nenabled=1\ngpgcheck=1\ngpgkey=%s\n", major, key))
+		}
 	}
 	// ops_php.go suryRepoFiles: Debian and Ubuntu alike
 	for _, codename := range []string{"bookworm", "trixie", "jammy", "noble", "resolute"} {
