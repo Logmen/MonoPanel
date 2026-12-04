@@ -254,6 +254,21 @@ func (s *Server) migrationPlan(ctx context.Context, req apitypes.MigrationSource
 		if v := legacyPHP(sites); v != "" {
 			warn("database", "", "PHP "+v+": database accounts will use mysql_native_password, as this branch cannot handle caching_sha2_password", "")
 		}
+		// Each database shows the site here it will be linked with (none
+		// for one refused); one whose site does not arrive comes unlinked.
+		var dbs []*store.Database
+		for _, d := range b.Databases {
+			if v.why(d) == "" {
+				dbs = append(dbs, d)
+			}
+		}
+		links, lost := migrateDatabaseSites(b, sites, dbs)
+		for _, d := range b.Databases {
+			d.SiteID, d.Site = nil, links[d]
+			if domain, ok := lost[d]; ok {
+				plan.Warnings = append(plan.Warnings, issue("database", d.Name, "its site on the source, "+shown(domain)+", does not arrive: the database arrives without a site", "after the move: mp db set "+d.Name+" --site <domain>"))
+			}
+		}
 	}
 	if len(b.MailDomains) > 0 {
 		if c := s.loadMailConfig(ctx); !c.Installed {
@@ -505,7 +520,7 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 	}
 	legacy := legacyPHP(sites) != ""
 	created := map[string]bool{}
-	databases := 0
+	var imported []*store.Database
 	for _, d := range b.Databases {
 		if v.why(d) != "" {
 			continue
@@ -515,7 +530,7 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 			failed++
 			continue
 		}
-		databases++
+		imported = append(imported, d)
 	}
 
 	jc.Progress(65, "sites")
@@ -528,6 +543,10 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 		}
 		moved = append(moved, site)
 	}
+	// The databases go with their sites once both are here; a link that
+	// cannot be made leaves the database unlinked, with a line, and fails
+	// nothing.
+	s.linkMigratedDatabases(ctx, jc, u, b, moved, imported)
 
 	jc.Progress(80, "certificates")
 	for i := range b.Certificates {
@@ -673,7 +692,7 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 			mailboxes++
 		}
 	}
-	jc.Progress(100, fmt.Sprintf("account %s moved: %d sites, %d databases, %d mailboxes", p.Login, len(moved), databases, mailboxes))
+	jc.Progress(100, fmt.Sprintf("account %s moved: %d sites, %d databases, %d mailboxes", p.Login, len(moved), len(imported), mailboxes))
 	jc.Logf("DNS still points at the source. Check the sites at this server's IP, then switch the records.")
 	if n := len(v.conflicts) + failed; n > 0 {
 		return fmt.Errorf("account %s moved incompletely: %d problem(s) — values of the source this panel refuses, or items that failed to import; see the log", p.Login, n)

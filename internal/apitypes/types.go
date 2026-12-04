@@ -1139,6 +1139,14 @@ type MigrationBundle struct {
 	MailAliases  []*store.MailAlias      `json:"mail_aliases"`
 	Certificates []MigrationCert         `json:"certificates"`
 
+	// DatabaseSites says every database names the site it belongs to by
+	// its domain (store.Database.Site; none when empty), as a MonoPanel of
+	// 0.9.16 or later does: the receiving panel links each one with that
+	// site and with no other. An older source names none, and there a
+	// database goes with the site whose CMS installer made it
+	// (cms_database), as the upgrade to 0.9.16 links them on a server.
+	DatabaseSites bool `json:"database_sites,omitempty" doc:"Each database names its site (databases[].site, by domain; none when empty): a MonoPanel of 0.9.16 or later. In a plan, databases[].site is the site here the database will be linked with"`
+
 	// Secrets travel only over an authenticated channel and only when the
 	// receiving side asks for the full state: без них пришлось бы менять всем
 	// пароли, а с ними переезд остаётся незаметным для пользователей.

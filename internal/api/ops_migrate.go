@@ -126,6 +126,13 @@ func (s *Server) buildMigrationBundle(ctx context.Context, u *store.User, withSe
 	if b.Databases, err = s.db.ListDatabases(ctx, u.ID); err != nil {
 		return nil, err
 	}
+	// A database names its site by the domain (Site), never by this
+	// server's id, which means nothing to the receiving one; a database
+	// without a site names none, and arrives without one.
+	for _, d := range b.Databases {
+		d.SiteID = nil
+	}
+	b.DatabaseSites = true
 	if b.Cron, err = s.db.ListCronJobs(ctx, u.ID); err != nil {
 		return nil, err
 	}

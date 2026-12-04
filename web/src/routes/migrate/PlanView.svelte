@@ -185,10 +185,11 @@
     <p class="text-xs text-muted mt-2">{t('migrate.sitesNote')}</p>
   {:else if section === 'databases'}
     <div class="overflow-x-auto">
-      <table class="tbl"><thead><tr><th>{t('migrate.colDb')}</th><th>{t('migrate.colCharset')}</th><th>{t('migrate.colSize')}</th><th>{t('migrate.colDbUsers')}</th></tr></thead><tbody>
+      <table class="tbl"><thead><tr><th>{t('migrate.colDb')}</th><th>{t('migrate.colDbSite')}</th><th>{t('migrate.colCharset')}</th><th>{t('migrate.colSize')}</th><th>{t('migrate.colDbUsers')}</th></tr></thead><tbody>
         {#each dbs as d}
           <tr>
             <td data-label={t('migrate.colDb')} class="font-mono">{d.name}</td>
+            <td data-label={t('migrate.colDbSite')} class="font-mono text-xs">{d.site || '—'}</td>
             <td data-label={t('migrate.colCharset')} class="font-mono text-xs">{d.charset || '—'}{#if d.collation}{' / ' + d.collation}{/if}</td>
             <td data-label={t('migrate.colSize')} class="tabular-nums">{bytes(dbSize(d.name, d.size_bytes))}</td>
             <td data-label={t('migrate.colDbUsers')} class="font-mono text-xs"><div class="min-w-0">{#each d.users ?? [] as u}<div>{u.name}@{u.host}{#if u.auth_plugin}<span class="text-muted ml-1">({u.auth_plugin})</span>{/if}</div>{:else}—{/each}</div></td>

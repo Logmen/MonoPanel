@@ -459,6 +459,10 @@ func (b *bitrixVMSource) bundle(ctx context.Context, _ string, withSecrets bool)
 			if err != nil {
 				return nil, err
 			}
+			// The database goes with the first site whose settings name it:
+			// the main site comes first, and a link site, which shares its
+			// core and so its database, names the same one.
+			d.Site = site.domain
 			if site.db.login != "" {
 				accs, err := b.dbAccounts(ctx, site.db.login)
 				if err != nil {

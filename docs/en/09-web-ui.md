@@ -470,7 +470,8 @@ a private key or both, and for BitrixVM the domain of the main site), and, if ne
 another login here. "Check" shows the dry run and changes nothing: what stands in the way
 — with a link to where it is fixed — warnings, the source's notes, the fingerprint of its
 ssh host key, the sites (their own nginx directives behind the "own nginx" button: the
-panel will not apply them but keep them for review), databases, mail, certificates, the
+panel will not apply them but keep them for review), databases (each with the site it
+will go with here), mail, certificates, the
 whole crontab that will move, app services and Valkey. "Move the account" queues the job,
 and once it is done the page gives `curl --resolve` and `hosts` lines for checking the
 sites before the DNS switch; for an account from a foreign panel it reminds you to set a
