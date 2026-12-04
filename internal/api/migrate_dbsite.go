@@ -22,17 +22,21 @@ import (
 // line in the job log, and fails nothing — the link only counts a size.
 
 // migrateDatabaseSites says which arriving site each arriving database goes
-// with, by the site's domain. A database that names a site that does not
-// arrive (refused, of another account on the source) is in lost, with that
-// site's domain, and goes with none.
+// with, by the site's domain. A database whose site does not arrive
+// (refused, of another account on the source, failed to be created) is in
+// lost, with that site's domain, and goes with none.
 //
 // A database goes with one site at most. The source's own link names one;
 // where two sites of an old MonoPanel say their CMS installer made the same
 // database (sites.cms_database), the older site takes it — the lower id of
 // the source, as the migration 0029 picks on a server, and the first in the
-// bundle where the ids are the same (a foreign source has none). BitrixVM
-// names the database for the first site whose settings name it (the main
-// site comes first), FASTPANEL links a database with one site of its own.
+// bundle where the ids are the same (a foreign source has none). The older
+// site is picked among all the sites of the bundle, not only those that
+// arrive: the database whose site stays behind arrives without one, as it
+// would from the same source upgraded first, never with the younger site.
+// BitrixVM names the database for the first site whose settings name it
+// (the main site comes first), FASTPANEL links a database with one site of
+// its own.
 func migrateDatabaseSites(b *apitypes.MigrationBundle, sites []*store.Site, dbs []*store.Database) (links, lost map[*store.Database]string) {
 	links, lost = map[*store.Database]string{}, map[*store.Database]string{}
 	arriving := make(map[string]bool, len(sites))
@@ -45,8 +49,8 @@ func migrateDatabaseSites(b *apitypes.MigrationBundle, sites []*store.Site, dbs 
 	// with no site was unlinked there on purpose, and stays so.
 	made := map[string]*store.Site{}
 	if !b.DatabaseSites {
-		for _, site := range sites {
-			if site.CMSDatabase == "" {
+		for _, site := range b.Sites {
+			if site == nil || site.CMSDatabase == "" {
 				continue
 			}
 			if older, ok := made[site.CMSDatabase]; !ok || site.ID < older.ID {
@@ -55,17 +59,18 @@ func migrateDatabaseSites(b *apitypes.MigrationBundle, sites []*store.Site, dbs 
 		}
 	}
 	for _, d := range dbs {
+		domain := ""
 		if d.Site != "" {
-			domain := acme.NormalizeName(d.Site)
-			if arriving[domain] {
-				links[d] = domain
-			} else {
-				lost[d] = domain
-			}
-			continue
+			domain = acme.NormalizeName(d.Site)
+		} else if site := made[d.Name]; site != nil {
+			domain = acme.NormalizeName(site.Domain)
 		}
-		if site := made[d.Name]; site != nil {
-			links[d] = site.Domain
+		switch {
+		case domain == "":
+		case arriving[domain]:
+			links[d] = domain
+		default:
+			lost[d] = domain
 		}
 	}
 	return links, lost
