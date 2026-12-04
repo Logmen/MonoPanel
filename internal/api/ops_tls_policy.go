@@ -468,7 +468,13 @@ func (s *Server) tlsDoctorChecks(ctx context.Context) []apitypes.Check {
 		case "not_installed":
 			continue
 		case "off":
-			out = append(out, check(name, "ok", "off (mp ssl policy --pq on)"))
+			// What the server offers by itself stays said: sshd of Debian,
+			// Ubuntu and EL 10 has a hybrid of its own with the switch off.
+			d := "off (mp ssl policy --pq on)"
+			if e.Detail != "" {
+				d += "; " + e.Detail
+			}
+			out = append(out, check(name, "ok", d))
 		case "unavailable":
 			out = append(out, check(name, "ok", "unavailable: "+e.Detail))
 		case "refused":

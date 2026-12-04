@@ -241,7 +241,7 @@
   function epText(e: any): string {
     switch (e.state) {
       case 'active': return t('ssl.epActive', { group: e.group });
-      case 'off': return t('ssl.epOff');
+      case 'off': return e.group ? t('ssl.epOffOwn', { group: e.group }) : t('ssl.epOff');
       case 'not_installed': return t('ssl.epNotInstalled');
       case 'refused': return t('ssl.epRefused');
       case 'unavailable':

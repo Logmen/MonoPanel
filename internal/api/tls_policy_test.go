@@ -415,6 +415,11 @@ func TestTLSPolicySwitch(t *testing.T) {
 	if got := f.doctorCheck("post-quantum nginx"); got != "ok: off (mp ssl policy --pq on)" {
 		t.Errorf("doctor off: %q", got)
 	}
+	// sshd's own hybrid stays (Ubuntu 26.04 on the testbed: mlkem768x25519
+	// negotiated with the switch off), and the doctor says so.
+	if got := f.doctorCheck("post-quantum ssh"); got != "ok: off (mp ssl policy --pq on); the server's own list offers mlkem768x25519-sha256" {
+		t.Errorf("doctor ssh off: %q", got)
+	}
 
 	f.agent.CheckFails = map[string]string{"/usr/sbin/nginx": "nginx: [emerg] SSL_CTX_set1_groups_list(\"X25519MLKEM768:...\") failed"}
 	if job := apply(true); job.Status != store.JobFailed || !strings.Contains(job.Error, "nginx did not take the key exchange groups") {
