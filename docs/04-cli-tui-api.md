@@ -63,9 +63,11 @@ mp site set <domain> [флаги site add, кроме --user и --no-https-redir
             [--cert <id|имя>|auto]                                            # сертификат вручную (администратор); auto — выбирает панель
             [--default-tls[=false]]                                           # клиенты TLS без SNI на адресе сайта (обратный прокси по IP) получают его сертификат; один сайт на адрес (администратор)
 mp site list | show <domain> | presets   # list: SIZE — каталог сайта и связанные с ним базы (последний замер; «-» — ещё не измерен,
-                                     # «measuring…» — первый замер идёт); show и --json — files_bytes, files_measured_at, databases, total_bytes
+                                     # «считается…» — размера ещё нет, а замер идёт: первый или после неудавшихся);
+                                     # show и --json — files_bytes, files_measured_at, files_measuring, files_error, databases, total_bytes
 mp site size <domain>                # измерить каталог сайта сейчас (фоном, с низшим приоритетом) и ждать замера — у большого сайта
-                                     # минуты (--no-wait — не ждать); показывает файлы, связанные базы, журналы и всего (03 §2)
+                                     # минуты (--no-wait — не ждать); показывает файлы, связанные базы, журналы и всего (03 §2);
+                                     # неудавшийся замер — код выхода 1, и с --json тоже
 mp site apply | fix | suspend | unsuspend <domain>   # fix — владелец, права, ACL и метки SELinux файлов сайта
 mp site rm <domain> [--purge]                     # --purge удаляет и каталог сайта, и его журналы (/var/log/monopanel/sites/<логин>/<домен>.*); без него журналы остаются, задача пишет где
 mp site logs <domain> [--type access|error|php|slow|apache-access|apache-error] [-n 100]

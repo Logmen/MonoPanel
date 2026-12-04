@@ -113,4 +113,10 @@ func TestSiteSizeWaits(t *testing.T) {
 	if _, err := mp(t, "", "site", "size", "example.com"); err == nil || !strings.Contains(err.Error(), "is not there") {
 		t.Errorf("a failed measuring: %v", err)
 	}
+	// With --json too: the site as JSON, and the failure in the exit status.
+	newFakeAPI(t, routes)
+	out, err = mp(t, "", "--json", "site", "size", "example.com")
+	if err == nil || !strings.Contains(err.Error(), "is not there") || !strings.Contains(out, `"files_error"`) {
+		t.Errorf("a failed measuring with --json: %v\n%s", err, out)
+	}
 }

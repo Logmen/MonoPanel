@@ -37,7 +37,7 @@ func TestSiteFilesSize(t *testing.T) {
 		t.Fatalf("a site never measured: %v at %v", read.FilesBytes, read.FilesMeasuredAt)
 	}
 	at := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
-	if err := db.SetSiteFilesSize(ctx, s.ID, 123456789, at); err != nil {
+	if err := db.SetSiteFilesSize(ctx, s, 123456789, at); err != nil {
 		t.Fatal(err)
 	}
 	got, err := db.GetSite(ctx, s.ID)
@@ -51,7 +51,7 @@ func TestSiteFilesSize(t *testing.T) {
 		t.Fatalf("a measurement changed updated_at: %v → %v", read.UpdatedAt, got.UpdatedAt)
 	}
 	// Zero is a size like any other: an empty tree.
-	if err := db.SetSiteFilesSize(ctx, s.ID, 0, at); err != nil {
+	if err := db.SetSiteFilesSize(ctx, s, 0, at); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := db.GetSite(ctx, s.ID); got.FilesBytes == nil || *got.FilesBytes != 0 {
@@ -59,7 +59,7 @@ func TestSiteFilesSize(t *testing.T) {
 	}
 	// The settings written over a site read before the measurement leave
 	// the measurement alone.
-	if err := db.SetSiteFilesSize(ctx, s.ID, 777, at.Add(time.Hour)); err != nil {
+	if err := db.SetSiteFilesSize(ctx, s, 777, at.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	read.PHPVersion = "8.3"
@@ -80,6 +80,26 @@ func TestSiteFilesSize(t *testing.T) {
 	*c.FilesBytes = 1
 	if *after.FilesBytes != 777 {
 		t.Fatal("the clone shares the size with the site")
+	}
+	// The site goes and another takes its id (SQLite reuses the newest
+	// row's): the measurement of the one gone is not the new one's.
+	bob := &User{Login: "bob"}
+	db.CreateUser(ctx, bob)
+	if err := db.DeleteSite(ctx, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	next := &Site{UserID: bob.ID, Domain: "next.example.com", PHPVersion: "8.4"}
+	if err := db.CreateSite(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if next.ID != s.ID {
+		t.Fatalf("the new site got id %d, the one gone had %d: the case is not made", next.ID, s.ID)
+	}
+	if err := db.SetSiteFilesSize(ctx, s, 999999, at); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the size of a site gone, written: %v", err)
+	}
+	if got, _ := db.GetSite(ctx, next.ID); got.FilesBytes != nil || got.FilesMeasuredAt != nil {
+		t.Fatalf("the new site has the size of the one gone: %v at %v", got.FilesBytes, got.FilesMeasuredAt)
 	}
 }
 

@@ -64,7 +64,7 @@
   }
   const sizeTitle = (s: any) => [
     s.files_bytes != null ? t('sites.sizeFiles', { size: bytes(s.files_bytes), when: when(s.files_measured_at) }) : t('sites.sizeFilesNever'),
-    ...(s.databases ?? []).map((d: any) => t('sites.sizeDb', { name: d.name, size: bytes(d.size_bytes) }))
+    ...(s.databases ?? []).map((d: any) => d.missing ? t('sites.sizeDbMissing', { name: d.name }) : t('sites.sizeDb', { name: d.name, size: bytes(d.size_bytes) }))
   ].join('\n');
   async function load() {
     try {

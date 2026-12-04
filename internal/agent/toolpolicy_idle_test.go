@@ -38,6 +38,15 @@ func TestToolPolicyIdleOnlyForDu(t *testing.T) {
 		if plan.idle != idle {
 			t.Errorf("du asked idle=%v runs idle=%v", idle, plan.idle)
 		}
+		// A site's tree is measured on its own file system: a mount inside
+		// it is not walked. The other measurings stay as they were.
+		want := "-sb --dereference-args /proc/self/fd/3"
+		if idle {
+			want = "-sb --one-file-system --dereference-args /proc/self/fd/3"
+		}
+		if got := strings.Join(plan.args, " "); got != want {
+			t.Errorf("du (idle %v) runs as du %s, want du %s", idle, got, want)
+		}
 		plan.close()
 	}
 	plain := []policyCase{

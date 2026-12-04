@@ -517,10 +517,20 @@ func (d *DB) DeleteSite(ctx context.Context, id int64) error {
 }
 
 // SetSiteFilesSize records what the site's tree measured, and when. It is
-// a measurement, not a change of the site: updated_at stays.
-func (d *DB) SetSiteFilesSize(ctx context.Context, id, bytes int64, at time.Time) error {
-	_, err := d.sql.ExecContext(ctx, `UPDATE sites SET files_bytes=?, files_measured_at=? WHERE id=?`, bytes, timePtrStr(&at), id)
-	return err
+// a measurement, not a change of the site: updated_at stays. The row must
+// still be that site: SQLite gives the newest row's id to the next row
+// once that row is gone, and a measuring takes minutes, so a site made
+// meanwhile under the id of the one measured, another account's maybe, is
+// left alone (ErrNotFound).
+func (d *DB) SetSiteFilesSize(ctx context.Context, site *Site, bytes int64, at time.Time) error {
+	res, err := d.sql.ExecContext(ctx, `UPDATE sites SET files_bytes=?, files_measured_at=? WHERE id=? AND domain=? AND user_id=?`, bytes, timePtrStr(&at), site.ID, site.Domain, site.UserID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // ClearDefaultTLS takes default_tls off the other sites of an address: one

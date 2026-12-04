@@ -177,7 +177,7 @@ func TestSiteSizeFailureIsNotRetriedAtOnce(t *testing.T) {
 	f.s.siteSizes.fresh = time.Hour
 	f.s.siteSizes.mu.Unlock()
 	// Measured an hour ago: due again, and the agent refuses.
-	if err := f.db.SetSiteFilesSize(f.ctx, f.siteID("example.com"), 5000, time.Now().Add(-2*time.Hour)); err != nil {
+	if err := f.db.SetSiteFilesSize(f.ctx, f.site("example.com"), 5000, time.Now().Add(-2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	f.agent.Fail["/v1/tool"] = "du of " + root + " is not allowed: a symlink or a non-directory on the way"
@@ -216,7 +216,7 @@ func TestSiteSizeFailureIsNotRetriedAtOnce(t *testing.T) {
 		t.Fatalf("measured now once more: %s", bytesOf(now.FilesBytes))
 	}
 	// A tree that is not there: an error, no size of 0.
-	if err := f.db.SetSiteFilesSize(f.ctx, f.siteID("example.com"), 8000, time.Now().Add(-2*time.Hour)); err != nil {
+	if err := f.db.SetSiteFilesSize(f.ctx, f.site("example.com"), 8000, time.Now().Add(-2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	f.agent.FailStatus = map[string]int{"/v1/tool": http.StatusNotFound}
@@ -227,13 +227,13 @@ func TestSiteSizeFailureIsNotRetriedAtOnce(t *testing.T) {
 	}
 }
 
-func (f *siteFixture) siteID(domain string) int64 {
+func (f *siteFixture) site(domain string) *store.Site {
 	f.t.Helper()
 	s, err := f.db.GetSiteByDomain(f.ctx, domain)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return s.ID
+	return s
 }
 
 // A listing waits a moment for the measurings it started: a big tree is
@@ -493,5 +493,367 @@ func TestSiteDatabaseSizesDuePerAccount(t *testing.T) {
 	}
 	if !m.dbDue(5, at.Add(siteDBSizeFresh+time.Second)) {
 		t.Fatal("account 5 does not ask after the minute")
+	}
+}
+
+// holdDu holds back the agent's du of the trees named (by domain) until
+// the returned release runs (the test's cleanup runs it too), and counts
+// the du calls of each tree.
+func (f *siteFixture) holdDu(domains ...string) (release func(), calls func(domain string) int) {
+	f.t.Helper()
+	gate := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	f.t.Cleanup(release)
+	var mu sync.Mutex
+	seen := map[string]int{}
+	f.agent.SetBefore(func(p string, body []byte) {
+		if p != "/v1/tool" || !strings.Contains(string(body), `"du"`) {
+			return
+		}
+		var req agent.ToolRequest
+		if err := json.Unmarshal(body, &req); err != nil || len(req.Args) == 0 {
+			return
+		}
+		d := path.Base(req.Args[len(req.Args)-1])
+		mu.Lock()
+		seen[d]++
+		mu.Unlock()
+		for _, h := range domains {
+			if d == h {
+				select {
+				case <-gate:
+				case <-time.After(10 * time.Second):
+				}
+			}
+		}
+	})
+	f.t.Cleanup(func() { f.agent.SetBefore(nil) })
+	return release, func(d string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return seen[d]
+	}
+}
+
+func (f *siteFixture) removeSite(domain string) {
+	f.t.Helper()
+	var del apitypes.JobRef
+	f.call(http.MethodDelete, "/sites/"+domain, nil, http.StatusAccepted, &del)
+	f.waitJob(del.JobID)
+}
+
+// SQLite gives the newest site's id to the next site once that one is
+// gone. A site removed while its measuring waits for a slot is not
+// measured when the slot comes, and the site made meanwhile under its id —
+// another account's here — neither shows that measuring nor gets its
+// result: it is measured itself.
+func TestSiteSizeOfARemovedSiteQueued(t *testing.T) {
+	f, du := newSizesFixture(t)
+	for _, d := range []string{"a.example.com", "b.example.com", "old.example.com"} {
+		f.createSite(map[string]any{"domain": d, "user": "alex", "php_version": "8.4", "ssl": "none"})
+		du.set("/var/www/alex/data/www/"+d, 1000)
+	}
+	du.set("/var/www/alex/data/www/old.example.com", 999999)
+	f.userWithPassword("bob", "bob-password-1", 1502)
+	du.set("/var/www/bob/data/www/new.example.com", 5000)
+	f.s.siteSizes.mu.Lock()
+	f.s.siteSizes.wait = 50 * time.Millisecond
+	f.s.siteSizes.mu.Unlock()
+	release, calls := f.holdDu("a.example.com", "b.example.com")
+	old := f.site("old.example.com")
+	// a and b take the two slots, old waits for one.
+	if got := f.listSites()["old.example.com"]; !got.FilesMeasuring {
+		t.Fatalf("old.example.com is not being measured: %+v", got)
+	}
+	f.removeSite("old.example.com")
+	next := f.createSite(map[string]any{"domain": "new.example.com", "user": "bob", "php_version": "8.4", "ssl": "none"})
+	if next.ID != old.ID {
+		t.Fatalf("new.example.com got id %d, old.example.com had %d: the case is not made", next.ID, old.ID)
+	}
+	if got := f.listSites()["new.example.com"]; got.FilesBytes != nil || got.FilesError != "" {
+		t.Fatalf("new.example.com before its measuring: files %s, error %q", bytesOf(got.FilesBytes), got.FilesError)
+	}
+	release()
+	f.idleSizes()
+	got := f.listSites()["new.example.com"]
+	if got.FilesBytes == nil || *got.FilesBytes != 5000 || got.FilesError != "" || got.FilesMeasuring {
+		t.Fatalf("new.example.com after the measurings: files %s, error %q, measuring %v", bytesOf(got.FilesBytes), got.FilesError, got.FilesMeasuring)
+	}
+	if n := calls("old.example.com"); n != 0 {
+		t.Fatalf("the tree of the site removed was measured %d times", n)
+	}
+	if n := calls("new.example.com"); n != 1 {
+		t.Fatalf("new.example.com measured %d times", n)
+	}
+}
+
+// A site removed while du walks its tree, and another made under its id
+// meanwhile: the size of the one removed is not saved on the new one,
+// which is measured itself.
+func TestSiteSizeOfARemovedSiteRunning(t *testing.T) {
+	f, du := newSizesFixture(t)
+	f.createSite(map[string]any{"domain": "old.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	du.set("/var/www/alex/data/www/old.example.com", 999999)
+	f.userWithPassword("bob", "bob-password-1", 1502)
+	du.set("/var/www/bob/data/www/new.example.com", 5000)
+	f.s.siteSizes.mu.Lock()
+	f.s.siteSizes.wait = 50 * time.Millisecond
+	f.s.siteSizes.mu.Unlock()
+	release, calls := f.holdDu("old.example.com")
+	old := f.site("old.example.com")
+	f.listSites()
+	for range 500 {
+		if calls("old.example.com") == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	f.removeSite("old.example.com")
+	next := f.createSite(map[string]any{"domain": "new.example.com", "user": "bob", "php_version": "8.4", "ssl": "none"})
+	if next.ID != old.ID {
+		t.Fatalf("new.example.com got id %d, old.example.com had %d: the case is not made", next.ID, old.ID)
+	}
+	release()
+	f.idleSizes()
+	if saved, err := f.db.GetSite(f.ctx, next.ID); err != nil || saved.FilesBytes != nil {
+		t.Fatalf("new.example.com got the size of the site removed: %+v %v", saved, err)
+	}
+	if got := f.listSites()["new.example.com"]; got.FilesBytes == nil || *got.FilesBytes != 5000 || got.FilesError != "" {
+		t.Fatalf("new.example.com: files %s, error %q", bytesOf(got.FilesBytes), got.FilesError)
+	}
+}
+
+// The same domain made again by the same account while du walks the tree
+// of the one removed: the new site has the old one's id, domain and owner,
+// and still the result of the walk is not saved on it — it was made after
+// the walk began (its tree was purged and made anew).
+func TestSiteSizeOfASiteMadeAgain(t *testing.T) {
+	f, _ := newSizesFixture(t)
+	f.createSite(map[string]any{"domain": "example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	f.s.siteSizes.mu.Lock()
+	f.s.siteSizes.wait = 50 * time.Millisecond
+	f.s.siteSizes.mu.Unlock()
+	// The first du — the one held back — answers the old tree's size, the
+	// next ones the new tree's.
+	var mu sync.Mutex
+	walks := 0
+	f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
+		if req.Name != "du" {
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		walks++
+		n := 5000
+		if walks == 1 {
+			n = 999999
+		}
+		return &agent.ToolResponse{Output: fmt.Sprintf("%d\t/proc/self/fd/3\n", n)}
+	}
+	release, calls := f.holdDu("example.com")
+	old := f.site("example.com")
+	f.listSites()
+	for range 500 {
+		if calls("example.com") == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var del apitypes.JobRef
+	f.call(http.MethodDelete, "/sites/example.com?purge=true", nil, http.StatusAccepted, &del)
+	f.waitJob(del.JobID)
+	again := f.createSite(map[string]any{"domain": "example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	if again.ID != old.ID {
+		t.Fatalf("example.com made again got id %d, it had %d: the case is not made", again.ID, old.ID)
+	}
+	release()
+	f.idleSizes()
+	if got := f.listSites()["example.com"]; got.FilesBytes == nil || *got.FilesBytes != 5000 || got.FilesError != "" {
+		t.Fatalf("example.com made again: files %s, error %q", bytesOf(got.FilesBytes), got.FilesError)
+	}
+}
+
+// The answer keeps its bound with MySQL slow as well: the databases' sizes
+// are asked meanwhile, under the same bound, not before it starts.
+func TestSiteSizeAnswerWithinTheWait(t *testing.T) {
+	f, du := newSizesFixture(t)
+	f.installDB()
+	f.createSite(map[string]any{"domain": "example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	du.set("/var/www/alex/data/www/example.com", 1000)
+	f.agent.ToolHook = inventoryHook(map[string]int64{"alex_wp": 3000}, du.hook)
+	f.call(http.MethodPost, "/databases", map[string]any{"name": "wp", "user": "alex", "site": "example.com"}, http.StatusCreated, nil)
+	const wait = 400 * time.Millisecond
+	f.s.siteSizes.mu.Lock()
+	f.s.siteSizes.wait = wait
+	clear(f.s.siteSizes.dbAt)
+	f.s.siteSizes.mu.Unlock()
+	// MySQL answers after three waits, du not before the test is over.
+	gate := make(chan struct{})
+	defer close(gate)
+	f.agent.SetBefore(func(p string, body []byte) {
+		switch {
+		case p != "/v1/tool":
+		case strings.Contains(string(body), "information_schema"):
+			time.Sleep(3 * wait)
+		case strings.Contains(string(body), `"du"`):
+			select {
+			case <-gate:
+			case <-time.After(10 * time.Second):
+			}
+		}
+	})
+	defer f.agent.SetBefore(nil)
+	for _, get := range []string{"/sites", "/sites/example.com"} {
+		f.s.siteSizes.mu.Lock()
+		clear(f.s.siteSizes.dbAt)
+		f.s.siteSizes.mu.Unlock()
+		start := time.Now()
+		f.call(http.MethodGet, get, nil, http.StatusOK, nil)
+		if took := time.Since(start); took > wait+wait/2 {
+			t.Errorf("GET %s took %v with a wait of %v", get, took, wait)
+		}
+	}
+}
+
+// A measuring that has to wait for a slot behind two long ones is not
+// waited for: the answer comes at once, and says the site is being
+// measured.
+func TestSiteSizeQueuedIsNotWaitedFor(t *testing.T) {
+	f, du := newSizesFixture(t)
+	for _, d := range []string{"a.example.com", "b.example.com"} {
+		f.createSite(map[string]any{"domain": d, "user": "alex", "php_version": "8.4", "ssl": "none"})
+		du.set("/var/www/alex/data/www/"+d, 1000)
+	}
+	const wait = time.Second
+	f.s.siteSizes.mu.Lock()
+	f.s.siteSizes.wait = wait
+	f.s.siteSizes.mu.Unlock()
+	release, _ := f.holdDu("a.example.com", "b.example.com")
+	f.listSites()
+	f.createSite(map[string]any{"domain": "c.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	du.set("/var/www/alex/data/www/c.example.com", 3000)
+	start := time.Now()
+	got := f.listSites()["c.example.com"]
+	if took := time.Since(start); took > wait/2 {
+		t.Errorf("the listing waited %v for a measuring without a slot", took)
+	}
+	if !got.FilesMeasuring || got.FilesBytes != nil {
+		t.Fatalf("c.example.com queued: files %s, measuring %v", bytesOf(got.FilesBytes), got.FilesMeasuring)
+	}
+	// "Measure now" of a site queued so says so at once too.
+	start = time.Now()
+	var now store.Site
+	f.call(http.MethodPost, "/sites/c.example.com/size", nil, http.StatusOK, &now)
+	if took := time.Since(start); took > wait/2 || !now.FilesMeasuring {
+		t.Errorf("measure now of a queued site: %v, measuring %v", took, now.FilesMeasuring)
+	}
+	release()
+	f.idleSizes()
+	if got := f.listSites()["c.example.com"]; got.FilesBytes == nil || *got.FilesBytes != 3000 {
+		t.Fatalf("c.example.com once a slot is free: files %s", bytesOf(got.FilesBytes))
+	}
+}
+
+// A site being removed is losing its tree: it is not measured, a
+// measuring now is refused, and no database is linked with it.
+func TestSiteBeingRemovedIsNotMeasuredNorLinked(t *testing.T) {
+	f, du := newSizesFixture(t)
+	f.installDB()
+	site := f.createSite(map[string]any{"domain": "example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	du.set("/var/www/alex/data/www/example.com", 1000)
+	f.call(http.MethodPost, "/databases", map[string]any{"name": "extra", "user": "alex"}, http.StatusCreated, nil)
+	if err := f.db.SetSiteStatus(f.ctx, site.ID, store.SiteDeleting, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.listSites()["example.com"]; got.FilesBytes != nil || got.FilesMeasuring || du.count() != 0 {
+		t.Fatalf("a site being removed was measured: files %s, measuring %v, %d du calls", bytesOf(got.FilesBytes), got.FilesMeasuring, du.count())
+	}
+	if status, out := f.do(http.MethodPost, "/sites/example.com/size", nil); status != http.StatusConflict {
+		t.Fatalf("measure now of a site being removed: %d %s", status, out)
+	}
+	if du.count() != 0 {
+		t.Fatalf("%d du calls for a site being removed", du.count())
+	}
+	if status, out := f.do(http.MethodPatch, "/databases/alex_extra", map[string]any{"site": "example.com"}); status != http.StatusConflict {
+		t.Fatalf("link with a site being removed: %d %s", status, out)
+	}
+	f.agent.Reset()
+	if status, out := f.do(http.MethodPost, "/databases", map[string]any{"name": "wp", "user": "alex", "site": "example.com"}); status != http.StatusConflict {
+		t.Fatalf("a database for a site being removed: %d %s", status, out)
+	}
+	for _, tool := range f.agent.Tools() {
+		if tool.Name == "mysql" && strings.Contains(tool.Stdin, "CREATE") {
+			t.Fatalf("MySQL made it anyway: %q", tool.Stdin)
+		}
+	}
+	if d, err := f.db.GetDatabaseByName(f.ctx, "alex_extra"); err != nil || d.SiteID != nil {
+		t.Fatalf("alex_extra: %+v %v", d, err)
+	}
+}
+
+// The lists ask MySQL for the sizes of the linked databases once a minute;
+// a measuring now asks it at once.
+func TestSiteSizeNowAsksMySQL(t *testing.T) {
+	f, du := newSizesFixture(t)
+	f.installDB()
+	f.createSite(map[string]any{"domain": "example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	du.set("/var/www/alex/data/www/example.com", 1000)
+	sizes := map[string]int64{"alex_wp": 3000}
+	var mu sync.Mutex
+	asked := 0
+	inv := inventoryHook(sizes, du.hook)
+	f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
+		if req.Name == "mysql" && strings.Contains(req.Stdin, "information_schema.SCHEMATA") {
+			mu.Lock()
+			asked++
+			mu.Unlock()
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return inv(req)
+	}
+	count := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return asked
+	}
+	f.call(http.MethodPost, "/databases", map[string]any{"name": "wp", "user": "alex", "site": "example.com"}, http.StatusCreated, nil)
+	// The site's page asks for the sizes of its account's databases, as
+	// the measuring now does.
+	var page store.Site
+	f.call(http.MethodGet, "/sites/example.com", nil, http.StatusOK, &page)
+	if page.DatabasesBytes != 3000 {
+		t.Fatalf("the linked database: %+v", page.Databases)
+	}
+	n := count()
+	mu.Lock()
+	sizes["alex_wp"] = 7000
+	mu.Unlock()
+	f.call(http.MethodGet, "/sites/example.com", nil, http.StatusOK, &page)
+	if count() != n || page.DatabasesBytes != 3000 {
+		t.Fatalf("the site's page within the minute: asked MySQL %d more times, %d bytes", count()-n, page.DatabasesBytes)
+	}
+	var now store.Site
+	f.call(http.MethodPost, "/sites/example.com/size", nil, http.StatusOK, &now)
+	if count() != n+1 || now.DatabasesBytes != 7000 || now.TotalBytes == nil || *now.TotalBytes != 8000 {
+		t.Fatalf("measure now: asked MySQL %d more times, databases %d, total %s", count()-n, now.DatabasesBytes, bytesOf(now.TotalBytes))
+	}
+}
+
+// A du the agent stopped at the timeout says so, not the first line of
+// what it printed by then.
+func TestSiteSizeStoppedDu(t *testing.T) {
+	f, _ := newSizesFixture(t)
+	f.createSite(map[string]any{"domain": "example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
+		if req.Name != "du" {
+			return nil
+		}
+		return &agent.ToolResponse{ExitCode: -1, Output: "du: cannot access './cache/x': No such file or directory\n"}
+	}
+	got := f.listSites()["example.com"]
+	if got.FilesBytes != nil || !strings.Contains(got.FilesError, "was stopped before it finished") || !strings.Contains(got.FilesError, "30 min") {
+		t.Fatalf("a du stopped: files %s, error %q", bytesOf(got.FilesBytes), got.FilesError)
 	}
 }

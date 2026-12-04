@@ -51,9 +51,14 @@ func siteSizeCmd() *cobra.Command {
 				}
 			}
 			if g.json {
-				return printJSON(site)
+				if err := printJSON(site); err != nil {
+					return err
+				}
+			} else {
+				printSiteSize(site)
 			}
-			printSiteSize(site)
+			// The same exit status with --json: a script sees the failure
+			// without reading files_error.
 			if site.FilesError != "" && !site.FilesMeasuring {
 				return fmt.Errorf(T("каталог сайта не измерен: %s", "the site's directory was not measured: %s"), site.FilesError)
 			}

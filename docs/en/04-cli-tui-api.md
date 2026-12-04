@@ -63,11 +63,12 @@ mp site set <domain> [the flags of site add but --user and --no-https-redirect] 
             [--cert <id|name>|auto]                                           # a certificate by hand (administrators); auto — the panel chooses
             [--default-tls[=false]]                                           # TLS clients without SNI on the site's address (a reverse proxy by IP) get its certificate; one site per address (administrators)
 mp site list | show <domain> | presets   # list: SIZE — the site's directory and the databases linked with it (the last measuring;
-                                     # "-" not measured yet, "measuring…" the first one runs); show and --json: files_bytes,
-                                     # files_measured_at, databases, total_bytes
+                                     # "-" not measured yet, "measuring…" no size yet and a measuring runs: the first one or
+                                     # one after failed ones); show and --json: files_bytes, files_measured_at, files_measuring,
+                                     # files_error, databases, total_bytes
 mp site size <domain>                # measure the site's directory now (in the background, at the lowest priority) and wait for it —
                                      # minutes for a big site (--no-wait does not wait); shows the files, the linked databases, the
-                                     # logs and the total (03 §2)
+                                     # logs and the total (03 §2); a failed measuring exits 1, with --json too
 mp site apply | fix | suspend | unsuspend <domain>   # fix — owner, permissions, ACLs and SELinux labels of the site's files
 mp site rm <domain> [--purge]                     # --purge takes the site's directory and its logs (/var/log/monopanel/sites/<login>/<domain>.*); without it the logs stay, and the job says where
 mp site logs <domain> [--type access|error|php|slow|apache-access|apache-error] [-n 100]

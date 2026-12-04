@@ -78,7 +78,8 @@ export const sites = frag({
     'sites.sizeSplit': 'files {files} · databases {dbs}',
     'sites.sizeFiles': 'Files: {size}, measured {when}',
     'sites.sizeFilesNever': 'Files: not measured yet',
-    'sites.sizeDb': 'Database {name}: {size}'
+    'sites.sizeDb': 'Database {name}: {size}',
+    'sites.sizeDbMissing': 'Database {name}: not in MySQL'
   },
   ru: {
     'sites.presetUniversal': 'Универсальный PHP',
@@ -157,6 +158,7 @@ export const sites = frag({
     'sites.sizeSplit': 'файлы {files} · базы {dbs}',
     'sites.sizeFiles': 'Файлы: {size}, замер {when}',
     'sites.sizeFilesNever': 'Файлы: ещё не измерены',
-    'sites.sizeDb': 'База {name}: {size}'
+    'sites.sizeDb': 'База {name}: {size}',
+    'sites.sizeDbMissing': 'База {name}: нет в MySQL'
   }
 });
