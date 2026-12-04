@@ -183,22 +183,38 @@ func stagingIssuer(info *acme.CertInfo) bool {
 // mail client that accepted the old one asks once more. Somebody else's
 // certificate under that name is left alone.
 func (s *Server) remakeMailSelfSigned(ctx context.Context, c mailConfig) bool {
-	if c.Hostname == "" || s.systemCert(ctx, c.Hostname) != nil {
+	if !s.mailSelfSignedWeak(ctx, c) {
 		return false
 	}
-	dir := filepath.Join(s.cfg.DataDir, "mail")
-	cp, kp := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
-	b, err := os.ReadFile(cp)
-	if err != nil {
-		return false
-	}
-	if _, ok, err := acme.LeafKeyPEM(b); err != nil || ok || !acme.SelfSignedFileStale(cp, kp, []string{c.Hostname}) {
-		return false
-	}
+	cp, kp := s.mailSelfSignedFiles()
 	if err := acme.WriteSelfSigned(cp, kp, []string{c.Hostname}); err != nil {
 		s.log.Warn("mail: the self-signed certificate is below the minimum and could not be made again", "err", err)
 		return false
 	}
 	s.relabelMailTLS(ctx)
 	return true
+}
+
+// mailSelfSignedFiles are the mail server's own self-signed pair.
+func (s *Server) mailSelfSignedFiles() (cert, key string) {
+	dir := filepath.Join(s.cfg.DataDir, "mail")
+	return filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+}
+
+// mailSelfSignedWeak says whether the mail server serves its own
+// self-signed certificate (no certificate of the panel covers its name) and
+// that one's key is below the minimum: remakeMailSelfSigned replaces it, and
+// the start of the panel applies the mail configuration for it
+// (refreshTLSPolicy) — also on a host whose groups stay as they were.
+func (s *Server) mailSelfSignedWeak(ctx context.Context, c mailConfig) bool {
+	if !c.Installed || c.Hostname == "" || s.systemCert(ctx, c.Hostname) != nil {
+		return false
+	}
+	cp, kp := s.mailSelfSignedFiles()
+	b, err := os.ReadFile(cp)
+	if err != nil {
+		return false
+	}
+	_, ok, err := acme.LeafKeyPEM(b)
+	return err == nil && !ok && acme.SelfSignedFileStale(cp, kp, []string{c.Hostname})
 }

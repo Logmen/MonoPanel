@@ -445,7 +445,10 @@ func (s *Server) refreshTLSPolicy(ctx context.Context) {
 	if err := s.applySSHKex(ctx, c, pq, logf); err != nil {
 		s.log.Warn("tls policy", "err", err)
 	}
-	if s.mailGroupsStale(ctx, c, pq) {
+	// The mail services once their groups change, or their self-signed
+	// certificate is below the minimum (made again by the apply: the P-256
+	// one of every panel up to 0.9.15, also where the groups stay).
+	if s.mailGroupsStale(ctx, c, pq) || s.mailSelfSignedWeak(ctx, s.loadMailConfig(ctx)) {
 		if err := s.applyMailConfig(ctx, logf, false); err != nil {
 			s.log.Warn("tls policy: mail", "err", err)
 		}

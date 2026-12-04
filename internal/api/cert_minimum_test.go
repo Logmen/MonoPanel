@@ -530,9 +530,25 @@ func TestSelfSignedFallbacksMadeAgain(t *testing.T) {
 	if got := leafKeyOf(t, cp); got != "ec384" {
 		t.Fatalf("a new mail self-signed certificate: %s", got)
 	}
+	// At the start of an upgraded panel, also where the groups of the mail
+	// services stay as they were (OpenSSL 3.0: toolkit's Ubuntu 24.04).
+	oldSelfSigned(t, cp, kp, "mail.example.com")
+	n := len(f.agent.ConfigSets())
+	f.s.refreshTLSPolicy(f.ctx)
+	if got := leafKeyOf(t, cp); got != "ec384" {
+		t.Fatalf("the mail self-signed certificate after the start: %s", got)
+	}
+	if !slices.ContainsFunc(f.agent.ConfigSets()[n:], func(s agent.ApplyConfigSetRequest) bool { return s.Force && s.Origin == "mail" }) {
+		t.Error("the start did not reload postfix and dovecot with the new pair")
+	}
+	n = len(f.agent.ConfigSets())
+	f.s.refreshTLSPolicy(f.ctx)
+	if len(f.agent.ConfigSets()) != n {
+		t.Errorf("a second start applied the mail configuration again: %d sets", len(f.agent.ConfigSets())-n)
+	}
 	oldSelfSigned(t, cp, kp, "mail.example.com")
 	var ref apitypes.JobRef
-	n := len(f.agent.ConfigSets())
+	n = len(f.agent.ConfigSets())
 	f.call(http.MethodPost, "/mail/apply", nil, http.StatusAccepted, &ref)
 	job := f.waitJob(ref.JobID)
 	if job.Status != store.JobDone || !strings.Contains(job.Log, "self-signed certificate is made again with an ECDSA P-384 key") {
