@@ -42,7 +42,9 @@ func (s *Server) planCrontab(c *toolCall) (*toolPlan, error) {
 }
 
 // planDu: the size of a home or of a mail domain before a migration
-// (internal/api/ops_migrate.go duBytes, which reads the number only). du
+// (internal/api/ops_migrate.go duBytes, which reads the number only), of a
+// mailbox's Maildir (ops_mail_api.go maildirBytes) and of a site's tree,
+// measured in the background at the idle priority (site_sizes.go). du
 // resolves the directories on the way to its argument itself, and a symlink
 // an account left in its home would have it measure /root: the agent opens
 // the directory without following one and hands it over as fd 3
@@ -69,7 +71,16 @@ func (s *Server) planDu(c *toolCall) (*toolPlan, error) {
 	if err != nil {
 		return nil, notAllowed("du of "+dir, err.Error())
 	}
-	return &toolPlan{args: []string{"-sb", "--dereference-args", "/proc/self/fd/3"}, files: []*os.File{fdFile(fd, dir)}}, nil
+	args := []string{"-sb", "--dereference-args", "/proc/self/fd/3"}
+	if c.idle {
+		// A site's tree, measured every hour for as long as half an hour:
+		// another file system mounted inside it (a second disk, NFS, where
+		// the idle I/O class means nothing) is not the site's disk, and
+		// walking it would not be done at idle priority. A bind mount of a
+		// directory of the same file system is the same disk and counts.
+		args = []string{"-sb", "--one-file-system", "--dereference-args", "/proc/self/fd/3"}
+	}
+	return &toolPlan{args: args, files: []*os.File{fdFile(fd, dir)}, idle: c.idle}, nil
 }
 
 var (

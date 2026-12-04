@@ -151,6 +151,8 @@ type Server struct {
 	// mailSizes keeps the measurings of the Maildirs for the lists of
 	// mailboxes (refreshMailboxSizes).
 	mailSizes mailboxSizes
+	// siteSizes keeps the measurings of the sites' trees (site_sizes.go).
+	siteSizes siteSizes
 	// restoreMu keeps an in-place restore and the removal of the home or
 	// the tree it writes into from both going ahead: the removal of an
 	// account or a site holds it from its look for such restores to its
@@ -329,6 +331,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	s.poolListens = unixListening
 	s.mailPolicyWait, s.mailPolicyUpdateStep = 200*time.Millisecond, 5*time.Second
 	s.mailSizes.fresh, s.mailSizes.wait = mailboxSizeFresh, mailboxSizeWait
+	s.siteSizes.fresh, s.siteSizes.wait = siteSizeFresh, siteSizeWait
 	s.apacheDial = (&net.Dialer{Timeout: time.Second}).DialContext
 	s.apacheLegacy = path.Join(profile.Web().ApacheConfDir, "monopanel")
 	s.agentWaitStep, s.jobsAgentWait = agentWaitStepFirst, jobsAgentWaitDefault
@@ -400,8 +403,10 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 		s.registerPHP()
 		s.registerSites()
 		s.registerSiteIP()
+		s.registerSiteSizes()
 		s.registerDB()
 		s.registerDBAccounts()
+		s.registerDBSite()
 		s.registerCron()
 		s.registerFirewall()
 		s.registerMetrics()

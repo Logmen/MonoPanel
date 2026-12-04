@@ -62,7 +62,13 @@ mp site set <domain> [the flags of site add but --user and --no-https-redirect] 
             [--https-redirect=false] [--allow-all] [--sessions files|valkey]   # --docroot '' — the site root, --preset '' — generic
             [--cert <id|name>|auto]                                           # a certificate by hand (administrators); auto — the panel chooses
             [--default-tls[=false]]                                           # TLS clients without SNI on the site's address (a reverse proxy by IP) get its certificate; one site per address (administrators)
-mp site list | show <domain> | presets
+mp site list | show <domain> | presets   # list: SIZE — the site's directory and the databases linked with it (the last measuring;
+                                     # "-" not measured yet, "measuring…" no size yet and a measuring runs: the first one or
+                                     # one after failed ones); show and --json: files_bytes, files_measured_at, files_measuring,
+                                     # files_error, databases, total_bytes
+mp site size <domain>                # measure the site's directory now (in the background, at the lowest priority) and wait for it —
+                                     # minutes for a big site (--no-wait does not wait); shows the files, the linked databases, the
+                                     # logs and the total (03 §2); a failed measuring exits 1, with --json too
 mp site apply | fix | suspend | unsuspend <domain>   # fix — owner, permissions, ACLs and SELinux labels of the site's files
 mp site rm <domain> [--purge]                     # --purge takes the site's directory and its logs (/var/log/monopanel/sites/<login>/<domain>.*); without it the logs stay, and the job says where
 mp site logs <domain> [--type access|error|php|slow|apache-access|apache-error] [-n 100]
@@ -114,14 +120,19 @@ mp stack auto-upgrade [--on|--off] [--hour 4]   # the daily upgrade of nginx, PH
 mp valkey add cache|sessions [--user <login>] [--memory 128]   # the account's instance: create it or change its memory (restarts it)
 mp valkey list [--user <login>] | restart cache|sessions | rm cache|sessions [--force]   # restart empties the cache; rm refuses an instance with clients connected or keys in it (an application may use it directly) unless --force
 
-mp db create <name> --user <login> [--password …|--password-stdin] [--legacy-auth] [--remote]   # database and user <login>_<name>; the password is generated
+mp db create <name> --user <login> [--password …|--password-stdin] [--legacy-auth] [--remote] [--site <domain>]   # database and user <login>_<name>; the password is generated
+                                     # (--site links the database with a site of its owner: the site's size counts it)
                                      # if omitted (your own must pass validate_password, otherwise 422 with what the policy asks);
                                      # for the owner's existing database it is no error but a new password for its user: the API
                                      # answers 200 with rekeyed, mp says "already existed", the old password no longer works;
                                      # a database or account of that name the panel has no record of is not taken over (409);
                                      # --remote is refused: MySQL listens on localhost only, the panel's accounts are @localhost
 mp db list | passwd <name> [--password …|--password-stdin] | rm <name>   # list: "not in MySQL" — dropped outside the panel;
-                                     # "?" after an account — it holds privileges on the database without a record in the panel
+                                     # "?" after an account — it holds privileges on the database without a record in the panel;
+                                     # SITE — the linked site
+mp db set <name> --site <domain> | --no-site   # link the database with a site of the same account or unlink it (--site "" too):
+                                     # the site's size counts its linked databases; the link changes nothing else — a site: backup
+                                     # takes every database of the account
 mp db adopt <name> <account@host>    # record such an account with the database (administrator; MySQL stays as it is) — then
                                      # passwd, rm and the owner's purge include it; refused for an account with privileges on the
                                      # whole server, with roles or PROXY, or with privileges on other accounts' databases
@@ -132,8 +143,10 @@ mp db phpmyadmin [status]                         # phpMyAdmin's release, port a
 mp db phpmyadmin install [--port N] [--php V]     # install, or move to another port/PHP branch (2083 by default, the newest suitable PHP 7.4–8.5)
 mp db phpmyadmin remove                           # remove: temporary accounts, pool, port, files
 mp db phpmyadmin open <name>                      # one-time link (one minute, once): opens the database signed in, as a temporary account mp.pma.… on it alone; a fourth open of the same database ends the oldest session
-# TUI: Databases → o opens the database in phpMyAdmin, m the phpMyAdmin screen (i install/move, d remove).
-# API: GET/POST/DELETE /api/v1/db/phpmyadmin, POST /api/v1/databases/{name}/phpmyadmin.
+# TUI: Databases → o opens the database in phpMyAdmin, m the phpMyAdmin screen (i install/move, d remove),
+#      s the database's site (link, unlink); Sites → the Size column, on the site's page z measures it now.
+# API: GET/POST/DELETE /api/v1/db/phpmyadmin, POST /api/v1/databases/{name}/phpmyadmin;
+#      PATCH /api/v1/databases/{name} {"site": "<domain>"|""}, POST /api/v1/sites/{domain}/size.
 
 mp ssl list | show <id|name> | rm <id|name>   # name: the record's name (NAME), else a name the certificate carries; show prints a card, --json the record
 mp ssl renew <id|name> | --all                # ACME only: an imported one is refused with exit code 2; --all skips the others and counts them
@@ -168,6 +181,8 @@ mp backup target list | rm <name>    # a target is named by its name or, when no
                                      # repository's data stays) and removes the repository's local restic cache unless another target uses
                                      # it; restic removes the cache of a repository it could not reach once it is unused for 30 days
 mp backup run --target … [--scope server|user:<login>|site:<domain>|db:<name>]   # server — the web root, the panel's configuration, certificates and ACME, database dumps, the panel's database and the mailboxes (/var/mail/monopanel, once the mail is installed); the DKIM keys stay out
+                                     # site: — the site's directory and the dumps of every database of its account (the link of a
+                                     # database with the site, mp db set --site, does not change that yet)
                                      # the first run creates the repository; where runs of the target made snapshots and restic finds no
                                      # repository any more (a disk not mounted), the run fails rather than make a new one in its place
 mp backup list [--target …] [-n 50] | snapshots --target …   # status: running, done, partial (a snapshot without some files), failed;
@@ -307,11 +322,11 @@ The areas are those of the web UI navigation, in the same order. Each has its ow
 | Area | What is there | `mp` groups |
 |---|---|---|
 | Dashboard | the summary, diagnostics with "fix the site", "fix every site", "switch to enforcing" and "upgrade" (`u` on a row of an update waiting or of a service on a replaced binary: `mp stack upgrade <component>`), metrics, SELinux | `status`, `metrics`, `doctor`, `selinux` |
-| Sites | the site list; the site page: settings, PHP values, certificate, CMS, logs, the custom and the generated nginx directives, apply, fix, suspend, delete, the site's files | `site`, `cms` |
+| Sites | the site list with sizes; the site page: its size (z measures it now), settings, PHP values, certificate, CMS, logs, the custom and the generated nginx directives, apply, fix, suspend, delete, the site's files | `site`, `cms` |
 | Users | the account list; the account page: change, password, shell or SFTP only, 2FA reset, delete; its cron jobs, app services, Valkey, shared folders, API tokens and files | `user`, `cron`, `app`, `valkey`, `token` |
 | PHP | branches: install, remove, extensions; the server's php.ini | `php` |
 | Extensions | stack components: install, reinstall, remove, upgrade from their repositories (u — the row's component, also on a row whose service or one of the accounts' Apaches runs a replaced binary: a restart after the check then; U — nginx, PHP and Apache), the daily upgrade (a); memcached, real-ip | `stack` |
-| Databases | databases and their passwords, the database server and its settings | `db` |
+| Databases | databases, their passwords and sites, the database server and its settings | `db` |
 | Mail | status, domains, mailboxes, aliases, settings, webmail | `mail` |
 | Files | an account's file manager | `files` |
 | SSL | certificates, the panel certificate, DNS providers | `ssl`, `web`, `dns-provider` |

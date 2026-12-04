@@ -28,6 +28,9 @@ func init() {
 		op("sites-unsuspend", cli("site unsuspend"), webDyn("unsuspend", list), admin(refused)),
 		op("sites-delete", cli("site rm"), web(list)),
 		op("sites-get", cli("site show"), web(site)),
+		// The site's page measures the site now; the list shows what was
+		// measured last (sites-list).
+		op("sites-size", cli("site size"), web(site)),
 		op("sites-update", cli("site set"), web(site),
 			adminField("the handler refuses a certificate given by hand from anyone but an administrator (ops_sites.go), and the site page shows the select to administrators only", "certificate"),
 			field("certificate", flag("cert")),

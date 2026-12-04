@@ -28,7 +28,9 @@ export type PlanSite = {
   security_headers: boolean;
 };
 
-export type PlanDatabase = { name: string; charset: string; collation: string; size_bytes: number; users?: { name: string; host: string; auth_plugin: string }[] | null };
+// site: in a plan, the site here the database will be linked with (its size
+// counts the database); none when absent.
+export type PlanDatabase = { name: string; charset: string; collation: string; size_bytes: number; site?: string; users?: { name: string; host: string; auth_plugin: string }[] | null };
 
 export type PlanCron = { schedule: string; command: string; enabled: boolean; php_version?: string; comment?: string };
 

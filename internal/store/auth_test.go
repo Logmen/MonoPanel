@@ -109,15 +109,14 @@ func TestMigrationTokenIDsOnUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Back to the schema before 0025.
-	for _, stmt := range []string{
-		`DELETE FROM schema_migrations WHERE version >= 25`,
+	for _, stmt := range append(append([]string{`DELETE FROM schema_migrations WHERE version >= 25`}, before0029...), []string{
 		`DROP TABLE api_tokens`,
 		`CREATE TABLE api_tokens (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL DEFAULT '[]', last_used_at TEXT, expires_at TEXT, created_at TEXT NOT NULL)`,
 		`ALTER TABLE users DROP COLUMN totp_last_step`,
 		`INSERT INTO users(id, login, role, created_at, updated_at, totp_secret_enc, totp_enabled) VALUES(7, 'alex', 'admin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'enc', 1)`,
 		`INSERT INTO api_tokens(id, user_id, name, hash, scopes, created_at) VALUES(3, 7, 'billing', 'h3', '["billing"]', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO api_tokens(id, user_id, name, hash, created_at) VALUES(5, 7, 'ci', 'h5', '2026-01-01T00:00:00Z')`,
-	} {
+	}...) {
 		if _, err := db.SQL().ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}
@@ -164,8 +163,7 @@ func TestMigrationTokenIDsRevokedBeforeUpgrade(t *testing.T) {
 	}
 	// Back to the schema before 0025, as 0.9.13 left it: #1 kept, #2 revoked,
 	// #3 the console's, #4 the newest, revoked.
-	for _, stmt := range []string{
-		`DELETE FROM schema_migrations WHERE version >= 25`,
+	for _, stmt := range append(append([]string{`DELETE FROM schema_migrations WHERE version >= 25`}, before0029...), []string{
 		`DROP TABLE api_tokens`,
 		`CREATE TABLE api_tokens (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL DEFAULT '[]', last_used_at TEXT, expires_at TEXT, created_at TEXT NOT NULL)`,
 		`ALTER TABLE users DROP COLUMN totp_last_step`,
@@ -177,7 +175,7 @@ func TestMigrationTokenIDsRevokedBeforeUpgrade(t *testing.T) {
 		`INSERT INTO audit_log(ts, actor, action, target) VALUES('2026-01-04T00:00:00Z', 'alex', 'console.run', 'site list')`,
 		`INSERT INTO audit_log(ts, actor, action, target, details) VALUES('2026-01-05T00:00:00Z', 'alex', 'token.create', 'deploy', 'not json')`,
 		`INSERT INTO audit_log(ts, actor, action) VALUES('2026-01-06T00:00:00Z', 'alex', 'token.revoke')`,
-	} {
+	}...) {
 		if _, err := db.SQL().ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}

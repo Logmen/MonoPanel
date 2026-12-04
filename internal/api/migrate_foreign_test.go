@@ -3,6 +3,7 @@ package api
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"database/sql"
@@ -584,6 +585,7 @@ func TestMigrationFromBitrixVM(t *testing.T) {
 			}
 			Databases []struct {
 				Name  string `json:"name"`
+				Site  string `json:"site"`
 				Users []struct{ Name, Host string }
 			}
 			Cron    []struct{ Command string }
@@ -612,6 +614,11 @@ func TestMigrationFromBitrixVM(t *testing.T) {
 	}
 	if len(b.Databases) != 1 || b.Databases[0].Name != "sitemanager" || len(b.Databases[0].Users) != 1 || b.Databases[0].Users[0].Host != "localhost" {
 		t.Errorf("базы: %+v", b.Databases)
+	}
+	// Both sites name sitemanager in their settings: it goes with the main
+	// site, which comes first.
+	if b.Databases[0].Site != "main.example.com" {
+		t.Errorf("sitemanager должна приехать к основному сайту: %q", b.Databases[0].Site)
 	}
 	mainDir := target.s.cfg.WWWRoot + "/bitrix/data/www/main.example.com"
 	if len(b.Cron) != 5 || b.Cron[0].Command != "php -f "+mainDir+"/bitrix/modules/main/tools/cron_events.php" || b.Cron[2].Command != "php "+mainDir+"/export/export-csv.php" ||
@@ -673,6 +680,9 @@ func TestMigrationFromBitrixVM(t *testing.T) {
 	site, err := target.db.GetSiteByDomain(target.ctx, "shop.example.com")
 	if err != nil || site.Preset != "bitrix" || site.UserID != u.ID || site.ClientMaxBody != "256m" {
 		t.Errorf("сайт: %+v %v", site, err)
+	}
+	if db, err := target.db.GetDatabaseByName(target.ctx, "sitemanager"); err != nil || db.Site != "main.example.com" {
+		t.Errorf("sitemanager не связана с основным сайтом: %+v %v", db, err)
 	}
 	// The dump is loaded as the database's own account (auth_socket for root
 	// while it loads), which then gets its plain password, not a hash — and,
@@ -772,8 +782,9 @@ func TestMigrationFromFastpanel(t *testing.T) {
 		`INSERT INTO virtualhost_aliases VALUES (1, 'www.shop.example.com', 11), (2, 'old.example.com', 11)`,
 		`CREATE TABLE website_backends (id INTEGER PRIMARY KEY, frontend_id INTEGER, main NUMERIC, handler TEXT, handler_version TEXT, type TEXT, addr TEXT, port INTEGER)`,
 		`INSERT INTO website_backends VALUES (1, 11, 1, 'php_fpm', '84', 'php', '127.0.0.1', 3025), (2, 12, 1, 'fcgi', '84', 'php', '127.0.0.1', 3026)`,
-		`CREATE TABLE db (id INTEGER PRIMARY KEY, name TEXT, owner_id INTEGER)`,
-		`INSERT INTO db VALUES (5, 'shop_db', 7), (6, 'other_db', 8)`,
+		// db.site_id: the site FASTPANEL links the database with.
+		`CREATE TABLE db (id INTEGER PRIMARY KEY, name TEXT, owner_id INTEGER, site_id INTEGER)`,
+		`INSERT INTO db VALUES (5, 'shop_db', 7, 11), (6, 'other_db', 8, 13)`,
 		`CREATE TABLE database_user (id INTEGER PRIMARY KEY, login TEXT, owner_id INTEGER)`,
 		`INSERT INTO database_user VALUES (9, 'shop_u', 7)`,
 		`CREATE TABLE datbases_users (id INTEGER PRIMARY KEY, user_id INTEGER, database_id INTEGER)`,
@@ -858,6 +869,7 @@ func TestMigrationFromFastpanel(t *testing.T) {
 			SiteNginx map[string]string `json:"site_nginx"`
 			Databases []struct {
 				Name  string `json:"name"`
+				Site  string `json:"site"`
 				Users []struct{ Name, Host string }
 			}
 			Cron  []struct{ Command string }
@@ -911,6 +923,9 @@ func TestMigrationFromFastpanel(t *testing.T) {
 	if len(b.Databases) != 1 || b.Databases[0].Name != "shop_db" || len(b.Databases[0].Users) != 1 || b.Databases[0].Users[0].Name != "shop_u" {
 		t.Errorf("базы: %+v", b.Databases)
 	}
+	if b.Databases[0].Site != "shop.example.com" {
+		t.Errorf("shop_db должна приехать к сайту shop.example.com (db.site_id), разбор: %q", b.Databases[0].Site)
+	}
 	if len(b.Cron) != 1 || !strings.Contains(b.Cron[0].Command, target.s.cfg.WWWRoot+"/shop2/data/www/shop.example.com/public/cron.php") {
 		t.Errorf("cron под новым логином не переписан: %+v", b.Cron)
 	}
@@ -957,6 +972,47 @@ func TestMigrationFromFastpanel(t *testing.T) {
 	dbs, _ := target.db.ListDatabases(target.ctx, u.ID)
 	if len(dbs) != 1 || dbs[0].Name != "shop_db" {
 		t.Errorf("базы: %+v", dbs)
+	}
+	if len(dbs) == 1 && dbs[0].Site != "shop.example.com" {
+		t.Errorf("shop_db не связана с сайтом: %+v", dbs[0])
+	}
+}
+
+// FASTPANEL keeps the site of a database in db.site_id: a site of the
+// account is named as the inventory names it (the domain it arrives under),
+// another one by its domain in lower case; a database without a site, or
+// whose site is gone, names none, and a panel without the column links
+// nothing. A site of another owner is named too: it does not arrive, and the
+// plan says so.
+func TestFastpanelDatabaseSites(t *testing.T) {
+	read := func(sites []*fpSite, rows ...string) map[int64]string {
+		db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "fastpanel2.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		for _, stmt := range rows {
+			if _, err := db.Exec(stmt); err != nil {
+				t.Fatalf("%s: %v", stmt, err)
+			}
+		}
+		return (&fastpanelSource{db: db, sites: sites}).databaseSites(context.Background(), 7)
+	}
+	got := read([]*fpSite{{id: 11, domain: "shop.example.com"}, {id: 12, domain: "blog.example.com"}},
+		`CREATE TABLE site (id INTEGER PRIMARY KEY, domain TEXT, owner_id INTEGER)`,
+		`INSERT INTO site VALUES (11, 'Shop.Example.com', 7), (12, 'Blog.Old-Name.com', 7), (13, ' X.example.com', 8)`,
+		`CREATE TABLE db (id INTEGER PRIMARY KEY, name TEXT, owner_id INTEGER, site_id INTEGER)`,
+		`INSERT INTO db VALUES (5, 'shop_db', 7, 11), (6, 'free_db', 7, NULL), (7, 'blog_db', 7, 12), (8, 'gone_db', 7, 99), (9, 'odd_db', 7, 13), (10, 'other_db', 8, 11)`,
+	)
+	if len(got) != 3 || got[5] != "shop.example.com" || got[7] != "blog.example.com" || got[9] != "x.example.com" {
+		t.Errorf("links: %v", got)
+	}
+	if got := read(nil,
+		`CREATE TABLE site (id INTEGER PRIMARY KEY, domain TEXT, owner_id INTEGER)`,
+		`CREATE TABLE db (id INTEGER PRIMARY KEY, name TEXT, owner_id INTEGER)`,
+		`INSERT INTO db VALUES (5, 'shop_db', 7)`,
+	); len(got) != 0 {
+		t.Errorf("a panel without db.site_id: %v", got)
 	}
 }
 

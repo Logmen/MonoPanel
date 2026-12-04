@@ -276,7 +276,7 @@ func realIPScreen(m *model) screen {
 
 func openDatabases(m *model, a *area) screen {
 	s := &listScreen{screenBase: screenBase{title: a.title},
-		cols: []column{{title: T("База", "Database")}, {title: T("Владелец", "Owner")}, {title: T("Аккаунты", "Accounts")}, {title: T("Размер", "Size"), right: true}, {title: "Collation"}}}
+		cols: []column{{title: T("База", "Database")}, {title: T("Владелец", "Owner")}, {title: T("Сайт", "Site")}, {title: T("Аккаунты", "Accounts")}, {title: T("Размер", "Size"), right: true}, {title: "Collation"}}}
 	s.fetch = func(ctx context.Context, cl *client.Client, _ map[string]string) (*result, error) {
 		list, err := cl.Databases(ctx)
 		if err != nil {
@@ -305,8 +305,8 @@ func openDatabases(m *model, a *area) screen {
 			if len(d.Unrecorded) > 0 {
 				account = d.Unrecorded[0]
 			}
-			res.rows = append(res.rows, row{cells: []string{d.Name, d.Login, strings.Join(users, ", "), size, d.Collation}, tones: []tone{toneNone, toneNone, accTone, sizeTone},
-				vals: map[string]string{"name": d.Name, "login": d.Login, "account": account}})
+			res.rows = append(res.rows, row{cells: []string{d.Name, d.Login, dash(d.Site), strings.Join(users, ", "), size, d.Collation}, tones: []tone{toneNone, toneNone, toneNone, accTone, sizeTone},
+				vals: map[string]string{"name": d.Name, "login": d.Login, "account": account, "site": d.Site}})
 		}
 		return res, nil
 	}
@@ -314,6 +314,7 @@ func openDatabases(m *model, a *area) screen {
 	s.acts = []*act{
 		{path: "db create", key: "a"},
 		{path: "db passwd", key: "p", args: n},
+		{path: "db set", key: "s", args: n, prefill: map[string]string{"site": "site"}, change: true, label: T("Сайт базы (связать, развязать)", "The database's site (link, unlink)")},
 		{path: "db rm", key: "d", args: n},
 		{path: "db adopt", key: "A", args: []string{"name", "account"}, admin: true, when: func(v map[string]string) bool { return v["account"] != "" }},
 		{path: "db phpmyadmin open", key: "o", args: n},

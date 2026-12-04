@@ -111,6 +111,9 @@ type toolPlan struct {
 	// snapshot first, and in place stages in a directory of the agent's and
 	// moves the result into place).
 	wrap func(ctx context.Context, run toolRun, out io.Writer) (int, error)
+	// idle runs the program at the lowest CPU and I/O priority
+	// (ToolRequest.Idle).
+	idle bool
 	// prepare runs after the plan is approved and before the program: it
 	// makes the agent's own directories (restic's cache, RestoreDir).
 	prepare func() error
@@ -162,6 +165,8 @@ type toolCall struct {
 	outputFile string
 	// run names the run of a tool that is the package manager (planDnf).
 	run string
+	// idle asks for the lowest priority (ToolRequest.Idle).
+	idle bool
 }
 
 type toolPolicy func(s *Server, c *toolCall) (*toolPlan, error)
@@ -211,6 +216,13 @@ func (s *Server) planTool(c *toolCall) (*toolPlan, error) {
 	}
 	if c.outputFile != "" && c.name != "mysqldump" {
 		return nil, notAllowed("an output file for "+c.name, "only mysqldump writes one (the dumps of a backup)")
+	}
+	// A lower priority gives nobody more power, but a tool that holds a
+	// lock while it runs — the package manager's, MySQL's tables, a
+	// restic repository's — would hold it as long as a busy host keeps
+	// it waiting for the disk. Only du, which holds nothing, runs idle.
+	if c.idle && c.name != "du" {
+		return nil, notAllowed("idle priority for "+c.name, "only du runs at idle priority (the measurings of the sites' trees)")
 	}
 	plan, err := pol(s, c)
 	if err != nil {

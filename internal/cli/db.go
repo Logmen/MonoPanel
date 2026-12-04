@@ -69,6 +69,11 @@ func dbCmd() *cobra.Command {
 		for _, u := range res.Database.Users {
 			fmt.Printf(T("пользователь: %s@%s (%s)\n", "user: %s@%s (%s)\n"), u.Name, u.Host, u.AuthPlugin)
 		}
+		if res.Database.Site != "" {
+			fmt.Printf(T("сайт: %s\n", "site: %s\n"), res.Database.Site)
+		} else if req.Site != "" {
+			fmt.Printf(T("с сайтом %s база не связана (сайт удалён?): mp db set %s --site %s\n", "the database is not linked with site %s (removed?): mp db set %s --site %s\n"), req.Site, res.Database.Name, req.Site)
+		}
 		if res.Password != "" {
 			fmt.Printf(T("пароль: %s\n", "password: %s\n"), res.Password)
 		}
@@ -79,6 +84,7 @@ func dbCmd() *cobra.Command {
 	create.Flags().StringVar(&req.Password, "password", "", T("пароль (иначе генерируется)", "password (generated if omitted)"))
 	create.Flags().BoolVar(&createPasswordStdin, "password-stdin", false, T("прочитать пароль из stdin", "read the password from stdin"))
 	create.Flags().BoolVar(&req.Remote, "remote", false, T("разрешить подключение и с других хостов (панель пока его не даёт и ответит отказом)", "also allow connections from other hosts (the panel does not offer it yet and refuses)"))
+	create.Flags().StringVar(&req.Site, "site", "", T("сайт владельца (домен), к которому относится база: размер сайта её учитывает", "the owner's site (domain) the database belongs to: the site's size counts it"))
 	create.Flags().BoolVar(&legacy, "legacy-auth", false, T("mysql_native_password для PHP < 7.4 (по умолчанию определяется по сайтам владельца)", "mysql_native_password for PHP < 7.4 (by default chosen from the owner's sites)"))
 	list := &cobra.Command{Use: "list", Short: T("список баз", "list databases"), RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := newClient()
@@ -115,9 +121,13 @@ func dbCmd() *cobra.Command {
 					recreate = append(recreate, "mp db create "+short+" --user "+d.Login)
 				}
 			}
-			rows = append(rows, []string{d.Name, d.Login, strings.Join(users, ","), size, d.Collation})
+			site := d.Site
+			if site == "" {
+				site = "-"
+			}
+			rows = append(rows, []string{d.Name, d.Login, site, strings.Join(users, ","), size, d.Collation})
 		}
-		table([]string{"DATABASE", "OWNER", "ACCOUNTS", "SIZE", "COLLATION"}, rows)
+		table([]string{"DATABASE", "OWNER", "SITE", "ACCOUNTS", "SIZE", "COLLATION"}, rows)
 		if missing > 0 {
 			msg := T("«нет в MySQL»: база удалена мимо панели; mp db rm <база> убирает запись", "\"not in MySQL\": the database was dropped outside the panel; mp db rm <database> removes the record")
 			if len(recreate) > 0 {
@@ -198,7 +208,49 @@ func dbCmd() *cobra.Command {
 		fmt.Printf(T("учётка %s записана к базе %s: mp db passwd %s задаёт ей пароль, mp db rm %s удалит её вместе с базой\n", "account %s recorded with database %s: mp db passwd %s sets its password, mp db rm %s drops it along with the database\n"), args[1], res.Database.Name, res.Database.Name, res.Database.Name)
 		return nil
 	}}
-	c.AddCommand(engine, create, list, rm, passwd, adopt, dbConfigCmd(), dbPMACmd())
+	c.AddCommand(engine, create, list, dbSetCmd(), rm, passwd, adopt, dbConfigCmd(), dbPMACmd())
+	return c
+}
+
+// dbSetCmd changes what the panel records about a database: the site of
+// its owner it belongs to.
+func dbSetCmd() *cobra.Command {
+	var site string
+	var noSite bool
+	c := &cobra.Command{Use: "set <name>", Short: T("связать базу с сайтом её владельца (--site <домен>) или развязать (--no-site или --site \"\"): размер сайта учитывает базу, больше ничего не меняется", "link the database with a site of its owner (--site <domain>) or unlink it (--no-site or --site \"\"): the site's size counts the database, nothing else changes"),
+		Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			var req apitypes.DatabaseUpdateRequest
+			switch {
+			case noSite && cmd.Flags().Changed("site") && site != "":
+				return &exitError{code: 2, msg: T("--site и --no-site вместе: выберите одно", "--site and --no-site together: pick one")}
+			case noSite:
+				none := ""
+				req.Site = &none
+			case cmd.Flags().Changed("site"):
+				req.Site = &site
+			default:
+				return &exitError{code: 2, msg: T("нечего менять: укажите --site <домен> или --no-site", "nothing to change: pass --site <domain> or --no-site")}
+			}
+			cl, err := newClient()
+			if err != nil {
+				return err
+			}
+			res, err := cl.UpdateDatabase(cmd.Context(), args[0], req)
+			if err != nil {
+				return err
+			}
+			if g.json {
+				return printJSON(res)
+			}
+			if res.Database.Site != "" {
+				fmt.Printf(T("база %s относится к сайту %s\n", "database %s belongs to site %s\n"), res.Database.Name, res.Database.Site)
+			} else {
+				fmt.Printf(T("база %s ни с каким сайтом не связана\n", "database %s is linked with no site\n"), res.Database.Name)
+			}
+			return nil
+		}}
+	c.Flags().StringVar(&site, "site", "", T("сайт владельца базы (домен); пустая строка развязывает", "a site of the database's owner (domain); an empty string unlinks"))
+	c.Flags().BoolVar(&noSite, "no-site", false, T("развязать базу с сайтом", "unlink the database from its site"))
 	return c
 }
 

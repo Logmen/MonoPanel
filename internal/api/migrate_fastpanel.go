@@ -386,12 +386,14 @@ func (f *fastpanelSource) databases(ctx context.Context, ownerID int64, plain ma
 	if err != nil {
 		return nil, err
 	}
+	sites := f.databaseSites(ctx, ownerID)
 	var out []*store.Database
 	for i, name := range names {
 		d, err := f.databaseRow(ctx, name)
 		if err != nil {
 			return nil, err
 		}
+		d.Site = sites[ids[i]]
 		logins, err := f.strings(ctx, `SELECT u.login FROM database_user u JOIN datbases_users du ON du.user_id=u.id WHERE du.database_id=? ORDER BY u.login`, ids[i])
 		if err == nil {
 			for _, l := range logins {
@@ -410,6 +412,43 @@ func (f *fastpanelSource) databases(ctx context.Context, ownerID int64, plain ma
 		out = append(out, d)
 	}
 	return out, nil
+}
+
+// databaseSites maps the account's databases to the domains of the sites
+// FASTPANEL links them with (db.site_id). A site of the account is named as
+// the inventory names it, the domain it arrives under; a site of another
+// owner by its own domain, in lower case: it does not arrive, and the plan
+// says so. A panel without the column links none, and its databases arrive
+// without a site.
+func (f *fastpanelSource) databaseSites(ctx context.Context, ownerID int64) map[int64]string {
+	out := map[int64]string{}
+	arriving := make(map[int64]string, len(f.sites))
+	for _, site := range f.sites {
+		arriving[site.id] = site.domain
+	}
+	rows, err := f.db.QueryContext(ctx, `SELECT d.id, s.id, COALESCE(s.domain,'') FROM db d JOIN site s ON s.id=d.site_id WHERE d.owner_id=?`, ownerID)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, site int64
+		var domain string
+		if rows.Scan(&id, &site, &domain) != nil {
+			continue
+		}
+		if own, ok := arriving[site]; ok {
+			domain = own
+		}
+		if domain = strings.ToLower(strings.TrimSpace(domain)); domain != "" {
+			out[id] = domain
+		}
+	}
+	if rows.Err() != nil {
+		// A read that broke off links none rather than some.
+		return map[int64]string{}
+	}
+	return out
 }
 
 // certificate reads one certificate row. An uploaded certificate ("exists")

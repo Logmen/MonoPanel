@@ -83,12 +83,12 @@ func openAs0913(t *testing.T, stmts ...string) *DB {
 		t.Fatal(err)
 	}
 	// Back to the schema before 0027.
-	for _, stmt := range append([]string{
+	for _, stmt := range append(append([]string{
 		`DELETE FROM schema_migrations WHERE version >= 27`,
 		`DROP TABLE firewall_rules`,
 		`DELETE FROM sqlite_sequence WHERE name = 'firewall_rules'`,
 		`CREATE TABLE firewall_rules (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, proto TEXT NOT NULL DEFAULT 'tcp', port TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', comment TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL)`,
-	}, stmts...) {
+	}, before0029...), stmts...) {
 		if _, err := db.SQL().ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}

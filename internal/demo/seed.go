@@ -52,8 +52,10 @@ func seed(ctx context.Context, cl *client.Client, db *store.DB, o Options, log *
 	s.siteJob(cl.UpdateSite(ctx, "example.com", apitypes.SiteUpdateRequest{SessionStore: "valkey"}))
 
 	s.step("databases")
-	s.must(cl.CreateDatabase(ctx, apitypes.DatabaseRequest{Name: "wordpress", User: "alex"}))
-	s.must(cl.CreateDatabase(ctx, apitypes.DatabaseRequest{Name: "opencart", User: "shop"}))
+	// The sites' own databases go with them, as the CMS installer links
+	// its own: the list of sites counts them in each site's size.
+	s.must(cl.CreateDatabase(ctx, apitypes.DatabaseRequest{Name: "wordpress", User: "alex", Site: "example.com"}))
+	s.must(cl.CreateDatabase(ctx, apitypes.DatabaseRequest{Name: "opencart", User: "shop", Site: "shop.example.com"}))
 	s.must(cl.CreateDatabase(ctx, apitypes.DatabaseRequest{Name: "analytics", User: "alex"}))
 	s.must(cl.CreateDatabase(ctx, apitypes.DatabaseRequest{Name: "crm", User: "shop"}))
 

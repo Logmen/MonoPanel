@@ -349,6 +349,12 @@ type DatabaseRequest struct {
 	Password   string `json:"password,omitempty" minLength:"8" maxLength:"128"`
 	LegacyAuth *bool  `json:"legacy_auth,omitempty" doc:"Use mysql_native_password (PHP < 7.4); default: auto by the owner's sites"`
 	Remote     bool   `json:"remote,omitempty" doc:"Also allow connections from other hosts: not supported yet (MySQL listens on localhost only), the request is refused"`
+	Site       string `json:"site,omitempty" doc:"Link the database with this site of the owner (its domain): the site then counts the database's size; it changes nothing else, a backup of the site takes every database of its account"`
+}
+
+// DatabaseUpdateRequest changes what the panel records about a database.
+type DatabaseUpdateRequest struct {
+	Site *string `json:"site,omitempty" doc:"The site of the database's owner (its domain) the database belongs to, for the site's size; empty unlinks it, absent leaves it as it is"`
 }
 
 // DatabaseResponse returns the database and, once, the generated password.
@@ -1132,6 +1138,14 @@ type MigrationBundle struct {
 	Mailboxes    []*store.Mailbox        `json:"mailboxes"`
 	MailAliases  []*store.MailAlias      `json:"mail_aliases"`
 	Certificates []MigrationCert         `json:"certificates"`
+
+	// DatabaseSites says every database names the site it belongs to by
+	// its domain (store.Database.Site; none when empty), as a MonoPanel of
+	// 0.9.16 or later does: the receiving panel links each one with that
+	// site and with no other. An older source names none, and there a
+	// database goes with the site whose CMS installer made it
+	// (cms_database), as the upgrade to 0.9.16 links them on a server.
+	DatabaseSites bool `json:"database_sites,omitempty" doc:"Each database names its site (databases[].site, by domain; none when empty): a MonoPanel of 0.9.16 or later. In a plan, databases[].site is the site here the database will be linked with"`
 
 	// Secrets travel only over an authenticated channel and only when the
 	// receiving side asks for the full state: без них пришлось бы менять всем

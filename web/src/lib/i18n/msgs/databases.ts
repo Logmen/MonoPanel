@@ -97,7 +97,13 @@ export const databases = frag({
     'databases.adoptNote': 'MySQL stays as it is. From then on {login} can set its password, and deleting the database or the account {login} drops it too. The panel refuses an account with privileges outside the databases of {login}.',
     'databases.adopted': 'Account {account} recorded with database {name}',
     'databases.missing': 'not in MySQL',
-    'databases.missingHint': 'The panel has the record, but MySQL no longer has the database (dropped outside the panel?). Deleting it here removes the record; creating it again makes it anew, empty.'
+    'databases.missingHint': 'The panel has the record, but MySQL no longer has the database (dropped outside the panel?). Deleting it here removes the record; creating it again makes it anew, empty.',
+    'databases.site': 'Site',
+    'databases.siteNone': '— none',
+    'databases.siteHint': 'The site of the owner the database belongs to: the site\'s size counts the database. Backups are not affected: a site\'s backup takes every database of its account.',
+    'databases.siteLinked': '{name} now belongs to {site}',
+    'databases.siteUnlinked': '{name} is linked with no site',
+    'databases.siteOf': 'Site of the owner'
   },
   ru: {
     'databases.cfgTitle': 'Параметры сервера MySQL',
@@ -195,6 +201,12 @@ export const databases = frag({
     'databases.adoptNote': 'В MySQL ничего не меняется. Дальше {login} сможет задавать ей пароль, а удаление базы или аккаунта {login} удалит и её. Учётку с правами за пределами баз {login} панель не записывает.',
     'databases.adopted': 'Учётка {account} записана к базе {name}',
     'databases.missing': 'нет в MySQL',
-    'databases.missingHint': 'Запись в панели есть, а базы в MySQL больше нет (удалена мимо панели?). Удаление здесь уберёт запись, повторное создание сделает её заново, пустой.'
+    'databases.missingHint': 'Запись в панели есть, а базы в MySQL больше нет (удалена мимо панели?). Удаление здесь уберёт запись, повторное создание сделает её заново, пустой.',
+    'databases.site': 'Сайт',
+    'databases.siteNone': '— нет',
+    'databases.siteHint': 'Сайт владельца, к которому относится база: размер сайта учитывает её. На бэкапы не влияет: бэкап сайта берёт все базы его аккаунта.',
+    'databases.siteLinked': '{name} относится к сайту {site}',
+    'databases.siteUnlinked': '{name} ни с каким сайтом не связана',
+    'databases.siteOf': 'Сайт владельца'
   }
 });

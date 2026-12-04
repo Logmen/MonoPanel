@@ -486,6 +486,14 @@ func (s *Server) registerDB() {
 		if len(full) > 32 {
 			return nil, huma.Error422UnprocessableEntity("login_name must be at most 32 characters (MySQL account limit)")
 		}
+		// The site first: a database made for a site it cannot go with
+		// would be left behind by the refusal.
+		var site *store.Site
+		if in.Body.Site != "" {
+			if site, err = s.siteForDatabase(ctx, owner, in.Body.Site); err != nil {
+				return nil, err
+			}
+		}
 		if err := s.legacyAuthAllowed(ctx, p, inst, owner, in.Body.LegacyAuth); err != nil {
 			if in.Body.LegacyAuth == nil {
 				// Left out, legacy_auth follows the owner's sites; a regular
@@ -505,6 +513,17 @@ func (s *Server) registerDB() {
 			return nil, err
 		}
 		details := map[string]any{"auth": plugin}
+		if site != nil {
+			// The database is made, and its password is in this answer
+			// alone: a site removed since the check above leaves the
+			// database unlinked (the answer shows no site) rather than
+			// failing the request.
+			if err := s.linkDatabase(ctx, db, site); err != nil {
+				s.log.Warn("database create: not linked with its site", "database", full, "site", site.Domain, "err", err)
+			} else {
+				details["site"] = site.Domain
+			}
+		}
 		status := http.StatusCreated
 		if rekeyed {
 			// Not a new database: the old password of a live site's

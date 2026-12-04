@@ -7,6 +7,8 @@ func init() {
 		op("databases-list", cli("db list"), web(page)),
 		op("databases-create", cli("db create"), web(page),
 			adminField("an ordinary account's database is always its own: the handler ignores the owner it names", "user")),
+		op("databases-update", cli("db set"), web(page),
+			field("site", flag("site", "no-site"))),
 		op("databases-password", cli("db passwd"), web(page)),
 		op("databases-delete", cli("db rm"), web(page)),
 		op("databases-adopt", cli("db adopt"), web(page)),
