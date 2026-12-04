@@ -144,7 +144,7 @@ func (s *Server) importCertificatePEM(ctx context.Context, p *principal, req api
 	c.Names, c.KeyType, c.AutoRenew, c.DNSProvider = names, importedKeyType(info.Key, auto), auto, ""
 	if auto {
 		c.Kind, c.DirectoryURL = store.CertKindACME, acme.LetsEncrypt
-		if stagingIssuer(info.IssuerOrg) {
+		if stagingIssuer(info) {
 			c.DirectoryURL = acme.LetsEncryptStaging
 		}
 		c.Email, _ = s.db.GetSetting(ctx, settingACMEEmail)

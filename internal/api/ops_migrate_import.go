@@ -1184,7 +1184,7 @@ func (s *Server) importCertificate(ctx context.Context, u *store.User, mc apityp
 	c := &store.Certificate{Name: mc.Name, UserID: &uid, Names: names, Kind: mc.Kind, AutoRenew: mc.AutoRenew, KeyType: importedKeyType(info.Key, mc.Kind == store.CertKindACME)}
 	if c.Kind == store.CertKindACME {
 		c.DirectoryURL = acme.LetsEncrypt
-		if stagingIssuer(info.IssuerOrg) {
+		if stagingIssuer(info) {
 			c.DirectoryURL = acme.LetsEncryptStaging
 		}
 		c.Email, _ = s.db.GetSetting(ctx, settingACMEEmail)

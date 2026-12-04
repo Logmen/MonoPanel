@@ -81,9 +81,9 @@ func TestTLSCapsVersions(t *testing.T) {
 // nginx's list per host: none where OpenSSL has no ML-KEM (nginx -t would
 // refuse the hybrid; toolkit's Ubuntu 24.04 gets no file at all), the
 // hybrid first and in a tuple of its own where it has — a client that
-// sends an X25519 key share alone finds X25519 at the head of the second
-// tuple and gets it without a HelloRetryRequest — and the classical groups
-// with the switch off.
+// knows no ML-KEM and sends an X25519 key share finds X25519 at the head of
+// the second tuple and gets it without a HelloRetryRequest — and the
+// classical groups with the switch off.
 func TestNginxGroupsPerHost(t *testing.T) {
 	caps := tlsCaps{OpenSSL: "3.5.5-2.el9_8"}
 	file := path.Join("/etc/nginx", "monopanel", "http.d", nginxGroupsName)

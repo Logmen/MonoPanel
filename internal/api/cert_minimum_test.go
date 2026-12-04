@@ -51,6 +51,35 @@ func keyCert(t *testing.T, priv crypto.Signer, org string, notAfter time.Time, n
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: k}))
 }
 
+// issuedCert is a certificate for names with the key priv, issued by a CA
+// whose name is issuer (P-384): an issuer that differs from the subject, as
+// Let's Encrypt's intermediates.
+func issuedCert(t *testing.T, issuer pkix.Name, priv crypto.Signer, names ...string) (cert, key string) {
+	t.Helper()
+	caKey := ecKey(t, elliptic.P384())
+	caTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: issuer, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(1, 0, 0),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, caKey.Public(), caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: names[0]}, DNSNames: names,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(0, 3, 0)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, priv.Public(), caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: k}))
+}
+
 func ecKey(t *testing.T, c elliptic.Curve) crypto.Signer {
 	t.Helper()
 	k, err := ecdsa.GenerateKey(c, rand.Reader)
@@ -165,6 +194,18 @@ func TestCertificateImportMinimum(t *testing.T) {
 	if c := imp(cert, key, nil, http.StatusCreated); c.DirectoryURL != acme.LetsEncryptStaging {
 		t.Errorf("a staging certificate renews at the staging CA: %+v", c)
 	}
+	// Today's staging intermediates keep O=Let's Encrypt and say "(STAGING)"
+	// in the common name alone (the testbed's of 2026-12: "(STAGING)
+	// Baloney Bulgur YE2"): one taken for a real CA's would be renewed ahead
+	// of time at the real CA.
+	cert, key = issuedCert(t, pkix.Name{Country: []string{"US"}, Organization: []string{"Let's Encrypt"}, CommonName: "(STAGING) Baloney Bulgur YE2"}, ecKey(t, elliptic.P256()), "stagingy.example.com")
+	if c := imp(cert, key, nil, http.StatusCreated); c.Kind != store.CertKindACME || c.DirectoryURL != acme.LetsEncryptStaging {
+		t.Errorf("a staging certificate of Gen Y renews at the staging CA: %+v", c)
+	}
+	cert, key = issuedCert(t, pkix.Name{Country: []string{"US"}, Organization: []string{"Let's Encrypt"}, CommonName: "YE2"}, ecKey(t, elliptic.P384()), "prody.example.com")
+	if c := imp(cert, key, nil, http.StatusCreated); c.DirectoryURL != acme.LetsEncrypt {
+		t.Errorf("a certificate of the real CA renews there: %+v", c)
+	}
 	// Without auto-renew nobody replaces it: refused like a bought one.
 	cert, key = keyCert(t, ecKey(t, elliptic.P256()), "Let's Encrypt", year, "manual.example.com")
 	if refusal := imp(cert, key, map[string]any{"auto_renew": false}, http.StatusUnprocessableEntity).LastError; !strings.Contains(refusal, "below the minimum") {
@@ -205,6 +246,16 @@ func TestMigratedCertificateBelowMinimum(t *testing.T) {
 	p := f.tlsPolicyNow()
 	if p.BelowMinimum != 2 || p.WaitingEarlyRenewal != 1 || p.ImportedBelowMinimum != 1 || p.EarlyFailed != 0 {
 		t.Errorf("policy counts: %+v", p)
+	}
+	// A test certificate of Let's Encrypt's staging CA (Gen Y: "(STAGING)"
+	// in the common name only) moves with its directory.
+	f.createSite(map[string]any{"domain": "staging.example.org", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	cert, key := issuedCert(t, pkix.Name{Organization: []string{"Let's Encrypt"}, CommonName: "(STAGING) Baloney Bulgur YE2"}, ecKey(t, elliptic.P256()), "staging.example.org")
+	if err := f.s.importCertificate(f.ctx, alex, apitypes.MigrationCert{Name: "staging.example.org", Names: []string{"staging.example.org"}, Kind: store.CertKindACME, AutoRenew: true, Cert: cert, Key: key}); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := f.db.GetCertificateByName(f.ctx, "staging.example.org"); err != nil || c.DirectoryURL != acme.LetsEncryptStaging {
+		t.Errorf("a migrated staging certificate: %+v %v", c, err)
 	}
 }
 

@@ -167,11 +167,13 @@ func importedKeyType(leaf string, acmeKind bool) string {
 }
 
 // stagingIssuer says whether a certificate's issuer is Let's Encrypt's
-// staging CA, whose intermediates name their organization "(STAGING) Let's
-// Encrypt": its renewals go to the staging directory — an early renewal of
-// an imported test certificate must not become an order at the real CA.
-func stagingIssuer(issuerOrg string) bool {
-	return strings.Contains(strings.ToLower(issuerOrg), "(staging)")
+// staging CA: its renewals go to the staging directory — an early renewal of
+// an imported test certificate must not become an order at the real CA. The
+// staging intermediates up to 2025 named their organization "(STAGING)
+// Let's Encrypt"; those of today (Gen Y, "(STAGING) Baloney Bulgur YE2")
+// keep O=Let's Encrypt and say it in the common name only.
+func stagingIssuer(info *acme.CertInfo) bool {
+	return strings.Contains(strings.ToLower(info.IssuerOrg), "(staging)") || strings.Contains(strings.ToLower(info.Issuer), "(staging)")
 }
 
 // remakeMailSelfSigned makes the mail server's own self-signed certificate
