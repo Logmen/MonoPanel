@@ -380,6 +380,17 @@ type Postfix struct {
 	// for Postfix older than 3.6, which does not know the comparison syntax
 	// and switches TLS off altogether on it.
 	TLSProtocols string
+	// TLSGroups are the key exchange groups (tls_eecdh_auto_curves and
+	// tls_ffdhe_auto_groups) where the panel sets them; nil writes nothing
+	// and Postfix keeps its own defaults.
+	TLSGroups *PostfixGroups
+}
+
+// PostfixGroups are Postfix's key exchange groups. Both parameters are
+// global: smtpd and the smtp client use them.
+type PostfixGroups struct {
+	EECDH string
+	FFDHE string
 }
 
 // PostfixMaster feeds mail/master.cf.tmpl. Port25 is off on hosts where
@@ -409,6 +420,9 @@ type Dovecot struct {
 	KeyPath    string
 	POP3       bool
 	Postmaster string
+	// CurveList is ssl_curve_list (the key exchange groups); "" writes
+	// none and dovecot takes the library's defaults.
+	CurveList string
 }
 
 // OpenDKIM feeds mail/opendkim.conf.tmpl.

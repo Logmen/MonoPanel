@@ -89,11 +89,13 @@ func (s *Server) certUsers(ctx context.Context) (byID map[int64][]string, byName
 
 // decorateCertUsage fills what the API computes for every certificate it
 // returns, the list and a single one alike: UsedByPanel and UsedBySites,
-// and the status "expired" for a valid one whose NotAfter has passed —
+// the status "expired" for a valid one whose NotAfter has passed —
 // nothing changes the stored record when it runs out (an imported one is
 // never renewed), and "valid" next to a date in the past says the opposite
-// of what the doctor and the import say.
+// of what the doctor and the import say — and the key the certificate has
+// against the minimum (decorateCertKeys).
 func (s *Server) decorateCertUsage(ctx context.Context, certs []*store.Certificate) {
+	s.decorateCertKeys(ctx, certs)
 	byID, byName := s.certUsers(ctx)
 	panel := s.panelCertName()
 	served, _ := s.tls.Files()

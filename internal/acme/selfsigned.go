@@ -22,7 +22,7 @@ import (
 // in its place, which the panel never makes again.
 const SelfSignedOrg = "MonoPanel self-signed"
 
-// EnsureSelfSigned creates an ECDSA P-256 self-signed certificate when the
+// EnsureSelfSigned creates an ECDSA P-384 self-signed certificate when the
 // files are missing. names may contain hostnames and IP addresses.
 func EnsureSelfSigned(certPath, keyPath string, names []string) (created bool, err error) {
 	if _, err := os.Stat(certPath); err == nil {
@@ -65,7 +65,8 @@ func selfSignedNames(names []string) (dns []string, ips []net.IP) {
 // place: a reader never sees half a file, and a symlink under the name is
 // replaced, not written through.
 func WriteSelfSigned(certPath, keyPath string, names []string) error {
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	// P-384: the certificate minimum holds for the panel's own fallback too.
+	priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return err
 	}
@@ -125,6 +126,9 @@ func SelfSignedStale(certPEM, keyPEM []byte, names []string) bool {
 		return false
 	}
 	if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
+		return true
+	}
+	if _, ok := KeyStrength(leaf.PublicKey); !ok {
 		return true
 	}
 	dns, ips := selfSignedNames(names)

@@ -162,9 +162,11 @@ Under each heading are that area's `mp` commands.
 
 ### TLS
 
-`mp ssl issue|import|list|show|renew|rm`, `mp site tls <domain>`, `mp ssl panel issue|import|self-signed`, `mp web tls`, `mp dns-provider add|list|rm|types`
+`mp ssl issue|import|list|show|renew|rm`, `mp site tls <domain>`, `mp ssl panel issue|import|self-signed`, `mp ssl policy`, `mp web tls`, `mp dns-provider add|list|rm|types`
 
 - lego: HTTP-01 through the nginx webroot, DNS-01 (Cloudflare, Hetzner, DigitalOcean, Gandi, deSEC, Namecheap, RFC2136) for wildcards, renewal 30 days ahead.
+- Hybrid post-quantum key exchange X25519MLKEM768 by default: the panel's port, nginx (sites, phpMyAdmin, webmail), Dovecot and Postfix 3.10+ — wherever the system OpenSSL is 3.5 (Ubuntu 26.04, Debian 13, EL 9.7+, EL 10); SSH — an ML-KEM or sntrup hybrid wherever OpenSSH knows one (on EL 9 the panel adds it to sshd itself). Ubuntu 22.04/24.04 and Debian 12 with OpenSSL 3.0 cannot do the hybrid in TLS — except on the panel's port; `mp doctor` and `mp ssl policy` show the state per service, `mp ssl policy --pq off` turns it off.
+- A certificate minimum of ECDSA P-384 or RSA-3072: new keys are P-384 by default (`--rsa`: RSA-3072), Let's Encrypt certificates with a weak key are reissued ahead of time, a few a day, bought ones below the minimum are not imported, and installed ones are marked "below the minimum".
 - The panel's own certificate and the sites' certificates are kept apart: the panel orders for its hostname only and picks it up live, a site orders for its domain and aliases and switches itself to HTTPS. A certificate in use (the panel or a site with HTTPS serves it) cannot be deleted; a site with `--ssl none` does not hold it. A name in `mp ssl show|renew|rm` is the record name `mp ssl list` shows; dates are in UTC.
 - Certificates issued elsewhere (bought, corporate) — `mp ssl import --cert --key` or the "Import" button on the site's row of the SSL page. The sites the certificate covers (a wildcard `*.example.com` covers subdomains one label deep) switch to it unless they have a valid one of their own; `--site <domain>` or `mp site set <domain> --cert <id|name>` pins a certificate to a site. The panel and mail take a wildcard that covers their name too. A Let's Encrypt certificate is then renewed by the panel, a wildcard through DNS-01; any other one is not.
 

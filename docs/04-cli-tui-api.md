@@ -136,10 +136,17 @@ mp db phpmyadmin open <name>                      # одноразовая сс�
 
 mp ssl list | show <id|имя> | rm <id|имя>   # имя — имя записи (NAME), иначе имя среди имён сертификата; show без --json — карточка, с --json — запись
 mp ssl renew <id|имя> | --all              # только ACME: импортированный — отказ с кодом 2; --all пропускает прочие и считает их
-mp ssl issue <имя> [имя…] [--dns <провайдер>] [--staging] [--rsa] [--email …] [--no-auto-renew] [--directory URL]
-mp ssl import [имя] --cert f --key f [--chain f] [--no-auto-renew] [--site <домен>…]   # --site: сайт держит этот сертификат
+mp ssl issue <имя> [имя…] [--dns <провайдер>] [--staging] [--key-type ec384|rsa3072|rsa4096] [--rsa] [--email …] [--no-auto-renew] [--directory URL]
+                                     # ключ по умолчанию ECDSA P-384, --rsa — RSA-3072; ec256 и rsa2048 (в API) заказываются как ec384 и rsa3072
+mp ssl import [имя] --cert f --key f [--chain f] [--no-auto-renew] [--site <домен>…]   # --site: сайт держит этот сертификат;
+                                     # сертификат, который панель не продлит сама, с ключом слабее ECDSA P-384 / RSA-3072 — отказ (422)
 mp ssl panel                         # сертификат самой панели и запись за ним
-mp ssl panel issue [--dns …] [--staging] [--rsa] [--email …] | import --cert f --key f | self-signed
+mp ssl panel issue [--dns …] [--staging] [--key-type …] [--rsa] [--email …] | import --cert f --key f | self-signed
+mp ssl policy                        # постквантовый обмен ключами по службам (nginx, SMTP, IMAP, панель, SSH), минимум сертификатов
+                                     # и сколько сертификатов ниже него
+mp ssl policy --pq on|off            # гибрид X25519MLKEM768 первым (по умолчанию on) — задача tls.apply: nginx -t и reload,
+                                     # почта, sshd (reload), порт панели — без перезапуска; on заодно повторяет отклонённое службой
+mp ssl policy --early-renew on|off   # досрочное продление ACME-сертификатов ниже минимума (по умолчанию on, ≤3 за 11 часов)
 mp web tls                           # какой сертификат панель отдаёт прямо сейчас
 mp dns-provider types | list
 mp dns-provider add <имя> --type cloudflare --cred CLOUDFLARE_DNS_API_TOKEN=…|--cred-stdin | rm <имя>
@@ -385,6 +392,7 @@ POST            /stack/upgrade                    (задача stack.upgrade, �
                  а service — общий apache2.service, который их обслуживает)
 GET/POST        /certificates                     GET/DELETE /certificates/{id}      POST /certificates/import | /{id}/renew
 GET/DELETE      /ssl/panel                        POST /ssl/panel/issue | import      GET /web/tls
+GET/PUT         /ssl/policy                       {post_quantum, early_renewal}: PUT с post_quantum ставит задачу tls.apply (job_id)
 GET/POST        /dns-providers                    DELETE /dns-providers/{name}        GET /dns-providers/types
 GET/POST        /backups/targets                  DELETE /backups/targets/{ref}       GET /backups/targets/{ref}/snapshots
 GET             /backups                          POST /backups/run | restore

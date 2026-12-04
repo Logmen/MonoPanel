@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"monopanel/internal/acme"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/store"
 	"monopanel/internal/termsafe"
@@ -47,6 +48,13 @@ func sslPanelCmd() *cobra.Command {
 			"hostname:   %s\nserving:    %s\nsubject:    %s\nissuer:     %s\nvalid:      %s — %s\n"),
 			p.Hostname, panelSource(p), termsafe.Line(p.Certificate.Subject), termsafe.Line(p.Certificate.Issuer),
 			store.CertDay(p.Certificate.NotBefore), store.CertDay(p.Certificate.NotAfter))
+		if p.Certificate.Key != "" {
+			key := keyTypeText(p.Certificate.Key)
+			if !p.Certificate.KeyOK {
+				key += fmt.Sprintf(T(" — ниже минимума (%s)", " — below the minimum (%s)"), acme.Minimum)
+			}
+			fmt.Printf(T("ключ:       %s\n", "key:        %s\n"), key)
+		}
 		if p.Record != nil {
 			fmt.Printf(T("запись:     #%d %s, авто-продление: %v\n", "record:     #%d %s, auto-renew: %v\n"), p.Record.ID, p.Record.Status, p.Record.AutoRenew)
 			if p.Record.LastError != "" {
@@ -64,13 +72,14 @@ func sslPanelCmd() *cobra.Command {
 
 	var req apitypes.PanelTLSIssueRequest
 	var rsa bool
+	var keyType string
 	issue := &cobra.Command{Use: "issue", Short: T("выпустить сертификат для имени панели (HTTP-01 или --dns для DNS-01)", "issue a certificate for the panel's hostname (HTTP-01, or --dns for DNS-01)"), RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := newClient()
 		if err != nil {
 			return err
 		}
-		if rsa {
-			req.KeyType = "rsa2048"
+		if req.KeyType, err = keyTypeFlag(keyType, rsa); err != nil {
+			return err
 		}
 		res, err := cl.PanelTLSIssue(cmd.Context(), req)
 		if err != nil {
@@ -81,7 +90,8 @@ func sslPanelCmd() *cobra.Command {
 	issue.Flags().StringVar(&req.Email, "email", "", T("e-mail аккаунта ACME (запоминается)", "ACME account e-mail (remembered)"))
 	issue.Flags().BoolVar(&req.Staging, "staging", false, T("staging-директория Let's Encrypt (тестовый, недоверенный сертификат)", "Let's Encrypt staging directory (untrusted test certificate)"))
 	issue.Flags().StringVar(&req.DNS, "dns", "", T("DNS-провайдер для DNS-01 (когда порт 80 недоступен снаружи)", "DNS provider for DNS-01 (when port 80 is not reachable from outside)"))
-	issue.Flags().BoolVar(&rsa, "rsa", false, T("ключ RSA-2048 вместо ECDSA P-256", "RSA-2048 key instead of ECDSA P-256"))
+	issue.Flags().StringVar(&keyType, "key-type", "", keyTypeUsage())
+	issue.Flags().BoolVar(&rsa, "rsa", false, T("ключ RSA-3072 вместо ECDSA P-384 (то же, что --key-type rsa3072)", "RSA-3072 key instead of ECDSA P-384 (the same as --key-type rsa3072)"))
 
 	var certFile, keyFile string
 	imp := &cobra.Command{Use: "import", Short: T("поставить готовый сертификат для имени панели (PEM)", "install an existing certificate for the panel's hostname (PEM)"), RunE: func(cmd *cobra.Command, _ []string) error {

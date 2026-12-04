@@ -1,0 +1,587 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"path"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+
+	"monopanel/internal/agent/confcheck"
+	"monopanel/internal/apitypes"
+	"monopanel/internal/render"
+	"monopanel/internal/store"
+)
+
+// The versions come as the package databases print them: dpkg's with an
+// epoch and the distribution's revision, rpm's version-release. OpenSSL
+// 3.5 (every 4.x too) has ML-KEM; nothing that does not parse counts.
+func TestTLSCapsVersions(t *testing.T) {
+	for _, tc := range []struct {
+		v     string
+		at35  bool
+		short string
+	}{
+		{"3.0.13-0ubuntu3.6", false, "3.0.13"},
+		{"3.0.2-0ubuntu1.20", false, "3.0.2"},
+		{"3.4.9-1", false, "3.4.9"},
+		{"3.5.5-2.el9_8", true, "3.5.5"},
+		{"3.5.1-3.0.1.el10_0", true, "3.5.1"},
+		{"1:3.5.4-1~deb13u1", true, "3.5.4"},
+		{"4.0.0-1", true, "4.0.0"},
+		{"3.10.0", true, "3.10.0"},
+		{"", false, ""},
+		{"garbage", false, "garbage"},
+	} {
+		if got := versionAtLeast(tc.v, 3, 5); got != tc.at35 {
+			t.Errorf("versionAtLeast(%q, 3.5) = %v, want %v", tc.v, got, tc.at35)
+		}
+		if got := shortVersion(tc.v); got != tc.short {
+			t.Errorf("shortVersion(%q) = %q, want %q", tc.v, got, tc.short)
+		}
+	}
+	if !(tlsCaps{OpenSSL: "3.5.5-2.el9_8"}).TLSPQ() || (tlsCaps{OpenSSL: "3.5.5-2.el9_8", FIPS: true}).TLSPQ() || (tlsCaps{OpenSSL: "3.0.13-0ubuntu3.6"}).TLSPQ() {
+		t.Error("TLSPQ: OpenSSL 3.5 and later, never in FIPS mode")
+	}
+	for _, tc := range []struct {
+		openssl, postfix string
+		want             bool
+	}{
+		{"3.5.5", "3.8.5-2", false}, // up to 3.8 a group is looked up by NID
+		{"3.5.5", "3.10.6-1", true},
+		{"3.5.5", "3.11.0-1", true},
+		{"3.0.13", "3.10.6-1", false},
+		{"3.5.5", "", false},
+	} {
+		if got := (tlsCaps{OpenSSL: tc.openssl, Postfix: tc.postfix}).PostfixPQ(); got != tc.want {
+			t.Errorf("PostfixPQ(OpenSSL %s, Postfix %s) = %v", tc.openssl, tc.postfix, got)
+		}
+	}
+	for _, tc := range []struct {
+		openssh string
+		first   string
+	}{
+		{"1:10.2p1-2ubuntu3", "mlkem768x25519-sha256"},
+		{"9.9p1-7.el9", "mlkem768x25519-sha256"},
+		{"1:9.6p1-3ubuntu13.14", "sntrup761x25519-sha512@openssh.com"},
+		{"1:8.9p1-3ubuntu0.13", "sntrup761x25519-sha512@openssh.com"},
+		{"1:8.4p1-5+deb11u3", ""},
+		{"", ""},
+	} {
+		names := (tlsCaps{OpenSSH: tc.openssh}).sshPQNames()
+		if first := strings.Join(names[:min(1, len(names))], ""); first != tc.first {
+			t.Errorf("OpenSSH %s: hybrids %v, want %q first", tc.openssh, names, tc.first)
+		}
+	}
+}
+
+// nginx's list per host: none where OpenSSL has no ML-KEM (nginx -t would
+// refuse the hybrid; toolkit's Ubuntu 24.04 gets no file at all), the
+// hybrid first and in a tuple of its own where it has — a client that
+// sends an X25519 key share alone finds X25519 at the head of the second
+// tuple and gets it without a HelloRetryRequest — and the classical groups
+// with the switch off.
+func TestNginxGroupsPerHost(t *testing.T) {
+	caps := tlsCaps{OpenSSL: "3.5.5-2.el9_8"}
+	file := path.Join("/etc/nginx", "monopanel", "http.d", nginxGroupsName)
+	groupsOf := func(conf string) string {
+		for _, l := range strings.Split(conf, "\n") {
+			if v, ok := strings.CutPrefix(l, "ssl_ecdh_curve "); ok {
+				return strings.TrimSuffix(v, ";")
+			}
+		}
+		return ""
+	}
+	on := nginxGroupsConf(caps, true)
+	tuples := strings.Split(groupsOf(on), "/")
+	if len(tuples) != 2 || !strings.HasPrefix(tuples[0], "X25519MLKEM768:") || strings.HasPrefix(tuples[0], "?") || strings.Split(tuples[1], ":")[0] != "X25519" {
+		t.Fatalf("PQ on: %q", on)
+	}
+	for _, g := range strings.Split(tuples[0], ":") {
+		if !strings.Contains(g, "MLKEM") {
+			t.Errorf("a classical group %q in the hybrids' tuple: a client that sends its share wins it over the hybrid", g)
+		}
+	}
+	if strings.Count(on, "ssl_ecdh_curve") != 1 {
+		t.Errorf("one directive: %q", on)
+	}
+	off := nginxGroupsConf(caps, false)
+	if groupsOf(off) != "X25519:prime256v1:secp384r1" || strings.Contains(off, "MLKEM") {
+		t.Errorf("PQ off: %q", off)
+	}
+	for _, conf := range []string{on, off} {
+		if err := confcheck.Check(file, []byte(conf)); err != nil {
+			t.Errorf("the agent refuses %q: %v", conf, err)
+		}
+	}
+	for _, c := range []tlsCaps{{OpenSSL: "3.0.13-0ubuntu3.6"}, {OpenSSL: ""}, {OpenSSL: "3.5.5-2.el9_8", FIPS: true}} {
+		for _, pq := range []bool{true, false} {
+			if got := nginxGroupsConf(c, pq); got != "" {
+				t.Errorf("%+v pq=%v: %q, want no file", c, pq, got)
+			}
+		}
+	}
+}
+
+// Postfix and dovecot: Postfix 3.10's group settings only where it can
+// name a hybrid (main.cf unchanged on 3.8 and on OpenSSL 3.0); dovecot's
+// list with every hybrid optional, and none after a refusal.
+func TestMailGroupsPerHost(t *testing.T) {
+	type want struct {
+		eecdh, ffdhe string
+		pf           bool
+		dove         string
+	}
+	for _, tc := range []struct {
+		name    string
+		caps    tlsCaps
+		pq      bool
+		refused bool
+		want    want
+	}{
+		{"ubuntu 24.04", tlsCaps{OpenSSL: "3.0.13-0ubuntu3.6", Postfix: "3.8.6-1build2"}, true, false, want{}},
+		{"el9 postfix 3.5", tlsCaps{OpenSSL: "3.5.5-2.el9_8", Postfix: "3.5.25-1.el9"}, true, false, want{dove: tlsGroupsDovecotPQ}},
+		{"el10 postfix 3.8", tlsCaps{OpenSSL: "3.5.1-3.el10", Postfix: "3.8.5-8.el10"}, true, false, want{dove: tlsGroupsDovecotPQ}},
+		{"ubuntu 26.04", tlsCaps{OpenSSL: "3.5.3-1ubuntu2", Postfix: "3.10.6-1"}, true, false, want{pf: true, eecdh: "?X25519MLKEM768:DEFAULT", dove: tlsGroupsDovecotPQ}},
+		{"ubuntu 26.04 off", tlsCaps{OpenSSL: "3.5.3-1ubuntu2", Postfix: "3.10.6-1"}, false, false, want{pf: true, eecdh: postfixGroupsClassical, ffdhe: postfixFFDHEClassical, dove: tlsGroupsClassical}},
+		{"dovecot refused", tlsCaps{OpenSSL: "3.5.3-1ubuntu2", Postfix: "3.10.6-1"}, true, true, want{pf: true, eecdh: "?X25519MLKEM768:DEFAULT"}},
+		{"fips", tlsCaps{OpenSSL: "3.5.5-2.el9_8", Postfix: "3.10.6-1", FIPS: true}, true, false, want{}},
+	} {
+		pf, dove := mailTLSGroups(tc.caps, tc.pq, tc.refused)
+		if (pf != nil) != tc.want.pf || pf != nil && (pf.EECDH != tc.want.eecdh || pf.FFDHE != tc.want.ffdhe) || dove != tc.want.dove {
+			t.Errorf("%s: postfix %+v, dovecot %q", tc.name, pf, dove)
+		}
+	}
+	if !strings.HasPrefix(tlsGroupsDovecotPQ, "?X25519MLKEM768:?") || strings.Contains(strings.Split(tlsGroupsDovecotPQ, "/")[0], ":X") {
+		t.Errorf("dovecot's hybrids are all optional: %q", tlsGroupsDovecotPQ)
+	}
+}
+
+// The templates write the groups where the panel sets them, and nothing at
+// all — main.cf and dovecot.conf as before — where it does not.
+func TestMailTemplatesGroups(t *testing.T) {
+	r := render.New("")
+	base := render.Postfix{Hostname: "mail.example.com", MapsDir: "/etc/postfix/monopanel", MailBase: "/var/vmail", TLS: true, CertPath: "/c.pem", KeyPath: "/k.pem", CompatLevel: "3.6", MapType: "hash", CacheType: "btree", CA: "smtp_tls_CApath = /etc/ssl/certs", TLSProtocols: ">=TLSv1.2"}
+	plain, err := r.Render("mail/main.cf.tmpl", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withGroups := base
+	withGroups.TLSGroups = &render.PostfixGroups{EECDH: postfixGroupsPQ}
+	pq, err := r.Render("mail/main.cf.tmpl", withGroups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plain, "tls_eecdh_auto_curves") || !strings.Contains(pq, "\ntls_eecdh_auto_curves = ?X25519MLKEM768:DEFAULT\ntls_ffdhe_auto_groups = \n") {
+		t.Fatalf("main.cf:\n%s", pq)
+	}
+	for _, tmpl := range []string{"mail/dovecot.conf.tmpl", "mail/dovecot24.conf.tmpl"} {
+		d := render.Dovecot{Hostname: "mail.example.com", MailBase: "/var/vmail", UsersFile: "/etc/dovecot/users", VmailUser: "vmail", VmailUID: 5000, VmailGID: 5000, TLS: true, CertPath: "/c.pem", KeyPath: "/k.pem", Postmaster: "postmaster@mail.example.com"}
+		none, err := r.Render(tmpl, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.CurveList = tlsGroupsDovecotPQ
+		with, err := r.Render(tmpl, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.TLS = false
+		noTLS, _ := r.Render(tmpl, d)
+		if strings.Contains(none, "ssl_curve_list") || strings.Contains(noTLS, "ssl_curve_list") || !strings.Contains(with, "\nssl_curve_list = "+tlsGroupsDovecotPQ+"\n") {
+			t.Errorf("%s:\n%s", tmpl, with)
+		}
+	}
+}
+
+const el9Kex = "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group14-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512"
+
+// sshd: a list only where the server offers no hybrid by itself (EL 9's
+// crypto policy), the hybrids this OpenSSH knows first and every algorithm
+// the server allows after them; nothing on Ubuntu, Debian and EL 10,
+// nothing in FIPS mode or before OpenSSH 8.5, and a list the panel wrote is
+// taken back (its comment alone) when the switch goes off or the server
+// gets a hybrid of its own. Every file passes the agent's check.
+func TestSSHKexPlan(t *testing.T) {
+	el9 := tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: strings.Split(el9Kex, ",")}
+	el9Effective := strings.Split(el9Kex, ",")
+	ours := strings.Split("mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,"+el9Kex, ",")
+	u2204 := strings.Split("curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,sntrup761x25519-sha512@openssh.com,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256", ",")
+	for _, tc := range []struct {
+		name      string
+		caps      tlsCaps
+		effective []string
+		pq        bool
+		written   bool
+		write     bool
+		list      string // the KexAlgorithms value written, "" for the comment alone
+		why       string
+	}{
+		{name: "el9", caps: el9, effective: el9Effective, pq: true, write: true, list: strings.Join(ours, ",")},
+		{name: "el9 again", caps: el9, effective: ours, pq: true, written: true, write: true, list: strings.Join(ours, ",")},
+		{name: "el9 off", caps: el9, effective: ours, pq: false, written: true, write: true},
+		{name: "el9 off, never written", caps: el9, effective: el9Effective, pq: false},
+		{name: "el9 policy with a hybrid", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: append([]string{"mlkem768x25519-sha256"}, el9Effective...)}, effective: ours, pq: true, written: true, write: true},
+		{name: "el10", caps: tlsCaps{OpenSSH: "9.9p1-12.el10", CPSSHKex: append([]string{"mlkem768x25519-sha256", "sntrup761x25519-sha512"}, el9Effective...)}, effective: append([]string{"mlkem768x25519-sha256", "sntrup761x25519-sha512"}, el9Effective...), pq: true},
+		{name: "ubuntu 26.04", caps: tlsCaps{OpenSSH: "1:10.2p1-2ubuntu3"}, effective: append([]string{"mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"}, el9Effective...), pq: true},
+		{name: "ubuntu 24.04", caps: tlsCaps{OpenSSH: "1:9.6p1-3ubuntu13.14"}, effective: append([]string{"sntrup761x25519-sha512@openssh.com"}, el9Effective...), pq: true},
+		{name: "ubuntu 22.04 offers sntrup sixth", caps: tlsCaps{OpenSSH: "1:8.9p1-3ubuntu0.13"}, effective: u2204, pq: true},
+		{name: "debian 11", caps: tlsCaps{OpenSSH: "1:8.4p1-5+deb11u3"}, effective: el9Effective, pq: true, why: "knows no hybrid"},
+		{name: "fips", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", FIPS: true, CPSSHKex: el9Effective}, effective: el9Effective, pq: true, why: "FIPS"},
+		{name: "fips after a list", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", FIPS: true, CPSSHKex: el9Effective}, effective: ours, pq: true, written: true, write: true, why: "FIPS"},
+		{name: "legacy policy", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: append(slices.Clone(el9Effective), "diffie-hellman-group14-sha1")}, effective: el9Effective, pq: true, why: "diffie-hellman-group14-sha1"},
+		{name: "no classical every client has", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: []string{"ecdh-sha2-nistp384", "diffie-hellman-group16-sha512"}}, effective: el9Effective, pq: true, why: "neither curve25519-sha256 nor ecdh-sha2-nistp256"},
+		{name: "sshd -T empty", caps: tlsCaps{OpenSSH: "1:8.9p1-3ubuntu0.13"}, effective: nil, pq: true, why: "named no key exchange"},
+	} {
+		content, write, why := sshKexPlan(tc.caps, tc.effective, tc.pq, tc.written)
+		if write != tc.write || (tc.why == "") != (why == "") || !strings.Contains(why, tc.why) {
+			t.Errorf("%s: write %v, why %q (want write %v, why %q)\n%s", tc.name, write, why, tc.write, tc.why, content)
+			continue
+		}
+		if !write {
+			if content != "" {
+				t.Errorf("%s: content without a write: %q", tc.name, content)
+			}
+			continue
+		}
+		list := sshKexOf(content, "KexAlgorithms")
+		if strings.Join(list, ",") != tc.list {
+			t.Errorf("%s: list %v, want %s", tc.name, list, tc.list)
+		}
+		if !strings.HasPrefix(content, "# Generated by MonoPanel") {
+			t.Errorf("%s: %q", tc.name, content)
+		}
+		if err := confcheck.Check(sshKexDropIn, []byte(content)); err != nil {
+			t.Errorf("%s: the agent refuses the file: %v\n%s", tc.name, err, content)
+		}
+		// Nothing the server allows is taken away.
+		for _, n := range tc.caps.CPSSHKex {
+			if len(list) > 0 && !slices.Contains(list, n) {
+				t.Errorf("%s: %s is no longer allowed", tc.name, n)
+			}
+		}
+	}
+	// 22.04 behind a hardened list of an administrator's that has no
+	// hybrid: the hybrid goes first, the rest stays.
+	content, write, _ := sshKexPlan(tlsCaps{OpenSSH: "1:8.9p1-3ubuntu0.13"}, []string{"curve25519-sha256", "ecdh-sha2-nistp256"}, true, false)
+	if !write || !strings.Contains(content, "KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,ecdh-sha2-nistp256\n") {
+		t.Errorf("22.04 hardened: %q", content)
+	}
+}
+
+// sshd takes the first value of a keyword, from the drop-ins in the order
+// of their names: the panel's file sorts before the ones EL's packages put
+// the crypto policy in with, and before the panel's own SFTP drop-in.
+func TestSSHKexDropInSortsFirst(t *testing.T) {
+	names := []string{"50-redhat.conf", "40-redhat-crypto-policies.conf", "monopanel.conf", "50-cloud-init.conf", "60-cloudimg-settings.conf", path.Base(sshKexDropIn)}
+	sort.Strings(names)
+	if names[0] != "30-monopanel-kex.conf" || sshKexDropIn != "/etc/ssh/sshd_config.d/30-monopanel-kex.conf" {
+		t.Fatalf("order: %v", names)
+	}
+}
+
+// tlsHost makes the fixture's host one with these package versions; mail
+// says whether the mail server's packages are there.
+func (f *siteFixture) tlsHost(versions map[string]string, sshdT string) {
+	f.agent.PackageVersions = versions
+	if f.agent.ToolOutput == nil {
+		f.agent.ToolOutput = map[string]string{}
+	}
+	f.agent.ToolOutput["sshd"] = sshdT
+}
+
+func (f *siteFixture) tlsPolicyNow() apitypes.TLSPolicy {
+	f.t.Helper()
+	var p apitypes.TLSPolicy
+	f.call(http.MethodGet, "/ssl/policy", nil, http.StatusOK, &p)
+	return p
+}
+
+func endpointOf(p apitypes.TLSPolicy, name string) apitypes.TLSEndpoint {
+	for _, e := range p.Endpoints {
+		if e.Name == name {
+			return e
+		}
+	}
+	return apitypes.TLSEndpoint{}
+}
+
+// toolkit's host: OpenSSL 3.0 in Ubuntu 24.04. TLS cannot do the hybrid —
+// "unavailable" with the version and the release that brings it, an "ok"
+// line of the doctor and not a warning (the testbed's doctor stage fails on
+// those) — SSH offers sntrup761x25519 by itself, and the policy's job
+// writes nothing at all.
+func TestTLSPolicyWithoutMLKEM(t *testing.T) {
+	withOSRelease(t, "ID=ubuntu\nVERSION_ID=24.04\nVERSION_CODENAME=noble\nPRETTY_NAME=\"Ubuntu 24.04.3 LTS\"\n")
+	f := newSiteFixture(t)
+	f.tlsHost(map[string]string{"libssl3t64": "3.0.13-0ubuntu3.6", "openssh-server": "1:9.6p1-3ubuntu13.14", "nginx": "1.28.0-1~noble"},
+		"port 22\nkexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256\n")
+	p := f.tlsPolicyNow()
+	if !p.PostQuantum || !p.EarlyRenewal || p.Minimum != "ECDSA P-384 / RSA-3072" {
+		t.Fatalf("policy: %+v", p)
+	}
+	nginx := endpointOf(p, "nginx")
+	if nginx.State != "unavailable" || nginx.Reason != "openssl" || nginx.Version != "3.0.13" || nginx.Upgrade != "Ubuntu 26.04" {
+		t.Errorf("nginx: %+v", nginx)
+	}
+	if e := endpointOf(p, "smtp"); e.State != "not_installed" {
+		t.Errorf("smtp: %+v", e)
+	}
+	if e := endpointOf(p, "ssh"); e.State != "active" || e.Group != "sntrup761x25519-sha512@openssh.com" {
+		t.Errorf("ssh: %+v", e)
+	}
+	if e := endpointOf(p, "panel"); e.State != "active" || e.Group != "X25519MLKEM768" {
+		t.Errorf("panel: %+v", e)
+	}
+	got := f.doctorCheck("post-quantum nginx")
+	if got != "ok: unavailable: OpenSSL 3.0.13 in Ubuntu 24.04.3 LTS has no ML-KEM (OpenSSL 3.5 brings it); it comes with Ubuntu 26.04" {
+		t.Errorf("doctor: %q", got)
+	}
+	if got := f.doctorCheck("post-quantum ssh"); !strings.HasPrefix(got, "ok: sntrup761x25519-sha512@openssh.com") {
+		t.Errorf("doctor ssh: %q", got)
+	}
+	for _, c := range f.s.doctor(f.ctx).Checks {
+		if strings.HasPrefix(c.Name, "post-quantum") && c.Status != "ok" {
+			t.Errorf("%s: %s %s", c.Name, c.Status, c.Detail)
+		}
+	}
+
+	before := len(f.agent.ConfigSets())
+	var ch apitypes.TLSPolicyChange
+	f.call(http.MethodPut, "/ssl/policy", map[string]any{"post_quantum": true}, http.StatusOK, &ch)
+	job := f.waitJob(ch.JobID)
+	if job.Status != store.JobDone || !strings.Contains(job.Log, "has no ML-KEM") {
+		t.Fatalf("tls.apply: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if n := len(f.agent.ConfigSets()); n != before {
+		t.Errorf("%d configuration sets written on a host that cannot do the hybrid", n-before)
+	}
+}
+
+// A host with OpenSSL 3.5 (Debian 13, EL 9.7, EL 10, Ubuntu 26.04): nginx
+// gets the hybrid first through one http-level file, checked by nginx -t
+// before the reload; mp ssl policy --pq off brings the classical groups and
+// the panel's own port follows at once; a list nginx refuses is put back,
+// kept for the doctor and tried again with the next mp ssl policy.
+func TestTLSPolicySwitch(t *testing.T) {
+	f := newSiteFixture(t)
+	f.tlsHost(map[string]string{"libssl3t64": "3.5.4-1~deb13u1", "openssh-server": "1:10.0p1-7", "nginx": "1.28.0-1~trixie"},
+		"port 22\nkexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256\n")
+	conf := path.Join("/etc/nginx", "monopanel", "http.d", nginxGroupsName)
+	apply := func(pq bool) *store.Job {
+		t.Helper()
+		var ch apitypes.TLSPolicyChange
+		f.call(http.MethodPut, "/ssl/policy", map[string]any{"post_quantum": pq}, http.StatusOK, &ch)
+		if ch.JobID == 0 || ch.Policy.PostQuantum != pq {
+			t.Fatalf("PUT: %+v", ch)
+		}
+		return f.waitJob(ch.JobID)
+	}
+
+	if job := apply(true); job.Status != store.JobDone {
+		t.Fatalf("tls.apply: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	got, _ := f.agent.File(conf)
+	if !strings.Contains(got, "ssl_ecdh_curve "+tlsGroupsPQ+";") {
+		t.Fatalf("%s:\n%s", conf, got)
+	}
+	set := f.agent.ConfigSets()
+	last := set[len(set)-1]
+	if !slices.ContainsFunc(last.Validate, func(v []string) bool { return len(v) > 1 && v[0] == "/usr/sbin/nginx" && v[1] == "-t" }) || !slices.ContainsFunc(last.Reload, func(u string) bool { return strings.HasPrefix(u, "nginx") }) {
+		t.Errorf("nginx -t before the reload: %+v", last)
+	}
+	if !f.s.tlsPQ.Load() || endpointOf(f.tlsPolicyNow(), "nginx").State != "active" {
+		t.Error("on")
+	}
+	// The server offers ML-KEM by itself: no sshd file.
+	if _, ok := f.agent.File(sshKexDropIn); ok {
+		t.Error("an sshd drop-in on a server that offers ML-KEM by itself")
+	}
+
+	if job := apply(false); job.Status != store.JobDone {
+		t.Fatalf("tls.apply off: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	got, _ = f.agent.File(conf)
+	if !strings.Contains(got, "ssl_ecdh_curve X25519:prime256v1:secp384r1;") || strings.Contains(got, "MLKEM") {
+		t.Fatalf("off:\n%s", got)
+	}
+	p := f.tlsPolicyNow()
+	if f.s.tlsPQ.Load() || p.PostQuantum || endpointOf(p, "nginx").State != "off" || endpointOf(p, "panel").State != "off" {
+		t.Errorf("off: %+v", p)
+	}
+	if got := f.doctorCheck("post-quantum nginx"); got != "ok: off (mp ssl policy --pq on)" {
+		t.Errorf("doctor off: %q", got)
+	}
+
+	f.agent.CheckFails = map[string]string{"/usr/sbin/nginx": "nginx: [emerg] SSL_CTX_set1_groups_list(\"X25519MLKEM768:...\") failed"}
+	if job := apply(true); job.Status != store.JobFailed || !strings.Contains(job.Error, "nginx did not take the key exchange groups") {
+		t.Fatalf("refused: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if e := endpointOf(f.tlsPolicyNow(), "nginx"); e.State != "refused" || !strings.Contains(e.Detail, "SSL_CTX_set1_groups_list") {
+		t.Errorf("refused: %+v", e)
+	}
+	if got := f.doctorCheck("post-quantum nginx"); !strings.HasPrefix(got, "warn: ") || !strings.Contains(got, "mp ssl policy --pq on") {
+		t.Errorf("doctor refused: %q", got)
+	}
+	f.agent.CheckFails = nil
+	if job := apply(true); job.Status != store.JobDone {
+		t.Fatalf("again: %s %s", job.Status, job.Error)
+	}
+	if e := endpointOf(f.tlsPolicyNow(), "nginx"); e.State != "active" {
+		t.Errorf("after the retry: %+v", e)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingTLSNginxError); v != "" {
+		t.Errorf("the refusal stays: %q", v)
+	}
+
+	// Only an administrator.
+	f.userWithPassword("irina", "irina-password-1", 1600)
+	f.loginAs("irina", "irina-password-1")
+	f.call(http.MethodGet, "/ssl/policy", nil, http.StatusForbidden, nil)
+	f.call(http.MethodPut, "/ssl/policy", map[string]any{"post_quantum": false}, http.StatusForbidden, nil)
+}
+
+// The doctor measures what an active endpoint negotiates with a client
+// that offers X25519MLKEM768, as browsers do: the hybrid is ok, a classical
+// group is a warning.
+func TestTLSPolicyDoctorMeasures(t *testing.T) {
+	f := mailHostFixture(t, "")
+	f.tlsHost(map[string]string{"libssl3t64": "3.5.4-1~deb13u1", "openssh-server": "1:10.0p1-7", "nginx": "1.28.0-1~trixie", "postfix": "3.10.6-1", "dovecot-core": "1:2.4.1+dfsg1-6+deb13u1"},
+		"kexalgorithms mlkem768x25519-sha256,curve25519-sha256\n")
+	if job := f.installMail(map[string]any{"hostname": "mail.example.com"}); job.Status != store.JobDone {
+		t.Fatalf("mail install: %s %s", job.Status, job.Error)
+	}
+	main, _ := f.agent.File(postfixDir + "/main.cf")
+	dove, _ := f.agent.File(dovecotConf)
+	if !strings.Contains(main, "tls_eecdh_auto_curves = ?X25519MLKEM768:DEFAULT") || !strings.Contains(dove, "ssl_curve_list = "+tlsGroupsDovecotPQ) {
+		t.Fatalf("main.cf / dovecot.conf without the groups:\n%s\n%s", main, dove)
+	}
+	var probed []string
+	f.s.tlsProbe = func(_ context.Context, ep tlsProbeTarget) (string, error) {
+		probed = append(probed, ep.Addr+"/"+ep.StartTLS)
+		if ep.Addr == "127.0.0.1:993" {
+			return "X25519", nil
+		}
+		return "X25519MLKEM768", nil
+	}
+	if got := f.doctorCheck("post-quantum smtp"); got != "ok: X25519MLKEM768 (measured on 127.0.0.1:587)" {
+		t.Errorf("smtp: %q", got)
+	}
+	if got := f.doctorCheck("post-quantum imap"); !strings.HasPrefix(got, "warn: 127.0.0.1:993 negotiated X25519") {
+		t.Errorf("imap: %q", got)
+	}
+	if !slices.Contains(probed, "127.0.0.1:587/smtp") {
+		t.Errorf("probes: %v", probed)
+	}
+	// Nothing listens: configured, not measured, no warning.
+	f.s.tlsProbe = func(context.Context, tlsProbeTarget) (string, error) {
+		return "", &probeDialError{errors.New("connection refused")}
+	}
+	if got := f.doctorCheck("post-quantum smtp"); !strings.HasPrefix(got, "ok: X25519MLKEM768 configured; not measured") {
+		t.Errorf("smtp unreachable: %q", got)
+	}
+}
+
+// Postfix 3.8 cannot name a hybrid: main.cf stays as before (no group
+// settings), dovecot gets its list, and the doctor says why SMTP has none.
+func TestTLSPolicyPostfixBefore310(t *testing.T) {
+	f := mailHostFixture(t, "")
+	f.tlsHost(map[string]string{"libssl3t64": "3.5.4-1~deb13u1", "postfix": "3.8.5-2", "dovecot-core": "1:2.3.21+dfsg1-3"}, "")
+	if job := f.installMail(map[string]any{"hostname": "mail.example.com"}); job.Status != store.JobDone {
+		t.Fatalf("mail install: %s %s", job.Status, job.Error)
+	}
+	main, _ := f.agent.File(postfixDir + "/main.cf")
+	if strings.Contains(main, "tls_eecdh_auto_curves") || strings.Contains(main, "tls_ffdhe_auto_groups") {
+		t.Errorf("main.cf of Postfix 3.8:\n%s", main)
+	}
+	if e := endpointOf(f.tlsPolicyNow(), "smtp"); e.State != "unavailable" || e.Reason != "postfix" || e.Version != "3.8.5" {
+		t.Errorf("smtp: %+v", e)
+	}
+	if got := f.doctorCheck("post-quantum smtp"); !strings.HasPrefix(got, "ok: unavailable: Postfix 3.8.5") {
+		t.Errorf("doctor: %q", got)
+	}
+}
+
+// doveconf -n takes any list; a list dovecot's OpenSSL refuses shows only
+// at the first handshake. The panel checks one after the reload and takes
+// the list out again when IMAP fails it: IMAP keeps working on the
+// library's groups, the refusal is kept, and no start writes it again
+// until mp ssl policy tries once more.
+func TestDovecotGroupsRefusedAtTheHandshake(t *testing.T) {
+	f := mailHostFixture(t, "")
+	f.tlsHost(map[string]string{"libssl3t64": "3.5.4-1~deb13u1", "postfix": "3.10.6-1", "dovecot-core": "1:2.4.1+dfsg1-6"}, "")
+	f.s.mailTLSProbe = func(context.Context) error {
+		if dove, _ := f.agent.File(dovecotConf); strings.Contains(dove, "ssl_curve_list") {
+			return errors.New("remote error: tls: handshake failure")
+		}
+		return nil
+	}
+	job := f.installMail(map[string]any{"hostname": "mail.example.com"})
+	if job.Status != store.JobDone || !strings.Contains(job.Log, "dovecot fails TLS handshakes with ssl_curve_list") {
+		t.Fatalf("mail install: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if dove, _ := f.agent.File(dovecotConf); strings.Contains(dove, "ssl_curve_list") {
+		t.Fatalf("the list stays:\n%s", dove)
+	}
+	if e := endpointOf(f.tlsPolicyNow(), "imap"); e.State != "refused" || !strings.Contains(e.Detail, "handshake failure") {
+		t.Errorf("imap: %+v", e)
+	}
+	// The start-up refresh leaves it so: nothing to apply.
+	if f.s.mailGroupsStale(f.ctx, f.s.tlsCaps(f.ctx), true) {
+		t.Error("a refused list is stale at every start: the mail services would be applied each time")
+	}
+	// mp ssl policy --pq on clears the refusal and tries again.
+	f.s.mailTLSProbe = func(context.Context) error { return nil }
+	var ch apitypes.TLSPolicyChange
+	f.call(http.MethodPut, "/ssl/policy", map[string]any{"post_quantum": true}, http.StatusOK, &ch)
+	if job := f.waitJob(ch.JobID); job.Status != store.JobDone {
+		t.Fatalf("tls.apply: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if dove, _ := f.agent.File(dovecotConf); !strings.Contains(dove, "ssl_curve_list = "+tlsGroupsDovecotPQ) {
+		t.Errorf("not tried again:\n%s", dove)
+	}
+}
+
+// The start-up refresh applies the mail configuration only when the group
+// settings of the policy differ from the last ones applied: an upgrade of
+// the panel on a host with OpenSSL 3.5 writes them once, every later start
+// writes nothing, and a host before 3.5 is never touched.
+func TestMailGroupsAppliedOnceAtStart(t *testing.T) {
+	f := mailHostFixture(t, "")
+	if job := f.installMail(map[string]any{"hostname": "mail.example.com"}); job.Status != store.JobDone {
+		t.Fatalf("mail install: %s %s", job.Status, job.Error)
+	}
+	caps := f.s.tlsCaps(f.ctx) // 1.0-test: no ML-KEM
+	if f.s.mailGroupsStale(f.ctx, caps, true) {
+		t.Fatal("a host without ML-KEM is stale")
+	}
+	// An older panel's database: no record of the groups.
+	if err := f.db.SetSetting(f.ctx, settingTLSMailGroups, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.tlsHost(map[string]string{"libssl3t64": "3.5.4-1~deb13u1", "postfix": "3.10.6-1", "dovecot-core": "1:2.4.1+dfsg1-6"}, "")
+	caps = f.s.tlsCaps(f.ctx)
+	if !f.s.mailGroupsStale(f.ctx, caps, true) {
+		t.Fatal("an upgrade to a panel with the groups is not stale")
+	}
+	f.s.refreshTLSPolicy(f.ctx)
+	main, _ := f.agent.File(postfixDir + "/main.cf")
+	if !strings.Contains(main, "tls_eecdh_auto_curves = ?X25519MLKEM768:DEFAULT") {
+		t.Fatalf("main.cf after the refresh:\n%s", main)
+	}
+	if f.s.mailGroupsStale(f.ctx, caps, true) || !f.s.mailGroupsStale(f.ctx, caps, false) {
+		t.Error("after the refresh: stale with the same policy, or not with another one")
+	}
+	n := len(f.agent.ConfigSets())
+	f.s.refreshTLSPolicy(f.ctx)
+	for _, set := range f.agent.ConfigSets()[n:] {
+		for _, file := range set.Files {
+			if file.Path == postfixDir+"/main.cf" {
+				t.Error("the second start applied the mail configuration again")
+			}
+		}
+	}
+}

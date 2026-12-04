@@ -202,3 +202,125 @@ func TestDNSProviderCredKeepsCommas(t *testing.T) {
 	wantBody(t, f.call(t, "POST", "/dns-providers"), map[string]any{"name": "ns", "type": "rfc2136",
 		"credentials": map[string]any{"RFC2136_NAMESERVER": "ns1.example.com", "RFC2136_TSIG_SECRET": "a,b=c"}})
 }
+
+// The key a new certificate gets: --key-type names it, --rsa is RSA-3072
+// (the minimum), not the RSA-2048 of 0.9.15; with neither the API's default
+// (ECDSA P-384) applies. --rsa with an EC type is refused before any order.
+func TestSSLIssueKeyType(t *testing.T) {
+	issued := fakeResp{status: 202, body: map[string]any{"certificate": map[string]any{"id": 5, "name": "a.example.com", "names": []string{"a.example.com"}}, "job_id": 50}}
+	for _, c := range []struct {
+		args []string
+		want any
+	}{
+		{nil, nil},
+		{[]string{"--rsa"}, "rsa3072"},
+		{[]string{"--key-type", "rsa4096"}, "rsa4096"},
+		{[]string{"--rsa", "--key-type", "rsa4096"}, "rsa4096"},
+		{[]string{"--key-type", "ec384"}, "ec384"},
+	} {
+		f := newFakeAPI(t, map[string]fakeResp{"POST /certificates": issued, "POST /ssl/panel/issue": issued})
+		if _, err := mp(t, "", append([]string{"--no-wait", "ssl", "issue", "a.example.com"}, c.args...)...); err != nil {
+			t.Fatalf("ssl issue %v: %v", c.args, err)
+		}
+		if got := f.call(t, "POST", "/certificates").body(t)["key_type"]; got != c.want {
+			t.Errorf("ssl issue %v: key_type %v, want %v", c.args, got, c.want)
+		}
+		if _, err := mp(t, "", append([]string{"--no-wait", "ssl", "panel", "issue"}, c.args...)...); err != nil {
+			t.Fatalf("ssl panel issue %v: %v", c.args, err)
+		}
+		if got := f.call(t, "POST", "/ssl/panel/issue").body(t)["key_type"]; got != c.want {
+			t.Errorf("ssl panel issue %v: key_type %v, want %v", c.args, got, c.want)
+		}
+	}
+	f := newFakeAPI(t, map[string]fakeResp{"POST /certificates": issued})
+	_, err := mp(t, "", "ssl", "issue", "a.example.com", "--rsa", "--key-type", "ec384")
+	if exitCode(err) != 2 || !strings.Contains(err.Error(), "--rsa contradicts --key-type ec384") {
+		t.Errorf("--rsa --key-type ec384: %d %v", exitCode(err), err)
+	}
+	f.none(t, "POST", "/certificates")
+}
+
+// A certificate below the minimum says so, and what becomes of it: the
+// panel replaces an ACME one ahead of time, with the key of its next order.
+func TestSSLShowBelowMinimum(t *testing.T) {
+	until := time.Now().Add(60 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	cert := map[string]any{"id": 3, "name": "b.example.com", "names": []string{"b.example.com"}, "kind": "acme", "status": "valid", "auto_renew": true,
+		"key_type": "ec384", "leaf_key": "ec256", "below_minimum": true, "early_renewal": true, "not_after": until, "used_by_sites": []string{}}
+	newFakeAPI(t, map[string]fakeResp{"GET /certificates/3": {body: cert}, "GET /certificates": {body: []any{cert}}})
+	out, err := mp(t, "", "ssl", "show", "3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ECDSA P-256 — below the minimum (ECDSA P-384 / RSA-3072): the panel reissues it ahead of time", "next order: ECDSA P-384"} {
+		if !strings.Contains(strings.Join(strings.Fields(out), " "), want) {
+			t.Errorf("show lacks %q:\n%s", want, out)
+		}
+	}
+	out, err = mp(t, "", "ssl", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "ECDSA P-256 (below the minimum)") {
+		t.Errorf("list:\n%s", out)
+	}
+}
+
+// mp ssl policy shows the policy; --pq and --early-renew change only what
+// they name (--pq applies it: a job), and a word other than on/off is
+// refused before anything is sent.
+func TestSSLPolicy(t *testing.T) {
+	policy := map[string]any{"post_quantum": true, "early_renewal": true, "minimum": "ECDSA P-384 / RSA-3072",
+		"endpoints": []any{
+			map[string]any{"name": "nginx", "state": "unavailable", "reason": "openssl", "version": "3.0.13", "detail": "OpenSSL 3.0.13 has no ML-KEM"},
+			map[string]any{"name": "panel", "state": "active", "group": "X25519MLKEM768", "detail": "Go crypto/tls"},
+			map[string]any{"name": "ssh", "state": "active", "group": "sntrup761x25519-sha512"},
+		},
+		"below_minimum": 3, "waiting_early_renewal": 2, "early_failed": 1, "imported_below_minimum": 1}
+	routes := map[string]fakeResp{
+		"GET /ssl/policy": {body: policy},
+		"PUT /ssl/policy": {body: map[string]any{"policy": policy, "job_id": 77}},
+	}
+	f := newFakeAPI(t, routes)
+	out, err := mp(t, "", "ssl", "policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"post-quantum key exchange: on", "X25519MLKEM768", "unavailable", "OpenSSL 3.0.13 has no ML-KEM", "sntrup761x25519-sha512",
+		"certificate minimum: ECDSA P-384 / RSA-3072", "below the minimum: 3 (renewed early by the panel: 2, of which failed last time: 1; imported: 1)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("policy lacks %q:\n%s", want, out)
+		}
+	}
+	f.none(t, "PUT", "/ssl/policy")
+
+	f = newFakeAPI(t, routes)
+	out, err = mp(t, "", "--no-wait", "ssl", "policy", "--pq", "off")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := f.call(t, "PUT", "/ssl/policy").body(t); b["post_quantum"] != false || b["early_renewal"] != nil {
+		t.Errorf("--pq off sent %v", b)
+	}
+	if !strings.Contains(out, "job #77 queued") {
+		t.Errorf("--pq off: %s", out)
+	}
+
+	f = newFakeAPI(t, map[string]fakeResp{"PUT /ssl/policy": {body: map[string]any{"policy": policy}}})
+	out, err = mp(t, "", "ssl", "policy", "--early-renew", "off")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := f.call(t, "PUT", "/ssl/policy").body(t); b["early_renewal"] != false || b["post_quantum"] != nil {
+		t.Errorf("--early-renew off sent %v", b)
+	}
+	if !strings.Contains(out, "certificate minimum:") {
+		t.Errorf("--early-renew off prints no policy: %s", out)
+	}
+
+	f = newFakeAPI(t, routes)
+	_, err = mp(t, "", "ssl", "policy", "--pq", "maybe")
+	if exitCode(err) != 2 || !strings.Contains(err.Error(), "--pq: must be on or off") {
+		t.Errorf("--pq maybe: %d %v", exitCode(err), err)
+	}
+	f.none(t, "PUT", "/ssl/policy")
+}

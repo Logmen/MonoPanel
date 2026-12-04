@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/ecdsa"
 	"crypto/tls"
 	"encoding/pem"
 	"errors"
@@ -70,8 +69,7 @@ func (s *Server) registerCertImport() {
 func (s *Server) importCertificatePEM(ctx context.Context, p *principal, req apitypes.ImportCertificateRequest) (*store.Certificate, error) {
 	certPEM := []byte(strings.TrimSpace(req.Certificate) + "\n")
 	keyPEM := []byte(strings.TrimSpace(req.PrivateKey) + "\n")
-	pair, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
+	if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
 		return nil, huma.Error422UnprocessableEntity("certificate/key: " + err.Error())
 	}
 	info, err := acme.ParseCertificatePEM(certPEM)
@@ -124,6 +122,13 @@ func (s *Server) importCertificatePEM(ctx context.Context, p *principal, req api
 	if auto && !isLE {
 		return nil, huma.Error422UnprocessableEntity("auto_renew works only for Let's Encrypt certificates (issuer: " + info.IssuerOrg + " " + info.Issuer + ")")
 	}
+	// The minimum: a certificate the panel cannot order again (bought, or
+	// one of Let's Encrypt's without auto-renew) has to come with a key of
+	// at least ECDSA P-384 or RSA-3072. One the panel renews itself is
+	// taken whatever its key: the renewal loop replaces it ahead of time.
+	if !info.KeyOK && !auto {
+		return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("the certificate's key is %s, below the minimum of %s: have it reissued with an ECDSA P-384 or RSA-3072 (or larger) key", acme.KeyTypeText(info.Key), acme.Minimum))
+	}
 	leaf, chain := splitChain(certPEM)
 	fullchain := append(append([]byte{}, leaf...), chain...)
 	certPath, keyPath, chainPath, err := s.acme.WriteFiles(name, fullchain, keyPEM, chain)
@@ -136,13 +141,12 @@ func (s *Server) importCertificatePEM(ctx context.Context, p *principal, req api
 	} else if err != nil {
 		return nil, err
 	}
-	keyType := "rsa2048"
-	if _, ok := pair.PrivateKey.(*ecdsa.PrivateKey); ok {
-		keyType = "ec256"
-	}
-	c.Names, c.KeyType, c.AutoRenew, c.DNSProvider = names, keyType, auto, ""
+	c.Names, c.KeyType, c.AutoRenew, c.DNSProvider = names, importedKeyType(info.Key, auto), auto, ""
 	if auto {
 		c.Kind, c.DirectoryURL = store.CertKindACME, acme.LetsEncrypt
+		if stagingIssuer(info.IssuerOrg) {
+			c.DirectoryURL = acme.LetsEncryptStaging
+		}
 		c.Email, _ = s.db.GetSetting(ctx, settingACMEEmail)
 	} else {
 		c.Kind, c.DirectoryURL, c.Email = store.CertKindCustom, "", ""

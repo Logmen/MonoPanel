@@ -19,7 +19,13 @@ import (
 // organization, and its key (PEM).
 func selfSignedWith(t *testing.T, serial *big.Int, org string, names ...string) (cert, key []byte) {
 	t.Helper()
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	return selfSignedOn(t, elliptic.P384(), serial, org, names...)
+}
+
+// selfSignedOn is selfSignedWith with a key on the given curve.
+func selfSignedOn(t *testing.T, curve elliptic.Curve, serial *big.Int, org string, names ...string) (cert, key []byte) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +118,16 @@ func TestSelfSignedStale(t *testing.T) {
 	}
 	if !SelfSignedFileStale(cp, other, names) {
 		t.Error("a key that does not go with the certificate")
+	}
+
+	// The panel's own, but on P-256 as up to 0.9.15: below the minimum,
+	// made again once; the new one is P-384 and stays.
+	weakCert, weakKey := selfSignedOn(t, elliptic.P256(), big.NewInt(8), SelfSignedOrg, "new.qaj.example", "localhost")
+	if !SelfSignedStale(weakCert, weakKey, []string{"new.qaj.example"}) {
+		t.Error("the panel's own P-256 certificate is below the minimum and must be made again")
+	}
+	if info.Key != "ec384" || !info.KeyOK {
+		t.Errorf("a new self-signed certificate's key: %s (ok %v), want ec384", info.Key, info.KeyOK)
 	}
 
 	// Somebody else's self-signed certificate, and files that are not there.

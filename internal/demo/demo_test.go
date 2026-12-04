@@ -145,6 +145,38 @@ func TestPrepareAndServe(t *testing.T) {
 	if get("/api/v1/sites/example.com", &site); site.Home != filepath.Join(o.WWW, "alex") {
 		t.Fatalf("home of the site's owner: %q", site.Home)
 	}
+	// The key exchange of the pretend Ubuntu 24.04: OpenSSL 3.0 has no
+	// ML-KEM (nginx, said as info, not a warning), its OpenSSH 9.6 offers
+	// sntrup761x25519 first, the panel's own port the hybrid of Go.
+	var policy struct {
+		PostQuantum bool `json:"post_quantum"`
+		Endpoints   []struct {
+			Name, State, Group, Reason string
+		} `json:"endpoints"`
+	}
+	if code := get("/api/v1/ssl/policy", &policy); code != http.StatusOK || !policy.PostQuantum {
+		t.Fatalf("ssl policy: %d %+v", code, policy)
+	}
+	states := map[string]string{}
+	for _, e := range policy.Endpoints {
+		states[e.Name] = e.State + " " + e.Group + e.Reason
+	}
+	if states["nginx"] != "unavailable openssl" || states["ssh"] != "active sntrup761x25519-sha512@openssh.com" || states["panel"] != "active X25519MLKEM768" {
+		t.Fatalf("ssl policy endpoints: %v", states)
+	}
+	var doc struct {
+		Checks []struct{ Name, Status, Detail string } `json:"checks"`
+	}
+	get("/api/v1/system/doctor", &doc)
+	pq := map[string]string{}
+	for _, c := range doc.Checks {
+		if strings.HasPrefix(c.Name, "post-quantum ") || c.Name == "certificate minimum" {
+			pq[c.Name] = c.Status
+		}
+	}
+	if pq["post-quantum nginx"] != "ok" || pq["post-quantum ssh"] != "ok" || pq["post-quantum panel"] != "ok" || pq["certificate minimum"] != "" {
+		t.Fatalf("the doctor's key exchange lines: %v", pq)
+	}
 	res, err = http.Post(base+"/api/v1/system/update/apply", "application/json", strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)

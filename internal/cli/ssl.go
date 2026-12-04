@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"monopanel/internal/acme"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/client"
 	"monopanel/internal/store"
@@ -85,14 +86,50 @@ func certKindText(kind string) string {
 }
 
 // keyTypeText names a key type as the Web UI does.
-func keyTypeText(k string) string {
-	switch k {
-	case "ec256":
-		return "ECDSA P-256"
-	case "rsa2048":
-		return "RSA-2048"
+func keyTypeText(k string) string { return acme.KeyTypeText(k) }
+
+// certKeyText is a certificate's key for mp ssl show and list: the key its
+// certificate has (the record's type when its file was not read), and, when
+// that is below the minimum, what becomes of it — the panel replaces an
+// ACME one ahead of time, an imported one waits for a stronger import.
+func certKeyText(c *store.Certificate, long bool) string {
+	key := c.LeafKey
+	if key == "" {
+		key = c.KeyType
 	}
-	return k
+	text := keyTypeText(key)
+	if !c.BelowMinimum {
+		return text
+	}
+	switch {
+	case !long:
+		return text + T(" (ниже минимума)", " (below the minimum)")
+	case c.EarlyRenewal:
+		return text + fmt.Sprintf(T(" — ниже минимума (%s): панель перевыпустит его досрочно", " — below the minimum (%s): the panel reissues it ahead of time"), acme.Minimum)
+	case c.Kind == store.CertKindACME:
+		return text + fmt.Sprintf(T(" — ниже минимума (%s): перевыпустите его (mp ssl renew %s)", " — below the minimum (%s): reissue it (mp ssl renew %s)"), acme.Minimum, c.Name)
+	}
+	return text + fmt.Sprintf(T(" — ниже минимума (%s): импортируйте сертификат с ключом не слабее", " — below the minimum (%s): import one with a key at least that strong"), acme.Minimum)
+}
+
+// keyTypeFlag is the key type --key-type and --rsa ask for: --rsa is the
+// shortcut for RSA-3072; both at once must agree.
+func keyTypeFlag(keyType string, rsa bool) (string, error) {
+	if !rsa {
+		return keyType, nil
+	}
+	if keyType != "" && !strings.HasPrefix(keyType, "rsa") {
+		return "", &exitError{code: 2, msg: fmt.Sprintf(T("--rsa и --key-type %s противоречат друг другу", "--rsa contradicts --key-type %s"), keyType)}
+	}
+	if keyType == "" {
+		keyType = "rsa3072"
+	}
+	return keyType, nil
+}
+
+// keyTypeUsage is the help of --key-type.
+func keyTypeUsage() string {
+	return fmt.Sprintf(T("ключ: %s (по умолчанию ec384 = ECDSA P-384; минимум — %s)", "key: %s (default ec384 = ECDSA P-384; the minimum is %s)"), strings.Join(acme.KeyTypes, ", "), acme.Minimum)
 }
 
 // printCert is mp ssl show without --json: what the record says, what
@@ -133,11 +170,12 @@ func printCert(c *store.Certificate) {
 		{T("издатель", "issuer"), c.Issuer},
 		{T("серийный номер", "serial"), c.Serial},
 		{T("действует", "valid"), valid},
-		{T("ключ", "key"), keyTypeText(c.KeyType)},
+		{T("ключ", "key"), certKeyText(c, true)},
 		{T("автопродление", "auto-renew"), renew},
 		{T("используют", "used by"), usedBy},
 	}
 	if c.Kind == store.CertKindACME {
+		rows = append(rows, [2]string{T("следующий заказ", "next order"), keyTypeText(c.KeyType)})
 		rows = append(rows, [2]string{"ACME", c.DirectoryURL})
 		if c.DNSProvider != "" {
 			rows = append(rows, [2]string{"DNS-01", c.DNSProvider})
@@ -164,14 +202,15 @@ func sslCmd() *cobra.Command {
 	c := &cobra.Command{Use: "ssl", Short: T("TLS-сертификаты (Let's Encrypt / ACME)", "TLS certificates (Let's Encrypt / ACME)")}
 	var req apitypes.IssueCertificateRequest
 	var rsa, noRenew bool
+	var keyType string
 	issue := &cobra.Command{Use: "issue <hostname> [hostname...]", Short: T("выпустить сертификат через ACME (HTTP-01 по webroot nginx)", "issue a certificate via ACME (HTTP-01 through the nginx webroot)"), Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient()
 		if err != nil {
 			return err
 		}
 		req.Names = args
-		if rsa {
-			req.KeyType = "rsa2048"
+		if req.KeyType, err = keyTypeFlag(keyType, rsa); err != nil {
+			return err
 		}
 		if noRenew {
 			f := false
@@ -191,7 +230,8 @@ func sslCmd() *cobra.Command {
 	issue.Flags().StringVar(&req.Email, "email", "", T("e-mail аккаунта ACME (запоминается)", "ACME account e-mail (remembered)"))
 	issue.Flags().BoolVar(&req.Staging, "staging", false, T("staging-директория Let's Encrypt (тестовый, недоверенный сертификат)", "Let's Encrypt staging directory (untrusted test certificate)"))
 	issue.Flags().StringVar(&req.Directory, "directory", "", T("свой ACME directory URL", "custom ACME directory URL"))
-	issue.Flags().BoolVar(&rsa, "rsa", false, T("ключ RSA-2048 вместо ECDSA P-256", "RSA-2048 key instead of ECDSA P-256"))
+	issue.Flags().StringVar(&keyType, "key-type", "", keyTypeUsage())
+	issue.Flags().BoolVar(&rsa, "rsa", false, T("ключ RSA-3072 вместо ECDSA P-384 (то же, что --key-type rsa3072)", "RSA-3072 key instead of ECDSA P-384 (the same as --key-type rsa3072)"))
 	issue.Flags().BoolVar(&noRenew, "no-auto-renew", false, T("не продлевать автоматически", "do not renew automatically"))
 	issue.Flags().StringVar(&req.DNS, "dns", "", T("DNS-провайдер для DNS-01 (нужен для wildcard *.example.com)", "DNS provider for DNS-01 (needed for a wildcard *.example.com)"))
 
@@ -213,9 +253,9 @@ func sslCmd() *cobra.Command {
 			if c.AutoRenew {
 				renew = T("да", "yes")
 			}
-			rows = append(rows, []string{strconv.FormatInt(c.ID, 10), c.Name, strings.Join(c.Names, ","), c.Status, c.Issuer, daysLeft(c.NotAfter), renew, firstLine(c.LastError, "")})
+			rows = append(rows, []string{strconv.FormatInt(c.ID, 10), c.Name, strings.Join(c.Names, ","), c.Status, c.Issuer, certKeyText(c, false), daysLeft(c.NotAfter), renew, firstLine(c.LastError, "")})
 		}
-		table([]string{"ID", "NAME", "NAMES", "STATUS", "ISSUER", "EXPIRES", "AUTO", "ERROR"}, rows)
+		table([]string{"ID", "NAME", "NAMES", "STATUS", "ISSUER", "KEY", "EXPIRES", "AUTO", "ERROR"}, rows)
 		return nil
 	}}
 	show := &cobra.Command{Use: "show <id|hostname>", Short: T("показать сертификат", "show a certificate"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -314,7 +354,7 @@ func sslCmd() *cobra.Command {
 		}
 		return nil
 	}}
-	c.AddCommand(issue, sslImportCmd(), list, show, renew, rm, sslPanelCmd())
+	c.AddCommand(issue, sslImportCmd(), list, show, renew, rm, sslPanelCmd(), sslPolicyCmd())
 	return c
 }
 

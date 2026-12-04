@@ -48,3 +48,14 @@ expect ' mail=none$' 'sendmail' '^PHP sites send mail through /usr/sbin/sendmail
 # cure is at the source: sources.sh renew fastpanel gives it a new
 # certificate in place (a new seed stops at the rows already there), before
 # it has two weeks left.
+
+# The foreign sources keep certificates the panel cannot order again — on
+# FASTPANEL a self-signed one (RSA-2048, fastpanel-rows.py) and the Let's
+# Encrypt one sources.sh issued for it under 0.9.15 (P-256) — and a move
+# brings them as they are: as imported certificates, never refused for their
+# key, so that no site arrives without its certificate. The doctor (0.9.16
+# on) names those below the minimum of ECDSA P-384 / RSA-3072. Only on the
+# targets of full-run.sh's sources stage, and only when every certificate
+# below the minimum is an imported one: one the panel orders itself and
+# still below it fails the run.
+expect '^(rocky9|debian13|ubuntu2404) [^ ]+ deploy ' 'certificate minimum' '^[0-9]+ below ECDSA P-384 / RSA-3072: [0-9]+ imported: import one with a stronger key \(mp ssl import\)$' "certificates of a foreign source, migrated as they are (sources.sh): imported, never refused for their key; the doctor names those below the minimum"

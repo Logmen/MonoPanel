@@ -149,6 +149,52 @@ func TestCertSerialMigration(t *testing.T) {
 	}
 }
 
+// The cert_key_minimum migration moves the key an ACME record orders next up
+// to the minimum (ec256 → ec384, rsa2048 → rsa3072) and leaves imported and
+// self-signed records with the key they have; a second run changes nothing.
+func TestCertKeyTypeMigration(t *testing.T) {
+	ctx := context.Background()
+	db := openTest(t)
+	rows := []struct{ name, kind, key, want string }{
+		{"a.example.com", CertKindACME, "ec256", "ec384"},
+		{"b.example.com", CertKindACME, "rsa2048", "rsa3072"},
+		{"c.example.com", CertKindACME, "rsa4096", "rsa4096"},
+		{"d.example.com", CertKindACME, "ec384", "ec384"},
+		{"e.example.com", CertKindCustom, "ec256", "ec256"},
+		{"f.example.com", CertKindCustom, "rsa2048", "rsa2048"},
+		{"g.example.com", CertKindSelfSigned, "ec256", "ec256"},
+	}
+	for _, r := range rows {
+		if err := db.UpsertCertificate(ctx, &Certificate{Name: r.name, Kind: r.kind, KeyType: r.key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A record an older panel wrote with no key type at all.
+	if _, err := db.SQL().ExecContext(ctx, `UPDATE certificates SET key_type='' WHERE name='d.example.com'`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := db.SQL().ExecContext(ctx, `DELETE FROM schema_migrations WHERE name LIKE '%\_cert\_key\_minimum.sql' ESCAPE '\'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if c, err := db.GetCertificateByName(ctx, r.name); err != nil || c.KeyType != r.want {
+				t.Errorf("%s (%s %s): key type %q (%v), want %q", r.name, r.kind, r.key, c.KeyType, err, r.want)
+			}
+		}
+	}
+	// A record that names no key type gets the minimum's default.
+	if err := db.UpsertCertificate(ctx, &Certificate{Name: "h.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := db.GetCertificateByName(ctx, "h.example.com"); c.KeyType != DefaultCertKeyType || DefaultCertKeyType != "ec384" {
+		t.Errorf("a new record's key type %q", c.KeyType)
+	}
+}
+
 // Records of certificates OpenSSL 4 made list their first name twice (it
 // copies the CN into the SAN): CertNamesOnce lists each name once, the first
 // spelling kept, and leaves the other records as they are.

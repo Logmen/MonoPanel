@@ -195,7 +195,7 @@ type IssueCertificateRequest struct {
 	Email     string   `json:"email,omitempty" format:"email" doc:"ACME account contact; remembered for later orders"`
 	Staging   bool     `json:"staging,omitempty" doc:"Use the Let's Encrypt staging directory (untrusted test certificates)"`
 	Directory string   `json:"directory,omitempty" format:"uri" doc:"Custom ACME directory URL"`
-	KeyType   string   `json:"key_type,omitempty" enum:"ec256,rsa2048" default:"ec256"`
+	KeyType   string   `json:"key_type,omitempty" enum:"ec384,rsa3072,rsa4096,ec256,rsa2048" default:"ec384" doc:"Key of the certificate: ECDSA P-384 (default), RSA-3072 or RSA-4096 — the minimum is ECDSA P-384 / RSA-3072. ec256 and rsa2048 are accepted for older integrations and ordered as ec384 and rsa3072"`
 	AutoRenew *bool    `json:"auto_renew,omitempty"`
 	DNS       string   `json:"dns,omitempty" doc:"DNS provider name for DNS-01 (required for wildcards)"`
 }
@@ -237,7 +237,56 @@ type PanelTLSIssueRequest struct {
 	Email   string `json:"email,omitempty" format:"email" doc:"ACME account contact; remembered for later orders"`
 	Staging bool   `json:"staging,omitempty" doc:"Let's Encrypt staging directory (untrusted test certificate)"`
 	DNS     string `json:"dns,omitempty" doc:"DNS provider name for DNS-01; without it HTTP-01 via the nginx webroot"`
-	KeyType string `json:"key_type,omitempty" enum:"ec256,rsa2048" default:"ec256"`
+	KeyType string `json:"key_type,omitempty" enum:"ec384,rsa3072,rsa4096,ec256,rsa2048" default:"ec384" doc:"Key of the certificate: ECDSA P-384 (default), RSA-3072 or RSA-4096; ec256 and rsa2048 are ordered as ec384 and rsa3072"`
+}
+
+// TLSPolicy is the server-wide key exchange and certificate policy (GET
+// /ssl/policy): the switch of hybrid post-quantum key exchange, what it does
+// on each endpoint of this host, the certificate minimum and how many
+// certificates are still below it.
+type TLSPolicy struct {
+	PostQuantum  bool          `json:"post_quantum" doc:"Hybrid post-quantum key exchange first (X25519MLKEM768 for TLS, mlkem768x25519 / sntrup761x25519 for SSH) wherever the host can do it"`
+	EarlyRenewal bool          `json:"early_renewal" doc:"Renew ACME certificates below the minimum ahead of time, a few at a time"`
+	Minimum      string        `json:"minimum" doc:"The certificate minimum (read-only)"`
+	Endpoints    []TLSEndpoint `json:"endpoints"`
+	// The certificates whose key is below the minimum: all of them, the
+	// ACME ones the panel renews ahead of time (of which EarlyFailed failed
+	// last time and wait a week), the imported ones that only a stronger
+	// import replaces.
+	BelowMinimum         int `json:"below_minimum"`
+	WaitingEarlyRenewal  int `json:"waiting_early_renewal"`
+	EarlyFailed          int `json:"early_failed"`
+	ImportedBelowMinimum int `json:"imported_below_minimum"`
+}
+
+// TLSEndpoint is the key exchange of one kind of server on this host.
+// State: active (the hybrid is offered first), off (the switch is off),
+// unavailable (the host cannot: Reason openssl, postfix, openssh, fips or
+// policy, with Version and Upgrade), not_installed, refused (the service
+// did not take the panel's list, or offers no hybrid although it should:
+// Detail says why).
+type TLSEndpoint struct {
+	Name    string `json:"name" enum:"nginx,smtp,imap,panel,ssh"`
+	State   string `json:"state" enum:"active,off,unavailable,not_installed,refused"`
+	Group   string `json:"group,omitempty" doc:"The hybrid offered first, or what the server offers instead"`
+	Reason  string `json:"reason,omitempty" doc:"Why unavailable: openssl, postfix, openssh, fips or policy"`
+	Version string `json:"version,omitempty" doc:"The version the reason is about"`
+	Upgrade string `json:"upgrade,omitempty" doc:"The release of this OS that brings what is missing"`
+	Detail  string `json:"detail,omitempty"`
+}
+
+// TLSPolicyUpdate changes the policy (PUT /ssl/policy); a field left out
+// stays as it is.
+type TLSPolicyUpdate struct {
+	PostQuantum  *bool `json:"post_quantum,omitempty" doc:"On or off; giving it applies the policy again (a job), also to retry after a refusal"`
+	EarlyRenewal *bool `json:"early_renewal,omitempty"`
+}
+
+// TLSPolicyChange is the answer to a change: the policy, and the job that
+// applies the key exchange to the servers (0 when there is none).
+type TLSPolicyChange struct {
+	Policy TLSPolicy `json:"policy"`
+	JobID  int64     `json:"job_id,omitempty"`
 }
 
 // PanelTLSImportRequest installs an existing certificate for the panel hostname.

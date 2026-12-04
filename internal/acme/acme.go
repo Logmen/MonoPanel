@@ -212,7 +212,10 @@ func (m *Manager) loadOrCreateAccount(directory, email string) (*account, bool, 
 		}
 		acct.key = k
 	} else {
-		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		// A new account's key is P-384 (the certificate minimum); one
+		// already on disk keeps its curve — another key would be another
+		// account at the CA, and what is bound to the old one with it.
+		k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 		if err != nil {
 			return nil, false, err
 		}
@@ -286,7 +289,7 @@ type IssueRequest struct {
 	Names     []string
 	Email     string
 	Directory string
-	KeyType   string // ec256 (default) | rsa2048
+	KeyType   string // ec384 (default) | rsa3072 | rsa4096; ec256 and rsa2048 are ordered as ec384 and rsa3072 (NormalizeKeyType)
 	Logf      func(format string, args ...any)
 	// DNSProviderType with DNSCredentials switches to DNS-01 (wildcards).
 	DNSProviderType string
@@ -331,14 +334,11 @@ func (m *Manager) Issue(ctx context.Context, req IssueRequest) (*Result, error) 
 	if directory == "" {
 		directory = LetsEncrypt
 	}
-	keyType := certcrypto.EC256
-	switch strings.ToLower(req.KeyType) {
-	case "", "ec256":
-	case "rsa2048":
-		keyType = certcrypto.RSA2048
-	default:
-		return nil, fmt.Errorf("unsupported key type %q", req.KeyType)
+	canon, _, err := NormalizeKeyType(req.KeyType)
+	if err != nil {
+		return nil, err
 	}
+	keyType := legoKeyType(canon)
 	if err := m.ensureWebroot(); err != nil {
 		return nil, err
 	}
@@ -459,6 +459,10 @@ type CertInfo struct {
 	NotAfter    time.Time `json:"not_after"`
 	SelfSigned  bool      `json:"self_signed"`
 	Fingerprint string    `json:"fingerprint_sha256"`
+	// Key is the leaf's key (KeyStrength: ec384, rsa2048, …) and KeyOK
+	// whether it meets the certificate minimum.
+	Key   string `json:"key,omitempty"`
+	KeyOK bool   `json:"key_ok"`
 }
 
 // ParseCertificateFile reads the first certificate of a PEM file.
@@ -503,7 +507,10 @@ func ParseCertificatePEM(b []byte) (*CertInfo, error) {
 			names = append(names, n)
 		}
 	}
+	key, keyOK := KeyStrength(leaf.PublicKey)
 	return &CertInfo{
+		Key:         key,
+		KeyOK:       keyOK,
 		Subject:     leaf.Subject.CommonName,
 		Names:       names,
 		Issuer:      leaf.Issuer.CommonName,

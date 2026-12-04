@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -78,6 +79,13 @@ func newFixture(t *testing.T, tweak func(*config.Config)) *siteFixture {
 	s.SetUnprivilegedPortStart(func() int { return 1024 })
 	// Nor do its name servers reach nginx's resolver: no resolv.conf here.
 	s.resolvConf = filepath.Join(cfg.RunDir, "resolv.conf")
+	// Nor its FIPS mode and crypto policy the key exchange policy (none
+	// here), and the doctor's handshakes dial none of its ports.
+	s.fipsFile, s.cryptoPolicySSH = filepath.Join(cfg.RunDir, "fips_enabled"), filepath.Join(cfg.RunDir, "opensshserver.config")
+	s.tlsProbe = func(context.Context, tlsProbeTarget) (string, error) {
+		return "", &probeDialError{errors.New("no TLS server behind the fake agent")}
+	}
+	s.mailTLSProbe = func(context.Context) error { return nil }
 	runner.Start(ctx)
 	// A job a test only had accepted (202) may still run as the test ends: a
 	// certificate's issue makes acme/webroot in DataDir. The workers stop

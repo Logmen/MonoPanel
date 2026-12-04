@@ -246,6 +246,24 @@ type Server struct {
 	// it reports the state, appSettlePoll how often it looks meanwhile
 	// (settledApp); tests shorten them.
 	appSettle, appSettlePoll time.Duration
+
+	// tlsPQ is the switch of hybrid post-quantum key exchange
+	// (tls.post_quantum) as the panel's own HTTPS port follows it: set at
+	// start and by the tls.apply job, so turning it off needs no restart.
+	tlsPQ atomic.Bool
+	// fipsFile and cryptoPolicySSH are the host files tlsCaps reads (FIPS
+	// mode, EL's crypto policy for sshd); tests point them elsewhere.
+	fipsFile, cryptoPolicySSH string
+	// mailTLSProbe checks that dovecot still answers TLS after a reload
+	// that changed its group list (doveconf -n cannot tell); tests answer
+	// themselves.
+	mailTLSProbe func(ctx context.Context) error
+	// tlsProbe dials a TLS endpoint for the doctor and says which group it
+	// negotiated; tests answer themselves.
+	tlsProbe func(ctx context.Context, ep tlsProbeTarget) (string, error)
+	// tlsProbes are the doctor's last measurements (cachedTLSProbe).
+	tlsProbesMu sync.Mutex
+	tlsProbes   map[tlsProbeTarget]tlsProbeResult
 }
 
 // SetReadinessWaits overrides the post-reload waits: for php-fpm's socket,
@@ -321,6 +339,9 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	if cfg.Log.AuditFile != "" {
 		db.SetAuditSink(s.auditFile(cfg.Log.AuditFile))
 	}
+	s.tlsPQ.Store(true)
+	s.fipsFile, s.cryptoPolicySSH = fipsEnabledFile, cryptoPolicySSHFile
+	s.mailTLSProbe, s.tlsProbe = s.dovecotTLSProbe, s.cachedTLSProbe
 	// A reload of php-fpm lets the requests that run finish first, for
 	// process_control_timeout (30 s, php_pools.go): only then do the new
 	// pools listen and the removed ones stop.
@@ -418,6 +439,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 		s.registerRealIP()
 		s.registerCertImport()
 		s.registerPanelTLS()
+		s.registerTLSPolicy()
 		s.registerTools()
 		s.registerUserDelete()
 		s.registerSiteNginx()
@@ -443,6 +465,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	s.jobs.Register("stack.remove", s.jobStackRemove)
 	s.jobs.Register("stack.upgrade", s.jobStackUpgrade)
 	s.jobs.Register("cert.issue", s.jobCertIssue)
+	s.jobs.Register("tls.apply", s.jobTLSApply)
 	s.jobs.Register("php.install", s.jobPHPInstall)
 	s.jobs.Register("php.remove", s.jobPHPRemove)
 	s.jobs.Register("site.apply", s.withMailPolicy(s.jobSiteApply))

@@ -671,6 +671,11 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 		add(*c)
 	}
 	add(s.pmaCheck(actx))
+	// Hybrid post-quantum key exchange per endpoint, and the certificates
+	// below the minimum (ops_tls_policy.go).
+	for _, c := range s.tlsDoctorChecks(actx) {
+		add(c)
+	}
 	// The panel's records of databases against MySQL, and what MySQL runs
 	// with that zz-monopanel.cnf does not want (db_inventory.go).
 	for _, c := range s.dbDoctorChecks(actx) {

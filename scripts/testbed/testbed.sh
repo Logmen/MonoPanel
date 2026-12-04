@@ -61,6 +61,21 @@ mid_sync_funcs() {
 	printf '%s\n' "$f"
 }
 
+# key_meets_minimum <certificate file>: whether its key is ECDSA P-384 or
+# larger, or RSA-3072 or larger (the panel's minimum since 0.9.16). OpenSSL
+# 3.5 prints an EC key's size as "(384 bit field, 192 bit security level)",
+# 3.0 as "(384 bit)".
+key_meets_minimum() {
+	local text bits
+	text=$(openssl x509 -in "$1" -noout -text 2>/dev/null) || return 1
+	bits=$(sed -n 's/^ *Public-Key: (\([0-9]*\) bit.*/\1/p' <<<"$text")
+	case $text in
+	*id-ecPublicKey*) [ "${bits:-0}" -ge 384 ] ;;
+	*rsaEncryption*) [ "${bits:-0}" -ge 3072 ] ;;
+	*) return 1 ;;
+	esac
+}
+
 # vm_family <ssh alias>: deb or rpm
 vm_family() { ssh "$1" '. /etc/os-release; case " $ID $ID_LIKE " in *debian*|*ubuntu*) echo deb;; *) echo rpm;; esac'; }
 
@@ -182,8 +197,12 @@ deploy() {
 	# Let's Encrypt allows five certificates per name a week and every reset
 	# would ask for a new one: a certificate issued once is kept here and
 	# put back on the rebuilt VM while it is good for another month.
+	# One below the certificate minimum (ECDSA P-384 / RSA-3072, 0.9.16) is
+	# not put back: the panel would renew it ahead of time over HTTP-01, which
+	# no testbed name reaches, and the doctor would warn of it meanwhile. The
+	# VM gets a new one over DNS-01 instead (P-384), and that one is kept.
 	local certdir="$root/.dev/testbed/certs/$name" panelcert=""
-	if [ -s "$certdir/panel.crt" ] && [ -s "$certdir/panel.key" ] && openssl x509 -in "$certdir/panel.crt" -noout -checkend 2592000 >/dev/null 2>&1; then
+	if [ -s "$certdir/panel.crt" ] && [ -s "$certdir/panel.key" ] && openssl x509 -in "$certdir/panel.crt" -noout -checkend 2592000 >/dev/null 2>&1 && key_meets_minimum "$certdir/panel.crt"; then
 		scp -q "$certdir/panel.crt" "$vm:/tmp/panel-cert.crt" && scp -q "$certdir/panel.key" "$vm:/tmp/panel-cert.key" && panelcert=/tmp/panel-cert
 	fi
 	# The Cloudflare token travels on stdin, not on a command line. The

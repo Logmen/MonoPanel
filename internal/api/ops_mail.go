@@ -27,6 +27,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"golang.org/x/crypto/bcrypt"
 
+	"monopanel/internal/acme"
 	"monopanel/internal/agent"
 	"monopanel/internal/mailpolicy"
 	"monopanel/internal/osprofile"
@@ -448,20 +449,29 @@ func (s *Server) applyMailConfig(ctx context.Context, logf func(string, ...any),
 	if !c.Installed {
 		return errors.New("mail server is not installed: mp mail install")
 	}
-	// The OS may have moved dovecot 2.3 → 2.4 in a release upgrade since the
-	// install: the syntax follows the version installed now.
-	_, dovecotPkg := s.mailPkgs()
-	if q, err := s.agent.Pkg(ctx, "query", dovecotPkg); err == nil {
-		if v := q.Installed[dovecotPkg]; v != "" && v != c.DovecotVersion {
-			logf("dovecot %s → %s", c.DovecotVersion, v)
-			// The version alone, over the settings as they are by now
-			// (changeMailConfig says why); the rest of the run renders
-			// those.
-			if c, err = s.changeMailConfig(ctx, func(cur *mailConfig) { cur.DovecotVersion = v }); err != nil {
-				return err
-			}
+	// The OS may have moved dovecot 2.3 → 2.4 or Postfix 3.8 → 3.10 in a
+	// release upgrade since the install: the syntax and the key exchange
+	// groups follow the versions installed now (with OpenSSL's: tlsCaps).
+	caps := s.tlsCaps(ctx)
+	if v := caps.Dovecot; v != "" && v != c.DovecotVersion {
+		logf("dovecot %s → %s", c.DovecotVersion, v)
+		// The version alone, over the settings as they are by now
+		// (changeMailConfig says why); the rest of the run renders
+		// those.
+		var err error
+		if c, err = s.changeMailConfig(ctx, func(cur *mailConfig) { cur.DovecotVersion = v }); err != nil {
+			return err
 		}
 	}
+	if v := caps.Postfix; v != "" && v != c.PostfixVersion {
+		logf("postfix %s → %s", c.PostfixVersion, v)
+		var err error
+		if c, err = s.changeMailConfig(ctx, func(cur *mailConfig) { cur.PostfixVersion = v }); err != nil {
+			return err
+		}
+	}
+	refused, _ := s.db.GetSetting(ctx, settingTLSDovecotError)
+	pfGroups, curveList := mailTLSGroups(caps, s.postQuantum(ctx), refused != "")
 	// The policy's account and its file before the mailboxes it names can
 	// sign in (the users file below), its unit running before postfix is
 	// told to wait for it (main.cf below).
@@ -523,6 +533,10 @@ func (s *Server) applyMailConfig(ctx context.Context, logf func(string, ...any),
 			}
 		}
 	}
+	if s.remakeMailSelfSigned(ctx, c) {
+		logf("mail: the self-signed certificate is made again with an ECDSA P-384 key (the certificate minimum, %s)", acme.Minimum)
+		force = true // the services read the new pair at their reload
+	}
 	certPath, keyPath, kind, _ := s.mailTLS(ctx, c)
 	tls := certPath != ""
 	// The TLS session caches are Berkeley DB btree tables where postfix has
@@ -543,7 +557,7 @@ func (s *Server) applyMailConfig(ctx context.Context, logf func(string, ...any),
 		Hostname: c.Hostname, MapsDir: postfixMapsDir, MailBase: mailBase,
 		MessageSizeBytes: int64(c.MaxSizeMB) * 1024 * 1024, VmailUID: c.VmailUID, VmailGID: c.VmailGID,
 		TLS: tls, CertPath: certPath, KeyPath: keyPath, RBL: c.RBL, Milters: s.mailMilters(c),
-		CompatLevel: compat, MapType: c.mapType(), CacheType: cacheType, CA: ca, TLSProtocols: tlsProtocols,
+		CompatLevel: compat, MapType: c.mapType(), CacheType: cacheType, CA: ca, TLSProtocols: tlsProtocols, TLSGroups: pfGroups,
 	})
 	if err != nil {
 		return err
@@ -559,55 +573,82 @@ func (s *Server) applyMailConfig(ctx context.Context, logf func(string, ...any),
 	if dovecot24(c) {
 		doveTemplate = "mail/dovecot24.conf.tmpl"
 	}
-	dove, err := s.render.Render(doveTemplate, render.Dovecot{
-		Hostname: c.Hostname, MailBase: mailBase, UsersFile: dovecotUsers, VmailUser: vmailUser,
-		VmailUID: c.VmailUID, VmailGID: c.VmailGID, TLS: tls, CertPath: certPath, KeyPath: keyPath,
-		POP3: c.POP3, Postmaster: "postmaster@" + c.Hostname,
-	})
-	if err != nil {
-		return err
-	}
-	confFiles := []agent.FileSpec{
-		{Path: postfixDir + "/main.cf", Content: main, Mode: 0o644},
-		{Path: postfixDir + "/master.cf", Content: master, Mode: 0o644},
-		{Path: dovecotConf, Content: dove, Mode: 0o644},
-	}
-	reload := []string{postfixService, dovecotService}
-	validate := [][]string{{"/usr/sbin/postfix", "check"}, {"/usr/bin/doveconf", "-n"}}
-	if c.DKIM {
-		dkimSocket, _ := s.dkimSocket()
-		dkim, err := s.render.Render("mail/opendkim.conf.tmpl", render.OpenDKIM{
-			Socket: dkimSocket, KeyTable: dkimDir + "/KeyTable",
-			SigningTable: dkimDir + "/SigningTable", TrustedHosts: dkimDir + "/TrustedHosts",
+	var apply *agent.ApplyConfigSetResponse
+	var written []string // across both tries: opendkim's restart below looks at the first one too
+	for {
+		dove, err := s.render.Render(doveTemplate, render.Dovecot{
+			Hostname: c.Hostname, MailBase: mailBase, UsersFile: dovecotUsers, VmailUser: vmailUser,
+			VmailUID: c.VmailUID, VmailGID: c.VmailGID, TLS: tls, CertPath: certPath, KeyPath: keyPath,
+			POP3: c.POP3, Postmaster: "postmaster@" + c.Hostname, CurveList: curveList,
 		})
 		if err != nil {
 			return err
 		}
-		confFiles = append(confFiles, agent.FileSpec{Path: dkimConf, Content: dkim, Mode: 0o644})
-		// Debian's unit takes the socket from /etc/default; on EL the unit
-		// runs opendkim -x /etc/opendkim.conf and the file above is enough.
-		if s.profile.Family() == osprofile.FamilyDebian {
-			confFiles = append(confFiles, agent.FileSpec{Path: dkimDefaults, Mode: 0o644,
-				Content: "# Generated by MonoPanel\nRUNDIR=/run/opendkim\nSOCKET=\"local:" + dkimSocketPath + "\"\nUSER=opendkim\nGROUP=opendkim\nPIDFILE=$RUNDIR/$NAME.pid\n"})
+		confFiles := []agent.FileSpec{
+			{Path: postfixDir + "/main.cf", Content: main, Mode: 0o644},
+			{Path: postfixDir + "/master.cf", Content: master, Mode: 0o644},
+			{Path: dovecotConf, Content: dove, Mode: 0o644},
 		}
-		reload = append(reload, dkimService)
+		reload := []string{postfixService, dovecotService}
+		validate := [][]string{{"/usr/sbin/postfix", "check"}, {"/usr/bin/doveconf", "-n"}}
+		if c.DKIM {
+			dkimSocket, _ := s.dkimSocket()
+			dkim, err := s.render.Render("mail/opendkim.conf.tmpl", render.OpenDKIM{
+				Socket: dkimSocket, KeyTable: dkimDir + "/KeyTable",
+				SigningTable: dkimDir + "/SigningTable", TrustedHosts: dkimDir + "/TrustedHosts",
+			})
+			if err != nil {
+				return err
+			}
+			confFiles = append(confFiles, agent.FileSpec{Path: dkimConf, Content: dkim, Mode: 0o644})
+			// Debian's unit takes the socket from /etc/default; on EL the unit
+			// runs opendkim -x /etc/opendkim.conf and the file above is enough.
+			if s.profile.Family() == osprofile.FamilyDebian {
+				confFiles = append(confFiles, agent.FileSpec{Path: dkimDefaults, Mode: 0o644,
+					Content: "# Generated by MonoPanel\nRUNDIR=/run/opendkim\nSOCKET=\"local:" + dkimSocketPath + "\"\nUSER=opendkim\nGROUP=opendkim\nPIDFILE=$RUNDIR/$NAME.pid\n"})
+			}
+			reload = append(reload, dkimService)
+		}
+		apply, err = s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{
+			Files: confFiles, Validate: validate, Reload: reload, Force: force, Origin: "mail",
+		})
+		if err != nil {
+			return err
+		}
+		written = append(written, apply.Written...)
+		// doveconf -n takes any group list; dovecot finds one its OpenSSL
+		// refuses only when a client connects, and IMAP would fail every
+		// handshake. A new list is checked with one, and taken out again if
+		// dovecot fails it: IMAP keeps working on the library's groups, the
+		// refusal is kept for the doctor, and no list is written again until
+		// mp ssl policy --pq on tries once more.
+		if curveList == "" || !tls || !slices.Contains(apply.Written, dovecotConf) {
+			break
+		}
+		perr := s.mailTLSProbe(ctx)
+		if perr == nil {
+			break
+		}
+		logf("warning: dovecot fails TLS handshakes with ssl_curve_list = %s (%v): the list is taken out", curveList, perr)
+		s.setTLSError(ctx, settingTLSDovecotError, fmt.Errorf("dovecot %s failed TLS handshakes with ssl_curve_list %s (%v); the list was taken out", shortVersion(c.DovecotVersion), curveList, perr))
+		curveList = ""
+		force = true
 	}
-	apply, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{
-		Files: confFiles, Validate: validate, Reload: reload, Force: force, Origin: "mail",
-	})
-	if err != nil {
-		return err
+	// The policy this render followed, with TLS or (no certificate yet)
+	// without: the start-up refresh compares it with the policy of now.
+	if err := s.db.SetSetting(ctx, settingTLSMailGroups, mailGroupsSig(pfGroups, curveList)); err != nil {
+		logf("warning: %v", err)
 	}
 	// opendkim re-reads its tables on a reload but keeps the socket it started
 	// with: a changed opendkim.conf takes a restart.
-	for _, p := range apply.Written {
+	for _, p := range written {
 		if p == dkimConf && c.DKIM {
 			if _, err := s.agent.Service(ctx, dkimService, "restart"); err != nil {
 				return err
 			}
 		}
 	}
-	logf("mail: %d files written, %d unchanged, TLS: %s", len(apply.Written)+len(data.Written), len(apply.Unchanged)+len(data.Unchanged), kind)
+	logf("mail: %d files written, %d unchanged, TLS: %s", len(written)+len(data.Written), len(apply.Unchanged)+len(data.Unchanged), kind)
 	s.mailPolicyInPlace(ctx)
 	if err := s.applyWebmailPort(ctx, logf, c, certPath, keyPath); err != nil {
 		return err
