@@ -14,6 +14,7 @@ import (
 	"monopanel/internal/apitypes"
 	"monopanel/internal/osprofile"
 	"monopanel/internal/pgpkey"
+	"monopanel/internal/store"
 )
 
 // The signing keys of the vendors' repositories the panel adds. A key that
@@ -22,7 +23,9 @@ import (
 // fails as a whole, so every package job of the panel fails; dnf on EL 10,
 // whose rpm checks keys with rpm-sequoia, refuses the packages. The MySQL
 // key is the one the panel downloads and pins itself; the doctor watches
-// the keyrings of all its apt sources and rpm's copy of the MySQL key.
+// the keyrings of all its apt sources and rpm's copy of the MySQL key. Its
+// verdict is advice (internal/pgpkey checks no signature): apt and rpm
+// decide.
 
 const (
 	// mysqlKeyURL is Oracle's file of the key that signs repo.mysql.com (its
@@ -30,7 +33,7 @@ const (
 	// extended to 2027-10-23. Up to 0.9.15 the panel took
 	// RPM-GPG-KEY-mysql-2023 (mysqlOldKeyURL), the same key with the
 	// self-signature of 2023, which expired on 2025-10-22.
-	mysqlKeyURL    = "https://repo.mysql.com/RPM-GPG-KEY-mysql-2025"
+	mysqlKeyURL    = agent.MySQLKeyURL
 	mysqlOldKeyURL = "https://repo.mysql.com/RPM-GPG-KEY-mysql-2023"
 	// mysqlKeyFingerprint is that key, "MySQL Release Engineering
 	// <mysql-build@oss.oracle.com>", as gpg --show-keys --with-colons
@@ -176,10 +179,10 @@ func (s *Server) refreshMySQLKeyring(ctx context.Context) {
 }
 
 // refreshMySQLYumKey moves the panel's yum repository of repo.mysql.com to
-// mysqlKeyURL and has rpm's expired copy of the key go (renewMySQLRPMKey).
-// Oracle's own release package writes the same file name, with gpgkey on
-// files below /etc/pki/rpm-gpg: the https line of mysqlOldKeyURL is the
-// panel's alone, and a repository without either URL is left alone.
+// mysqlKeyURL and renews rpm's copy of the key (renewMySQLRPMKey). Oracle's
+// own release package writes the same file name, with gpgkey on files
+// below /etc/pki/rpm-gpg: the https line of mysqlOldKeyURL is the panel's
+// alone, and a repository without either URL is left alone.
 func (s *Server) refreshMySQLYumKey(ctx context.Context) {
 	b, err := os.ReadFile(s.hostPath(mysqlYumRepo))
 	if err != nil {
@@ -200,8 +203,8 @@ func (s *Server) refreshMySQLYumKey(ctx context.Context) {
 	case !strings.Contains(repo, "gpgkey="+mysqlKeyURL):
 		return
 	}
-	if err := s.renewMySQLRPMKey(ctx, nil); err != nil {
-		s.log.Warn("MySQL repository key: rpm keeps a copy that runs out, and it was not renewed: dnf refuses MySQL's packages until it is; the next start of the API tries again", "key", agent.MySQLRPMKey, "err", err)
+	if err := s.renewMySQLRPMKey(ctx, nil, false); err != nil {
+		s.log.Warn("MySQL repository key: rpm's copy was not renewed: dnf refuses MySQL's packages without a valid one, and dnf-automatic, which imports no key, fails while an update of them waits; the next start of the API tries again", "key", agent.MySQLRPMKey, "err", err)
 	}
 }
 
@@ -224,22 +227,48 @@ func (s *Server) mysqlRPMKeys(ctx context.Context) ([]pgpkey.Key, error) {
 	return keys, nil
 }
 
-// renewMySQLRPMKey removes rpm's copy of the MySQL key when it runs out and
-// mysqlKeyURL has a key that outlives it (fresh, or downloaded here when
-// nil). dnf imports no key whose ID rpm has, an expired one included ("The
-// GPG keys listed for the repository are already installed but they are
-// not correct for this package"), and rpm 4.19 keeps the old copy when the
-// new one is imported; without a copy, dnf imports the key from the
-// repository's gpgkey at its next MySQL transaction, as at the first
-// install. Nothing is removed without a better key at the URL.
-func (s *Server) renewMySQLRPMKey(ctx context.Context, fresh *pgpkey.Key) error {
+// mysqlPackagesInstalled tells whether a package of repo.mysql.com is
+// installed: then every dnf run that upgrades it needs rpm's copy of the
+// key, dnf-automatic's too.
+func (s *Server) mysqlPackagesInstalled(ctx context.Context) (bool, error) {
+	res, err := s.agent.Pkg(ctx, "query", osprofile.DBPackages(s.profile, store.EngineMySQL)...)
+	if err != nil {
+		return false, err
+	}
+	return len(res.Installed) > 0, nil
+}
+
+// renewMySQLRPMKey replaces rpm's copy of the MySQL key when it runs out
+// and mysqlKeyURL has a key that outlives it (fresh, or downloaded here
+// when nil). dnf imports no key whose ID rpm has, an expired one included
+// ("The GPG keys listed for the repository are already installed but they
+// are not correct for this package"), and rpm 4.19 keeps the old copy when
+// the new one is imported: so the copy is removed, and rpm imports the key
+// from mysqlKeyURL right after. dnfNext (the install, whose dnf transaction
+// follows and imports the key from the repository's gpgkey itself) leaves
+// the import to dnf. Otherwise a missing copy is imported when MySQL's
+// packages are installed: a removal whose import failed at an earlier
+// start. Nothing is removed without a better key at the URL.
+func (s *Server) renewMySQLRPMKey(ctx context.Context, fresh *pgpkey.Key, dnfNext bool) error {
 	keys, err := s.mysqlRPMKeys(ctx)
 	if err != nil {
 		return err
 	}
-	stale, k := staleKeys(keys, keyNow())
-	if !stale {
-		return nil
+	var k pgpkey.Key
+	if len(keys) == 0 {
+		if dnfNext {
+			return nil
+		}
+		// Before the first MySQL transaction rpm has no copy either:
+		// that one imports it.
+		if installed, err := s.mysqlPackagesInstalled(ctx); err != nil || !installed {
+			return err
+		}
+	} else {
+		var stale bool
+		if stale, k = staleKeys(keys, keyNow()); !stale {
+			return nil
+		}
 	}
 	if fresh == nil {
 		_, f, err := fetchMySQLKey(ctx)
@@ -248,21 +277,59 @@ func (s *Server) renewMySQLRPMKey(ctx context.Context, fresh *pgpkey.Key) error 
 		}
 		fresh = &f
 	}
-	if !outlives(*fresh, k) && k.Fingerprint == mysqlKeyFingerprint {
-		if k.ValidAt(keyNow()) {
-			return nil // runs out soon, nothing newer yet: the doctor says so
+	if len(keys) > 0 {
+		if !outlives(*fresh, k) && k.Fingerprint == mysqlKeyFingerprint {
+			if k.ValidAt(keyNow()) {
+				return nil // runs out soon, nothing newer yet: the doctor says so
+			}
+			return fmt.Errorf("rpm's copy runs out on %s, and the key at %s is valid no longer (until %s)", pgpkey.Day(k.Expires), mysqlKeyURL, pgpkey.Day(fresh.Expires))
 		}
-		return fmt.Errorf("rpm's copy runs out on %s, and the key at %s is valid no longer (until %s)", pgpkey.Day(k.Expires), mysqlKeyURL, pgpkey.Day(fresh.Expires))
+		res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "rpm", Args: agent.MySQLRPMKeyRemove(), TimeoutSeconds: 120})
+		if err != nil {
+			return err
+		}
+		if res.ExitCode != 0 {
+			return fmt.Errorf("rpm -e %s: %s", agent.MySQLRPMKey, strings.TrimSpace(res.Output))
+		}
+		if dnfNext {
+			s.log.Info("MySQL repository key: rpm's copy that runs out removed, the install imports the renewed one from "+mysqlKeyURL, "key", agent.MySQLRPMKey, "was", pgpkey.Day(k.Expires), "until", keyUntil(*fresh))
+			return nil
+		}
 	}
-	res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "rpm", Args: agent.MySQLRPMKeyRemove(), TimeoutSeconds: 120})
+	res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "rpm", Args: agent.MySQLRPMKeyImport(), TimeoutSeconds: 120})
+	if err == nil && res.ExitCode != 0 {
+		err = fmt.Errorf("rpm --import %s: %s", mysqlKeyURL, strings.TrimSpace(res.Output))
+	}
+	if err != nil {
+		return fmt.Errorf("rpm keeps no copy of the key now: %w", err)
+	}
+	got, err := s.mysqlRPMKeys(ctx)
 	if err != nil {
 		return err
 	}
-	if res.ExitCode != 0 {
-		return fmt.Errorf("rpm -e %s: %s", agent.MySQLRPMKey, strings.TrimSpace(res.Output))
+	stale, best := staleKeys(got, keyNow())
+	if len(got) == 0 || stale {
+		return fmt.Errorf("rpm imported %s, and its copy is still not valid for long (until %s)", mysqlKeyURL, keyUntil(best))
 	}
-	s.log.Info("MySQL repository key: rpm's copy that runs out removed, dnf imports the renewed one from "+mysqlKeyURL+" at its next MySQL transaction", "key", agent.MySQLRPMKey, "was", pgpkey.Day(k.Expires), "until", keyUntil(*fresh))
+	was := "none"
+	if len(keys) > 0 {
+		was = pgpkey.Day(k.Expires)
+	}
+	s.log.Info("MySQL repository key: rpm's copy renewed from "+mysqlKeyURL, "key", agent.MySQLRPMKey, "was", was, "until", keyUntil(best))
 	return nil
+}
+
+// bestKey is the key of keys that apt or rpm can use longest: not revoked,
+// valid until the latest.
+func bestKey(keys []pgpkey.Key) (pgpkey.Key, bool) {
+	var best pgpkey.Key
+	found := false
+	for _, k := range keys {
+		if k.Fingerprint != "" && !k.Revoked && (!found || outlives(k, best)) {
+			best, found = k, true
+		}
+	}
+	return best, found
 }
 
 func keyUntil(k pgpkey.Key) string {
@@ -295,20 +362,15 @@ func (s *Server) repoKeysCheck(ctx context.Context) *apitypes.Check {
 		}
 	}
 	now := keyNow()
-	judge := func(what string, keys []pgpkey.Key, renew string) {
-		var best pgpkey.Key
-		found := false
-		for _, k := range keys {
-			if k.Fingerprint != "" && !k.Revoked && (!found || outlives(k, best)) {
-				best, found = k, true
-			}
-		}
+	// judge: expired is the status of a key that ran out (or none valid).
+	judge := func(what string, keys []pgpkey.Key, renew, expired string) {
+		best, found := bestKey(keys)
 		switch {
 		case !found:
-			worse("fail")
+			worse(expired)
 			parts = append(parts, what+": no valid key in it"+renew)
 		case best.ExpiredAt(now):
-			worse("fail")
+			worse(expired)
 			parts = append(parts, what+": the key expired on "+pgpkey.Day(best.Expires)+renew)
 		case !best.ValidAt(now.Add(keyRenewBefore)):
 			worse("warn")
@@ -345,7 +407,7 @@ func (s *Server) repoKeysCheck(ctx context.Context) *apitypes.Check {
 				parts = append(parts, r.keyring+" cannot be read: "+err.Error())
 				continue
 			}
-			judge(r.keyring, keys, renew)
+			judge(r.keyring, keys, renew, "fail")
 		}
 	case osprofile.FamilyRHEL:
 		b, err := os.ReadFile(s.hostPath(mysqlYumRepo))
@@ -353,9 +415,24 @@ func (s *Server) repoKeysCheck(ctx context.Context) *apitypes.Check {
 		if err != nil || !(old || strings.Contains(string(b), "gpgkey="+mysqlKeyURL)) {
 			break // no repository of the panel's
 		}
+		// rpm-sequoia (EL 10) refuses a key that ran out, as seen on
+		// Oracle Linux 10; EL 9's rpm 4.16 comes without it, and was not
+		// seen to: there a key that ran out is a warning.
+		expired, refuses := "fail", "dnf refuses MySQL's packages with it"
+		var asked bool
+		sequoia := func() {
+			if asked {
+				return
+			}
+			asked = true
+			if q, err := s.agent.Pkg(ctx, "query", "rpm-sequoia"); err == nil && q.Installed["rpm-sequoia"] == "" {
+				expired, refuses = "warn", "dnf on EL 10 (rpm-sequoia) refuses MySQL's packages with it, the rpm here may still take it"
+			}
+		}
 		if old {
-			worse("fail")
-			parts = append(parts, mysqlYumRepo+" takes the key from "+mysqlOldKeyURL+", which expired on 2025-10-22: dnf refuses MySQL's packages with it; the start of the API moves it to "+mysqlKeyURL+" (systemctl restart monopanel-api; journalctl -u monopanel-api says why it did not)")
+			sequoia()
+			worse(expired)
+			parts = append(parts, mysqlYumRepo+" takes the key from "+mysqlOldKeyURL+", which expired on 2025-10-22: "+refuses+"; the start of the API moves it to "+mysqlKeyURL+" (systemctl restart monopanel-api; journalctl -u monopanel-api says why it did not)")
 		}
 		keys, err := s.mysqlRPMKeys(ctx)
 		switch {
@@ -363,7 +440,17 @@ func (s *Server) repoKeysCheck(ctx context.Context) *apitypes.Check {
 			worse("warn")
 			parts = append(parts, "rpm's "+agent.MySQLRPMKey+": "+err.Error())
 		case len(keys) > 0:
-			judge("rpm's "+agent.MySQLRPMKey+" (repo.mysql.com)", keys, "; dnf refuses MySQL's packages with it"+restart)
+			if best, ok := bestKey(keys); !ok || best.ExpiredAt(now) {
+				sequoia()
+			}
+			judge("rpm's "+agent.MySQLRPMKey+" (repo.mysql.com)", keys, "; "+refuses+restart, expired)
+		default:
+			// No copy: before the first MySQL transaction, which imports
+			// it, or after a renewal whose import failed.
+			if installed, err := s.mysqlPackagesInstalled(ctx); err == nil && installed {
+				worse("warn")
+				parts = append(parts, "rpm keeps no copy of the key of repo.mysql.com ("+agent.MySQLRPMKey+"), and MySQL's packages are installed: dnf-automatic, which imports no key, fails while an update of them waits; the start of the API imports it from "+mysqlKeyURL+" (systemctl restart monopanel-api; journalctl -u monopanel-api says why it did not)")
+			}
 		}
 	}
 	if len(parts) == 0 {

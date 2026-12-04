@@ -10,6 +10,12 @@
 // The dates read here come from self-signatures this package does not check;
 // a forged one could only make apt or rpm refuse the key, which whoever can
 // alter the download can bring about anyway.
+//
+// Its verdict is advice, and apt and rpm remain the authority: it judges
+// primary keys only, by the newest self-signature in its place, and skips a
+// signature that stands after a subkey, where sqv and rpm-sequoia take back
+// one they can verify. A revocation or a shorter expiry Oracle placed there
+// would pass here and fail in apt or rpm, with their own message.
 package pgpkey
 
 import (

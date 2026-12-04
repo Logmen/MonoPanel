@@ -850,8 +850,9 @@ func (s *Server) installDB(ctx context.Context, jc *jobs.Context, engine string)
 			}
 			// An expired copy of the key that rpm kept — from an install
 			// that failed on it under 0.9.15, or a MySQL installed and
-			// removed before — would fail dnf as the old key did.
-			if err := s.renewMySQLRPMKey(ctx, &fresh); err != nil {
+			// removed before — would fail dnf as the old key did. The
+			// install's dnf imports the renewed one.
+			if err := s.renewMySQLRPMKey(ctx, &fresh, true); err != nil {
 				return fail(fmt.Errorf("MySQL repository key: %w", err))
 			}
 			jc.Logf("repository: repo.mysql.com mysql-8.4-community el%s, key %s until %s", rel.MajorVersion(), fresh.KeyID(), keyUntil(fresh))

@@ -16,6 +16,7 @@ import (
 
 	"monopanel/internal/agent"
 	"monopanel/internal/apitypes"
+	"monopanel/internal/osprofile"
 	"monopanel/internal/pgpkey"
 	"monopanel/internal/store"
 )
@@ -92,31 +93,61 @@ func (f *siteFixture) logged() *bytes.Buffer {
 	return &buf
 }
 
+// rpmFake is what the fake rpm of rpmKeys did.
+type rpmFake struct {
+	removed, imported atomic.Int32
+	// imports is what rpm --import takes from mysqlKeyURL (default the
+	// extended key); importFails makes it fail instead.
+	imports     []byte
+	importFails atomic.Bool
+	kept        atomic.Value
+}
+
+// holds is what rpm keeps now.
+func (r *rpmFake) holds() []byte { return r.kept.Load().([]byte) }
+
 // rpmKeys answers the rpm calls of repokeys.go as rpm does: the query with
 // the armored keys it keeps (none: "not installed"), the removal by dropping
-// them; it records the removals.
-func rpmKeys(f *siteFixture, keys ...[]byte) *atomic.Int32 {
-	var removed atomic.Int32
-	var kept atomic.Value
-	kept.Store(bytes.Join(keys, nil))
+// them, the import of mysqlKeyURL by adding its key; it counts the removals
+// and imports.
+func rpmKeys(f *siteFixture, keys ...[]byte) *rpmFake {
+	r := &rpmFake{imports: keyFixture(f.t, "RPM-GPG-KEY-mysql-2025")}
+	r.kept.Store(bytes.Join(keys, nil))
 	f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
 		if req.Name != "rpm" {
 			return nil
 		}
 		switch strings.Join(req.Args, " ") {
 		case strings.Join(agent.MySQLRPMKeyQuery(), " "):
-			if k := kept.Load().([]byte); len(k) > 0 {
+			if k := r.holds(); len(k) > 0 {
 				return &agent.ToolResponse{Output: string(k)}
 			}
 			return &agent.ToolResponse{ExitCode: 1, Output: "package gpg-pubkey-a8d3785c is not installed\n"}
 		case strings.Join(agent.MySQLRPMKeyRemove(), " "):
-			removed.Add(1)
-			kept.Store([]byte(nil))
+			r.removed.Add(1)
+			r.kept.Store([]byte(nil))
+			return &agent.ToolResponse{}
+		case "--import " + mysqlKeyURL:
+			if r.importFails.Load() {
+				return &agent.ToolResponse{ExitCode: 1, Output: "curl: (6) Could not resolve host: repo.mysql.com\nerror: https://repo.mysql.com/RPM-GPG-KEY-mysql-2025: import read failed(2).\n"}
+			}
+			r.imported.Add(1)
+			r.kept.Store(append(r.holds(), r.imports...))
 			return &agent.ToolResponse{}
 		}
 		return &agent.ToolResponse{ExitCode: 1, Output: "unexpected rpm call"}
 	}
-	return &removed
+	return r
+}
+
+// noMySQLPackages: no package of repo.mysql.com is installed.
+func noMySQLPackages(f *siteFixture) {
+	if f.agent.MissingPackages == nil {
+		f.agent.MissingPackages = map[string]bool{}
+	}
+	for _, p := range osprofile.DBPackages(f.s.profile, store.EngineMySQL) {
+		f.agent.MissingPackages[p] = true
+	}
 }
 
 func onEL(t *testing.T) {
@@ -210,7 +241,7 @@ func TestInstallMySQLEL(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newSiteFixture(t)
 			serveMySQLKey(t, keyFixture(t, "RPM-GPG-KEY-mysql-2025"), nil)
-			removed := rpmKeys(f, tc.rpm...)
+			rpm := rpmKeys(f, tc.rpm...)
 			var ref struct {
 				JobID int64 `json:"job_id"`
 			}
@@ -220,8 +251,9 @@ func TestInstallMySQLEL(t *testing.T) {
 			if !strings.Contains(repo, "\ngpgkey="+mysqlKeyURL+"\n") || strings.Contains(repo, "2023") {
 				t.Fatalf("repository: %q", repo)
 			}
-			if removed.Load() != tc.remove {
-				t.Fatalf("rpm's copy removed %d times, want %d", removed.Load(), tc.remove)
+			// The install's dnf imports the key: rpm does not.
+			if rpm.removed.Load() != tc.remove || rpm.imported.Load() != 0 {
+				t.Fatalf("rpm's copy removed %d times, want %d; imported %d times", rpm.removed.Load(), tc.remove, rpm.imported.Load())
 			}
 			// The removal comes before the packages.
 			if tc.remove > 0 {
@@ -353,54 +385,133 @@ func TestRefreshMySQLYumKey(t *testing.T) {
 		f := newSiteFixture(t)
 		f.hostFiles(map[string][]byte{mysqlYumRepo: []byte(panel0915)})
 		serveMySQLKey(t, k2025, nil)
-		removed := rpmKeys(f, k2023)
+		rpm := rpmKeys(f, k2023)
+		log := f.logged()
 		f.s.refreshRepoKeys(f.ctx)
 		if repo, _ := f.agent.File(mysqlYumRepo); repo != panel {
 			t.Fatalf("repository: %q", repo)
 		}
-		if removed.Load() != 1 {
-			t.Fatalf("rpm's expired copy removed %d times", removed.Load())
+		// The expired copy goes, and the extended key comes in its place
+		// at once: dnf-automatic imports none.
+		if rpm.removed.Load() != 1 || rpm.imported.Load() != 1 || !bytes.Equal(rpm.holds(), k2025) {
+			t.Fatalf("rpm's copy removed %d times, imported %d times", rpm.removed.Load(), rpm.imported.Load())
+		}
+		if !strings.Contains(log.String(), "rpm's copy renewed") || !strings.Contains(log.String(), "was=2025-10-22 until=2027-10-23") || strings.Contains(log.String(), "level=WARN") {
+			t.Fatalf("log: %s", log)
 		}
 	})
 	t.Run("renewed already", func(t *testing.T) {
 		f := newSiteFixture(t)
 		f.hostFiles(map[string][]byte{mysqlYumRepo: []byte(panel)})
 		n := serveMySQLKey(t, k2025, nil)
-		removed := rpmKeys(f, k2025)
+		rpm := rpmKeys(f, k2025)
 		f.s.refreshRepoKeys(f.ctx)
-		if _, wrote := f.agent.File(mysqlYumRepo); wrote || removed.Load() != 0 || n.Load() != 0 {
-			t.Fatalf("written %v, removed %d, %d downloads", wrote, removed.Load(), n.Load())
+		if _, wrote := f.agent.File(mysqlYumRepo); wrote || rpm.removed.Load() != 0 || rpm.imported.Load() != 0 || n.Load() != 0 {
+			t.Fatalf("written %v, removed %d, imported %d, %d downloads", wrote, rpm.removed.Load(), rpm.imported.Load(), n.Load())
 		}
 	})
-	t.Run("no copy in rpm", func(t *testing.T) {
+	t.Run("no copy in rpm, no MySQL installed", func(t *testing.T) {
 		f := newSiteFixture(t)
 		f.hostFiles(map[string][]byte{mysqlYumRepo: []byte(panel0915)})
 		n := serveMySQLKey(t, k2025, nil)
-		removed := rpmKeys(f)
+		rpm := rpmKeys(f)
+		noMySQLPackages(f)
 		f.s.refreshRepoKeys(f.ctx)
-		if repo, _ := f.agent.File(mysqlYumRepo); repo != panel || removed.Load() != 0 || n.Load() != 0 {
-			t.Fatalf("repository %q, removed %d, %d downloads", repo, removed.Load(), n.Load())
+		// The first MySQL transaction imports the key.
+		if repo, _ := f.agent.File(mysqlYumRepo); repo != panel || rpm.removed.Load() != 0 || rpm.imported.Load() != 0 || n.Load() != 0 {
+			t.Fatalf("repository %q, removed %d, imported %d, %d downloads", repo, rpm.removed.Load(), rpm.imported.Load(), n.Load())
+		}
+	})
+	t.Run("no copy in rpm, MySQL installed", func(t *testing.T) {
+		// The import of an earlier start failed after the removal.
+		f := newSiteFixture(t)
+		f.hostFiles(map[string][]byte{mysqlYumRepo: []byte(panel)})
+		n := serveMySQLKey(t, k2025, nil)
+		rpm := rpmKeys(f)
+		f.s.refreshRepoKeys(f.ctx)
+		if rpm.removed.Load() != 0 || rpm.imported.Load() != 1 || n.Load() != 1 || !bytes.Equal(rpm.holds(), k2025) {
+			t.Fatalf("removed %d, imported %d, %d downloads", rpm.removed.Load(), rpm.imported.Load(), n.Load())
+		}
+	})
+	t.Run("the URL serves an expired key", func(t *testing.T) {
+		// rpm imports nothing the panel has not checked first.
+		f := newSiteFixture(t)
+		f.hostFiles(map[string][]byte{mysqlYumRepo: []byte(panel)})
+		serveMySQLKey(t, k2023, nil)
+		rpm := rpmKeys(f)
+		log := f.logged()
+		f.s.refreshRepoKeys(f.ctx)
+		if rpm.imported.Load() != 0 || !strings.Contains(log.String(), "level=WARN") {
+			t.Fatalf("imported %d; log: %s", rpm.imported.Load(), log)
 		}
 	})
 	t.Run("download fails", func(t *testing.T) {
 		f := newSiteFixture(t)
 		f.hostFiles(map[string][]byte{mysqlYumRepo: []byte(panel)})
 		serveMySQLKey(t, nil, errors.New("network is unreachable"))
-		removed := rpmKeys(f, k2023)
+		rpm := rpmKeys(f, k2023)
 		log := f.logged()
 		f.s.refreshRepoKeys(f.ctx)
-		if removed.Load() != 0 || !strings.Contains(log.String(), "level=WARN") || !strings.Contains(log.String(), "the next start of the API tries again") {
-			t.Fatalf("removed %d; log: %s", removed.Load(), log)
+		if rpm.removed.Load() != 0 || !strings.Contains(log.String(), "level=WARN") || !strings.Contains(log.String(), "the next start of the API tries again") {
+			t.Fatalf("removed %d; log: %s", rpm.removed.Load(), log)
+		}
+	})
+	t.Run("import fails", func(t *testing.T) {
+		f := newSiteFixture(t)
+		f.hostFiles(map[string][]byte{mysqlYumRepo: []byte(panel)})
+		serveMySQLKey(t, k2025, nil)
+		rpm := rpmKeys(f, k2023)
+		rpm.importFails.Store(true)
+		log := f.logged()
+		f.s.refreshRepoKeys(f.ctx)
+		if rpm.removed.Load() != 1 || len(rpm.holds()) != 0 || !strings.Contains(log.String(), "level=WARN") || !strings.Contains(log.String(), "rpm keeps no copy of the key now") || !strings.Contains(log.String(), "Could not resolve host") {
+			t.Fatalf("removed %d; log: %s", rpm.removed.Load(), log)
+		}
+		// The doctor says so, and the next start imports it.
+		if c := f.s.repoKeysCheck(f.ctx); c == nil || c.Status != "warn" || !strings.Contains(c.Detail, "rpm keeps no copy of the key of repo.mysql.com") {
+			t.Fatalf("doctor after the failed import: %+v", c)
+		}
+		rpm.importFails.Store(false)
+		f.s.refreshRepoKeys(f.ctx)
+		if rpm.removed.Load() != 1 || rpm.imported.Load() != 1 || !bytes.Equal(rpm.holds(), k2025) {
+			t.Fatalf("next start: removed %d, imported %d", rpm.removed.Load(), rpm.imported.Load())
+		}
+	})
+	t.Run("rpm's download is not the checked key", func(t *testing.T) {
+		// rpm fetches the URL itself: what it imported is read back.
+		f := newSiteFixture(t)
+		f.hostFiles(map[string][]byte{mysqlYumRepo: []byte(panel)})
+		serveMySQLKey(t, k2025, nil)
+		rpm := rpmKeys(f, k2023)
+		rpm.imports = k2023
+		log := f.logged()
+		f.s.refreshRepoKeys(f.ctx)
+		if rpm.imported.Load() != 1 || !strings.Contains(log.String(), "level=WARN") || !strings.Contains(log.String(), "still not valid for long (until 2025-10-22)") || strings.Contains(log.String(), "rpm's copy renewed") {
+			t.Fatalf("imported %d; log: %s", rpm.imported.Load(), log)
+		}
+	})
+	t.Run("runs out soon, nothing newer", func(t *testing.T) {
+		// Ten days before the extended key runs out, Oracle has published
+		// nothing longer: rpm keeps the copy it can still use.
+		atKeyTime(t, mysql2025Expiry.Add(-10*24*time.Hour))
+		f := newSiteFixture(t)
+		f.hostFiles(map[string][]byte{mysqlYumRepo: []byte(panel)})
+		n := serveMySQLKey(t, k2025, nil)
+		rpm := rpmKeys(f, k2025)
+		log := f.logged()
+		f.s.refreshRepoKeys(f.ctx)
+		if n.Load() != 1 || rpm.removed.Load() != 0 || rpm.imported.Load() != 0 || strings.Contains(log.String(), "level=WARN") {
+			t.Fatalf("%d downloads, removed %d, imported %d; log: %s", n.Load(), rpm.removed.Load(), rpm.imported.Load(), log)
 		}
 	})
 	t.Run("Oracle's release package", func(t *testing.T) {
 		oracle := "[mysql-8.4-lts-community]\nname=MySQL 8.4 LTS Community Server\nbaseurl=http://repo.mysql.com/yum/mysql-8.4-community/el/10/$basearch/\nenabled=1\ngpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-mysql-2023\n"
 		f := newSiteFixture(t)
 		f.hostFiles(map[string][]byte{mysqlYumRepo: []byte(oracle)})
-		removed := rpmKeys(f, k2023)
+		rpm := rpmKeys(f, k2023)
 		f.s.refreshRepoKeys(f.ctx)
-		if len(f.agent.ConfigSets()) != 0 || removed.Load() != 0 || len(f.agent.Tools()) != 0 {
-			t.Fatalf("Oracle's file: %d writes, %d removals, %d tool calls", len(f.agent.ConfigSets()), removed.Load(), len(f.agent.Tools()))
+		if len(f.agent.ConfigSets()) != 0 || rpm.removed.Load() != 0 || len(f.agent.Tools()) != 0 {
+			t.Fatalf("Oracle's file: %d writes, %d removals, %d tool calls", len(f.agent.ConfigSets()), rpm.removed.Load(), len(f.agent.Tools()))
 		}
 		if f.s.repoKeysCheck(f.ctx) != nil {
 			t.Fatal("the doctor judged Oracle's repository")
@@ -506,9 +617,25 @@ func TestDoctorRepositoryKeysEL(t *testing.T) {
 
 	// Before the first MySQL transaction rpm has no copy: nothing to say.
 	rpmKeys(f)
+	noMySQLPackages(f)
 	if c = keyLine(t, f); c != nil {
 		t.Fatalf("no copy in rpm: %+v", c)
 	}
+	// With MySQL's packages installed, dnf-automatic fails without one.
+	f.agent.MissingPackages = nil
+	if c = keyLine(t, f); c == nil || c.Status != "warn" || !strings.Contains(c.Detail, "rpm keeps no copy of the key of repo.mysql.com (gpg-pubkey-a8d3785c), and MySQL's packages are installed: dnf-automatic") {
+		t.Fatalf("no copy in rpm, MySQL installed: %+v", c)
+	}
+
+	// EL 9's rpm, without rpm-sequoia, was not seen to refuse an expired
+	// key: a warning, and the line says what is known.
+	f.hostFiles(repo(mysqlOldKeyURL))
+	rpmKeys(f, k2023)
+	f.agent.MissingPackages = map[string]bool{"rpm-sequoia": true}
+	if c = keyLine(t, f); c == nil || c.Status != "warn" || !strings.Contains(c.Detail, "rpm's gpg-pubkey-a8d3785c (repo.mysql.com): the key expired on 2025-10-22; dnf on EL 10 (rpm-sequoia) refuses MySQL's packages with it, the rpm here may still take it") || !strings.Contains(c.Detail, "which expired on 2025-10-22: dnf on EL 10") {
+		t.Fatalf("EL 9: %+v", c)
+	}
+	f.agent.MissingPackages = nil
 
 	// No MySQL repository of the panel's: rpm is not asked.
 	f.hostFiles(nil)
@@ -534,5 +661,38 @@ func TestStartupRefreshRenewsTheMySQLKey(t *testing.T) {
 	f.s.startupRefresh(f.ctx)
 	if got, _ := f.agent.File(mysqlKeyring); got != string(k2025) {
 		t.Fatalf("after the start the keyring holds %d bytes, not the extended key", len(got))
+	}
+}
+
+// staleKeys judges a keyring of the MySQL key: by the copy valid longest,
+// and any key that is not Oracle's makes it somebody else's.
+func TestStaleKeys(t *testing.T) {
+	parse := func(name string) []pgpkey.Key {
+		keys, err := pgpkey.Parse(keyFixture(t, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return keys
+	}
+	k2023, k2025, nginx := parse("RPM-GPG-KEY-mysql-2023"), parse("RPM-GPG-KEY-mysql-2025"), parse("nginx_signing.key")
+	if stale, _ := staleKeys(k2025, day2026); stale {
+		t.Fatal("the extended key is stale")
+	}
+	if stale, k := staleKeys(append(append([]pgpkey.Key{}, k2023...), k2025...), day2026); stale || !k.Expires.Equal(mysql2025Expiry) {
+		t.Fatalf("both copies: stale %v, judged by the one until %s", stale, pgpkey.Day(k.Expires))
+	}
+	if stale, _ := staleKeys(k2023, day2026); !stale {
+		t.Fatal("the expired key is not stale")
+	}
+	if stale, _ := staleKeys(k2025, mysql2025Expiry.Add(-10*24*time.Hour)); !stale {
+		t.Fatal("ten days before it runs out the key is not stale")
+	}
+	// A valid copy next to a key that is not Oracle's: the keyring is not
+	// the panel's, and the key named is the foreign one.
+	if stale, k := staleKeys(append(append([]pgpkey.Key{}, k2025...), nginx[0]), day2026); !stale || k.Fingerprint != nginx[0].Fingerprint {
+		t.Fatalf("a foreign key: stale %v, named %s", stale, k.Fingerprint)
+	}
+	if stale, _ := staleKeys(nil, day2026); stale {
+		t.Fatal("no key at all is stale")
 	}
 }
