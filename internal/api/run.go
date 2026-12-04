@@ -376,6 +376,8 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// Once on EL: smtpd reads the mail server's self-signed certificate.
 	step(s.refreshSELinuxMailTLS)
 	step(s.refreshRepoSchemes)
+	// The MySQL repository's key of 2023, expired since 2025-10-22.
+	step(s.refreshRepoKeys)
 	// phpMyAdmin's expired temporary accounts, and the move to the pinned
 	// release.
 	step(s.refreshPHPMyAdmin)

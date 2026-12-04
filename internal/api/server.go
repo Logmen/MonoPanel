@@ -225,6 +225,10 @@ type Server struct {
 	// the TLS snippet comes from its name servers (sslSnippet). Tests point
 	// it at a file of their own.
 	resolvConf string
+	// hostRoot is where the vendor sources and keyrings are read below —
+	// "/" on a host: they are 0644, and the API reads them itself (the
+	// repository keys of repokeys.go). Tests point it at a directory.
+	hostRoot string
 	// restoresRead, set by a test, runs after each read of the in-place
 	// restores the removal of an account or a site looks for
 	// (inPlaceRestoreInto), restoreMu held: the test moves a restore on
@@ -358,6 +362,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	s.localLookup = net.DefaultResolver.LookupHost
 	s.machineName = os.Hostname
 	s.resolvConf = "/etc/resolv.conf"
+	s.hostRoot = "/"
 	s.tls = newCertHolder(cfg, log)
 	s.tls.find = s.panelCoverFiles
 	if box, err := secrets.Open(cfg.SecretKeyFile); err == nil {

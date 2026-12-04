@@ -2,6 +2,7 @@ package demo
 
 import (
 	"bytes"
+	_ "embed"
 	"fmt"
 	"io"
 	"net"
@@ -20,6 +21,14 @@ var loopback = http.DefaultTransport.(*http.Transport).Clone()
 
 const demoKey = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmQINBGDemoKeyForTheMonoPanelDemoItSignsNothingAndNothingIsVerifiedAgainstIt\n=demo\n-----END PGP PUBLIC KEY BLOCK-----\n"
 
+// mysqlKey is Oracle's real key of repo.mysql.com (RPM-GPG-KEY-mysql-2025,
+// a public key): the panel pins that key by its fingerprint and refuses the
+// install with any other file, so a pretend one would fail the demo's MySQL
+// install.
+//
+//go:embed mysql-key.asc
+var mysqlKey string
+
 func (offline) RoundTrip(req *http.Request) (*http.Response, error) {
 	u := req.URL
 	if ip := net.ParseIP(u.Hostname()); u.Hostname() == "localhost" || ip != nil && ip.IsLoopback() {
@@ -27,9 +36,10 @@ func (offline) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	body := ""
 	switch {
-	case u.Host == "nginx.org" && strings.HasPrefix(u.Path, "/keys/"),
-		u.Host == "repo.mysql.com" && strings.Contains(u.Path, "GPG-KEY"):
+	case u.Host == "nginx.org" && strings.HasPrefix(u.Path, "/keys/"):
 		body = demoKey
+	case u.Host == "repo.mysql.com" && strings.Contains(u.Path, "GPG-KEY"):
+		body = mysqlKey
 	case u.Host == "packages.sury.org" && strings.HasSuffix(u.Path, ".gpg"):
 		body = "\x99\x02\x0ddemo-keyring"
 	case u.Host == "packages.sury.org" && u.Path == "/php/dists/noble/Release":

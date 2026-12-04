@@ -630,6 +630,9 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	if c := s.crbLeftoverCheck(actx); c != nil {
 		add(*c)
 	}
+	if c := s.repoKeysCheck(actx); c != nil {
+		add(*c)
+	}
 	if c := s.fail2banLeftoverCheck(actx); c != nil {
 		add(*c)
 	}

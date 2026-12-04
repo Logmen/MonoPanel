@@ -29,6 +29,33 @@ const (
 	PerconaReleaseDebURL = "https://repo.percona.com/apt/percona-release_latest.generic_all.deb"
 )
 
+// MySQLRPMKey is the name rpm gives the key of repo.mysql.com it keeps
+// (gpg-pubkey-<short key ID>), the key of "MySQL Release Engineering"
+// (internal/api/repokeys.go mysqlKeyFingerprint).
+const MySQLRPMKey = "gpg-pubkey-a8d3785c"
+
+// MySQLRPMKeyQuery and MySQLRPMKeyRemove are the two rpm commands the API
+// may have run (planRPM).
+func MySQLRPMKeyQuery() []string  { return []string{"-q", "--qf", "%{DESCRIPTION}\n", MySQLRPMKey} }
+func MySQLRPMKeyRemove() []string { return []string{"-e", "--allmatches", MySQLRPMKey} }
+
+// planRPM: on EL, the key rpm keeps for repo.mysql.com — read, and removed
+// once it ran out (internal/api/repokeys.go). dnf imports no key whose ID
+// rpm has already, an expired copy included, and rpm 4.19 does not replace
+// one on import: so the copy goes, and dnf imports Oracle's renewed key from
+// the repository's gpgkey at its next MySQL transaction, as it did at the
+// first install. That is all this allows: reading the public key, and
+// removing trust in this one key, which runs no scriptlet and which dnf
+// takes again from repo.mysql.com over TLS only. No --import (a key of the
+// API's choosing would be trusted for every package), no -i, -U, --define
+// or --dbpath, no other package.
+func (s *Server) planRPM(c *toolCall) (*toolPlan, error) {
+	if s.profile.Family() != osprofile.FamilyRHEL {
+		return nil, notAllowed("rpm", "this is not an EL host")
+	}
+	return exactShapes(c, MySQLRPMKeyQuery(), MySQLRPMKeyRemove())
+}
+
 // releasePackages maps the URLs this host may install to the package each
 // one must be.
 func (s *Server) releasePackages() map[string]string {
