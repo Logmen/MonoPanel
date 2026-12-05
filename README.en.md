@@ -927,7 +927,7 @@ them back types it knows (`sqlite3` is the package `sqlite3` on Debian and Ubunt
 `sqlite` on EL):
 
 ```sh
-systemctl stop monopanel-api
+systemctl stop monopanel-api.socket monopanel-api
 sqlite3 /var/lib/monopanel/panel.db "UPDATE certificates SET key_type='ec256' WHERE kind='acme' AND key_type IN ('ec384');
   UPDATE certificates SET key_type='rsa2048' WHERE kind='acme' AND key_type IN ('rsa3072','rsa4096');"
 ```

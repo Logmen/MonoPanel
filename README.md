@@ -895,7 +895,7 @@ RSA-3072 0.9.16 применяет при заказе), и старая вер�
 она знает (`sqlite3` — пакет `sqlite3` на Debian и Ubuntu, `sqlite` на EL):
 
 ```sh
-systemctl stop monopanel-api
+systemctl stop monopanel-api.socket monopanel-api
 sqlite3 /var/lib/monopanel/panel.db "UPDATE certificates SET key_type='ec256' WHERE kind='acme' AND key_type IN ('ec384');
   UPDATE certificates SET key_type='rsa2048' WHERE kind='acme' AND key_type IN ('rsa3072','rsa4096');"
 ```
