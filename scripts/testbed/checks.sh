@@ -102,6 +102,14 @@
 #                 (opendkim reads the domain without it), and the account
 #                 cannot take the other account's mail domain as a site alias;
 #                 its own domain arrives signed; the doctor's line ok
+#   http3         where nginx has the HTTP/3 module (nginx -V): a site of
+#                 tbcka's with HTTP/3 and an imported self-signed certificate
+#                 (a .test name: nothing is ordered) applies, nginx holds
+#                 udp/443, under SELinux the port is http_port_t, the site
+#                 answers over HTTPS with Alt-Svc and over HTTP/3 where the
+#                 host's curl speaks it (else it says so), the doctor's http3
+#                 line is ok; the site removed, nginx lets udp/443 go and the
+#                 SELinux label stays
 #   selinux       EL: no AVC denial since boot in the audit log (ausearch
 #                 --input-logs); after an upgrade from a release whose own
 #                 unit mounted the shares (0.8.19) the one upgrade-seed.sh
@@ -113,8 +121,8 @@
 # accounts tbcka, tbckb, tbcksh and tbcksf with their sites and shares (and
 # what they put in their homes: the swapped folder's target, the FIFO and the
 # set-uid file), the tmpfs mounts tbck-tmpfs, the backup targets tbck and
-# tbckmix with /var/backups/tbck, the snapshots restored aside, composer when
-# the checks installed it. Leftovers of a run that was cut short go first.
+# tbckmix with /var/backups/tbck, the snapshots restored aside, the HTTP/3
+# site's certificate, composer when the checks installed it. Leftovers of a run that was cut short go first.
 # What upgrade-seed.sh made (tbup*) stays; a firewall rule and an API token
 # the carried checks add go again at once. The passwords of the accounts and
 # repositories are random, go to mp on stdin and are printed nowhere; the
@@ -167,6 +175,7 @@ BA=apa.$B.$vm.test # B's, the other account's
 docA=$www/$A/data/www/$DA
 docAA=$www/$A/data/www/$AA
 docBA=$www/$B/data/www/$BA
+H3=h3.$A.$vm.test  # A's site with HTTP/3; its certificate is imported under the same name
 probe='<?php echo "tbck-ok uid=", function_exists("posix_getuid") ? posix_getuid() : "?", " ", isset($_SERVER["HTTP_X_MONOPANEL_BACKEND"]) ? "LEAK" : "nosecret", " ", isset($_SERVER["SCRIPT_URI"]) ? "uri" : "nouri", "\n";'
 victim=$www/$SH/data/tbck-victim # another account's directory A points its folder at
 nodes=$www/$A/data/tbck-nodes    # a FIFO and a set-uid file of A's, for the restores
@@ -391,6 +400,7 @@ leftovers() {
 		mp user show "$u" </dev/null >/dev/null 2>&1 && return 0
 	done
 	[ -e /var/backups/tbck ] && return 0
+	mp ssl show "$H3" </dev/null >/dev/null 2>&1 && return 0
 	[ -n "$(stale_restores)" ] && return 0
 	[ -n "$(tbck_tmpfs)" ] && return 0
 	[ -n "$(mp backup target list --json </dev/null 2>/dev/null | pj '[t["name"] for t in d if t["name"] in ("tbck", "tbckmix")]')" ]
@@ -411,6 +421,8 @@ cleanup_objects() {
 	for t in tbck tbckmix; do
 		mp backup target rm "$t" </dev/null >/dev/null 2>&1
 	done
+	# the HTTP/3 site's certificate, an administrator's: it outlives the site
+	if mp ssl show "$H3" </dev/null >/dev/null 2>&1; then mp ssl rm "$H3" </dev/null >/dev/null 2>&1; fi
 	rm -rf /var/backups/tbck
 	for d in "${restored[@]}"; do
 		case "$d" in "$restore_root"/?*) rm -rf "$d" ;; esac
@@ -2681,6 +2693,90 @@ PY
 	mp mail domain rm "$mb" </dev/null >/dev/null 2>&1 || info "cleanup: mp mail domain rm $mb failed"
 }
 
+# ----------------------------------------------------------------- http3 ----
+# nginx_udp443: nginx holds a socket on udp/443
+nginx_udp443() { ss -Hulpn 'sport = :443' 2>/dev/null | grep -q '"nginx"'; }
+# udp443_http_port: the loaded SELinux policy has udp/443 as http_port_t
+udp443_http_port() {
+	semanage port -l 2>/dev/null | awk '$1 == "http_port_t" && $2 == "udp" { for (i = 3; i <= NF; i++) { p = $i; sub(",", "", p); if (p == "443") f = 1 } } END { exit !f }'
+}
+http3_section() {
+	section "HTTP/3"
+	local certdir c v others sel=0
+	if [ "$objects" != 1 ]; then
+		skip "HTTP/3: the accounts of the checks are missing"
+		return
+	fi
+	if ! nginx -V 2>&1 | grep -q -- '--with-http_v3_module'; then
+		skip "HTTP/3: this nginx is built without the HTTP/3 module (nginx -V)"
+		return
+	fi
+	if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
+		sel=1
+		if udp443_http_port; then
+			info "SELinux: udp/443 is http_port_t before the first site with HTTP/3 (the policy's own, or labelled by an earlier run)"
+		else
+			info "SELinux: udp/443 is not http_port_t before the first site with HTTP/3"
+		fi
+	fi
+	certdir=$tmp/h3cert
+	mkdir -p "$certdir"
+	if ! openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -days 30 -subj "/CN=$H3" -addext "subjectAltName=DNS:$H3" \
+		-keyout "$certdir/key.pem" -out "$certdir/cert.pem" >"$tmp/out" 2>&1 ||
+		! timeout 300 mp ssl import "$H3" --cert "$certdir/cert.pem" --key "$certdir/key.pem" --no-auto-renew </dev/null >>"$tmp/out" 2>&1; then
+		fail "HTTP/3: a certificate for $H3: $(last "$tmp/out" 2)"
+		rm -rf "$certdir"
+		return
+	fi
+	rm -rf "$certdir"
+	if timeout 600 mp site add "$H3" --user "$A" --http3 </dev/null >"$tmp/out" 2>&1; then
+		pass "the site $H3 with HTTP/3 and its imported certificate applied"
+	else
+		fail "mp site add $H3 --http3: $(last "$tmp/out" 2)"
+	fi
+	if wait_until 30 nginx_udp443; then
+		pass "nginx holds udp/443: $(ss -Hulpn 'sport = :443' 2>/dev/null | awk '{print $4}' | sort -u | tr '\n' ' ')"
+	else
+		fail "nginx does not hold udp/443: $(ss -Hulpn 'sport = :443' 2>&1 | head -2 | tr '\n' ' ' | cut -c1-160)"
+	fi
+	if [ "$sel" = 1 ]; then
+		if udp443_http_port; then
+			pass "SELinux: udp/443 is http_port_t"
+		else
+			fail "SELinux: udp/443 is not http_port_t: $(semanage port -l 2>&1 | awk '$2 == "udp" && ($1 == "http_port_t" || $1 == "reserved_port_t")' | tr -s ' ' | tr '\n' ';' | cut -c1-200)"
+		fi
+	fi
+	c=$(curl -sk -m 20 -o /dev/null -D "$tmp/headers" -w '%{http_code}' --resolve "$H3:443:$ip" "https://$H3/" 2>&1)
+	if [ "$c" = 200 ] && grep -qi '^alt-svc: h3=":443"' "$tmp/headers"; then
+		pass "$H3 over HTTPS: 200, Alt-Svc h3=\":443\""
+	else
+		fail "$H3 over HTTPS: $c, $(grep -i '^alt-svc' "$tmp/headers" 2>/dev/null | tr -d '\r' | head -1)"
+	fi
+	if curl -V 2>/dev/null | grep -qw HTTP3; then
+		v=$(curl --http3-only -sk -m 20 -o /dev/null -w '%{http_code} %{http_version}' --resolve "$H3:443:$ip" "https://$H3/" 2>&1)
+		if [ "$v" = "200 3" ]; then pass "$H3 over HTTP/3 (curl --http3-only): 200"; else fail "$H3 over HTTP/3 (curl --http3-only): '$v'"; fi
+	else
+		info "this host's curl speaks no HTTP/3 (curl -V): the request over QUIC is left to a client elsewhere"
+	fi
+	v=$(doctor_line http3)
+	if [ "${v%% *}" = ok ]; then pass "the doctor: http3 ${v#* }"; else fail "the doctor: http3 ${v:-missing}"; fi
+	if timeout 600 mp site rm "$H3" --purge </dev/null >"$tmp/out" 2>&1; then
+		if others=$(grep -l -- ' quic' /etc/nginx/monopanel/sites/*.conf 2>/dev/null) && [ -n "$others" ]; then
+			info "the site removed; other sites keep HTTP/3 on, nginx keeps udp/443: $(echo "$others" | sed 's|.*/||; s/\.conf$//' | tr '\n' ' ')"
+		elif wait_until 30 eval '! nginx_udp443'; then
+			pass "the site removed: no site serves HTTP/3, nginx lets udp/443 go"
+		else
+			fail "the site removed, but nginx still holds udp/443: $(ss -Hulpn 'sport = :443' 2>&1 | head -2 | tr '\n' ' ' | cut -c1-160)"
+		fi
+		if [ "$sel" = 1 ]; then
+			if udp443_http_port; then pass "SELinux: the label of udp/443 stays"; else fail "SELinux: the label of udp/443 went with the last site"; fi
+		fi
+	else
+		fail "mp site rm $H3: $(last "$tmp/out" 2)"
+	fi
+	mp ssl rm "$H3" </dev/null >/dev/null 2>&1 || info "cleanup: mp ssl rm $H3 failed"
+}
+
 # --------------------------------------------------------------- selinux ----
 # avc_expected <AVC record>: why the denial is one the run means to happen,
 # and true; false when it is not. Only after an upgrade, and only the
@@ -2783,6 +2879,7 @@ restic_section
 nodes_section
 pkgfiles_section
 mailpolicy_section
+http3_section
 section "cleanup"
 cleanup
 info "the accounts, sites, shares, targets and restored snapshots of the checks are gone$([ "$composer_ours" = 1 ] && echo ', and composer')"

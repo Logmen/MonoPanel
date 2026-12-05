@@ -760,9 +760,15 @@ func (in *defaultInputs) key() string {
 // defaultInputs reads them from the sites. A site with default_tls answers
 // the clients without SNI of its addresses while it serves TLS — a
 // certificate, not suspended; the first by id when a move-ip brought two
-// onto one address.
+// onto one address. The QUIC sockets wait for SELinux to let nginx bind
+// udp/443 (quicPortReady): one it may not bind has the master refuse the
+// configuration, and every one after it.
 func (s *Server) defaultInputs(ctx context.Context) *defaultInputs {
 	in := &defaultInputs{quic: s.anySiteHTTP3(ctx), noSNI: map[string]noSNISite{}}
+	if in.quic && s.quicPortReady(ctx, s.infof) != nil {
+		s.log.Warn("HTTP/3: the default servers do without their QUIC sockets while SELinux does not let nginx bind udp/443", "fix", quicPortFix)
+		in.quic = false
+	}
 	sites, _ := s.db.ListSites(ctx, 0)
 	sort.Slice(sites, func(i, j int) bool { return sites[i].ID < sites[j].ID })
 	for _, site := range sites {

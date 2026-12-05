@@ -345,19 +345,30 @@ func (s *Server) selinuxHTTPPort(ctx context.Context, port int) error {
 	if s.profile.MAC() != "selinux" {
 		return nil
 	}
-	args := []string{"port", "-a", "-t", "http_port_t", "-p", "tcp", fmt.Sprint(port)}
+	return s.selinuxPortLabel(ctx, "tcp", port)
+}
+
+// selinuxPortLabel makes a port http_port_t: added, or modified where the
+// policy defines the port already ("already defined") — its own type in
+// the base policy, or a label an administrator gave it.
+func (s *Server) selinuxPortLabel(ctx context.Context, proto string, port int) error {
+	name := fmt.Sprint(port)
+	if proto != "tcp" {
+		name = fmt.Sprintf("%s/%d", proto, port)
+	}
+	args := []string{"port", "-a", "-t", "http_port_t", "-p", proto, fmt.Sprint(port)}
 	res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "semanage", Args: args})
 	if err != nil {
-		return fmt.Errorf("semanage port %d: %w", port, err)
+		return fmt.Errorf("semanage port %s: %w", name, err)
 	}
 	if res.ExitCode != 0 && strings.Contains(res.Output, "already defined") {
 		args[1] = "-m"
 		if res, err = s.agent.Tool(ctx, &agent.ToolRequest{Name: "semanage", Args: args}); err != nil {
-			return fmt.Errorf("semanage port %d: %w", port, err)
+			return fmt.Errorf("semanage port %s: %w", name, err)
 		}
 	}
 	if res.ExitCode != 0 {
-		return fmt.Errorf("semanage port %d: %s", port, strings.TrimSpace(res.Output))
+		return fmt.Errorf("semanage port %s: %s", name, strings.TrimSpace(res.Output))
 	}
 	return nil
 }

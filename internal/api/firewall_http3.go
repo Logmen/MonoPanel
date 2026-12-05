@@ -104,12 +104,18 @@ func (s *Server) nftHasHTTP3(ctx context.Context) bool {
 	return err == nil && res.ExitCode == 0 && strings.Contains(res.Output, "udp dport 443 accept")
 }
 
-// http3Check is the doctor's "http3" line while a site serves HTTP/3: the
-// firewall the panel can see lets UDP 443 in. A provider's or another
-// network's firewall is beyond it — the note says so.
+// http3Check is the doctor's "http3" line while a site serves HTTP/3:
+// SELinux lets nginx bind UDP 443 (quicPortCheck), and the firewall the
+// panel can see lets it in. A provider's or another network's firewall is
+// beyond it — the note says so.
 func (s *Server) http3Check(ctx context.Context) *apitypes.Check {
 	if !s.anySiteHTTP3(ctx) {
 		return nil
+	}
+	// SELinux first: a port nginx may not bind is shut whatever the
+	// firewall says.
+	if c := s.quicPortCheck(ctx); c != nil {
+		return c
 	}
 	const name = "http3"
 	const fix = "mp site apply <a site with HTTP/3> opens it"

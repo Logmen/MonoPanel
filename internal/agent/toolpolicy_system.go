@@ -354,8 +354,12 @@ func (s *Server) selinuxContexts() map[string]string {
 	return out
 }
 
-// planSemanage: the panel's file contexts and an http_port_t label for a
-// port nginx listens on (internal/api/selinux.go).
+// planSemanage: the panel's file contexts, an http_port_t label for a TCP
+// port nginx listens on, and one for udp/443 alone, where nginx binds the
+// QUIC sockets of HTTP/3 (internal/api/selinux.go, selinux_quic.go); and
+// the list of the ports' labels (port -l), which tells whether the loaded
+// policy has udp/443 as http_port_t already. The list says only what the
+// policy makes of each port, the same on every host of a release.
 func (s *Server) planSemanage(c *toolCall) (*toolPlan, error) {
 	if err := onlyTool(c); err != nil {
 		return nil, err
@@ -367,12 +371,23 @@ func (s *Server) planSemanage(c *toolCall) (*toolPlan, error) {
 		}
 		return nil, notAllowed("the file context "+a[4]+" → "+a[3], "the panel labels only its own directories")
 	}
-	if len(a) == 7 && a[0] == "port" && (a[1] == "-a" || a[1] == "-m") && a[2] == "-t" && a[3] == "http_port_t" && a[4] == "-p" && a[5] == "tcp" {
-		if n, err := strconv.Atoi(a[6]); err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == a[6] {
-			return &toolPlan{args: a}, nil
+	if len(a) == 2 && a[0] == "port" && a[1] == "-l" {
+		return &toolPlan{args: a}, nil
+	}
+	if len(a) == 7 && a[0] == "port" && (a[1] == "-a" || a[1] == "-m") && a[2] == "-t" && a[3] == "http_port_t" && a[4] == "-p" {
+		switch a[5] {
+		case "tcp":
+			if n, err := strconv.Atoi(a[6]); err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == a[6] {
+				return &toolPlan{args: a}, nil
+			}
+		case "udp":
+			// QUIC alone: no other UDP port is the web server's.
+			if a[6] == "443" {
+				return &toolPlan{args: a}, nil
+			}
 		}
 	}
-	return nil, refuseArgs("semanage", a, "the panel only adds its file contexts and http ports")
+	return nil, refuseArgs("semanage", a, "the panel only adds its file contexts, http ports and udp/443 for HTTP/3, and lists the ports' labels")
 }
 
 // selinuxBooleans are the booleans the panel sets (internal/api/selinux.go).
