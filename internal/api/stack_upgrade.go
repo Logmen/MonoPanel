@@ -628,16 +628,7 @@ func (s *Server) upgradeAndSettle(ctx context.Context, jc *jobs.Context, comp st
 		}
 		res, err := s.agent.PkgKeepingFPM(ctx, "upgrade", keep, pkgs...)
 		if err != nil {
-			// What a package's maintainer scripts did before the failure
-			// (Debian's restart the database server, Remi's php-fpm) is
-			// theirs. A php-fpm the run kept going runs on as it was: the
-			// doctor names it while its master runs a binary the run
-			// replaced, and the next mp stack upgrade php reloads it.
-			kept := ""
-			if len(keep) > 0 {
-				kept = "; the php-fpm of PHP " + strings.Join(keep, ", ") + " was kept running through the run and runs on as it was"
-			}
-			return fmt.Errorf("%w (the panel restarted no service%s; a package's own scripts may have stopped or restarted one)", err, kept)
+			return s.upgradeRunFailed(ctx, jc, ts, st, before, pkgs, keep, err)
 		}
 		logTail(jc, res.Output, 4)
 		for _, p := range ups {
@@ -675,6 +666,84 @@ func (s *Server) upgradeAndSettle(ctx context.Context, jc *jobs.Context, comp st
 		err = held
 	}
 	return err
+}
+
+// upgradeRunFailed is the error of an upgrade whose run of the package
+// manager failed. What a package's maintainer scripts did before the
+// failure (Debian's restart the database server, Remi's php-fpm) is theirs.
+// A php-fpm the run kept running (keepFPM) was kept from the restart its
+// packages' scripts would have done once they were configured: when the run
+// is over and changed packages of its branch all the same — it failed on a
+// later package, or in a trigger —, the branch is brought onto them as
+// after a run that succeeded (settlePHP: php-fpm -t, then the reload), or
+// it would go on with what the run replaced, an extension's old version
+// with nothing to say so (its binary is the same, the doctor sees nothing,
+// and the next upgrade finds nothing to do). A branch none of whose
+// packages changed runs on as it was. Whether the run is over the agent's
+// answer tells (pkgRunOver): when it went away, or the job's time ran out,
+// the run may still go on, and nothing is reloaded under it.
+func (s *Server) upgradeRunFailed(ctx context.Context, jc *jobs.Context, ts []upgradeTarget, st *upgradeState, before map[string]systemd.Status, pkgs, keep []string, err error) error {
+	if len(keep) == 0 {
+		return fmt.Errorf("%w (the panel restarted no service; a package's own scripts may have stopped or restarted one)", err)
+	}
+	var settle []upgradeTarget
+	var settled, ran []string
+	changed := map[string]bool{}
+	if pkgRunOver(err) {
+		q, qerr := s.agent.Pkg(ctx, "query", pkgs...)
+		for _, t := range ts {
+			up := st.byName[t.name] // the run kept every branch it changed
+			if up == nil {
+				continue
+			}
+			for _, p := range up.Packages {
+				// A query that failed tells nothing: the branch is brought
+				// onto what is there all the same, as a reload lets the
+				// requests that run finish. A package the run left
+				// unconfigured (dpkg-query does not call it installed) is
+				// none to bring php-fpm onto: its scripts would not have
+				// restarted it either.
+				if got := q.Installed[p.Name]; qerr != nil || got != "" && got != p.From {
+					changed[t.name] = true
+				}
+			}
+			if changed[t.name] {
+				settle = append(settle, t)
+				settled = append(settled, t.php)
+			}
+		}
+	}
+	for _, v := range keep {
+		if !slices.Contains(settled, v) {
+			ran = append(ran, v)
+		}
+	}
+	var why []string
+	if len(settled) == 0 {
+		why = append(why, "the panel restarted no service")
+	}
+	why = append(why, "a package's own scripts may have stopped or restarted one")
+	if len(ran) > 0 {
+		why = append(why, "the php-fpm of PHP "+strings.Join(ran, ", ")+" was kept running through the run and runs on as it was")
+	}
+	if len(settled) == 0 {
+		return fmt.Errorf("%w (%s)", err, strings.Join(why, "; "))
+	}
+	jc.Logf("php: the run failed after it changed packages of PHP %s: bringing the php-fpm it kept running onto them", strings.Join(settled, ", "))
+	why = append(why, "the run changed packages of PHP "+strings.Join(settled, ", ")+" before it failed, and the panel brought the php-fpm it kept running onto them (the job's log says how)")
+	if serr := s.settlePHP(ctx, jc, settle, before, changed); serr != nil {
+		return fmt.Errorf("%w (%s); %v", err, strings.Join(why, "; "), serr)
+	}
+	return fmt.Errorf("%w (%s)", err, strings.Join(why, "; "))
+}
+
+// pkgRunOver tells, of a call of the package manager that failed, that the
+// agent answered it: the run did not start, or ended in a failure — what it
+// changed is there now. A call the agent did not answer — it went away, the
+// caller's time ran out — may have left its run going (agent.Client.Pkg).
+func pkgRunOver(err error) bool {
+	var ae *agent.Error
+	return errors.As(err, &ae) && ae.Status != 0
 }
 
 // upgradeUnits are the services that run a component.

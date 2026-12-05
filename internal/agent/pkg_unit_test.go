@@ -507,7 +507,7 @@ func TestPkgRunsLeftOverAtStart(t *testing.T) {
 	deb.log = slog.New(slog.NewTextHandler(&logs, nil))
 	f := withUnits(t, deb)
 	// and the panel's policy-rc.d the run going asks, over an
-	// administrator's moved aside (policyrcd.go)
+	// administrator's kept aside (policyrcd.go)
 	policy, saved := withPolicyRCD(t, PolicyRCD)
 	if err := os.WriteFile(saved, []byte(adminPolicy), 0o755); err != nil {
 		t.Fatal(err)

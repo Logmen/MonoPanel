@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	"monopanel/internal/osprofile"
 )
@@ -81,6 +84,45 @@ func runsSeeing(t *testing.T, err error) *[]runSeen {
 	return &seen
 }
 
+// withoutExchange has renameat2 refuse RENAME_EXCHANGE, as a file system
+// without it does.
+func withoutExchange(t *testing.T) {
+	t.Helper()
+	old := renameat2
+	t.Cleanup(func() { renameat2 = old })
+	renameat2 = func(olddirfd int, oldpath string, newdirfd int, newpath string, flags uint) error {
+		if flags&unix.RENAME_EXCHANGE != 0 {
+			return unix.EINVAL
+		}
+		return old(olddirfd, oldpath, newdirfd, newpath, flags)
+	}
+}
+
+// neverWithoutPolicy fails the test when, at a step of putPolicyRCD or
+// restorePolicyRCD or at a rename of theirs, there is no policy-rc.d: a
+// script asking then would find none, and do what an administrator's policy
+// forbids.
+func neverWithoutPolicy(t *testing.T) {
+	t.Helper()
+	missing := func(at string) {
+		if _, err := os.Lstat(policyRCDPath); err != nil {
+			t.Errorf("no policy-rc.d at %s: %v", at, err)
+		}
+	}
+	oldStep, oldRename := policyRCDStep, renameat2
+	t.Cleanup(func() { policyRCDStep, renameat2 = oldStep, oldRename })
+	policyRCDStep = func(step string) error {
+		missing(step)
+		return oldStep(step)
+	}
+	renameat2 = func(olddirfd int, oldpath string, newdirfd int, newpath string, flags uint) error {
+		missing("a rename")
+		err := oldRename(olddirfd, oldpath, newdirfd, newpath, flags)
+		missing("a rename")
+		return err
+	}
+}
+
 // keptBy is what of the run's environment names the units the policy keeps.
 func keptBy(env []string) []string {
 	return slices.DeleteFunc(slices.Clone(env), func(e string) bool { return !strings.HasPrefix(e, KeepFPMEnv+"=") })
@@ -88,20 +130,34 @@ func keptBy(env []string) []string {
 
 // An install or upgrade that keeps branches' php-fpm running has the
 // panel's policy as /usr/sbin/policy-rc.d while it runs, and the branches'
-// units in its environment for it; an administrator's policy is moved aside
+// units in its environment for it; an administrator's policy is kept aside
 // for the run, for the panel's to ask, and is back in place after it — the
-// same file —, whether the run succeeded or not. A run that keeps none —
-// any other the panel makes — changes nothing there, and apt's scripts ask
-// the administrator's policy alone, as before.
+// same file —, whether the run succeeded or not, and at no moment is there
+// no policy in its place: the panel's takes its place in one step, and it
+// takes the panel's back in one, on a file system without RENAME_EXCHANGE
+// as well. A run that keeps none — any other the panel makes — changes
+// nothing there, and apt's scripts ask the administrator's policy alone, as
+// before.
 func TestPkgKeepsFPMForItsRunAlone(t *testing.T) {
 	ctx := context.Background()
 	stubInstalled(t, map[string]string{"php8.4-fpm": "8.4.27-1", "php8.4-common": "8.4.27-1", "php8.3-fpm": "8.3.29-1", "nginx": "1.30.5-1~trixie"})
 	old := heldPackages
 	heldPackages = func(context.Context, osprofile.PackageManager) map[string]bool { return nil }
 	t.Cleanup(func() { heldPackages = old })
-	for _, admin := range []string{"", adminPolicy} {
+	for _, v := range []struct {
+		admin    string
+		exchange bool
+	}{{"", true}, {adminPolicy, true}, {adminPolicy, false}} {
+		admin := v.admin
 		deb := withTrees(t, policyServer(t, debian13))
 		path, saved := withPolicyRCD(t, admin)
+		oldStep, oldRename := policyRCDStep, renameat2
+		if !v.exchange {
+			withoutExchange(t)
+		}
+		if admin != "" {
+			neverWithoutPolicy(t)
+		}
 		before, _ := os.Lstat(path)
 		after := func(what string) {
 			t.Helper()
@@ -136,7 +192,7 @@ func TestPkgKeepsFPMForItsRunAlone(t *testing.T) {
 				t.Errorf("%s: apt's own environment is gone: %v", c.req.Action, run.env)
 			}
 			if run.policy != PolicyRCD || run.mode != 0o755 || run.saved != admin {
-				t.Errorf("admin %q, during %s: policy-rc.d %q (%v), aside %q", admin, c.req.Action, run.policy, run.mode, run.saved)
+				t.Errorf("admin %q, RENAME_EXCHANGE %v, during %s: policy-rc.d %q (%v), aside %q", admin, v.exchange, c.req.Action, run.policy, run.mode, run.saved)
 			}
 			after(c.req.Action)
 		}
@@ -154,6 +210,10 @@ func TestPkgKeepsFPMForItsRunAlone(t *testing.T) {
 				t.Errorf("admin %q, %s %v keeps php-fpm: %v, policy-rc.d %q, aside %q", admin, req.Action, req.Packages, keptBy(run.env), run.policy, run.saved)
 			}
 			after(req.Action)
+		}
+		policyRCDStep, renameat2 = oldStep, oldRename
+		if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".policy-rc.d.monopanel-*")); len(left) > 0 {
+			t.Errorf("admin %q, RENAME_EXCHANGE %v: left behind: %v", admin, v.exchange, left)
 		}
 	}
 }
@@ -264,59 +324,136 @@ func TestPkgKeepFPMPutsBackWhatWasLeft(t *testing.T) {
 		}
 	})
 
-	// Somebody else writing a policy in the middle of putting the panel's
-	// in place or the administrator's back: theirs is written over by
-	// nothing, the administrator's is left aside where it cannot go back,
-	// no copy of the panel's is left, and the run keeps nothing. A step
-	// that fails after the administrator's was moved aside puts it back.
+	// Somebody else putting a policy in place in the middle of putting the
+	// panel's in place or the administrator's back: theirs is written over
+	// by nothing, the administrator's is left aside where it cannot go back,
+	// no copy of the panel's is left, and the run keeps nothing — on a file
+	// system without RENAME_EXCHANGE as well. An administrator's edit of
+	// their policy in place meanwhile is an edit of the file kept aside,
+	// which goes back with it. A step that fails after the administrator's
+	// got its second name takes that name away again.
+	for _, exchange := range []bool{true, false} {
+		for _, c := range []struct {
+			name, step, at              string
+			edit                        bool
+			admin, aside                string
+			wantPolicy, wantSaved, logs string
+			kept                        bool
+		}{
+			{name: "somebody else's aside", step: "put back", at: "saved", admin: adminPolicy, wantPolicy: adminPolicy, wantSaved: foreign, logs: "the panel's policy-rc.d is not in place"},
+			{name: "somebody else's in place", step: "kept aside", at: "policy", admin: adminPolicy, wantPolicy: foreign, wantSaved: adminPolicy, logs: "the administrator's policy-rc.d stays as"},
+			{name: "the administrator's edited in place", step: "kept aside", at: "policy", edit: true, admin: adminPolicy, wantPolicy: foreign, kept: true, logs: "the administrator's policy-rc.d is back in place of the panel's"},
+			{name: "a step that fails", step: "kept aside", admin: adminPolicy, wantPolicy: adminPolicy, logs: "the panel's policy-rc.d is not in place"},
+			{name: "somebody else's in place of the one put back", step: "looked", at: "policy", aside: adminPolicy, wantPolicy: foreign, wantSaved: adminPolicy, logs: "putting the administrator's policy-rc.d back"},
+		} {
+			t.Run(fmt.Sprintf("%s, RENAME_EXCHANGE %v", c.name, exchange), func(t *testing.T) {
+				deb := withTrees(t, policyServer(t, debian13))
+				var logs bytes.Buffer
+				deb.log = slog.New(slog.NewTextHandler(&logs, nil))
+				path, saved := withPolicyRCD(t, c.admin)
+				if c.aside != "" {
+					if err := os.WriteFile(saved, []byte(c.aside), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if !exchange {
+					withoutExchange(t)
+				}
+				old := policyRCDStep
+				t.Cleanup(func() { policyRCDStep = old })
+				policyRCDStep = func(step string) error {
+					if step != c.step {
+						return nil
+					}
+					at := map[string]string{"saved": saved, "policy": path}[c.at]
+					switch {
+					case c.at == "":
+						return errors.New("no space left on device")
+					case c.edit:
+						return os.WriteFile(at, []byte(foreign), 0o755)
+					}
+					// another file in its place, as an editor or a package
+					// puts one
+					theirs := filepath.Join(t.TempDir(), "theirs")
+					if err := os.WriteFile(theirs, []byte(foreign), 0o755); err != nil {
+						return err
+					}
+					return os.Rename(theirs, at)
+				}
+				seen := runsSeeing(t, nil)
+				if _, err := deb.pkg(ctx, keep); err != nil || len(*seen) != 1 {
+					t.Fatalf("%v, %d runs", err, len(*seen))
+				}
+				policyRCDStep = old
+				if got := len(keptBy((*seen)[0].env)) > 0; got != c.kept {
+					t.Errorf("kept: %v, want %v: %v", got, c.kept, (*seen)[0].env)
+				}
+				if got, aside := contentOf(t, path), contentOf(t, saved); got != c.wantPolicy || aside != c.wantSaved {
+					t.Errorf("policy-rc.d %q, aside %q", got, aside)
+				}
+				if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".policy-rc.d.monopanel-*")); len(left) > 0 {
+					t.Errorf("left behind: %v", left)
+				}
+				if !strings.Contains(logs.String(), c.logs) {
+					t.Errorf("the log lacks %q:\n%s", c.logs, logs.String())
+				}
+			})
+		}
+	}
+
+	// An agent stopped between the steps of putting the panel's policy in
+	// place leaves the administrator's in place under a second name as
+	// well, or the panel's in place with the administrator's kept aside and
+	// under the copy's name as well: the next run takes the second names
+	// away, and the administrator's is in place, the same file — one that
+	// says what the panel's does as well, which the panel tells by what it
+	// says alone and removes as its own at the run after.
+	linked := func(t *testing.T, path, saved, _ string) {
+		if err := os.Link(path, saved); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, c := range []struct {
-		name, step, at              string
-		admin, aside                string
-		wantPolicy, wantSaved, logs string
+		name, admin string
+		setUp       func(t *testing.T, path, saved, tmp string)
+		runs        []*PkgRequest
 	}{
-		{name: "somebody else's aside", step: "put back", at: "saved", admin: adminPolicy, wantPolicy: adminPolicy, wantSaved: foreign, logs: "the panel's policy-rc.d is not in place"},
-		{name: "somebody else's in place", step: "moved aside", at: "policy", admin: adminPolicy, wantPolicy: foreign, wantSaved: adminPolicy, logs: "the administrator's policy-rc.d stays as"},
-		{name: "a step that fails", step: "moved aside", admin: adminPolicy, wantPolicy: adminPolicy, logs: "the panel's policy-rc.d is not in place"},
-		{name: "somebody else's in place of the one put back", step: "looked", at: "policy", aside: adminPolicy, wantPolicy: foreign, wantSaved: adminPolicy, logs: "putting the administrator's policy-rc.d back"},
+		{"before the exchange", adminPolicy, linked, []*PkgRequest{other, keep}},
+		{"before the exchange, the administrator's a copy of the panel's", PolicyRCD, linked, []*PkgRequest{other}},
+		{"after the exchange", adminPolicy, func(t *testing.T, path, saved, tmp string) {
+			if err := os.Rename(path, saved); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Link(saved, tmp); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(PolicyRCD), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, []*PkgRequest{other, keep}},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run("stopped "+c.name, func(t *testing.T) {
 			deb := withTrees(t, policyServer(t, debian13))
 			var logs bytes.Buffer
 			deb.log = slog.New(slog.NewTextHandler(&logs, nil))
 			path, saved := withPolicyRCD(t, c.admin)
-			if c.aside != "" {
-				if err := os.WriteFile(saved, []byte(c.aside), 0o755); err != nil {
-					t.Fatal(err)
+			admin, _ := os.Lstat(path)
+			tmp := filepath.Join(filepath.Dir(path), ".policy-rc.d.monopanel-123")
+			c.setUp(t, path, saved, tmp)
+			for _, req := range c.runs {
+				seen := runsSeeing(t, nil)
+				if _, err := deb.pkg(ctx, req); err != nil || len(*seen) != 1 {
+					t.Fatalf("%v, %d runs", err, len(*seen))
+				}
+				if kept := len(keptBy((*seen)[0].env)) > 0; kept != (req == keep) {
+					t.Errorf("%v: kept %v", req.Packages, kept)
+				}
+				if st, err := os.Lstat(path); err != nil || !os.SameFile(st, admin) || contentOf(t, saved) != "" || contentOf(t, tmp) != "" {
+					t.Errorf("after %v: policy-rc.d %q (the administrator's: %v), aside %q, copy %q\n%s", req.Packages, contentOf(t, path), err == nil && os.SameFile(st, admin), contentOf(t, saved), contentOf(t, tmp), logs.String())
 				}
 			}
-			old := policyRCDStep
-			t.Cleanup(func() { policyRCDStep = old })
-			policyRCDStep = func(step string) error {
-				if step != c.step {
-					return nil
-				}
-				if c.at == "" {
-					return errors.New("no space left on device")
-				}
-				at := map[string]string{"saved": saved, "policy": path}[c.at]
-				return os.WriteFile(at, []byte(foreign), 0o755)
-			}
-			seen := runsSeeing(t, nil)
-			if _, err := deb.pkg(ctx, keep); err != nil || len(*seen) != 1 {
-				t.Fatalf("%v, %d runs", err, len(*seen))
-			}
-			policyRCDStep = old
-			if len(keptBy((*seen)[0].env)) != 0 {
-				t.Errorf("kept: %v", (*seen)[0].env)
-			}
-			if got, aside := contentOf(t, path), contentOf(t, saved); got != c.wantPolicy || aside != c.wantSaved {
-				t.Errorf("policy-rc.d %q, aside %q", got, aside)
-			}
-			if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".policy-rc.d.monopanel-*")); len(left) > 0 {
-				t.Errorf("left behind: %v", left)
-			}
-			if !strings.Contains(logs.String(), c.logs) {
-				t.Errorf("the log lacks %q:\n%s", c.logs, logs.String())
+			if strings.Contains(logs.String(), "both are left") {
+				t.Errorf("the log:\n%s", logs.String())
 			}
 		})
 	}

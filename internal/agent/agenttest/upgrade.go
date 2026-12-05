@@ -462,6 +462,18 @@ func (a *Agent) SetUpgrades(up map[string]osprofile.Candidate) {
 	a.Upgrades = up
 }
 
+// SetPackageVersion has "query" report version for the package: what a run
+// of the package manager that failed after it configured the package leaves
+// (set from a SetBefore hook).
+func (a *Agent) SetPackageVersion(p, version string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.PackageVersions == nil {
+		a.PackageVersions = map[string]string{}
+	}
+	a.PackageVersions[p] = version
+}
+
 // SetActiveSince has status report the unit active since t: what a
 // package's own restart of it in the middle of a job leaves (set from a
 // SetBefore hook).

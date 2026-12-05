@@ -1,13 +1,17 @@
 package api
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"monopanel/internal/agent"
+	"monopanel/internal/apitypes"
 	"monopanel/internal/osprofile"
 	"monopanel/internal/store"
 	"monopanel/internal/systemd"
@@ -55,14 +59,115 @@ func TestStackUpgradeKeepsTheChangedBranchesRunning(t *testing.T) {
 	if got, want := pkgChanges(f, from), []string{"pkg upgrade php8.3-fpm php8.4-fpm php-common keep-fpm 8.3 8.4"}; !slices.Equal(got, want) {
 		t.Fatalf("both branches: %q, want %q", got, want)
 	}
+}
 
-	// A run that fails is not settled: the job says that the php-fpm it
-	// kept runs on as it was.
-	f.agent.SetUpgrades(map[string]osprofile.Candidate{"php8.4-fpm": {Version: "8.4.29-1"}})
-	f.agent.UpgradeFails = map[string]string{"php8.4-fpm": "E: Sub-process /usr/bin/dpkg returned an error code (1)"}
-	job = f.stackJob(t, http.MethodPost, "/stack/upgrade", map[string]any{"component": "php"})
-	if job.Status != store.JobFailed || !strings.Contains(job.Error, "the php-fpm of PHP 8.4 was kept running through the run and runs on as it was") {
-		t.Fatalf("a failed run: %s %s", job.Status, job.Error)
+// isUpgrade tells the agent's call that runs an upgrade.
+func isUpgrade(p string, body []byte) bool {
+	var req agent.PkgRequest
+	return p == "/v1/pkg" && json.Unmarshal(body, &req) == nil && req.Action == "upgrade"
+}
+
+// A run that fails after it configured packages of a branch it kept running
+// — apt goes on to the end of what it can, a trigger fails last — leaves
+// that php-fpm on what it ran before: the panel brings it onto them as
+// after a run that succeeded (php-fpm -t, the reload), or an extension's
+// new version would wait for some unrelated restart, with nothing to say
+// so. A branch whose packages did not change runs on as it was; when the
+// query of the versions fails, every branch the run kept is reloaded, which
+// lets the requests finish. When the agent did not answer — it went away in
+// the middle of the call — the run may still go on, and nothing is
+// reloaded under it.
+func TestStackUpgradeBringsTheKeptBranchesOntoWhatAFailedRunChanged(t *testing.T) {
+	const failed = "E: Sub-process /usr/bin/dpkg returned an error code (1)"
+	for _, c := range []struct {
+		name string
+		// run is what the run did before it failed
+		run                 func(f *siteFixture)
+		queryFails          bool
+		reloaded            []string
+		says, saysNot, logs []string
+	}{
+		{name: "an extension configured, then php-fpm failed",
+			run: func(f *siteFixture) {
+				f.agent.SetPackageVersion("php8.3-redis", "6.3.0-2")
+				// unpacked, not configured: dpkg-query does not call it
+				// installed
+				f.agent.SetPackageVersion("php8.4-fpm", "8.4.28-1")
+				f.agent.NotInstalled = map[string]bool{"php8.4-fpm": true}
+			},
+			reloaded: []string{"8.3"},
+			says:     []string{failed, "the php-fpm of PHP 8.4 was kept running through the run and runs on as it was", "the run changed packages of PHP 8.3 before it failed, and the panel brought the php-fpm it kept running onto them"},
+			saysNot:  []string{"the panel restarted no service"},
+			logs:     []string{"php: the run failed after it changed packages of PHP 8.3", "php8.3-fpm.service: php-fpm -t passed with the new PHP 8.3; reloaded"}},
+		{name: "nothing configured",
+			says:    []string{"the panel restarted no service", "the php-fpm of PHP 8.3, 8.4 was kept running through the run and runs on as it was"},
+			saysNot: []string{"the run changed packages"}},
+		{name: "the versions not known",
+			queryFails: true,
+			reloaded:   []string{"8.3", "8.4"},
+			says:       []string{"the run changed packages of PHP 8.3, 8.4 before it failed"}},
+		{name: "the agent gone in the middle",
+			run: func(f *siteFixture) {
+				f.agent.SetPackageVersion("php8.3-redis", "6.3.0-2")
+				panic(http.ErrAbortHandler)
+			},
+			says:    []string{"the agent went away", "the panel restarted no service", "the php-fpm of PHP 8.3, 8.4 was kept running through the run and runs on as it was"},
+			saysNot: []string{"the run changed packages"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newSiteFixture(t)
+			f.installedPHP("8.3")
+			f.agent.PackageVersions = map[string]string{"php8.3-fpm": "8.3.29-1", "php8.3-redis": "6.3.0-1", "php8.4-fpm": "8.4.27-1"}
+			f.agent.SetUpgrades(map[string]osprofile.Candidate{"php8.3-redis": {Version: "6.3.0-2"}, "php8.4-fpm": {Version: "8.4.28-1"}})
+			f.agent.UpgradeFails = map[string]string{"php8.4-fpm": failed}
+			f.agent.SetBefore(func(p string, body []byte) {
+				if !isUpgrade(p, body) {
+					return
+				}
+				if c.queryFails {
+					f.agent.PkgFails = map[string]string{"query": "dpkg-query: error: parsing file '/var/lib/dpkg/status'"}
+				}
+				if c.run != nil {
+					c.run(f)
+				}
+			})
+			t.Cleanup(func() { f.agent.SetBefore(nil) })
+			from := len(f.agent.Calls())
+			job := f.stackJob(t, http.MethodPost, "/stack/upgrade", map[string]any{"component": "php"})
+			if job.Status != store.JobFailed {
+				t.Fatalf("%s %s", job.Status, job.Error)
+			}
+			trace := upgradeTrace(f, from)
+			var after []string
+			for i, l := range trace {
+				if strings.HasPrefix(l, "pkg upgrade ") {
+					after = trace[i+1:]
+				}
+			}
+			var want []string
+			for _, v := range c.reloaded {
+				want = append(want, "check /usr/sbin/php-fpm"+v+" reload php"+v+"-fpm.service")
+			}
+			if !slices.Equal(after, want) {
+				t.Errorf("after the run:\n%s\nwant:\n%s", strings.Join(after, "\n"), strings.Join(want, "\n"))
+			}
+			for _, w := range c.says {
+				if !strings.Contains(job.Error, w) {
+					t.Errorf("the job's error lacks %q:\n%s", w, job.Error)
+				}
+			}
+			for _, w := range c.saysNot {
+				if strings.Contains(job.Error, w) {
+					t.Errorf("the job's error says %q:\n%s", w, job.Error)
+				}
+			}
+			full, _ := f.db.GetJob(f.ctx, job.ID)
+			for _, w := range c.logs {
+				if !strings.Contains(full.Log, w) {
+					t.Errorf("the job's log lacks %q:\n%s", w, full.Log)
+				}
+			}
+		})
 	}
 }
 
@@ -79,6 +184,144 @@ func TestPHPExtensionInstallKeepsTheBranchRunning(t *testing.T) {
 	}
 	if act := f.agent.UnitAction("php8.4-fpm.service"); act != "reload-or-restart" {
 		t.Fatalf("php-fpm after the install: %q", act)
+	}
+}
+
+// On EL the run kept nothing running — Remi's trigger restarts php-fpm —,
+// and a run that failed is left as it was: nothing reloaded after it.
+func TestStackUpgradeELLeavesAFailedRun(t *testing.T) {
+	withOSRelease(t, "ID=almalinux\nVERSION_ID=9.6\nID_LIKE=\"rhel centos fedora\"\n")
+	f := newSiteFixture(t)
+	f.agent.SetUpgrades(map[string]osprofile.Candidate{"php84-php-fpm": {Version: "8.4.28-1.el9.remi", Origin: "remi-safe"}, "php84-php-pecl-redis6": {Version: "6.3.0-2.el9.remi", Origin: "remi-safe"}})
+	f.agent.UpgradeFails = map[string]string{"php84-php-fpm": "Error: Transaction test error"}
+	f.agent.SetBefore(func(p string, body []byte) {
+		if isUpgrade(p, body) {
+			// a scriptlet failed after rpm put both in
+			f.agent.SetPackageVersion("php84-php-fpm", "8.4.28-1.el9.remi")
+			f.agent.SetPackageVersion("php84-php-pecl-redis6", "6.3.0-2.el9.remi")
+		}
+	})
+	t.Cleanup(func() { f.agent.SetBefore(nil) })
+	from := len(f.agent.Calls())
+	job := f.stackJob(t, http.MethodPost, "/stack/upgrade", map[string]any{"component": "php"})
+	if job.Status != store.JobFailed || !strings.Contains(job.Error, "the panel restarted no service") || strings.Contains(job.Error, "kept running") {
+		t.Fatalf("%s %s", job.Status, job.Error)
+	}
+	trace := upgradeTrace(f, from)
+	if last := trace[len(trace)-1]; !strings.HasPrefix(last, "pkg upgrade ") || strings.Contains(last, "keep-fpm") {
+		t.Errorf("after the run:\n%s", strings.Join(trace, "\n"))
+	}
+}
+
+// The extension's package goes on to its end when the client stops waiting
+// — apt may wait minutes for the lock of an unattended upgrade —, and so
+// do the switch and the reload after it: its scripts did not restart
+// php-fpm, so nothing else would load it.
+func TestPHPExtensionInstallGoesOnWithoutTheClient(t *testing.T) {
+	f := newSiteFixture(t)
+	f.agent.DirEntries["/etc/php/8.4/mods-available"] = []string{"opcache.ini"}
+	f.agent.DirEntries["/etc/php/8.4/fpm/conf.d"] = []string{"10-opcache.ini"}
+	ctx, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	f.agent.SetBefore(func(p string, body []byte) {
+		var req agent.PkgRequest
+		if p == "/v1/pkg" && json.Unmarshal(body, &req) == nil && req.Action == "install" {
+			cancel()
+			// for the API to see the client gone before the run's answer
+			time.Sleep(300 * time.Millisecond)
+		}
+	})
+	t.Cleanup(func() { f.agent.SetBefore(nil) })
+	raw, _ := json.Marshal(map[string]any{"name": "memcache", "enabled": true})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.ts.URL+"/api/v1/php/versions/8.4/extensions", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(f.cookie)
+	if res, err := http.DefaultClient.Do(req); err == nil {
+		res.Body.Close()
+		t.Fatalf("the client was not cancelled: %s", res.Status)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for f.agent.UnitAction("php8.4-fpm.service") != "reload-or-restart" {
+		if time.Now().After(deadline) {
+			t.Fatalf("php-fpm was not reloaded after the install; tools: %+v", f.agent.Tools())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if tools := f.agent.Tools(); len(tools) == 0 || tools[len(tools)-1].Name != "phpenmod" {
+		t.Errorf("not switched on: %+v", tools)
+	}
+}
+
+// A run that fails after the extension's package went in — on another
+// package it brought, in a trigger — leaves it enabled by the package and
+// loaded by nothing on Debian and Ubuntu: the branch is reloaded all the
+// same, and the error says so. One whose package did not go in reloads
+// nothing; nor does EL, whose package's trigger restarts php-fpm itself.
+func TestPHPExtensionInstallThatFailedReloadsWhatWentIn(t *testing.T) {
+	const failed = "E: Sub-process /usr/bin/dpkg returned an error code (1)"
+	for _, c := range []struct {
+		name          string
+		el, in, gone  bool
+		reloaded      bool
+		says, saysNot string
+	}{
+		{name: "the package in", in: true, reloaded: true, says: "php8.4-memcache is installed all the same: php8.4-fpm.service was reloaded, which loads it"},
+		{name: "the package not in", saysNot: "installed all the same"},
+		// the run may still go on: nothing is reloaded under it
+		{name: "the agent gone in the middle", in: true, gone: true, says: "the agent went away", saysNot: "installed all the same"},
+		{name: "EL", el: true, in: true, saysNot: "installed all the same"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.el {
+				withOSRelease(t, "ID=rocky\nVERSION_ID=10.1\nID_LIKE=\"rhel centos fedora\"\n")
+			}
+			f := newSiteFixture(t)
+			l := osprofile.PHP(f.s.profile, "8.4")
+			pkg := "php8.4-memcache"
+			if c.el {
+				f.agent.DirEntries[l.IniDirs[0]] = []string{"10-opcache.ini"}
+				f.agent.ReadFile[l.IniDirs[0]+"/10-opcache.ini"] = "zend_extension=opcache\n"
+				pkg = ""
+			} else {
+				f.agent.DirEntries["/etc/php/8.4/mods-available"] = []string{"opcache.ini"}
+				f.agent.DirEntries["/etc/php/8.4/fpm/conf.d"] = []string{"10-opcache.ini"}
+			}
+			var mods apitypes.PHPExtensions
+			f.call(http.MethodGet, "/php/versions/8.4/extensions", nil, http.StatusOK, &mods)
+			for _, m := range mods.Extensions {
+				if m.Name == "memcache" {
+					pkg = m.Package
+				}
+			}
+			if pkg == "" {
+				t.Fatalf("no memcache to install: %+v", mods.Extensions)
+			}
+			f.agent.InstallFails = map[string]string{pkg: failed}
+			if c.gone {
+				f.agent.InstallFails = nil
+				f.agent.SetBefore(func(p string, body []byte) {
+					var req agent.PkgRequest
+					if p == "/v1/pkg" && json.Unmarshal(body, &req) == nil && req.Action == "install" {
+						panic(http.ErrAbortHandler)
+					}
+				})
+				t.Cleanup(func() { f.agent.SetBefore(nil) })
+			}
+			if !c.in {
+				f.agent.NotInstalled = map[string]bool{pkg: true}
+			}
+			var out struct{ Detail string }
+			f.call(http.MethodPost, "/php/versions/8.4/extensions", map[string]any{"name": "memcache", "enabled": true}, http.StatusBadGateway, &out)
+			if got := f.agent.UnitAction(l.FPMService) != ""; got != c.reloaded {
+				t.Errorf("reloaded: %v, want %v (%q)", got, c.reloaded, f.agent.UnitAction(l.FPMService))
+			}
+			if !c.gone && !strings.Contains(out.Detail, failed) || c.says != "" && !strings.Contains(out.Detail, c.says) || c.saysNot != "" && strings.Contains(out.Detail, c.saysNot) {
+				t.Errorf("the error: %s", out.Detail)
+			}
+		})
 	}
 }
 

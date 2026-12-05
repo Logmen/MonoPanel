@@ -28,9 +28,10 @@ import (
 // there, under pkgMu and after every other run of the package manager is
 // over (waitPkgRuns), and names the units in the run's environment
 // (KeepFPMEnv), so that the policy holds nothing for anybody else. An
-// administrator's policy-rc.d is moved aside for the run
-// (policyRCDSavedPath), asked by the panel's for everything the panel's
-// does not forbid, and put back after the run; without one the panel's
+// administrator's policy-rc.d is kept aside for the run
+// (policyRCDSavedPath), with no moment without a policy in place, asked by
+// the panel's for everything the panel's does not forbid, and put back
+// after the run, the same file; without one the panel's
 // answers as invoke-rc.d decides without a policy. Should the agent stop in
 // the middle of the run, its next start (once no run is going) or its next
 // run of the package manager puts things back (restorePolicyRCD): the
@@ -47,7 +48,7 @@ var (
 )
 
 // policyRCDStep is called as putPolicyRCD and restorePolicyRCD go, after
-// each step ("looked", "put back", "moved aside"); an error fails the step.
+// each step ("looked", "put back", "kept aside"); an error fails the step.
 // Tests have somebody else write a policy there meanwhile, or a step fail.
 var policyRCDStep = func(step string) error { return nil }
 
@@ -59,8 +60,8 @@ const policyRCDMark = "# MonoPanel: the policy of the panel's own runs of apt-ge
 // try-restart, reload or force-reload of a php-fpm KeepFPMEnv names while
 // that php-fpm runs; a start, and anything asked of a php-fpm that does not
 // run — a branch being installed, one an administrator stopped — goes on
-// as without it. Every other answer is the administrator's policy's, moved
-// to policyRCDSavedPath for the run, which decides for every other service
+// as without it. Every other answer is the administrator's policy's, kept
+// as policyRCDSavedPath for the run, which decides for every other service
 // as before, and whose 101 stands for php-fpm as well; without one, 0 — but
 // 101 for an action invoke-rc.d puts in parentheses, which it does when its
 // own check refuses the action (a unit neither enabled nor running), and a
@@ -78,7 +79,7 @@ const PolicyRCD = `#!/bin/sh
 # php-fpm runs, the packages' scripts do not stop, restart or reload it: a
 # restart cuts the requests that run, and the panel reloads the branch itself
 # once the run is over, which lets them finish. Everything else goes to the
-# policy-rc.d that was here before the run, which the agent moved to
+# policy-rc.d that was here before the run, which the agent keeps as
 # /usr/sbin/policy-rc.d.monopanel-saved, or is decided as without one. After
 # the run the agent puts that one back, or removes this file; should the
 # agent stop in the middle, it does so at its next start or run of apt-get.
@@ -150,7 +151,8 @@ func exists(path string) (bool, error) {
 	return err == nil, err
 }
 
-// renameat2 is unix.Renameat2; tests take RENAME_NOREPLACE away.
+// renameat2 is unix.Renameat2; tests take RENAME_NOREPLACE and
+// RENAME_EXCHANGE away.
 var renameat2 = unix.Renameat2
 
 // renameNoReplace renames old to new unless new exists: an administrator's
@@ -167,41 +169,28 @@ func renameNoReplace(oldPath, newPath string) error {
 	return os.Rename(oldPath, newPath)
 }
 
-// putPolicyRCD puts the panel's policy in place for a run: what an earlier
-// agent left is put back first, an administrator's policy is moved aside,
-// and the panel's is written next to it and renamed into place, so that no
-// script reads half of it. When it fails, what it did is undone.
-func (s *Server) putPolicyRCD() error {
-	if err := s.restorePolicyRCD(); err != nil {
-		return err
-	}
-	if err := policyRCDStep("put back"); err != nil {
-		return err
-	}
-	dir := filepath.Dir(policyRCDPath)
-	saved := false
-	if there, err := exists(policyRCDPath); err != nil {
-		return err
-	} else if there {
-		if err := renameNoReplace(policyRCDPath, policyRCDSavedPath); err != nil {
-			return fmt.Errorf("moving the administrator's policy aside: %w", err)
-		}
-		saved = true
-	}
-	undo := func(err error) error {
-		if saved {
-			if rerr := renameNoReplace(policyRCDSavedPath, policyRCDPath); rerr != nil {
-				return errors.Join(err, fmt.Errorf("the administrator's policy-rc.d stays as %s: %w", policyRCDSavedPath, rerr))
-			}
-		}
-		return err
-	}
-	if err := policyRCDStep("moved aside"); err != nil {
-		return undo(err)
-	}
-	f, err := os.CreateTemp(dir, ".policy-rc.d.monopanel-*")
+// sameFile tells whether a and b are names of one file; a link is not
+// followed.
+func sameFile(a, b string) bool {
+	sa, err := os.Lstat(a)
 	if err != nil {
-		return undo(err)
+		return false
+	}
+	sb, err := os.Lstat(b)
+	return err == nil && os.SameFile(sa, sb)
+}
+
+// errPolicyRCDReplaced is somebody else's policy-rc.d put in place while the
+// agent put the panel's there.
+var errPolicyRCDReplaced = errors.New("somebody else put a policy-rc.d in place meanwhile")
+
+// writePanelPolicyRCD writes the panel's policy next to policyRCDPath under
+// a name of its own, executable and on disk, for a rename to put it in
+// place whole: no script reads half of it.
+func writePanelPolicyRCD() (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(policyRCDPath), ".policy-rc.d.monopanel-*")
+	if err != nil {
+		return "", err
 	}
 	tmp := f.Name()
 	_, err = f.WriteString(PolicyRCD)
@@ -214,29 +203,107 @@ func (s *Server) putPolicyRCD() error {
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil {
-		err = renameNoReplace(tmp, policyRCDPath)
-	}
 	if err != nil {
 		os.Remove(tmp) //nolint:errcheck // a half-written policy is no policy
+		return "", err
+	}
+	return tmp, nil
+}
+
+// dropPolicyRCDCopy removes what is left under the name the panel's policy
+// is written under (writePanelPolicyRCD): a copy of the panel's, or a second
+// name of the administrator's policy kept aside — what putPolicyRCD's
+// exchange leaves there, or an agent stopped before it removed it. Anything
+// else stays.
+func dropPolicyRCDCopy(tmp string) {
+	if ours, _ := isPanelPolicyRCD(tmp); ours || sameFile(tmp, policyRCDSavedPath) {
+		os.Remove(tmp) //nolint:errcheck // a copy nothing runs
+	}
+}
+
+// putPolicyRCD puts the panel's policy in place for a run: what an earlier
+// agent left is put back first, and the panel's is written next to the
+// place. An administrator's policy gets a second name first — a hard link,
+// of the link itself when it is one —, policyRCDSavedPath, and the panel's
+// then takes the place of it in one step (RENAME_EXCHANGE): a script that
+// asks meanwhile finds one policy or the other, never none, and an agent
+// stopped in between leaves the administrator's in place. When it fails,
+// what it did is undone; nothing of anybody's is written over.
+func (s *Server) putPolicyRCD() error {
+	if err := s.restorePolicyRCD(); err != nil {
+		return err
+	}
+	if err := policyRCDStep("put back"); err != nil {
+		return err
+	}
+	tmp, err := writePanelPolicyRCD()
+	if err != nil {
+		return err
+	}
+	defer dropPolicyRCDCopy(tmp)
+	if there, err := exists(policyRCDPath); err != nil {
+		return err
+	} else if !there {
+		return renameNoReplace(tmp, policyRCDPath)
+	}
+	if err := unix.Linkat(unix.AT_FDCWD, policyRCDPath, unix.AT_FDCWD, policyRCDSavedPath, 0); err != nil {
+		return fmt.Errorf("keeping the administrator's policy-rc.d as %s: %w", policyRCDSavedPath, err)
+	}
+	// undo takes the second name away again while it is one: the
+	// administrator's stays where it is. When somebody else's took its
+	// place meanwhile, the administrator's stays aside for an administrator
+	// to look at.
+	undo := func(err error) error {
+		if !sameFile(policyRCDPath, policyRCDSavedPath) {
+			return errors.Join(err, fmt.Errorf("the administrator's policy-rc.d stays as %s", policyRCDSavedPath))
+		}
+		if rerr := os.Remove(policyRCDSavedPath); rerr != nil {
+			return errors.Join(err, rerr)
+		}
+		return err
+	}
+	if err := policyRCDStep("kept aside"); err != nil {
 		return undo(err)
 	}
-	return nil
+	err = renameat2(unix.AT_FDCWD, tmp, unix.AT_FDCWD, policyRCDPath, unix.RENAME_EXCHANGE)
+	switch {
+	case errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS):
+		// A file system without RENAME_EXCHANGE: over the administrator's
+		// at once, while it is the one kept aside.
+		if !sameFile(policyRCDPath, policyRCDSavedPath) {
+			return undo(errPolicyRCDReplaced)
+		}
+		if err := os.Rename(tmp, policyRCDPath); err != nil {
+			return undo(err)
+		}
+		return nil
+	case err != nil:
+		return undo(err)
+	}
+	// tmp is the policy that was in place now: the administrator's, a second
+	// name of the one kept aside, which the deferred drop removes — unless
+	// somebody else's took its place between the two steps, which goes back.
+	if sameFile(tmp, policyRCDSavedPath) {
+		return nil
+	}
+	if err := renameat2(unix.AT_FDCWD, tmp, unix.AT_FDCWD, policyRCDPath, unix.RENAME_EXCHANGE); err != nil {
+		return fmt.Errorf("%w, and it could not go back: it is %s now, the panel's is in place: %w", errPolicyRCDReplaced, tmp, err)
+	}
+	return undo(errPolicyRCDReplaced)
 }
 
 // restorePolicyRCD puts things back as they were before the panel's policy:
-// the administrator's moved aside back in place (over the panel's), or the
-// panel's removed when there was none, and a copy of the panel's an agent
-// stopped in the middle of writing removed. A policy somebody else put in
-// place meanwhile stays, and so does the administrator's moved aside then,
-// for an administrator to look at: nothing of theirs is written over.
+// the administrator's kept aside back in place (over the panel's), or the
+// panel's removed when there was none; what an agent stopped in the middle
+// of putPolicyRCD left — a copy of the panel's, a second name of the
+// administrator's — is removed. A policy somebody else put in place
+// meanwhile stays, and so does the administrator's kept aside then, for an
+// administrator to look at: nothing of theirs is written over.
 func (s *Server) restorePolicyRCD() error {
 	dir := filepath.Dir(policyRCDPath)
 	if tmps, _ := filepath.Glob(filepath.Join(dir, ".policy-rc.d.monopanel-*")); len(tmps) > 0 {
 		for _, t := range tmps {
-			if ours, _ := isPanelPolicyRCD(t); ours {
-				os.Remove(t) //nolint:errcheck // a copy nothing runs
-			}
+			dropPolicyRCDCopy(t)
 		}
 	}
 	saved, err := exists(policyRCDSavedPath)
@@ -257,8 +324,17 @@ func (s *Server) restorePolicyRCD() error {
 		}
 	case err != nil:
 		return err
+	case saved && sameFile(policyRCDPath, policyRCDSavedPath):
+		// An agent stopped between the two steps of putPolicyRCD: the
+		// administrator's is in place — whatever it says, as the panel's
+		// is never linked —, and its second name goes.
+		if err := os.Remove(policyRCDSavedPath); err != nil {
+			return err
+		}
+		s.log.Info("the second name the panel gave the administrator's policy-rc.d is removed", "path", policyRCDSavedPath)
+		return nil
 	case !ours && saved:
-		return fmt.Errorf("%s is not the panel's, and the policy-rc.d the panel moved aside is still %s: both are left as they are", policyRCDPath, policyRCDSavedPath)
+		return fmt.Errorf("%s is not the panel's, and the policy-rc.d the panel kept aside is still %s: both are left as they are", policyRCDPath, policyRCDSavedPath)
 	case !ours:
 		return nil
 	case saved:
