@@ -60,7 +60,10 @@ expect ' mail=none$' 'sendmail' '^PHP sites send mail through /usr/sbin/sendmail
 # (no order and no job, earlyDNSWait), and the line stays. Only on the
 # FASTPANEL target of full-run.sh's sources stage, and only in that form:
 # an imported certificate below the minimum, or one without auto-renew,
-# still fails the run. The cure is at the source: sources.sh renew
-# fastpanel <a VM with 0.9.16 or later> gives it a P-384 certificate (a new
-# record there orders ec384), and then checks.sh says this rule can go.
+# still fails the run, and so does the line once the certificate is within
+# 30 days of its end ("renew within 30 days with …": the ordinary renewal
+# takes it then, and its failure is one). The cure is at the source:
+# sources.sh renew fastpanel <a VM with 0.9.16 or later> gives it a P-384
+# certificate (a new record there orders ec384), and then checks.sh says
+# this rule can go.
 expect '^rocky9 [^ ]+ deploy ' 'certificate minimum' '^[0-9]+ below ECDSA P-384 / RSA-3072: [0-9]+ renewed ahead of time by the panel, a few a day( \([0-9]+ not renewed on the last try, which waits a week: mp ssl list says why\))?$' "the FASTPANEL source's Let's Encrypt certificate (P-256, sources.sh under 0.9.15) migrated with auto-renew: renewed early once its name points here, which on the testbed it never does (sources.sh renew fastpanel from a 0.9.16 VM makes it P-384)"

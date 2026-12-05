@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -82,6 +83,9 @@ func (f *fakeSystemd) Reload(_ context.Context, unit string) error  { return f.j
 func (f *fakeSystemd) Restart(_ context.Context, unit string) error { return f.job("restart", unit) }
 func (f *fakeSystemd) ReloadOrRestart(_ context.Context, unit string) error {
 	return f.job("reload-or-restart", unit)
+}
+func (f *fakeSystemd) ReloadOrTryRestart(_ context.Context, unit string) error {
+	return f.job("try-reload-or-restart", unit)
 }
 func (f *fakeSystemd) Enable(_ context.Context, unit string) error  { return f.job("enable", unit) }
 func (f *fakeSystemd) Disable(_ context.Context, unit string) error { return f.job("disable", unit) }
@@ -294,19 +298,29 @@ func TestStartLimitRetryPassesTheChecksAgain(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
 		name string
-		call func(s *Server) error
+		call func(s *Server, allowed string) error
+		// gone: the answer says that the paths are removed.
+		gone bool
 	}{
-		{"service", func(s *Server) error {
+		{"service", func(s *Server, _ string) error {
 			_, err := s.service(ctx, &ServiceRequest{Unit: unit, Action: "restart"})
 			return err
-		}},
-		{"config/apply", func(s *Server) error {
+		}, false},
+		{"config/apply", func(s *Server, _ string) error {
 			_, err := s.applyConfigSet(ctx, &ApplyConfigSetRequest{Reload: []string{unit}, Force: true})
 			return err
-		}},
+		}, false},
+		{"paths/remove", func(s *Server, allowed string) error {
+			old := filepath.Join(allowed, "old.conf")
+			if err := os.WriteFile(old, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := s.removePaths(ctx, &RemovePathsRequest{Paths: []string{old}, Reload: []string{unit}})
+			return err
+		}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			s, run, _, _ := startLimitHost(t)
+			s, run, allowed, _ := startLimitHost(t)
 			php := filepath.Join(run, "php")
 			sd := withFakeSystemd(t)
 			sd.script(unit, hit)
@@ -316,9 +330,12 @@ func TestStartLimitRetryPassesTheChecksAgain(t *testing.T) {
 				}
 			}
 			defer os.Chmod(php, 0o755) //nolint:errcheck // the test's own directory
-			err := c.call(s)
+			err := c.call(s, allowed)
 			if agentStatus(err) != http.StatusForbidden || !strings.Contains(err.Error(), php) || !strings.Contains(err.Error(), "refusing to start, restart or reload "+unit) {
 				t.Fatalf("got %v, want the refusal of the trees", err)
+			}
+			if gone := strings.Contains(err.Error(), "paths removed but reload of "+unit+" refused"); gone != c.gone {
+				t.Errorf("the answer says the paths are gone: %v, want %v: %v", gone, c.gone, err)
 			}
 			if got := sd.asked(); strings.Contains(got, "reset-failed") || strings.Count(got, unit) != 1 {
 				t.Fatalf("asked systemd: %s", got)
@@ -365,5 +382,60 @@ func TestStartLimitRetryNeverMountsAShare(t *testing.T) {
 	}
 	if err := h.s.vetStart(ctx, unit, "restart"); agentStatus(err) != http.StatusForbidden {
 		t.Fatalf("the check before the retry: %v, want a refusal", err)
+	}
+}
+
+// A try-reload (sshd's drop-ins) is systemd's try-reload-or-restart: a
+// unit that runs is reloaded, one an administrator stopped stays stopped —
+// systemd starts nothing for it — and reads the files at its next start.
+// It is the job config/apply runs for those units and no other, after the
+// reloads and restarts, once more after a refusal for the start limit, and
+// a failure is "files applied but reload failed" with the files in place;
+// with no file changed and no force, nothing runs at all.
+func TestConfigApplyTryReload(t *testing.T) {
+	ctx := context.Background()
+	s, _, allowed, _ := startLimitHost(t)
+	sd := withFakeSystemd(t)
+	conf := filepath.Join(allowed, "30-kex.conf")
+	res, err := s.applyConfigSet(ctx, &ApplyConfigSetRequest{Files: []FileSpec{{Path: conf, Content: "a"}}, Reload: []string{"nginx.service"}, TryReload: []string{"sshd.service"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sd.asked(); got != "reload-or-restart nginx.service, try-reload-or-restart sshd.service" {
+		t.Errorf("asked systemd: %s", got)
+	}
+	if strings.Join(res.Reloaded, " ") != "nginx.service sshd.service" {
+		t.Errorf("reloaded: %v", res.Reloaded)
+	}
+
+	sd = withFakeSystemd(t)
+	if _, err := s.applyConfigSet(ctx, &ApplyConfigSetRequest{Files: []FileSpec{{Path: conf, Content: "a"}}, TryReload: []string{"sshd.service"}}); err != nil || sd.asked() != "" {
+		t.Errorf("an unchanged file reloads nothing: %v %q", err, sd.asked())
+	}
+	if _, err := s.applyConfigSet(ctx, &ApplyConfigSetRequest{TryReload: []string{"sshd.service"}, Force: true}); err != nil || sd.asked() != "try-reload-or-restart sshd.service" {
+		t.Errorf("forced: %v %q", err, sd.asked())
+	}
+
+	sd = withFakeSystemd(t)
+	sd.script("sshd.service", fakeJob{"failed", "start-limit-hit"})
+	if _, err := s.applyConfigSet(ctx, &ApplyConfigSetRequest{Files: []FileSpec{{Path: conf, Content: "b"}}, TryReload: []string{"sshd.service"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := sd.asked(); got != "try-reload-or-restart sshd.service, reset-failed sshd.service, try-reload-or-restart sshd.service" {
+		t.Errorf("after a refusal for the start limit: %s", got)
+	}
+
+	sd = withFakeSystemd(t)
+	sd.script("sshd.service", fakeJob{"failed", "exit-code"})
+	_, err = s.applyConfigSet(ctx, &ApplyConfigSetRequest{Files: []FileSpec{{Path: conf, Content: "c"}}, TryReload: []string{"sshd.service"}})
+	var ae *Error
+	if !errors.As(err, &ae) || !strings.HasPrefix(ae.Message, "files applied but reload failed") {
+		t.Fatalf("a reload that failed: %v", err)
+	}
+	if b, _ := os.ReadFile(conf); string(b) != "c" {
+		t.Errorf("the file is not in place: %q", b)
+	}
+	if _, err := s.applyConfigSet(ctx, &ApplyConfigSetRequest{TryReload: []string{"sshd.service"}}); err != nil {
+		t.Errorf("a try-reload alone is a config set: %v", err)
 	}
 }

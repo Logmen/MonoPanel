@@ -149,17 +149,19 @@ func TestCertSerialMigration(t *testing.T) {
 	}
 }
 
-// The cert_key_minimum migration moves the key an ACME record orders next up
-// to the minimum (ec256 → ec384, rsa2048 → rsa3072) and leaves imported and
-// self-signed records with the key they have; a second run changes nothing.
+// The cert_key_minimum migration changes nothing: every record keeps the
+// key type it has — a panel up to 0.9.15, back after a downgrade, refuses
+// to renew a record whose type it does not know (ec384, rsa3072), and the
+// order moves the type up to the minimum instead. A second run changes
+// nothing either.
 func TestCertKeyTypeMigration(t *testing.T) {
 	ctx := context.Background()
 	db := openTest(t)
 	rows := []struct{ name, kind, key, want string }{
-		{"a.example.com", CertKindACME, "ec256", "ec384"},
-		{"b.example.com", CertKindACME, "rsa2048", "rsa3072"},
+		{"a.example.com", CertKindACME, "ec256", "ec256"},
+		{"b.example.com", CertKindACME, "rsa2048", "rsa2048"},
 		{"c.example.com", CertKindACME, "rsa4096", "rsa4096"},
-		{"d.example.com", CertKindACME, "ec384", "ec384"},
+		{"d.example.com", CertKindACME, "ec384", ""},
 		{"e.example.com", CertKindCustom, "ec256", "ec256"},
 		{"f.example.com", CertKindCustom, "rsa2048", "rsa2048"},
 		{"g.example.com", CertKindSelfSigned, "ec256", "ec256"},
@@ -179,6 +181,10 @@ func TestCertKeyTypeMigration(t *testing.T) {
 		}
 		if err := db.migrate(ctx); err != nil {
 			t.Fatal(err)
+		}
+		var n int
+		if err := db.SQL().QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE name LIKE '%\_cert\_key\_minimum.sql' ESCAPE '\'`).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("the migration's version row: %d %v", n, err)
 		}
 		for _, r := range rows {
 			if c, err := db.GetCertificateByName(ctx, r.name); err != nil || c.KeyType != r.want {

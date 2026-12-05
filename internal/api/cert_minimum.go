@@ -71,10 +71,16 @@ func (s *Server) certLeafKey(c *store.Certificate) (name string, ok bool, err er
 
 // decorateCertKeys fills the computed key fields of certificates: the key
 // the certificate has, whether it is below the minimum, and whether the
-// renewal loop replaces it ahead of time.
+// renewal loop replaces it ahead of time; and, in KeyType, the key type an
+// ACME record orders next (orderKeyTypeOf) — a record of an older panel
+// keeps its ec256 or rsa2048 in the store (recordKeyType), which is not what
+// it orders. Decorated records are shown, never stored.
 func (s *Server) decorateCertKeys(ctx context.Context, certs []*store.Certificate) {
 	early := s.earlyRenewalOn(ctx)
 	for _, c := range certs {
+		if c.Kind == store.CertKindACME {
+			c.KeyType = orderKeyTypeOf(c)
+		}
 		name, ok, err := s.certLeafKey(c)
 		if err != nil || name == "" {
 			continue
@@ -154,7 +160,7 @@ func (s *Server) renewEarly(ctx context.Context, now time.Time) int {
 			continue
 		}
 		queued++
-		s.log.Info("early renewal scheduled: the key is below the minimum", "cert", c.Name, "key", acme.KeyTypeText(c.LeafKey), "minimum", acme.Minimum, "orders", acme.KeyTypeText(c.KeyType))
+		s.log.Info("early renewal scheduled: the key is below the minimum", "cert", c.Name, "key", acme.KeyTypeText(c.LeafKey), "minimum", acme.Minimum, "orders", acme.KeyTypeText(orderKeyTypeOf(c)))
 	}
 	if queued > 0 {
 		if err := s.db.SetSetting(ctx, settingEarlyRenewalLast, now.UTC().Format(time.RFC3339)); err != nil {
@@ -244,6 +250,33 @@ func orderKeyTypeOf(c *store.Certificate) string {
 		return canon
 	}
 	return acme.OrderKeyType(c.KeyType)
+}
+
+// legacyKeyType is what an empty key type meant up to 0.9.15, and what such
+// a panel's store wrote for it: ECDSA P-256.
+const legacyKeyType = "ec256"
+
+// recordKeyType is the key type a record keeps when the panel orders its
+// certificate again — a renewal, an early renewal, a site's certificate
+// extended to a new alias, the mail host's: the one it has. A record of a
+// panel up to 0.9.15 says ec256 or rsa2048, and such a panel — back after
+// a downgrade, which restores its binary and not the database — refuses
+// any other type; the order moves it up to the minimum (orderKeyTypeOf)
+// and stores nothing of that. An empty one is kept as the old default
+// (the store would make it the new one); one no order may name — an
+// imported record's ec521 — becomes the one it orders; a new record
+// (nil) gets the default.
+func recordKeyType(c *store.Certificate) string {
+	switch {
+	case c == nil:
+		return acme.DefaultKeyType
+	case c.KeyType == "":
+		return legacyKeyType
+	}
+	if _, _, err := acme.NormalizeKeyType(c.KeyType); err == nil {
+		return c.KeyType
+	}
+	return orderKeyTypeOf(c)
 }
 
 // importedKeyType is the key type an imported certificate's record gets:

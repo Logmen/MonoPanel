@@ -173,13 +173,14 @@ func walkErr(what string, err error) *Error {
 }
 
 func (s *Server) applyConfigSet(ctx context.Context, req *ApplyConfigSetRequest) (*ApplyConfigSetResponse, error) {
-	if len(req.Files) == 0 && len(req.Reload) == 0 && len(req.Restart) == 0 && len(req.Validate) == 0 {
+	if len(req.Files) == 0 && len(req.Reload) == 0 && len(req.Restart) == 0 && len(req.TryReload) == 0 && len(req.Validate) == 0 {
 		return nil, &Error{Status: http.StatusBadRequest, Message: "empty config set"}
 	}
-	if err := checkUnits("restart", req.Reload, req.Restart); err != nil {
+	// A try-reload starts nothing: whatever a reload may name, it may.
+	if err := checkUnits("restart", req.Reload, req.Restart, req.TryReload); err != nil {
 		return nil, err
 	}
-	if err := s.vetMountReloads(req.Reload, req.Restart); err != nil {
+	if err := s.vetMountReloads(req.Reload, req.Restart, req.TryReload); err != nil {
 		return nil, err
 	}
 	contents := make([][]byte, len(req.Files))
@@ -229,7 +230,7 @@ func (s *Server) applyConfigSet(ctx context.Context, req *ApplyConfigSetRequest)
 	// php-fpm, nginx and Apache act as root, by name, on paths in the
 	// php-fpm socket directory and the site log tree: not while those are
 	// someone else's (roottrees.go). Vetted before anything is written.
-	if err := s.vetRootDaemonTrees(ctx, append(append([]string{}, req.Reload...), req.Restart...), req.Validate); err != nil {
+	if err := s.vetRootDaemonTrees(ctx, append(append(append([]string{}, req.Reload...), req.Restart...), req.TryReload...), req.Validate); err != nil {
 		return nil, err
 	}
 	tx := s.newFileTx()
@@ -251,7 +252,7 @@ func (s *Server) applyConfigSet(ctx context.Context, req *ApplyConfigSetRequest)
 		if err := s.prepareValidator(argv); err != nil {
 			s.log.Warn("config validation: cannot prepare the check", "validator", argv[0], "err", err)
 		}
-		out, err := runArgv(ctx, nil, argv...)
+		out, err := s.runCheck(ctx, argv)
 		if err != nil {
 			tx.rollback()
 			s.log.Warn("config validation failed; rolled back", "origin", req.Origin, "validator", argv[0], "err", err)
@@ -265,7 +266,7 @@ func (s *Server) applyConfigSet(ctx context.Context, req *ApplyConfigSetRequest)
 	if len(resp.Written) == 0 && !req.Force {
 		return resp, nil
 	}
-	if len(req.Reload)+len(req.Restart) > 0 {
+	if len(req.Reload)+len(req.Restart)+len(req.TryReload) > 0 {
 		conn, err := connectSystemd(ctx)
 		if err != nil {
 			return nil, &Error{Message: "files applied but systemd is unreachable", Output: err.Error()}
@@ -281,6 +282,12 @@ func (s *Server) applyConfigSet(ctx context.Context, req *ApplyConfigSetRequest)
 		for _, u := range req.Restart {
 			if err := s.startUnit(ctx, conn, "restart", u); err != nil {
 				return nil, appliedButFailed("restart", err)
+			}
+			resp.Reloaded = append(resp.Reloaded, u)
+		}
+		for _, u := range req.TryReload {
+			if err := s.startUnit(ctx, conn, "try-reload-or-restart", u); err != nil {
+				return nil, appliedButFailed("reload", err)
 			}
 			resp.Reloaded = append(resp.Reloaded, u)
 		}

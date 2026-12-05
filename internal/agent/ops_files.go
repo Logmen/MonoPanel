@@ -831,14 +831,21 @@ func (s *Server) removePaths(ctx context.Context, req *RemovePathsRequest) (*Rem
 		if err := s.prepareValidator(argv); err != nil {
 			s.log.Warn("validation after removal: cannot prepare the check", "validator", argv[0], "err", err)
 		}
-		if out, err := runArgv(ctx, nil, argv...); err != nil {
-			return nil, &Error{Status: http.StatusUnprocessableEntity, Message: "validation failed after removal: " + strings.Join(argv, " "), Output: out}
+		if out, err := s.runCheck(ctx, argv); err != nil {
+			// The paths are gone, and nothing puts them back: the answer
+			// starts "paths removed but" then, as config/apply's "files
+			// applied but", for a caller that puts back what it removed.
+			msg := "validation failed after removal: "
+			if len(resp.Removed) > 0 {
+				msg = "paths removed but validation failed: "
+			}
+			return nil, &Error{Status: http.StatusUnprocessableEntity, Message: msg + strings.Join(argv, " "), Output: out}
 		}
 	}
 	if len(req.Reload) > 0 && len(resp.Removed) > 0 {
 		conn, err := connectSystemd(ctx)
 		if err != nil {
-			return nil, &Error{Message: "systemd unreachable", Output: err.Error()}
+			return nil, &Error{Message: "paths removed but systemd is unreachable", Output: err.Error()}
 		}
 		defer conn.Close()
 		for _, u := range req.Reload {
@@ -846,9 +853,10 @@ func (s *Server) removePaths(ctx context.Context, req *RemovePathsRequest) (*Rem
 			if err := s.startUnit(ctx, conn, "reload-or-restart", u); err != nil {
 				var ae *Error
 				if errors.As(err, &ae) {
-					return nil, ae // the checks before the retry refused it
+					// The checks before the retry refused it.
+					return nil, &Error{Status: ae.Status, Message: "paths removed but reload of " + u + " refused: " + ae.Message, Output: ae.Output}
 				}
-				return nil, &Error{Message: "reload " + u, Output: err.Error()}
+				return nil, &Error{Message: "paths removed but reload of " + u + " failed", Output: err.Error()}
 			}
 		}
 	}

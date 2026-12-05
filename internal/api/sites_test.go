@@ -11,10 +11,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"monopanel/internal/agent"
 	"monopanel/internal/agent/agenttest"
 	"monopanel/internal/auth"
 	"monopanel/internal/config"
@@ -84,7 +86,7 @@ func newFixture(t *testing.T, tweak func(*config.Config)) *siteFixture {
 	s.hostRoot = t.TempDir()
 	// Nor its FIPS mode and crypto policy the key exchange policy (none
 	// here), and the doctor's handshakes dial none of its ports.
-	s.fipsFile, s.cryptoPolicySSH = filepath.Join(cfg.RunDir, "fips_enabled"), filepath.Join(cfg.RunDir, "opensshserver.config")
+	s.fipsFile, s.cryptoPolicyState, s.cryptoPolicySSH = filepath.Join(cfg.RunDir, "fips_enabled"), filepath.Join(cfg.RunDir, "crypto-policy-state"), filepath.Join(cfg.RunDir, "opensshserver.config")
 	s.tlsProbe = func(context.Context, tlsProbeTarget) (string, error) {
 		return "", &probeDialError{errors.New("no TLS server behind the fake agent")}
 	}
@@ -435,6 +437,110 @@ func TestSiteCustomNginxValidatedAndRolledBack(t *testing.T) {
 	}
 	delete(f.agent.Fail, "/v1/config/apply")
 	delete(f.agent.FailStatus, "/v1/config/apply")
+}
+
+// nginx -t passes directives whose reload nginx's master does not take — a
+// listen on a port another program holds (nginx -t binds none) — and the
+// agent says so after the file is written ("files applied but …"). The
+// previous version goes back with a reload of its own, and the answer says
+// "restored" only when it is: told so, an administrator leaves directives
+// alone that nginx refuses, every later reload of nginx is refused, and its
+// next start fails. The same for a removal of the directives.
+func TestSiteCustomNginxReloadRefused(t *testing.T) {
+	f := newSiteFixture(t)
+	site := f.createSite(map[string]any{"domain": "custom.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	customPath := "/etc/nginx/monopanel/sites/custom.example.com.d/custom.conf"
+	kept := agent.NginxKeptConfig + ": no new worker within 15s of the reload; nginx's error log says why"
+	// refuse has the master refuse every reload while the file holds bad,
+	// and take the others; always, every reload.
+	refuse := func(bad string, always bool) {
+		f.agent.SetBefore(func(p string, body []byte) {
+			if p != "/v1/config/apply" && p != "/v1/paths/remove" {
+				return
+			}
+			f.agent.SetRestartFails("nginx.service", "")
+			if always || (p == "/v1/config/apply" && bad != "" && strings.Contains(string(body), bad)) || (p == "/v1/paths/remove" && bad == "") {
+				f.agent.SetRestartFails("nginx.service", kept)
+			}
+		})
+	}
+	t.Cleanup(func() { f.agent.SetBefore(nil) })
+	put := func(custom string) string {
+		t.Helper()
+		var msg struct {
+			Detail string `json:"detail"`
+		}
+		f.call(http.MethodPut, "/sites/"+site.Domain+"/nginx", map[string]any{"custom": custom}, http.StatusUnprocessableEntity, &msg)
+		return msg.Detail
+	}
+	file := func() string {
+		got, _ := f.agent.File(customPath)
+		return got
+	}
+
+	// No directives before: the file goes again, and nginx takes that.
+	refuse("listen 3000;", false)
+	if got := put("listen 3000;"); !strings.HasPrefix(got, "nginx did not take the configuration on reload, although nginx -t passed (previous version restored") || !strings.Contains(got, agent.NginxKeptConfig) {
+		t.Errorf("answer: %q", got)
+	}
+	if got := file(); got != "" || !slices.Contains(f.agent.Removed(), customPath) {
+		t.Errorf("the directives stay: %q", got)
+	}
+
+	// The master refuses the removal's reload as well: the file is gone,
+	// and the answer says that nginx did not take that either.
+	refuse("", true)
+	if got := put("listen 3000;"); !strings.Contains(got, "; the previous version is back in place, but nginx did not take that reload either") || strings.Contains(got, "restored") {
+		t.Errorf("answer: %q", got)
+	}
+	if got := file(); got != "" {
+		t.Errorf("the directives stay: %q", got)
+	}
+
+	// The previous version cannot be put back: the answer says the new
+	// directives are in place.
+	refuse("listen 3000;", false)
+	f.agent.Fail["/v1/paths/remove"] = "remove: input/output error"
+	if got := put("listen 3000;"); !strings.Contains(got, ", and putting the previous version back failed: the new directives are still in place") || strings.Contains(got, "restored") {
+		t.Errorf("answer: %q", got)
+	}
+	if got := file(); got != "listen 3000;\n" {
+		t.Errorf("the file: %q", got)
+	}
+	delete(f.agent.Fail, "/v1/paths/remove")
+
+	// Directives before: they go back.
+	f.hostFiles(map[string][]byte{customPath: []byte("add_header X-Old 1 always;\n")})
+	refuse("listen 3000;", false)
+	if got := put("listen 3000;"); !strings.Contains(got, "(previous version restored") {
+		t.Errorf("answer: %q", got)
+	}
+	if got := file(); got != "add_header X-Old 1 always;\n" {
+		t.Errorf("the file: %q", got)
+	}
+
+	// Their removal whose reload the master refuses: they go back.
+	refuse("", false)
+	if got := put(""); !strings.HasPrefix(got, "nginx did not take the configuration without the directives (previous version restored") {
+		t.Errorf("answer: %q", got)
+	}
+	if got := file(); got != "add_header X-Old 1 always;\n" {
+		t.Errorf("the file after the removal: %q", got)
+	}
+	// … and when they cannot go back, the answer says they are gone.
+	refuse("", false)
+	f.agent.Fail["/v1/config/apply"] = "write: no space left on device"
+	if got := put(""); !strings.Contains(got, ", and putting the previous version back failed: the directives stay removed") {
+		t.Errorf("answer: %q", got)
+	}
+	delete(f.agent.Fail, "/v1/config/apply")
+	// A removal refused before anything went is the agent's answer alone.
+	f.agent.SetBefore(nil)
+	f.agent.Fail["/v1/paths/remove"] = "remove: operation not permitted"
+	if got := put(""); got != "remove: operation not permitted: remove: operation not permitted" {
+		t.Errorf("answer: %q", got)
+	}
+	delete(f.agent.Fail, "/v1/paths/remove")
 }
 
 // Смена ветки PHP: пул старой версии удаляется, и её мастер перезапускается

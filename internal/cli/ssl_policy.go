@@ -59,12 +59,29 @@ func tlsEndpointText(name string) string {
 }
 
 // tlsDetailText is an endpoint's detail in the terminal's language. The
-// API's sentence is English; for an endpoint the host's versions keep from
-// the hybrid, its reason, version and upgrade say the same, and the Russian
-// text is made of them (as the Web UI does). A refusal or an
-// administrator's setting is the service's own words: those stay.
+// API's sentence is English; where the endpoint has a reason — the host's
+// versions keep it from the hybrid, sshd offers one of its own, the panel's
+// list is not applied yet, nginx needs a restart or refuses its
+// configuration on reload — its reason, version,
+// group and upgrade say the same, and the Russian text is made of them (as
+// the Web UI does). A refusal or an administrator's setting is the
+// service's own words: those stay.
 func tlsDetailText(e apitypes.TLSEndpoint) string {
-	if e.State != "unavailable" || !i18n.RU() {
+	if !i18n.RU() {
+		return e.Detail
+	}
+	switch {
+	case e.State == "off" && e.Reason == "own":
+		return fmt.Sprintf(T("сервер сам предлагает %s", "the server's own list offers %s"), e.Group)
+	case e.State == "refused" && e.Reason == "pending":
+		return T("sshd пока не предлагает гибридного обмена ключами", "sshd offers no hybrid key exchange yet")
+	case e.State == "refused" && e.Reason == "restart":
+		return T("nginx работает с OpenSSL, с которой был запущен, и не берёт список групп: перезапустите nginx (systemctl restart nginx), затем mp ssl policy --pq on; причину называет mp doctor",
+			"nginx runs with the OpenSSL it was started with and does not take the group list: restart nginx (systemctl restart nginx), then mp ssl policy --pq on; mp doctor says why")
+	case e.State == "refused" && e.Reason == "reload":
+		return T("nginx не принимает свою конфигурацию при перезагрузке, хотя nginx -t её принимает, — и без списка групп панели; причина — в журнале ошибок nginx, не перезапускайте nginx, пока она не устранена; подробности — в mp doctor",
+			"nginx refuses its configuration on reload although nginx -t passes, even without the panel's group list; nginx's error log says why, do not restart nginx before that is fixed; mp doctor says more")
+	case e.State != "unavailable":
 		return e.Detail
 	}
 	switch e.Reason {
@@ -78,6 +95,12 @@ func tlsDetailText(e apitypes.TLSEndpoint) string {
 	case "openssh":
 		return fmt.Sprintf(T("OpenSSH %s не знает гибридного обмена ключами (sntrup761x25519 — с 8.5, mlkem768x25519 — с 9.9)", "OpenSSH %s knows no hybrid key exchange (8.5 brings sntrup761x25519, 9.9 mlkem768x25519)"), e.Version)
 	case "fips":
+		// The kernel's mode or the crypto policy FIPS (a container): the
+		// API's sentence names which.
+		if p, ok := strings.CutPrefix(e.Detail, "the crypto policy is "); ok {
+			p, _, _ = strings.Cut(p, ",")
+			return fmt.Sprintf(T("криптополитика %s: X25519 и гибриды с ним там не разрешены", "the crypto policy is %s, where X25519 and its hybrids are not allowed"), p)
+		}
 		return T("ядро в режиме FIPS: X25519 и гибриды с ним там не разрешены", "the kernel is in FIPS mode, where X25519 and its hybrids are not allowed")
 	case "policy":
 		return T("так настроен sshd на сервере: ", "the server's sshd settings: ") + e.Detail
@@ -105,9 +128,9 @@ func printTLSPolicy(p *apitypes.TLSPolicy) {
 		fmt.Println(T("все сертификаты не слабее минимума", "every certificate meets the minimum"))
 		return
 	}
-	fmt.Printf(T("ниже минимума: %d (досрочно продлит панель: %d, из них ждут неделю после прошлой попытки: %d; импортированных: %d)\n",
-		"below the minimum: %d (renewed early by the panel: %d, of which wait a week after the last try: %d; imported: %d)\n"),
-		p.BelowMinimum, p.WaitingEarlyRenewal, p.EarlyFailed, p.ImportedBelowMinimum)
+	fmt.Printf(T("ниже минимума: %d (досрочно продлит панель: %d, из них ждут неделю после прошлой попытки: %d; продлятся в ближайшие 30 дней: %d, из них не продлились в прошлый раз: %d; импортированных: %d)\n",
+		"below the minimum: %d (renewed early by the panel: %d, of which wait a week after the last try: %d; renew within 30 days: %d, of which failed the last try: %d; imported: %d)\n"),
+		p.BelowMinimum, p.WaitingEarlyRenewal, p.EarlyFailed, p.RenewSoon, p.RenewSoonFailed, p.ImportedBelowMinimum)
 }
 
 // sslPolicyCmd is mp ssl policy: the key exchange and the certificate

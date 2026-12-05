@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net/http"
 	"os"
@@ -18,12 +19,14 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"monopanel/internal/acme"
 	"monopanel/internal/agent"
 	"monopanel/internal/apitypes"
+	"monopanel/internal/config"
 	"monopanel/internal/store"
 )
 
@@ -728,5 +731,354 @@ func TestSelfSignedFallbacksMadeAgain(t *testing.T) {
 	}
 	if got := leafKeyOf(t, pc); got != "ec384" {
 		t.Errorf("the panel's self-signed certificate after a reload: %s", got)
+	}
+}
+
+// fakeOrders answers the ACME client's HTTP-01 check and its orders: an
+// order gets a certificate with a key of the type it names, valid for 90
+// days; one of a type below the minimum fails. Every name points here.
+// orders lists what was ordered.
+func (f *siteFixture) fakeOrders() (orders func() []acme.IssueRequest) {
+	var mu sync.Mutex
+	var got []acme.IssueRequest
+	f.s.SetHostIPs(func() []string { return []string{"198.51.100.7"} })
+	f.s.SetLookup(func(context.Context, string) ([]string, error) { return []string{"198.51.100.7"}, nil })
+	f.s.acmeProbe = func(context.Context, string, string) error { return nil }
+	f.s.acmeIssue = func(_ context.Context, req acme.IssueRequest) (*acme.Result, error) {
+		mu.Lock()
+		got = append(got, req)
+		mu.Unlock()
+		var priv crypto.Signer
+		switch req.KeyType {
+		case "ec384":
+			priv = ecKey(f.t, elliptic.P384())
+		case "rsa3072":
+			priv = rsaKey(f.t, 3072)
+		default:
+			return nil, fmt.Errorf("an order of key type %q", req.KeyType)
+		}
+		na := time.Now().Add(90 * 24 * time.Hour)
+		cert, key := keyCert(f.t, priv, "Let's Encrypt", na, req.Names...)
+		dir, err := os.MkdirTemp(f.t.TempDir(), "order")
+		if err != nil {
+			return nil, err
+		}
+		cp, kp := filepath.Join(dir, "fullchain.pem"), filepath.Join(dir, "privkey.pem")
+		if err := os.WriteFile(cp, []byte(cert), 0o600); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(kp, []byte(key), 0o600); err != nil {
+			return nil, err
+		}
+		return &acme.Result{Name: req.Names[0], Names: req.Names, CertPath: cp, KeyPath: kp, ChainPath: cp,
+			CertInfo: &acme.CertInfo{Issuer: "Let's Encrypt", Serial: "0A", NotBefore: time.Now(), NotAfter: na}}, nil
+	}
+	return func() []acme.IssueRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
+	}
+}
+
+// lastJobOf waits for the last job of a type and returns it done.
+func (f *siteFixture) lastJobOf(typ string) *store.Job {
+	f.t.Helper()
+	jobs, err := f.db.ListJobs(f.ctx, 100, "")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for _, j := range jobs {
+		if j.Type == typ {
+			return f.waitJob(j.ID)
+		}
+	}
+	f.t.Fatalf("no %s job", typ)
+	return nil
+}
+
+// Every order of a record moves its key type up to the minimum (ec256 →
+// ec384, rsa2048 → rsa3072) and the record keeps the type it has — the
+// renewal, the early renewal, the panel's own certificate's: a panel up to
+// 0.9.15, back after a downgrade, renews it still (it refuses any other
+// type). The API shows the type the next order uses and the key the
+// certificate has. A record a move brought (mp migrate) orders at the
+// minimum as well.
+func TestOrdersAtTheMinimumKeepTheRecord(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) { c.Web.Hostname = "panel.example.com" })
+	orders := f.fakeOrders()
+	day := 24 * time.Hour
+	stored := func(name string) string {
+		t.Helper()
+		c, err := f.db.GetCertificateByName(f.ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.KeyType
+	}
+	lastOrder := func(name string) string {
+		t.Helper()
+		for _, o := range slices.Backward(orders()) {
+			if o.Names[0] == name {
+				return o.KeyType
+			}
+		}
+		return ""
+	}
+	renew := func(c *store.Certificate) *store.Job {
+		t.Helper()
+		var ref apitypes.JobRef
+		f.call(http.MethodPost, "/certificates/"+itoa(c.ID)+"/renew", nil, http.StatusAccepted, &ref)
+		job := f.waitJob(ref.JobID)
+		if job.Status != store.JobDone {
+			t.Fatalf("%s: %s %s\n%s", c.Name, job.Status, job.Error, job.Log)
+		}
+		return job
+	}
+
+	for _, tc := range []struct {
+		name, keyType, order string
+		priv                 crypto.Signer
+	}{
+		{"ec.example.com", "ec256", "ec384", ecKey(t, elliptic.P256())},
+		{"rsa.example.com", "rsa2048", "rsa3072", rsaKey(t, 2048)},
+		{"new.example.com", "ec384", "ec384", ecKey(t, elliptic.P384())},
+	} {
+		c := f.acmeRecord(tc.name, tc.priv, 10*day, tc.keyType)
+		job := renew(c)
+		if got := lastOrder(tc.name); got != tc.order {
+			t.Errorf("%s: ordered %q, want %q", tc.name, got, tc.order)
+		}
+		if got := stored(tc.name); got != tc.keyType {
+			t.Errorf("%s: the record says %q after the renewal, want %q", tc.name, got, tc.keyType)
+		}
+		if up := tc.keyType != tc.order; up != strings.Contains(job.Log, "key type "+tc.keyType+" is below the minimum") {
+			t.Errorf("%s: log\n%s", tc.name, job.Log)
+		}
+		var shown store.Certificate
+		f.call(http.MethodGet, "/certificates/"+itoa(c.ID), nil, http.StatusOK, &shown)
+		if shown.KeyType != tc.order || shown.LeafKey != tc.order || shown.BelowMinimum {
+			t.Errorf("%s shown: key type %q, leaf %q, below %v", tc.name, shown.KeyType, shown.LeafKey, shown.BelowMinimum)
+		}
+	}
+
+	// A record of a panel older still, without a key type: ordered at the
+	// default, kept as what it meant then (ec256), which an older panel
+	// takes; the store would make it the new default.
+	blank := f.acmeRecord("blank.example.com", ecKey(t, elliptic.P256()), 10*day, "ec256")
+	if _, err := f.db.SQL().ExecContext(f.ctx, `UPDATE certificates SET key_type='' WHERE id=?`, blank.ID); err != nil {
+		t.Fatal(err)
+	}
+	renew(blank)
+	if got := lastOrder("blank.example.com"); got != "ec384" {
+		t.Errorf("blank: ordered %q", got)
+	}
+	if got := stored("blank.example.com"); got != "ec256" {
+		t.Errorf("blank: the record says %q", got)
+	}
+
+	// mp ssl issue --key-type rsa4096 while a renewal of the record runs:
+	// the record keeps the type asked for, which its queued order uses.
+	asked := f.acmeRecord("asked.example.com", ecKey(t, elliptic.P256()), 10*day, "ec256")
+	issue := f.s.acmeIssue
+	f.s.acmeIssue = func(ctx context.Context, req acme.IssueRequest) (*acme.Result, error) {
+		if req.Names[0] == "asked.example.com" {
+			if _, err := f.db.SQL().ExecContext(ctx, `UPDATE certificates SET key_type='rsa4096' WHERE id=?`, asked.ID); err != nil {
+				return nil, err
+			}
+		}
+		return issue(ctx, req)
+	}
+	renew(asked)
+	f.s.acmeIssue = issue
+	if got, st := lastOrder("asked.example.com"), stored("asked.example.com"); got != "ec384" || st != "rsa4096" {
+		t.Errorf("asked meanwhile: ordered %q, the record says %q", got, st)
+	}
+
+	// The early renewal: queued by the loop, the record shown with the
+	// type it orders before and after.
+	early := f.acmeRecord("early.example.com", ecKey(t, elliptic.P256()), 60*day, "ec256")
+	var list []store.Certificate
+	f.call(http.MethodGet, "/certificates", nil, http.StatusOK, &list)
+	for _, c := range list {
+		if c.Name == "early.example.com" && (c.KeyType != "ec384" || c.LeafKey != "ec256" || !c.EarlyRenewal) {
+			t.Errorf("early before: %+v", c)
+		}
+	}
+	job, err := f.s.jobs.Enqueue(f.ctx, "cert.issue", certIssuePayload{CertID: early.ID, Early: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.waitJob(job.ID); done.Status != store.JobDone || !strings.Contains(done.Log, "the new certificate gets ECDSA P-384") {
+		t.Fatalf("early: %s %s\n%s", done.Status, done.Error, done.Log)
+	}
+	if got, st := lastOrder("early.example.com"), stored("early.example.com"); got != "ec384" || st != "ec256" {
+		t.Errorf("early: ordered %q, the record says %q", got, st)
+	}
+
+	// The panel's own certificate, renewed by the loop.
+	f.acmeRecord("panel.example.com", ecKey(t, elliptic.P256()), 10*day, "ec256")
+	f.s.renewDue(f.ctx)
+	if done := f.lastJobOf("cert.issue"); done.Status != store.JobDone || !strings.Contains(done.Log, "panel HTTPS") {
+		t.Fatalf("panel: %s %s\n%s", done.Status, done.Error, done.Log)
+	}
+	if got, st := lastOrder("panel.example.com"), stored("panel.example.com"); got != "ec384" || st != "ec256" {
+		t.Errorf("panel: ordered %q, the record says %q", got, st)
+	}
+
+	// A move brings a Let's Encrypt certificate with a P-256 key: a new
+	// record, which names the type it orders.
+	alex, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.createSite(map[string]any{"domain": "moved.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	cert, key := keyCert(t, ecKey(t, elliptic.P256()), "Let's Encrypt", time.Now().Add(10*day), "moved.example.com")
+	if err := f.s.importCertificate(f.ctx, alex, apitypes.MigrationCert{Name: "moved.example.com", Names: []string{"moved.example.com"}, Kind: store.CertKindACME, AutoRenew: true, Cert: cert, Key: key}); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := f.db.GetCertificateByName(f.ctx, "moved.example.com")
+	if err != nil || moved.KeyType != "ec384" {
+		t.Fatalf("moved: %+v %v", moved, err)
+	}
+	renew(moved)
+	if got, st := lastOrder("moved.example.com"), stored("moved.example.com"); got != "ec384" || st != "ec384" {
+		t.Errorf("moved: ordered %q, the record says %q", got, st)
+	}
+}
+
+// A site's certificate extended to a new alias: the record keeps its key
+// type, the order moves it up. An early renewal that waits (a name that did
+// not point here) does not hold the extension back — it ordered nothing
+// and failed nothing — while a failed order still does, for its back-off.
+func TestSiteCertificateExtension(t *testing.T) {
+	f := newSiteFixture(t)
+	orders := f.fakeOrders()
+	for _, tc := range []struct {
+		domain, lastError string
+		ordered           bool
+	}{
+		{"wait.example.com", earlyWaitPrefix + "wait.example.com does not point to this host (203.0.113.9, not 198.51.100.7)", true},
+		{"failed.example.com", "acme: error: 429 :: too many failed authorizations recently", false},
+	} {
+		c := f.acmeRecord(tc.domain, ecKey(t, elliptic.P256()), 60*24*time.Hour, "ec256")
+		if err := f.db.SetCertificateStatus(f.ctx, c.ID, store.CertValid, tc.lastError); err != nil {
+			t.Fatal(err)
+		}
+		before := len(orders())
+		f.createSite(map[string]any{"domain": tc.domain, "aliases": []string{"www." + tc.domain}, "user": "alex", "php_version": "8.4", "ssl": "auto"})
+		got, err := f.db.GetCertificateByName(f.ctx, tc.domain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !tc.ordered {
+			if got.Status != store.CertValid || len(orders()) != before || got.LastError != tc.lastError {
+				t.Errorf("%s: ordered within the back-off: %+v", tc.domain, got)
+			}
+			continue
+		}
+		if done := f.lastJobOf("cert.issue"); done.Status != store.JobDone {
+			t.Fatalf("%s: %s %s\n%s", tc.domain, done.Status, done.Error, done.Log)
+		}
+		o := orders()
+		if len(o) != before+1 || !slices.Equal(o[len(o)-1].Names, []string{tc.domain, "www." + tc.domain}) || o[len(o)-1].KeyType != "ec384" {
+			t.Fatalf("%s: orders %+v", tc.domain, o[before:])
+		}
+		got, _ = f.db.GetCertificateByName(f.ctx, tc.domain)
+		if got.KeyType != "ec256" || got.LastError != "" || len(got.Names) != 2 {
+			t.Errorf("%s after the order: %+v", tc.domain, got)
+		}
+	}
+}
+
+// The mail host's certificate, ordered again over a record of an older
+// panel's that failed: the record keeps its key type, the order moves it up.
+func TestMailCertificateOrderKeepsTheRecord(t *testing.T) {
+	f := newSiteFixture(t)
+	orders := f.fakeOrders()
+	f.s.SetPortProbe(func(int, bool) (bool, string) { return true, "220 mail.example.com ESMTP" })
+	if err := f.db.UpsertCertificate(f.ctx, &store.Certificate{Name: "mail.example.com", Names: []string{"mail.example.com"}, Kind: store.CertKindACME,
+		KeyType: "rsa2048", AutoRenew: true, Status: store.CertError, LastError: "acme: timeout"}); err != nil {
+		t.Fatal(err)
+	}
+	if job := f.installMail(map[string]any{"hostname": "mail.example.com"}); job.Status != store.JobDone {
+		t.Fatalf("mail install: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if done := f.lastJobOf("cert.issue"); done.Status != store.JobDone {
+		t.Fatalf("order: %s %s\n%s", done.Status, done.Error, done.Log)
+	}
+	o := orders()
+	if len(o) != 1 || o[0].KeyType != "rsa3072" {
+		t.Fatalf("orders: %+v", o)
+	}
+	if c, err := f.db.GetCertificateByName(f.ctx, "mail.example.com"); err != nil || c.KeyType != "rsa2048" || c.Status != store.CertValid {
+		t.Errorf("the record: %+v %v", c, err)
+	}
+}
+
+// The counts of the certificates below the minimum are what the renewals
+// will take: the early renewal the valid ones more than 30 days from their
+// end (of which those whose try of the past week ordered nothing wait), and
+// one being ordered; the ordinary renewal those within the 30 days, at the
+// minimum (a failed try said); the imported ones; the rest the panel does
+// not replace by itself.
+func TestCertMinimumCounts(t *testing.T) {
+	now := time.Now()
+	at := func(d time.Duration) *time.Time { v := now.Add(d); return &v }
+	day := 24 * time.Hour
+	acmeBelow := func(status string, left time.Duration, lastError string, attempt time.Duration) *store.Certificate {
+		return &store.Certificate{Kind: store.CertKindACME, AutoRenew: true, BelowMinimum: true, EarlyRenewal: true, Status: status, NotAfter: at(left), LastError: lastError, LastAttempt: at(-attempt)}
+	}
+	certs := []*store.Certificate{
+		acmeBelow(store.CertValid, 60*day, "", 0),                                                                                                            // waiting
+		acmeBelow(store.CertValid, 60*day, earlyWaitPrefix+"x does not point", day),                                                                          // waiting, failed
+		acmeBelow(store.CertValid, 60*day, "acme: 429", 8*day),                                                                                               // waiting: the week is over
+		acmeBelow(store.CertPending, 60*day, "", 0),                                                                                                          // waiting: being ordered
+		acmeBelow(store.CertValid, 10*day, "", 0),                                                                                                            // soon
+		acmeBelow(store.CertValid, 10*day, "acme: timeout", 12*time.Hour),                                                                                    // soon, failed
+		acmeBelow(store.CertError, -day, "acme: timeout", time.Hour),                                                                                         // soon, failed: run out
+		{Kind: store.CertKindCustom, BelowMinimum: true, Status: store.CertValid, NotAfter: at(60 * day)},                                                    // imported
+		{Kind: store.CertKindACME, BelowMinimum: true, Status: store.CertValid, NotAfter: at(60 * day)},                                                      // rest: no auto-renew
+		{Kind: store.CertKindACME, AutoRenew: true, BelowMinimum: true, Status: store.CertValid, NotAfter: at(60 * day)},                                     // rest: early renewal off
+		{Kind: store.CertKindACME, AutoRenew: true, Status: store.CertValid, NotAfter: at(10 * day), LastError: "acme: x"},                                   // meets the minimum
+		{Kind: store.CertKindACME, AutoRenew: true, BelowMinimum: true, EarlyRenewal: true, Status: store.CertError, NotAfter: at(60 * day), LastError: "x"}, // rest: an error, not taken early
+	}
+	got := certMinimumCounts(certs, now)
+	want := certMinimum{below: 11, waiting: 4, failed: 1, soon: 3, soonFailed: 2, imported: 1}
+	if got != want || got.rest() != 3 {
+		t.Errorf("counts %+v (rest %d), want %+v (rest 3)", got, got.rest(), want)
+	}
+	// What the early renewal takes (with it on) is the waiting ones that
+	// are neither failed nor being ordered.
+	n := 0
+	for _, c := range pickEarly(certs, now) {
+		if c.EarlyRenewal {
+			n++
+		}
+	}
+	if n != want.waiting-want.failed-1 {
+		t.Errorf("picked %d", n)
+	}
+}
+
+// The doctor's line: certificates that only wait — for the early renewal or
+// the ordinary one within 30 days — are ok; a failed try of either is a
+// warning, and the policy counts them apart.
+func TestCertMinimumDoctorWithin30Days(t *testing.T) {
+	f := newSiteFixture(t)
+	day := 24 * time.Hour
+	f.acmeRecord("early.example.com", ecKey(t, elliptic.P256()), 60*day, "ec256")
+	soon := f.acmeRecord("soon.example.com", ecKey(t, elliptic.P256()), 10*day, "ec256")
+	if got := f.doctorCheck("certificate minimum"); got != "ok: 2 below ECDSA P-384 / RSA-3072: 1 renewed ahead of time by the panel, a few a day; 1 renew within 30 days with ECDSA P-384 / RSA-3072" {
+		t.Errorf("doctor: %q", got)
+	}
+	if err := f.db.SetCertificateStatus(f.ctx, soon.ID, store.CertValid, "acme: urn:ietf:params:acme:error:connection"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.doctorCheck("certificate minimum"); got != "warn: 2 below ECDSA P-384 / RSA-3072: 1 renewed ahead of time by the panel, a few a day; 1 renew within 30 days with ECDSA P-384 / RSA-3072 (1 not renewed on the last try: mp ssl list says why)" {
+		t.Errorf("doctor after a failed renewal: %q", got)
+	}
+	p := f.tlsPolicyNow()
+	if p.BelowMinimum != 2 || p.WaitingEarlyRenewal != 1 || p.EarlyFailed != 0 || p.RenewSoon != 1 || p.RenewSoonFailed != 1 || p.ImportedBelowMinimum != 0 {
+		t.Errorf("policy counts: %+v", p)
 	}
 }

@@ -395,7 +395,7 @@ func HostLoad(t time.Time) (load float64, memUsed uint64) {
 
 func (a *Agent) applyConfigSet(_ context.Context, req *agent.ApplyConfigSetRequest) (*agent.ApplyConfigSetResponse, error) {
 	// The real agent's service policy for what gets reloaded, before any file.
-	if err := agent.CheckReloads(req.Reload, req.Restart); err != nil {
+	if err := agent.CheckReloads(req.Reload, req.Restart, req.TryReload); err != nil {
 		return nil, err
 	}
 	resp := &agent.ApplyConfigSetResponse{Written: []string{}, Unchanged: []string{}, Validated: len(req.Validate)}
@@ -423,8 +423,15 @@ func (a *Agent) applyConfigSet(_ context.Context, req *agent.ApplyConfigSetReque
 		for _, u := range append(append([]string{}, req.Reload...), req.Restart...) {
 			a.unit(u).start()
 		}
-		a.mu.Unlock()
 		resp.Reloaded = append(append([]string{}, req.Reload...), req.Restart...)
+		// A try-reload leaves a unit that does not run as it is, as
+		// systemd's try-reload-or-restart does.
+		for _, u := range req.TryReload {
+			if st, ok := a.st.Units[unitName(u)]; ok && st.Active {
+				resp.Reloaded = append(resp.Reloaded, u)
+			}
+		}
+		a.mu.Unlock()
 	}
 	return resp, nil
 }

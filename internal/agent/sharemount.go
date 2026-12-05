@@ -51,7 +51,7 @@ const sharesDirName = ".shares"
 
 // mountStartActions are the service actions after which systemd mounts a
 // unit, now or at boot (reload remounts it, with its options).
-var mountStartActions = map[string]bool{"start": true, "restart": true, "reload": true, "reload-or-restart": true, "enable": true}
+var mountStartActions = map[string]bool{"start": true, "restart": true, "reload": true, "reload-or-restart": true, "try-reload-or-restart": true, "enable": true}
 
 // unescapeUnitPath turns the name of a path unit, without its suffix, back
 // into the path, as systemd-escape --unescape --path does: "-" is "/", \xHH

@@ -45,31 +45,63 @@ func (a *Agent) refusedCheck(body []byte) (string, bool) {
 
 // failedRestart is the output of a config/apply body whose reload or
 // restart of a unit RestartFails names, which is down from then on; "" for
-// none. The caller holds mu.
+// none. The files are written and the set recorded first, as the agent
+// commits the files before the reload. The caller holds mu.
 func (a *Agent) failedRestart(body []byte) string {
 	var req agent.ApplyConfigSetRequest
 	if len(a.RestartFails) == 0 || json.Unmarshal(body, &req) != nil {
 		return ""
 	}
-	for _, u := range append(append([]string{}, req.Reload...), req.Restart...) {
+	for _, f := range req.Files {
+		if refused(f.Path) {
+			return "" // refused before anything is written: respond says so
+		}
+	}
+	for _, u := range append(append(append([]string{}, req.Reload...), req.Restart...), req.TryReload...) {
 		u = systemd.UnitName(u)
 		out, ok := a.RestartFails[u]
 		if !ok {
 			continue
 		}
-		a.units[u] = "restart"
-		if strings.Contains(u, "@") {
-			a.instance(u).active = false
-		} else {
-			if a.ActiveState == nil {
-				a.ActiveState = map[string]string{}
-			}
-			a.ActiveState[u] = "failed"
+		a.sets = append(a.sets, req)
+		for _, f := range req.Files {
+			a.files[f.Path] = f
 		}
-		delete(a.BinaryReplaced, u)
+		a.unitFailed(u)
 		return out
 	}
 	return ""
+}
+
+// unitFailed is a unit whose reload or restart RestartFails failed: down
+// from then on. The caller holds mu.
+func (a *Agent) unitFailed(u string) {
+	a.units[u] = "restart"
+	if strings.Contains(u, "@") {
+		a.instance(u).active = false
+	} else {
+		if a.ActiveState == nil {
+			a.ActiveState = map[string]string{}
+		}
+		a.ActiveState[u] = "failed"
+	}
+	delete(a.BinaryReplaced, u)
+}
+
+// SetRestartFails has a config/apply that reloads or restarts the unit fail
+// with the output from now on (RestartFails; "" forgets it): set from a
+// SetBefore hook, it fails one apply of a job and not the next.
+func (a *Agent) SetRestartFails(unit, output string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if output == "" {
+		delete(a.RestartFails, unit)
+		return
+	}
+	if a.RestartFails == nil {
+		a.RestartFails = map[string]string{}
+	}
+	a.RestartFails[unit] = output
 }
 
 // SetActiveState has status report the unit in the state ("" forgets it):

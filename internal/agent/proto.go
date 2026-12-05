@@ -85,6 +85,11 @@ type ApplyConfigSetRequest struct {
 	Validate [][]string `json:"validate,omitempty"`
 	Reload   []string   `json:"reload,omitempty"`
 	Restart  []string   `json:"restart,omitempty"`
+	// TryReload are reloaded only while they run (systemctl
+	// try-reload-or-restart); one that is stopped stays so and reads the
+	// files at its next start. For sshd, which an administrator may have
+	// stopped on purpose: a file of the panel's must not start it.
+	TryReload []string `json:"try_reload,omitempty"`
 	// Force reloads even when no file changed.
 	Force bool `json:"force,omitempty"`
 	// Restore lists paths whose SELinux label is restored after validation

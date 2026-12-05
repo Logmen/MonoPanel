@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -176,9 +177,15 @@ type Agent struct {
 	NewBinaryRefuses map[string]Refusal
 	// RestartFails makes a config/apply whose checks passed fail when it
 	// reloads or restarts one of these units, with the output, as the agent
-	// does ("files applied but restart failed", 500): the unit is down from
-	// then on (status reports it failed, an account's Apache inactive).
+	// does ("files applied but restart failed", 500): the files are in
+	// place, as the agent commits them before the reload, and the unit is
+	// down from then on (status reports it failed, an account's Apache
+	// inactive). A paths/remove that reloads one fails the same way after
+	// the removal ("paths removed but reload of <unit> failed").
 	RestartFails map[string]string
+	// LibSSLDeleted answers the status of nginx with the OpenSSL library its
+	// master has loaded from a file an upgrade replaced (agent.Status).
+	LibSSLDeleted map[string]string
 	// ToolHook, when set, may answer a tool call itself (nil = default).
 	ToolHook func(req agent.ToolRequest) *agent.ToolResponse
 	// MissingTools are not installed: a tool call answers as the agent does
@@ -522,7 +529,7 @@ func (a *Agent) respond(path string, body []byte) any {
 		a.sets = append(a.sets, req)
 		// Like the agent: the units to reload or restart pass the service
 		// policy before anything is written.
-		if err := agent.CheckReloads(req.Reload, req.Restart); err != nil {
+		if err := agent.CheckReloads(req.Reload, req.Restart, req.TryReload); err != nil {
 			return err
 		}
 		for _, f := range req.Files {
@@ -547,7 +554,16 @@ func (a *Agent) respond(path string, body []byte) any {
 			a.startInstance(u)
 			a.restarted(u, "restart")
 		}
-		return agent.ApplyConfigSetResponse{Written: written, Validated: len(req.Validate), Reloaded: req.Reload}
+		// A try-reload leaves a unit that does not run as it is.
+		reloaded := slices.Clone(req.Reload)
+		for _, u := range req.TryReload {
+			if st, ok := a.ActiveState[systemd.UnitName(u)]; ok && st != "active" {
+				continue
+			}
+			a.units[u] = "reload"
+			reloaded = append(reloaded, u)
+		}
+		return agent.ApplyConfigSetResponse{Written: written, Validated: len(req.Validate), Reloaded: reloaded}
 
 	case "/v1/units/apply":
 		// Checked with the real agent's rules, kept where the real agent
@@ -771,9 +787,14 @@ func (a *Agent) respond(path string, body []byte) any {
 				gone = append(gone, p)
 			}
 		}
-		// Like the agent: the units reload only when something went.
+		// Like the agent: the units reload only when something went; one
+		// RestartFails names fails after the removal, as the agent says.
 		if len(gone) > 0 {
 			for _, u := range req.Reload {
+				if out, ok := a.RestartFails[systemd.UnitName(u)]; ok {
+					a.unitFailed(systemd.UnitName(u))
+					return &agent.Error{Status: http.StatusInternalServerError, Message: "paths removed but reload of " + u + " failed", Output: out}
+				}
 				a.startInstance(u)
 			}
 		}
@@ -842,7 +863,7 @@ func (a *Agent) respond(path string, body []byte) any {
 			load = l
 		}
 		a.restarted(unit, req.Action)
-		return agent.ServiceResponse{Status: systemd.Status{Unit: unit, LoadState: load, ActiveState: state, SubState: "running", UnitFileState: fileState, BinaryReplaced: a.BinaryReplaced[unit] && state == "active", ActiveSince: a.ActiveSince[unit]}}
+		return agent.ServiceResponse{Status: systemd.Status{Unit: unit, LoadState: load, ActiveState: state, SubState: "running", UnitFileState: fileState, BinaryReplaced: a.BinaryReplaced[unit] && state == "active", ActiveSince: a.ActiveSince[unit], LibSSLDeleted: a.LibSSLDeleted[unit]}}
 
 	case "/v1/pkg":
 		var req agent.PkgRequest

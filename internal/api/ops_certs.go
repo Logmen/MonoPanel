@@ -323,16 +323,19 @@ func (s *Server) jobCertIssue(ctx context.Context, jc *jobs.Context) error {
 	if err != nil {
 		return err
 	}
-	if p.RequestedKey != "" {
-		jc.Logf("key type %s is below the minimum (%s): ordering %s", p.RequestedKey, acme.Minimum, c.KeyType)
-	}
-	// What a record orders: a type below the minimum, from a database of an
-	// older panel restored here or written by hand, orders one step up.
-	if canon, up, err := acme.NormalizeKeyType(c.KeyType); err != nil {
+	// What a record orders: a type below the minimum — ec256 or rsa2048,
+	// which the records of a panel up to 0.9.15 keep — orders one step up.
+	// The record keeps its own (recordKeyType): such a panel, back after a
+	// downgrade, renews it still.
+	order, up, err := acme.NormalizeKeyType(c.KeyType)
+	if err != nil {
 		return s.certFail(ctx, c, err)
-	} else if up {
-		jc.Logf("key type %s is below the minimum (%s): ordering %s", c.KeyType, acme.Minimum, canon)
-		c.KeyType = canon
+	}
+	switch {
+	case p.RequestedKey != "":
+		jc.Logf("key type %s is below the minimum (%s): ordering %s", p.RequestedKey, acme.Minimum, order)
+	case up:
+		jc.Logf("key type %s is below the minimum (%s): ordering %s", c.KeyType, acme.Minimum, order)
 	}
 	if p.Early {
 		// Queued hours ago, maybe: a renewal or an import may have done it
@@ -342,7 +345,7 @@ func (s *Server) jobCertIssue(ctx context.Context, jc *jobs.Context) error {
 			jc.Logf("%s: already at the minimum or no longer renewed by the panel (key %s); nothing to order", c.Name, acme.KeyTypeText(leaf))
 			return nil
 		}
-		jc.Logf("early renewal: the key of %s is %s, below the minimum (%s); the new certificate gets %s, the current one is served until then", c.Name, acme.KeyTypeText(leaf), acme.Minimum, acme.KeyTypeText(c.KeyType))
+		jc.Logf("early renewal: the key of %s is %s, below the minimum (%s); the new certificate gets %s, the current one is served until then", c.Name, acme.KeyTypeText(leaf), acme.Minimum, acme.KeyTypeText(order))
 		// Queued hours ago: the names may have moved away meanwhile. An
 		// early renewal is optional and must not cost a name one of the
 		// CA's few authorization failures an hour: it waits a week, and
@@ -394,7 +397,7 @@ func (s *Server) jobCertIssue(ctx context.Context, jc *jobs.Context) error {
 		if len(local) > 0 {
 			probeIP = local[0]
 		}
-		if err := s.acme.Probe(ctx, c.Names[0], probeIP); err != nil {
+		if err := s.acmeProbe(ctx, c.Names[0], probeIP); err != nil {
 			return s.certFail(ctx, c, err)
 		}
 		jc.Logf("nginx serves /.well-known/acme-challenge/ for %s", c.Names[0])
@@ -402,7 +405,7 @@ func (s *Server) jobCertIssue(ctx context.Context, jc *jobs.Context) error {
 	jc.Progress(30, "ordering certificate")
 	octx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	res, err := s.acme.Issue(octx, acme.IssueRequest{Names: c.Names, Email: c.Email, Directory: c.DirectoryURL, KeyType: c.KeyType, Logf: jc.Logf, DNSProviderType: dnsType, DNSCredentials: dnsCreds})
+	res, err := s.acmeIssue(octx, acme.IssueRequest{Names: c.Names, Email: c.Email, Directory: c.DirectoryURL, KeyType: order, Logf: jc.Logf, DNSProviderType: dnsType, DNSCredentials: dnsCreds})
 	if err != nil {
 		return s.certFail(ctx, c, err)
 	}
@@ -415,11 +418,16 @@ func (s *Server) jobCertIssue(ctx context.Context, jc *jobs.Context) error {
 	c.Status, c.LastError = store.CertValid, ""
 	// Another order may have changed the names while this one ran (an alias
 	// added, mp site tls): its job is queued behind this one and must find
-	// the names it asked for, not the ones this job started with.
-	if cur, err := s.db.GetCertificate(ctx, c.ID); err == nil && !sameNames(cur.Names, c.Names) {
-		jc.Logf("names changed to %s meanwhile: the queued order issues them", strings.Join(cur.Names, ", "))
-		c.Names, c.Status = cur.Names, cur.Status
+	// the names it asked for, not the ones this job started with. The key
+	// type stays the record's, as it is now.
+	if cur, err := s.db.GetCertificate(ctx, c.ID); err == nil {
+		c.KeyType = cur.KeyType
+		if !sameNames(cur.Names, c.Names) {
+			jc.Logf("names changed to %s meanwhile: the queued order issues them", strings.Join(cur.Names, ", "))
+			c.Names, c.Status = cur.Names, cur.Status
+		}
 	}
+	c.KeyType = recordKeyType(c)
 	if err := s.db.UpsertCertificate(context.WithoutCancel(ctx), c); err != nil {
 		return err
 	}

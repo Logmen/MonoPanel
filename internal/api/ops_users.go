@@ -359,17 +359,19 @@ func (s *Server) refreshSFTPHomes(ctx context.Context) {
 	}
 }
 
-// ensureSSHConfig installs the sshd drop-in (validated with sshd -t).
+// ensureSSHConfig installs the sshd drop-in (validated with sshd -t). Only
+// an sshd that runs is reloaded: one an administrator stopped (console or
+// VPN access only) stays stopped, and reads the file at its next start.
 func (s *Server) ensureSSHConfig(ctx context.Context) error {
 	content, err := s.sshdDropIn(ctx)
 	if err != nil {
 		return err
 	}
 	_, err = s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{
-		Files:    []agent.FileSpec{{Path: "/etc/ssh/sshd_config.d/monopanel.conf", Content: content, Mode: 0o644}},
-		Validate: [][]string{{"/usr/sbin/sshd", "-t"}},
-		Reload:   []string{s.profile.SSHService()},
-		Origin:   "ssh",
+		Files:     []agent.FileSpec{{Path: "/etc/ssh/sshd_config.d/monopanel.conf", Content: content, Mode: 0o644}},
+		Validate:  [][]string{{"/usr/sbin/sshd", "-t"}},
+		TryReload: []string{s.profile.SSHService()},
+		Origin:    "ssh",
 	})
 	return err
 }

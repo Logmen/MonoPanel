@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"monopanel/internal/osprofile"
+	"monopanel/internal/systemd"
 )
 
 // stubInstalled makes the installed packages those of the map.
@@ -394,5 +395,61 @@ func TestIndexUpdateWaitsForTheListsLock(t *testing.T) {
 	el := withTrees(t, policyServer(t, alma9))
 	if _, err := el.pkg(context.Background(), &PkgRequest{Action: "update-index"}); err == nil || runs != 1 {
 		t.Fatalf("dnf's index update that failed: %d runs, %v", runs, err)
+	}
+}
+
+// A master of nginx started before an OpenSSL upgrade keeps the library
+// it loaded: the kernel shows the mapping as deleted. The status names the
+// file (libssl or libcrypto), for nginx alone and only while it runs; a
+// library in place, another deleted file or no process names none.
+func TestLibSSLDeleted(t *testing.T) {
+	dir := t.TempDir()
+	old := procRoot
+	procRoot = dir
+	t.Cleanup(func() { procRoot = old })
+	maps := map[string]string{
+		"100": "55d0c0a00000-55d0c0a2c000 r--p 00000000 fd:00 1180 /usr/sbin/nginx\n" +
+			"7f1c2c000000-7f1c2c0a5000 r-xp 00000000 fd:00 2201 /usr/lib64/libcrypto.so.3.2.2 (deleted)\n" +
+			"7f1c2d000000-7f1c2d0a5000 r-xp 00000000 fd:00 2202 /usr/lib64/libssl.so.3.2.2 (deleted)\n",
+		"200": "7f1c2d000000-7f1c2d0a5000 r-xp 00000000 fd:00 2202 /usr/lib/x86_64-linux-gnu/libssl.so.3\n" +
+			"7f1c2e000000-7f1c2e001000 rw-s 00000000 00:01 4096 /dev/zero (deleted)\n" +
+			"7f1c2f000000-7f1c2f010000 r-xp 00000000 fd:00 3301 /usr/lib/x86_64-linux-gnu/libpcre2-8.so.0.11.2 (deleted)\n",
+		"300": "7f1c2d000000-7f1c2d0a5000 r-xp 00000000 fd:00 2202 /usr/lib/x86_64-linux-gnu/libssl.so.3 (deleted)\n",
+	}
+	for pid, content := range maps {
+		if err := os.MkdirAll(filepath.Join(dir, pid), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, pid, "maps"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := withFakeSystemd(t)
+	f.mainPID = map[string]uint32{"nginx.service": 100}
+	active := systemd.Status{ActiveState: "active"}
+	ctx := context.Background()
+	if got := libsslDeleted(ctx, f, "nginx.service", active); got != "/usr/lib64/libcrypto.so.3.2.2" {
+		t.Errorf("EL 9 after an OpenSSL upgrade: %q", got)
+	}
+	for pid, want := range map[uint32]string{200: "", 300: "/usr/lib/x86_64-linux-gnu/libssl.so.3", 400: "", 0: ""} {
+		f.mainPID["nginx.service"] = pid
+		if got := libsslDeleted(ctx, f, "nginx.service", active); got != want {
+			t.Errorf("pid %d: %q, want %q", pid, got, want)
+		}
+	}
+	f.mainPID["nginx.service"] = 100
+	if got := libsslDeleted(ctx, f, "nginx.service", systemd.Status{ActiveState: "inactive"}); got != "" {
+		t.Errorf("a stopped nginx: %q", got)
+	}
+
+	// /v1/service status: nginx's, not another unit's.
+	s := policyServer(t, debian13)
+	f.mainPID["php8.4-fpm.service"] = 100
+	res, err := s.service(ctx, &ServiceRequest{Unit: "nginx", Action: "status"})
+	if err != nil || res.Status.LibSSLDeleted != "/usr/lib64/libcrypto.so.3.2.2" {
+		t.Errorf("nginx's status: %+v %v", res, err)
+	}
+	if res, err := s.service(ctx, &ServiceRequest{Unit: "php8.4-fpm", Action: "status"}); err != nil || res.Status.LibSSLDeleted != "" {
+		t.Errorf("php-fpm's status: %+v %v", res, err)
 	}
 }

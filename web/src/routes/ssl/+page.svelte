@@ -241,10 +241,15 @@
   function epText(e: any): string {
     switch (e.state) {
       case 'active': return t('ssl.epActive', { group: e.group });
-      // Only sshd offers a hybrid of its own with the switch off; the group of nginx or IMAP when off is the classical list.
-      case 'off': return e.name === 'ssh' && e.group ? t('ssl.epOffOwn', { group: e.group }) : t('ssl.epOff');
+      // Only sshd offers a hybrid of its own with the switch off (reason "own"); the group of nginx or IMAP when off is the classical list.
+      case 'off': return e.reason === 'own' && e.group ? t('ssl.epOffOwn', { group: e.group }) : t('ssl.epOff');
       case 'not_installed': return t('ssl.epNotInstalled');
-      case 'refused': return t('ssl.epRefused');
+      case 'refused':
+        // nginx's master runs the OpenSSL it was started with: a restart first; nginx's master refuses its configuration for something else: its error log first, no restart; the panel's list not applied yet.
+        if (e.reason === 'restart') return t('ssl.epRestart');
+        if (e.reason === 'reload') return t('ssl.epReload');
+        if (e.reason === 'pending') return t('ssl.epPending');
+        return t('ssl.epRefused');
       case 'unavailable':
         if (e.reason === 'openssl') return e.upgrade ? t('ssl.epNoOpenSSLUpgrade', { version: e.version, upgrade: e.upgrade }) : t('ssl.epNoOpenSSL', { version: e.version });
         if (e.reason === 'postfix') return t('ssl.epNoPostfix', { version: e.version });
@@ -296,7 +301,7 @@
   <div class="flex flex-wrap gap-2 mt-3 text-xs">
     {#each policy.endpoints ?? [] as e (e.name)}<span class="tag {epTag(e)}" title={e.detail || ''}>{epName(e.name)}: {epText(e)}</span>{/each}
   </div>
-  <div class="text-xs text-muted mt-2">{t('ssl.minimum', { minimum })}{#if policy.below_minimum}{' '}· <span class="text-warn">{t('ssl.belowCount', { n: policy.below_minimum, waiting: policy.waiting_early_renewal, imported: policy.imported_below_minimum })}</span>{/if}</div>
+  <div class="text-xs text-muted mt-2">{t('ssl.minimum', { minimum })}{#if policy.below_minimum}{' '}· <span class="text-warn">{t('ssl.belowCount', { n: policy.below_minimum, waiting: policy.waiting_early_renewal, soon: policy.renew_soon ?? 0, imported: policy.imported_below_minimum })}</span>{/if}</div>
 </div>
 {/if}
 

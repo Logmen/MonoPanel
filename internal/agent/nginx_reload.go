@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,12 +20,46 @@ import (
 // after a reload of nginx the agent waits until no worker that ran before it
 // still takes connections: each is gone or shutting down ("nginx: worker
 // process is shutting down", the title it takes as it closes its listening
-// sockets), and a new one runs. A master that does not get that far — it
-// kept its old configuration, which nginx -t before the reload makes rare —
-// is waited for nginxSettleTimeout at most; the reload stays done.
+// sockets), and a new one runs. New workers whose elders still finish long
+// requests (downloads, websockets) after nginxSettleTimeout end the wait: the
+// new configuration serves, and the reload is done.
+//
+// A master that starts no new worker at all kept its old configuration: it
+// read the new one on HUP, refused it (the emerg goes to its error log) and
+// serves on as before. nginx -t before the reload makes that rare, but not
+// impossible: nginx -t is a new process, with the libraries on disk, while
+// the master runs those it was started with — an OpenSSL upgraded under a
+// running nginx (3.2 → 3.5 on EL 9.7) gives nginx -t group names the master
+// does not know. Such a reload is not done: until the master is restarted it
+// refuses every configuration that names them, and with it every later
+// change of sites and certificates. Nor is it always the library: nginx -t
+// does not bind the listening sockets (a port another program holds passes
+// it), and on EL it runs in the agent's SELinux domain, not the master's.
+// So when the bound passes with the master the same and no new worker of
+// it, the reload fails with NginxKeptConfig (config/apply then answers
+// "files applied but reload failed"), and the error log says which.
+//
+// The master reads the whole configuration before it starts a worker —
+// every site's certificate and key, every host name of a proxy_pass, each
+// one slow behind a nameserver that does not answer — and so does nginx -t.
+// The bound is nginxRefuseTimeout, or nginxLoadFactor times what the last
+// nginx -t took where that is longer (nginxRefuseBound): a host whose
+// configuration takes long to read is given as long to reload it.
 
-// nginxSettleTimeout bounds the wait after a reload of nginx.
+// nginxSettleTimeout bounds the wait for the workers of before to stop
+// taking connections once new ones run.
 var nginxSettleTimeout = 5 * time.Second
+
+// nginxRefuseTimeout bounds the wait for a new worker: none by then, and
+// the master kept its previous configuration. nginxLoadFactor stretches it
+// for a configuration nginx -t took long to read.
+var nginxRefuseTimeout = 15 * time.Second
+
+const nginxLoadFactor = 3
+
+// NginxKeptConfig starts the error of a reload nginx's master did not take;
+// the API recognises it by this text.
+const NginxKeptConfig = "nginx kept its previous configuration"
 
 const (
 	nginxWorkerTitle   = "nginx: worker process"
@@ -91,8 +126,37 @@ func procTitle(pid int) string {
 	return strings.TrimSpace(strings.ReplaceAll(strings.TrimRight(string(b), "\x00"), "\x00", " "))
 }
 
+// noteCheck keeps how long a configuration check that passed took when it
+// is nginx -t: the one check whose binary is nginx (panelValidators).
+func (s *Server) noteCheck(argv []string, took time.Duration) {
+	if len(argv) > 0 && filepath.Base(argv[0]) == "nginx" {
+		s.nginxCheckTook.Store(int64(took))
+	}
+}
+
+// runCheck runs a configuration check of config/apply or paths/remove.
+func (s *Server) runCheck(ctx context.Context, argv []string) (string, error) {
+	start := time.Now()
+	out, err := runArgv(ctx, nil, argv...)
+	if err == nil {
+		s.noteCheck(argv, time.Since(start))
+	}
+	return out, err
+}
+
+// nginxRefuseBound is how long a reloaded master may go without a new
+// worker before the reload counts as refused (see above).
+func (s *Server) nginxRefuseBound() time.Duration {
+	bound := nginxRefuseTimeout
+	if d := nginxLoadFactor * time.Duration(s.nginxCheckTook.Load()); d > bound {
+		bound = d
+	}
+	return bound
+}
+
 // reloadSettled runs reload, a job that reloads unit, and for nginx waits
-// until the reload took effect (see above). For other units it is reload.
+// until the reload took effect, or fails when the master kept its previous
+// configuration (see above). For other units it is reload.
 func (s *Server) reloadSettled(ctx context.Context, conn systemdConn, unit string, reload func() error) error {
 	if !nginxUnit(unit) {
 		return reload()
@@ -119,7 +183,8 @@ func (s *Server) reloadSettled(ctx context.Context, conn systemdConn, unit strin
 		pid, err := conn.MainPID(ctx, unit)
 		return err == nil && int(pid) == master
 	}
-	deadline := time.Now().Add(nginxSettleTimeout)
+	refuse := s.nginxRefuseBound()
+	start := time.Now()
 	for {
 		if !sameMaster() {
 			return nil
@@ -136,9 +201,16 @@ func (s *Server) reloadSettled(ctx context.Context, conn systemdConn, unit strin
 		if !old && fresh {
 			return nil
 		}
-		if time.Now().After(deadline) {
+		waited := time.Since(start)
+		if fresh && waited > nginxSettleTimeout {
 			s.log.Warn("nginx was reloaded, but workers that ran before still take connections", "unit", unit, "waited", nginxSettleTimeout.String())
 			return nil
+		}
+		if !fresh && waited > refuse {
+			s.log.Warn("nginx kept its previous configuration: no new worker after the reload", "unit", unit, "master", master, "waited", refuse.String())
+			// Not "restart nginx": a restart reads the same configuration,
+			// and what the master refused may stop it from starting at all.
+			return fmt.Errorf("%s: no new worker within %s of the reload; nginx's error log says why (a master started before a library upgrade takes it after systemctl restart %s; a port another program holds or a file the master may not read stops that restart as well)", NginxKeptConfig, refuse.Round(time.Millisecond), unit)
 		}
 		select {
 		case <-ctx.Done():

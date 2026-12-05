@@ -56,8 +56,10 @@ type Certificate struct {
 	UsedBySites []string `json:"used_by_sites"`
 	// LeafKey, BelowMinimum and EarlyRenewal are computed by the API from
 	// the certificate file, never stored: the key the certificate has now
-	// (ec256, ec384, rsa2048, …; KeyType is what an ACME record orders
-	// next), whether that key is below the minimum (ECDSA P-384 /
+	// (ec256, ec384, rsa2048, …; for an ACME record the API reports in
+	// KeyType what it orders next — the stored type moved up to the
+	// minimum, the stored one staying as it is for a panel of an older
+	// version), whether that key is below the minimum (ECDSA P-384 /
 	// RSA-3072), and whether the renewal loop replaces it ahead of time (an
 	// ACME certificate that renews itself).
 	LeafKey      string `json:"leaf_key,omitempty"`
