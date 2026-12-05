@@ -18,7 +18,8 @@ import (
 // is read, its template name and the type of its data worked out from the
 // code around it, and held against the registry. A call site whose name or
 // data the test cannot work out fails it too: write the name as a string
-// (or a variable set from strings in the same function) and the data as a
+// (or a variable set from strings in the same function, or the result of a
+// function that returns strings) and the data as a
 // render.<Type>{…} literal, a variable of such a type, or the result of a
 // function that returns one.
 func TestRegistryMatchesTheCallSites(t *testing.T) {
@@ -145,6 +146,21 @@ func (p *pkgSrc) names(e ast.Expr, fd *ast.FuncDecl, osp *pkgSrc, depth int) []s
 					return true
 				})
 			}
+		}
+		return out
+	case *ast.CallExpr:
+		// dovecotTemplate(c): what the function's return statements give.
+		var out []string
+		for _, f := range p.byName[calleeName(x)] {
+			ast.Inspect(f.Body, func(n ast.Node) bool {
+				if _, ok := n.(*ast.FuncLit); ok {
+					return false
+				}
+				if r, ok := n.(*ast.ReturnStmt); ok && len(r.Results) > 0 {
+					out = append(out, p.names(r.Results[0], f, osp, depth+1)...)
+				}
+				return true
+			})
 		}
 		return out
 	}
