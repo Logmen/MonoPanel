@@ -307,8 +307,9 @@ func (s *Server) refreshSELinuxSSH(ctx context.Context) {
 	s.log.Info("selinux: ~/.ssh of the accounts labelled ssh_home_t", "accounts", len(paths))
 }
 
-// settingSELinuxRelabeledAt remembers the last relabel: the doctor counts
-// denials from then on, so a fixed label is not reported all day.
+// settingSELinuxRelabeledAt remembers the last relabel — a restorecon, or
+// udp/443 labelled for HTTP/3 (ensureQUICPort): the doctor counts denials
+// from then on, so a fixed label is not reported all day.
 const settingSELinuxRelabeledAt = "selinux.relabeled_at"
 
 // selinuxFileContext adds one fcontext rule, or updates it when it exists.

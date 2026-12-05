@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"monopanel/internal/agent"
 	"monopanel/internal/apitypes"
@@ -124,6 +125,10 @@ func (s *Server) ensureQUICPort(ctx context.Context) (added bool, err error) {
 		return false, quicPortError(typ, err)
 	}
 	s.quicPortOK.Store(true)
+	// A label fixed, as by a relabel: the doctor's selinux line counts the
+	// web server's denials from now on, not the name_bind refusals of
+	// today's reloads before the label (settingSELinuxRelabeledAt).
+	s.db.SetSetting(ctx, settingSELinuxRelabeledAt, time.Now().UTC().Format(time.RFC3339)) //nolint:errcheck // only the doctor's count starts earlier
 	return true, nil
 }
 

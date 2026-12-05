@@ -1,12 +1,14 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"monopanel/internal/agent"
 	"monopanel/internal/store"
@@ -221,6 +223,31 @@ func TestHTTP3LabelOnlyWhereNeeded(t *testing.T) {
 		t.Errorf("a site without HTTP/3 asked: %v", got)
 	}
 
+	// HTTP/3 on, but no certificate yet: the site listens on TCP alone and
+	// nothing is labelled — until the certificate comes, whose apply gives
+	// nginx the QUIC listen, the label first.
+	c := newSiteFixture(t)
+	c.s.SetHostIPs(func() []string { return []string{"203.0.113.10"} })
+	cs := &fakeSemanage{}
+	c.agent.ToolHook = cs.hook
+	c.createSite(map[string]any{"domain": "h3.example.com", "user": "alex", "php_version": "8.4", "ssl": "auto", "http3": true})
+	if got := cs.all(); len(got) != 0 {
+		t.Errorf("a site without a certificate asked: %v", got)
+	}
+	if conf, _ := c.agent.File(c.s.siteNginxConf("h3.example.com")); conf == "" || strings.Contains(conf, " quic") {
+		t.Fatalf("the site's server block without a certificate:\n%s", conf)
+	}
+	cert, key := testCert(t, "h3.example.com")
+	c.call(http.MethodPost, "/certificates/import", map[string]any{"certificate": cert, "private_key": key}, http.StatusCreated, nil)
+	c.settle()
+	if conf, _ := c.agent.File(c.s.siteNginxConf("h3.example.com")); !strings.Contains(conf, "443 quic") {
+		t.Fatalf("no QUIC listen once the certificate came:\n%s", conf)
+	}
+	label, quic := callIndex(c, "/v1/tool", `"semanage"`, `"udp"`, `"-a"`), callIndex(c, "/v1/config/apply", "443 quic")
+	if label < 0 || label > quic {
+		t.Errorf("the label (call %d) must come before nginx's first QUIC listen (call %d)", label, quic)
+	}
+
 	withSELinux(t, "")
 	g := newSiteFixture(t)
 	g.s.SetHostIPs(func() []string { return []string{"203.0.113.10"} })
@@ -262,6 +289,10 @@ func TestHTTP3LeavesAPolicyThatAllowsUDP443(t *testing.T) {
 	}
 	if log := f.lastJobLog("site.apply"); strings.Contains(log, "udp/443") {
 		t.Errorf("job log:\n%s", log)
+	}
+	// Nothing fixed: the doctor's selinux line counts from midnight still.
+	if v, _ := f.db.GetSetting(f.ctx, settingSELinuxRelabeledAt); v != "" {
+		t.Errorf("the doctor counts from %s, though nothing was labelled", v)
 	}
 }
 
@@ -572,5 +603,104 @@ func TestHTTP3InstallsSemanageForTheLabel(t *testing.T) {
 	}
 	if _, ok := f.agent.File(f.s.siteNginxConf("h3.example.com")); ok {
 		t.Fatal("the site's server block was written")
+	}
+}
+
+// fakeAusearch answers `ausearch -m AVC -ts <since> --raw` from the records
+// it holds, each at its time: "today" gets them all, a date and a time the
+// ones from then on.
+type fakeAusearch struct {
+	mu      sync.Mutex
+	records map[time.Time]string
+}
+
+func (fa *fakeAusearch) add(at time.Time, record string) {
+	fa.mu.Lock()
+	defer fa.mu.Unlock()
+	fa.records[at] = record
+}
+
+func (fa *fakeAusearch) hook(req agentReq) *agentRes {
+	if req.Name != "ausearch" || len(req.Args) < 4 || req.Args[2] != "-ts" {
+		return nil
+	}
+	fa.mu.Lock()
+	defer fa.mu.Unlock()
+	var since time.Time
+	if req.Args[3] != "today" {
+		t, err := time.ParseInLocation("01/02/06 15:04:05", req.Args[3]+" "+req.Args[4], time.Local)
+		if err != nil {
+			return &agentRes{ExitCode: 1, Output: "Invalid start date (" + req.Args[3] + ")\n"}
+		}
+		since = t
+	}
+	var out []string
+	for at, r := range fa.records {
+		if !at.Before(since) {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
+		return &agentRes{ExitCode: 1}
+	}
+	return &agentRes{Output: strings.Join(out, "\n") + "\n"}
+}
+
+// nameBindAVC is nginx's refusal of udp/443 at at, as the audit log holds it.
+func nameBindAVC(at time.Time) string {
+	return fmt.Sprintf(`type=AVC msg=audit(%d.100:300): avc:  denied  { name_bind } for  pid=1200 comm="nginx" src=443 scontext=system_u:system_r:httpd_t:s0 tcontext=system_u:object_r:reserved_port_t:s0 tclass=udp_socket permissive=0`, at.Unix())
+}
+
+// The label fixes nginx's name_bind refusals: once it is added — at the
+// start's repair, or by an apply — the doctor's selinux line counts the web
+// server's denials from then on, as after a relabel, not the refusals of
+// the reloads before it until midnight. A denial after the label is still
+// reported.
+func TestSELinuxQUICLabelMovesTheDoctorsCount(t *testing.T) {
+	withSELinux(t, "")
+	f := newSiteFixture(t)
+	f.s.SetHostIPs(func() []string { return []string{"203.0.113.10"} })
+	fs := &fakeSemanage{}
+	fa := &fakeAusearch{records: map[time.Time]string{}}
+	hook := func(req agentReq) *agentRes {
+		if r := fa.hook(req); r != nil {
+			return r
+		}
+		return fs.hook(req)
+	}
+	f.agent.ToolHook = hook
+	http3Site(t, f, true)
+	setEnforce(t, "1")
+	// Today's reloads were refused before the upgrade (a second back, so
+	// that the label's own second, the doctor's start, comes after).
+	before := time.Now().Truncate(time.Second).Add(-time.Second)
+	fa.add(before, nameBindAVC(before))
+	if c := f.s.selinuxCheck(f.ctx); c == nil || c.Status != "warn" || !strings.Contains(c.Detail, "1 denial") || !strings.Contains(c.Detail, "udp_socket, reserved_port_t") {
+		t.Fatalf("the refusal before the label: %+v", c)
+	}
+	f.s.refreshSELinuxQUIC(f.ctx)
+	f.settle()
+	if got := fs.changes(); len(got) != 1 {
+		t.Fatalf("label: %v", fs.all())
+	}
+	c := f.s.selinuxCheck(f.ctx)
+	if c == nil || c.Status != "ok" || !strings.Contains(c.Detail, "no denials for the web server since the fix at") {
+		t.Fatalf("the refusals the label fixed are still reported: %+v", c)
+	}
+	after := time.Now().Add(time.Second)
+	fa.add(after, nameBindAVC(after))
+	if c := f.s.selinuxCheck(f.ctx); c == nil || c.Status != "warn" || !strings.Contains(c.Detail, "1 denial") || !strings.Contains(c.Detail, "since the fix at") {
+		t.Fatalf("a denial after the label: %+v", c)
+	}
+
+	// The apply of a site with HTTP/3 that labels the port moves it too.
+	g := newSiteFixture(t)
+	g.s.SetHostIPs(func() []string { return []string{"203.0.113.10"} })
+	gs := &fakeSemanage{}
+	g.agent.ToolHook = gs.hook
+	http3Site(t, g, true)
+	v, _ := g.db.GetSetting(g.ctx, settingSELinuxRelabeledAt)
+	if at, err := time.Parse(time.RFC3339, v); err != nil || time.Since(at) > time.Minute {
+		t.Fatalf("the apply's label does not move the doctor's count: %q", v)
 	}
 }
