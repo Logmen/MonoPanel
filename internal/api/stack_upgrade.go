@@ -528,7 +528,8 @@ func (s *Server) upgradeComponent(ctx context.Context, jc *jobs.Context, comp st
 // upgradeCheckArgv is the check of a target whose packages restart its
 // service themselves, nil for the others: nginx.org's nginx does its binary
 // upgrade (and on Debian kills the old master when the new one does not come
-// up), Debian's php-fpm and the database server's packages restart the
+// up), Remi's php-fpm — and Debian's, should the agent not keep it running
+// through the run (keepFPM) — and the database server's packages restart the
 // server and go on when that fails. Apache's packages restart none of the
 // accounts' Apaches, each of which is checked before its own restart; the
 // shared apache2.service they do restart, which an unfinished move keeps
@@ -614,11 +615,20 @@ func (s *Server) upgradeAndSettle(ctx context.Context, jc *jobs.Context, comp st
 	}
 	if len(pkgs) > 0 {
 		jc.Logf("%s: upgrading %s", comp, strings.Join(pkgs, " "))
-		res, err := s.agent.Pkg(ctx, "upgrade", pkgs...)
+		// The branches whose packages change keep their php-fpm running
+		// through the run: settlePHP reloads them after it.
+		var keep []string
+		if comp == osprofile.UpgradePHP {
+			for _, t := range ts {
+				if changed[t.name] {
+					keep = append(keep, t.php)
+				}
+			}
+			keep = s.keepFPM(keep...)
+		}
+		res, err := s.agent.PkgKeepingFPM(ctx, "upgrade", keep, pkgs...)
 		if err != nil {
-			// What a package's maintainer scripts did before the failure
-			// (Debian's restart php-fpm or the database server) is theirs.
-			return fmt.Errorf("%w (the panel restarted no service; a package's own scripts may have stopped or restarted one)", err)
+			return s.upgradeRunFailed(ctx, jc, ts, st, before, pkgs, keep, err)
 		}
 		logTail(jc, res.Output, 4)
 		for _, p := range ups {
@@ -658,6 +668,84 @@ func (s *Server) upgradeAndSettle(ctx context.Context, jc *jobs.Context, comp st
 	return err
 }
 
+// upgradeRunFailed is the error of an upgrade whose run of the package
+// manager failed. What a package's maintainer scripts did before the
+// failure (Debian's restart the database server, Remi's php-fpm) is theirs.
+// A php-fpm the run kept running (keepFPM) was kept from the restart its
+// packages' scripts would have done once they were configured: when the run
+// is over and changed packages of its branch all the same — it failed on a
+// later package, or in a trigger —, the branch is brought onto them as
+// after a run that succeeded (settlePHP: php-fpm -t, then the reload), or
+// it would go on with what the run replaced, an extension's old version
+// with nothing to say so (its binary is the same, the doctor sees nothing,
+// and the next upgrade finds nothing to do). A branch none of whose
+// packages changed runs on as it was. Whether the run is over the agent's
+// answer tells (pkgRunOver): when it went away, or the job's time ran out,
+// the run may still go on, and nothing is reloaded under it.
+func (s *Server) upgradeRunFailed(ctx context.Context, jc *jobs.Context, ts []upgradeTarget, st *upgradeState, before map[string]systemd.Status, pkgs, keep []string, err error) error {
+	if len(keep) == 0 {
+		return fmt.Errorf("%w (the panel restarted no service; a package's own scripts may have stopped or restarted one)", err)
+	}
+	var settle []upgradeTarget
+	var settled, ran []string
+	changed := map[string]bool{}
+	if pkgRunOver(err) {
+		q, qerr := s.agent.Pkg(ctx, "query", pkgs...)
+		for _, t := range ts {
+			up := st.byName[t.name] // the run kept every branch it changed
+			if up == nil {
+				continue
+			}
+			for _, p := range up.Packages {
+				// A query that failed tells nothing: the branch is brought
+				// onto what is there all the same, as a reload lets the
+				// requests that run finish. A package the run left
+				// unconfigured (dpkg-query does not call it installed) is
+				// none to bring php-fpm onto: its scripts would not have
+				// restarted it either.
+				if got := q.Installed[p.Name]; qerr != nil || got != "" && got != p.From {
+					changed[t.name] = true
+				}
+			}
+			if changed[t.name] {
+				settle = append(settle, t)
+				settled = append(settled, t.php)
+			}
+		}
+	}
+	for _, v := range keep {
+		if !slices.Contains(settled, v) {
+			ran = append(ran, v)
+		}
+	}
+	var why []string
+	if len(settled) == 0 {
+		why = append(why, "the panel restarted no service")
+	}
+	why = append(why, "a package's own scripts may have stopped or restarted one")
+	if len(ran) > 0 {
+		why = append(why, "the php-fpm of PHP "+strings.Join(ran, ", ")+" was kept running through the run and runs on as it was")
+	}
+	if len(settled) == 0 {
+		return fmt.Errorf("%w (%s)", err, strings.Join(why, "; "))
+	}
+	jc.Logf("php: the run failed after it changed packages of PHP %s: bringing the php-fpm it kept running onto them", strings.Join(settled, ", "))
+	why = append(why, "the run changed packages of PHP "+strings.Join(settled, ", ")+" before it failed, and the panel brought the php-fpm it kept running onto them (the job's log says how)")
+	if serr := s.settlePHP(ctx, jc, settle, before, changed); serr != nil {
+		return fmt.Errorf("%w (%s); %v", err, strings.Join(why, "; "), serr)
+	}
+	return fmt.Errorf("%w (%s)", err, strings.Join(why, "; "))
+}
+
+// pkgRunOver tells, of a call of the package manager that failed, that the
+// agent answered it: the run did not start, or ended in a failure — what it
+// changed is there now. A call the agent did not answer — it went away, the
+// caller's time ran out — may have left its run going (agent.Client.Pkg).
+func pkgRunOver(err error) bool {
+	var ae *agent.Error
+	return errors.As(err, &ae) && ae.Status != 0
+}
+
 // upgradeUnits are the services that run a component.
 func (s *Server) upgradeUnits(ctx context.Context, comp string, ts []upgradeTarget) []string {
 	switch comp {
@@ -683,6 +771,18 @@ func (s *Server) upgradeUnits(ctx context.Context, comp string, ts []upgradeTarg
 		}
 	}
 	return nil
+}
+
+// keepFPM is what of the PHP branches whose packages a run of the package
+// manager changes the run keeps its php-fpm running for, the caller
+// reloading each one after it (agent.PkgRequest.KeepFPM): all of them on
+// Debian and Ubuntu, none on EL, where Remi's packages restart php-fpm by an
+// rpm file trigger that no switch of a single run turns off.
+func (s *Server) keepFPM(versions ...string) []string {
+	if s.profile.Family() != osprofile.FamilyDebian || len(versions) == 0 {
+		return nil
+	}
+	return versions
 }
 
 // restartedSince tells that a service started again after the before state
@@ -720,17 +820,17 @@ func (s *Server) settleNginx(ctx context.Context, jc *jobs.Context, before map[s
 		return nil
 	}
 	req := &agent.ApplyConfigSetRequest{Validate: [][]string{web.NginxCheckArgv}, Restore: []string{"/run/nginx.pid"}, Force: true, Origin: "stack:upgrade"}
-	how := "reloaded: it runs the new nginx (the package's own binary upgrade)"
+	how, step := "reloaded: it runs the new nginx (the package's own binary upgrade)", stepReload
 	switch {
 	case now.ActiveState != "active":
-		req.Restart, how = []string{unit}, "started again: it stopped during the upgrade"
+		req.Restart, how, step = []string{unit}, "started again: it stopped during the upgrade", stepStart
 	case now.BinaryReplaced:
-		req.Restart, how = []string{unit}, "restarted: it still ran the nginx the upgrade replaced"
+		req.Restart, how, step = []string{unit}, "restarted: it still ran the nginx the upgrade replaced", stepRestart
 	default:
 		req.Reload = []string{unit}
 	}
 	if _, err := s.agent.ApplyConfigSet(ctx, req); err != nil {
-		return fmt.Errorf("%s with the new nginx: %w; %s", strings.Join(web.NginxCheckArgv, " "), err, s.settleFailure(ctx, unit, now, err, "nginx was not reloaded and runs on as it was"))
+		return fmt.Errorf("%s with the new nginx: %w; %s", strings.Join(web.NginxCheckArgv, " "), err, s.settleFailure(ctx, unit, now, err, "nginx was not reloaded and runs on as it was", step))
 	}
 	jc.Logf("%s: the configuration is valid with the new nginx; %s %s", strings.Join(web.NginxCheckArgv, " "), unit, how)
 	return s.upgradedUnitRuns(ctx, unit)
@@ -758,18 +858,23 @@ func (s *Server) waitOldMaster(ctx context.Context, unit string, now systemd.Sta
 // settlePHP brings the php-fpm of every branch whose packages changed, or
 // whose master still runs the binary an upgrade replaced, onto the new PHP
 // once the whole upgrade is in, and cuts the requests that run no more than
-// the packages did. The packages restart php-fpm themselves: Debian's and
-// Ubuntu's twice on every upgrade of a branch's packages — php-fpm's
-// postinst, then the trigger on the branch's conf.d, which
-// php-maintscript-helper sets off for every module it enables, whether it
-// was enabled before or not —, Remi's once, by its file trigger on php.d at
-// the end of the transaction. Every such restart cuts the requests that
-// run, and a restart of the panel's after them cut them once more for
-// nothing: a master the package started during the upgrade
-// (restartedSince) runs the new php-fpm and every extension of the run
-// already — apt unpacks all the packages of one run before it configures
-// php-fpm, and rpm's trigger comes after the whole transaction. The others
-// are reloaded (settleFPM).
+// the packages did. On Debian and Ubuntu the run kept the packages' scripts
+// from stopping, restarting or reloading the php-fpm of those branches
+// while it ran (keepFPM): they restarted it twice on every upgrade of a
+// branch's packages — php-fpm's postinst, then the trigger on the branch's
+// conf.d, which php-maintscript-helper sets off for every module it
+// enables, whether it was enabled before or not —, and every restart cuts
+// the requests that run. Such a branch is reloaded here, whether its binary
+// changed or an extension alone did: the reload is what loads the new
+// extensions now. Remi's packages on EL restart php-fpm once, by their file
+// trigger on php.d at the end of the transaction, and so do Debian's when
+// the agent could not keep them from it (its policy-rc.d not in place), or
+// when php-fpm did not run before: a restart of the panel's after that
+// would cut the requests once more for nothing, as a master the package
+// started during the upgrade (restartedSince) runs the new php-fpm and every
+// extension of the run already — apt unpacks all the packages of one run
+// before it configures php-fpm, and rpm's trigger comes after the whole
+// transaction. The others are reloaded (settleFPM).
 func (s *Server) settlePHP(ctx context.Context, jc *jobs.Context, ts []upgradeTarget, before map[string]systemd.Status, changed map[string]bool) error {
 	var errs []string
 	for _, t := range ts {
@@ -839,29 +944,29 @@ func (s *Server) settlePHP(ctx context.Context, jc *jobs.Context, ts []upgradeTa
 // the requests first (guardedApply).
 func (s *Server) settleFPM(ctx context.Context, jc *jobs.Context, version string, l *osprofile.PHPLayout, now systemd.Status) error {
 	unit, check := l.FPMService, strings.Join(l.FPMCheckArgv, " ")
-	restart := func(why string) error {
+	restart := func(step settleAct, why string) error {
 		if _, err := s.guardedApply(ctx, jc.Logf, &agent.ApplyConfigSetRequest{Validate: [][]string{l.FPMCheckArgv}, Restart: []string{unit}, Force: true, Origin: "php:" + version}); err != nil {
-			return fmt.Errorf("%s with the new php-fpm: %w; %s", check, err, s.settleFailure(ctx, unit, now, err, "php-fpm was not restarted and runs on as it was"))
+			return fmt.Errorf("%s with the new php-fpm: %w; %s", check, err, s.settleFailure(ctx, unit, now, err, "php-fpm was not restarted and runs on as it was", step))
 		}
 		jc.Logf("%s: php-fpm -t passed with the new PHP %s; %s", unit, version, why)
 		return s.upgradedUnitRuns(ctx, unit)
 	}
 	if now.ActiveState != "active" {
-		return restart("started again: it stopped during the upgrade")
+		return restart(stepStart, "started again: it stopped during the upgrade")
 	}
 	wait, control, patient := s.fpmReexecWait(ctx, l)
 	if _, err := s.guardedApply(ctx, jc.Logf, &agent.ApplyConfigSetRequest{Validate: [][]string{l.FPMCheckArgv}, Reload: []string{unit}, Force: true, Origin: "php:" + version}); err != nil {
-		return fmt.Errorf("%s with the new php-fpm: %w; %s", check, err, s.settleFailure(ctx, unit, now, err, "php-fpm was not reloaded and runs on as it was"))
+		return fmt.Errorf("%s with the new php-fpm: %w; %s", check, err, s.settleFailure(ctx, unit, now, err, "php-fpm was not reloaded and runs on as it was", stepReload))
 	}
 	after := s.waitFPMReexec(ctx, unit, now, wait)
 	switch {
 	case after.ActiveState != "active":
-		return restart(fmt.Sprintf("restarted: the reload left it %s", after.ActiveState))
+		return restart(stepRestartAfterReload, fmt.Sprintf("restarted: the reload left it %s", after.ActiveState))
 	case after.BinaryReplaced && patient:
 		jc.Logf("warning: %s: its master still runs the replaced binary %s after the reload, letting the requests that run finish (process_control_timeout %s); not restarted: it executes the new php-fpm once they are over, and mp doctor names it until it has", unit, wait, control)
 		return nil
 	case after.BinaryReplaced:
-		return restart(fmt.Sprintf("restarted: its master still ran the replaced binary %s after the reload (process_control_timeout %s)", wait, control))
+		return restart(stepRestartAfterReload, fmt.Sprintf("restarted: its master still ran the replaced binary %s after the reload (process_control_timeout %s)", wait, control))
 	case restartedSince(now, after):
 		jc.Logf("%s: php-fpm -t passed with the new PHP %s; reloaded, but the new master stopped and systemd started php-fpm again, which cut the requests that ran (journalctl -u %s)", unit, version, unit)
 	case now.BinaryReplaced:
@@ -1022,7 +1127,7 @@ func (s *Server) upgradeApacheInstance(ctx context.Context, jc *jobs.Context, u 
 		req.Reload = []string{inst.unit}
 	}
 	if _, err := s.agent.ApplyConfigSet(ctx, req); err != nil {
-		return fmt.Errorf("apache2 -t with the new Apache: %w; %s", err, s.settleFailure(ctx, inst.unit, now, err, "it was not restarted and runs on as it was"))
+		return fmt.Errorf("apache2 -t with the new Apache: %w; %s", err, s.settleFailure(ctx, inst.unit, now, err, "it was not restarted and runs on as it was", stepRestart))
 	}
 	if now.BinaryReplaced {
 		if err := s.waitApache(ctx, inst); err != nil {
@@ -1068,19 +1173,19 @@ func (s *Server) settleSharedApache(ctx context.Context, jc *jobs.Context, was s
 	}
 	now := cur.Status
 	req := &agent.ApplyConfigSetRequest{Validate: [][]string{confcheck.ApacheSharedCheck()}, Force: true, Origin: "stack:upgrade"}
-	how := "graceful restart"
+	how, step := "graceful restart", stepRestart
 	switch {
 	case !changed && !now.BinaryReplaced:
 		return nil
 	case now.ActiveState != "active":
-		req.Restart, how = []string{unit}, "started again: it stopped during the upgrade"
+		req.Restart, how, step = []string{unit}, "started again: it stopped during the upgrade", stepStart
 	case now.BinaryReplaced:
 		req.Restart, how = []string{unit}, "restarted: a graceful restart keeps the replaced binary running"
 	default:
 		req.Reload = []string{unit}
 	}
 	if _, err := s.agent.ApplyConfigSet(ctx, req); err != nil {
-		return fmt.Errorf("%s with the new Apache: %w; %s", strings.Join(confcheck.ApacheSharedCheck(), " "), err, s.settleFailure(ctx, unit, now, err, unit+" was not restarted and runs on as it was"))
+		return fmt.Errorf("%s with the new Apache: %w; %s", strings.Join(confcheck.ApacheSharedCheck(), " "), err, s.settleFailure(ctx, unit, now, err, unit+" was not restarted and runs on as it was", step))
 	}
 	jc.Logf("%s: the shared configuration is valid with the new Apache; %s %s", strings.Join(confcheck.ApacheSharedCheck(), " "), unit, how)
 	return s.upgradedUnitRuns(ctx, unit)
@@ -1108,7 +1213,7 @@ func (s *Server) settleDB(ctx context.Context, jc *jobs.Context, before map[stri
 		jc.Logf("%s: its package restarted it during the upgrade", inst.Service)
 	default:
 		if _, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Validate: [][]string{{mysqldBinary, "--validate-config", "--user=mysql"}}, Restart: []string{inst.Service}, Force: true, Origin: "db:upgrade"}); err != nil {
-			return fmt.Errorf("mysqld --validate-config with the new server: %w; %s", err, s.settleFailure(ctx, inst.Service, now, err, "it was not restarted and runs on as it was"))
+			return fmt.Errorf("mysqld --validate-config with the new server: %w; %s", err, s.settleFailure(ctx, inst.Service, now, err, "it was not restarted and runs on as it was", stepRestart))
 		}
 		jc.Logf("%s: mysqld --validate-config passed; restarted", inst.Service)
 	}
@@ -1140,36 +1245,73 @@ func (s *Server) settleDB(ctx context.Context, jc *jobs.Context, before map[stri
 // (30 tries); tests shorten it.
 var dbUpgradeWait = 2 * time.Second
 
+// settleAct is what the panel did to a service to settle an upgrade, as a
+// failure of it is told (settleFailure).
+type settleAct int
+
+const (
+	// stepReload: nginx's reload, php-fpm's (SIGUSR2).
+	stepReload settleAct = iota
+	// stepRestart: a restart, and Apache's graceful restart.
+	stepRestart
+	// stepStart: a restart of a service that was down after the upgrade.
+	stepStart
+	// stepRestartAfterReload: php-fpm's restart after its reload left it
+	// down or on the replaced binary.
+	stepRestartAfterReload
+)
+
+// down says how the step left a service that is down after it.
+func (st settleAct) down(unit, state string) string {
+	switch st {
+	case stepReload:
+		return fmt.Sprintf("%s was reloaded and is %s now: journalctl -u %s", unit, state, unit)
+	case stepStart:
+		return fmt.Sprintf("%s was started again but did not come up (%s): journalctl -u %s", unit, state, unit)
+	case stepRestartAfterReload:
+		return fmt.Sprintf("%s was restarted after a failed reload but did not come up (%s): journalctl -u %s", unit, state, unit)
+	}
+	return fmt.Sprintf("%s was restarted but did not come up (%s): journalctl -u %s", unit, state, unit)
+}
+
 // leftAs says what became of a service whose check failed after the
-// upgrade, so the panel did not reload or restart it: it runs on as it was
-// (ran) — unless its package's own restart during the upgrade took it down
-// on this configuration (Debian's php-fpm and the database server's
-// packages go on when their restart fails), and then it stays down.
-func leftAs(unit string, now systemd.Status, ran string) string {
+// upgrade, so the panel did not reload or restart it (step): it runs on as
+// it was (ran) — unless it was down already and stays so: its package's own
+// restart during the upgrade took it down on this configuration (php-fpm's
+// on EL, or on Debian and Ubuntu when the panel could not keep the package
+// manager from restarting it; the database server's packages go on when
+// their restart fails), or the panel's reload did, before the restart that
+// was to bring it back.
+func leftAs(unit string, now systemd.Status, ran string, step settleAct) string {
 	if now.ActiveState == "active" {
 		return ran
 	}
-	return fmt.Sprintf("%s is %s since its package restarted it during the upgrade, and the panel did not start it again: fix the configuration, then systemctl start %s (journalctl -u %s)", unit, now.ActiveState, unit, unit)
+	by := "its package restarted it during the upgrade"
+	if step == stepRestartAfterReload {
+		by = "the panel's reload"
+	}
+	return fmt.Sprintf("%s is %s since %s, and the panel did not start it again: fix the configuration, then systemctl start %s (journalctl -u %s)", unit, now.ActiveState, by, unit, unit)
 }
 
 // settleFailure says what became of a service after the config/apply that
 // was to check its configuration with the new version and then reload or
-// restart it failed, from its status read again (now, read before, when
-// that read fails): a check that failed (422) touched nothing, and the
-// service runs on as it was (ran) unless its package's own restart took it
-// down (leftAs); a reload or restart that failed after the check passed
-// ("files applied but restart failed") took it down itself, and saying that
-// it runs on would hide that its sites are down.
-func (s *Server) settleFailure(ctx context.Context, unit string, now systemd.Status, err error, ran string) string {
+// restart it (step) failed, from its status read again (now, read before,
+// when that read fails): a check that failed (422) touched nothing, and the
+// service runs on as it was (ran) unless it was down already (leftAs); a
+// reload or restart that failed after the check passed ("files applied but
+// restart failed") took it down itself, and saying that it runs on would
+// hide that its sites are down — nor that it was restarted, when the panel
+// reloaded it.
+func (s *Server) settleFailure(ctx context.Context, unit string, now systemd.Status, err error, ran string, step settleAct) string {
 	if st, serr := s.agent.Service(ctx, unit, "status"); serr == nil {
 		now = st.Status
 	}
 	var ae *agent.Error
 	if errors.As(err, &ae) && ae.Status == http.StatusUnprocessableEntity {
-		return leftAs(unit, now, ran)
+		return leftAs(unit, now, ran, step)
 	}
 	if now.ActiveState != "active" {
-		return fmt.Sprintf("%s was restarted but did not come up (%s): journalctl -u %s", unit, now.ActiveState, unit)
+		return step.down(unit, now.ActiveState)
 	}
 	return ran
 }

@@ -481,9 +481,9 @@ func phpExtCmd() *cobra.Command {
 	c.AddCommand(list)
 	for _, action := range []string{"enable", "disable"} {
 		on := action == "enable"
-		short := T("выключить расширение (php-fpm перезапустится)", "disable an extension (php-fpm restarts)")
+		short := T("выключить расширение (php-fpm перезагрузится)", "disable an extension (php-fpm reloads)")
 		if on {
-			short = T("включить расширение (php-fpm перезапустится)", "enable an extension (php-fpm restarts)")
+			short = T("включить расширение (php-fpm перезагрузится; в EL установка пакета расширения его перезапускает)", "enable an extension (php-fpm reloads; on EL, installing the extension's package restarts it)")
 		}
 		c.AddCommand(&cobra.Command{Use: action + T(" <версия> <расширение>", " <version> <extension>"), Short: short, Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 			cl, err := newClient()

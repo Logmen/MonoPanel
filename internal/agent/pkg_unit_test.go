@@ -506,6 +506,12 @@ func TestPkgRunsLeftOverAtStart(t *testing.T) {
 	var logs bytes.Buffer
 	deb.log = slog.New(slog.NewTextHandler(&logs, nil))
 	f := withUnits(t, deb)
+	// and the panel's policy-rc.d the run going asks, over an
+	// administrator's kept aside (policyrcd.go)
+	policy, saved := withPolicyRCD(t, PolicyRCD)
+	if err := os.WriteFile(saved, []byte(adminPolicy), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	over, going := "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
 	f.busy = [][]string{{pkgUnit(going)}}
 	dfd, err := deb.openPkgDir()
@@ -538,15 +544,41 @@ func TestPkgRunsLeftOverAtStart(t *testing.T) {
 	if !slices.Equal(f.patterns, []string{pkgUnitPattern}) {
 		t.Errorf("asked for %v", f.patterns)
 	}
+	if contentOf(t, policy) != PolicyRCD || contentOf(t, saved) != adminPolicy {
+		t.Error("the policy-rc.d of the run going was put back")
+	}
 
 	// A later start, with nothing going: the release package goes too, and
-	// so does the output of the run that has ended meanwhile.
+	// so does the output of the run that has ended meanwhile; the
+	// administrator's policy-rc.d is back.
 	f.busy, f.polls = nil, 0
 	deb.reapPkgRuns(context.Background())
 	for name, stays := range map[string]bool{going + ".out": false, "notes": true, releaseDirPrefix + "x1": false} {
 		if _, err := os.Lstat(filepath.Join(dir, name)); (err == nil) != stays {
 			t.Errorf("a later start: %s stays %v, want %v", name, err == nil, stays)
 		}
+	}
+	if contentOf(t, policy) != adminPolicy || contentOf(t, saved) != "" {
+		t.Errorf("a later start: policy-rc.d %q, aside %q", contentOf(t, policy), contentOf(t, saved))
+	}
+
+	// One with nothing at all left of the runs puts the panel's policy
+	// back as well; on EL there is none to put back.
+	if err := os.WriteFile(saved, []byte(adminPolicy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(policy); err != nil {
+		t.Fatal(err)
+	}
+	el := policyServer(t, alma9)
+	withUnits(t, el)
+	el.reapPkgRuns(context.Background())
+	if contentOf(t, policy) != "" {
+		t.Error("EL: a policy-rc.d was put back")
+	}
+	deb.reapPkgRuns(context.Background())
+	if contentOf(t, policy) != adminPolicy || contentOf(t, saved) != "" {
+		t.Errorf("a start with no run left: policy-rc.d %q, aside %q", contentOf(t, policy), contentOf(t, saved))
 	}
 }
 

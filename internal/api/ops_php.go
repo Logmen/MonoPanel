@@ -532,19 +532,21 @@ func (s *Server) jobPHPInstall(ctx context.Context, jc *jobs.Context) error {
 
 // installPHPExtras installs a branch's optional extensions in one run of the
 // package manager. A run that installs packages of a branch restarts its
-// php-fpm (on Debian the fpm package's trigger, once at the end of the run):
-// with a run per package a fresh Debian 12 restarted php8.4-fpm about every
-// 1.5 s, more often than systemd's start limit lets a unit start (5 in
-// 10 s), and systemd refused the panel's own reload right after. The
-// repositories are asked first which of the packages they carry (old
-// branches lack some); only when the one run fails are the packages
-// installed one by one, so that one broken package does not keep the others
-// out.
+// php-fpm (Remi's file trigger on EL, once at the end of the run): with a
+// run per package a fresh Debian 12 restarted php8.4-fpm about every 1.5 s,
+// more often than systemd's start limit lets a unit start (5 in 10 s), and
+// systemd refused the panel's own reload right after. On Debian and Ubuntu
+// the runs keep the php-fpm the core packages started running (keepFPM):
+// the install's reload after them loads the extensions. The repositories
+// are asked first which of the packages they carry (old branches lack
+// some); only when the one run fails are the packages installed one by
+// one, so that one broken package does not keep the others out.
 func (s *Server) installPHPExtras(ctx context.Context, jc *jobs.Context, layout *osprofile.PHPLayout) {
 	extras := layout.ExtraPackages
 	if len(extras) == 0 {
 		return
 	}
+	keep := s.keepFPM(layout.Version)
 	var carried, other []string
 	if res, err := s.agent.Pkg(ctx, "available", extras...); err != nil {
 		// Not known: the one run says, or the runs one by one after it.
@@ -561,12 +563,12 @@ func (s *Server) installPHPExtras(ctx context.Context, jc *jobs.Context, layout 
 	}
 	var failed []string
 	if len(carried) > 0 {
-		if _, err := s.agent.Pkg(ctx, "install", carried...); err == nil {
+		if _, err := s.agent.PkgKeepingFPM(ctx, "install", keep, carried...); err == nil {
 			jc.Logf("optional extensions: %s", strings.Join(carried, " "))
 		} else {
 			jc.Logf("the optional extensions did not install in one run (%s): installing them one by one", pkgFailure(err))
 			var installed []string
-			installed, failed = s.installEach(ctx, jc.Logf, carried)
+			installed, failed = s.installEach(ctx, jc.Logf, keep, carried)
 			if len(installed) > 0 {
 				jc.Logf("optional extensions: %s", strings.Join(installed, " "))
 			}
@@ -579,8 +581,8 @@ func (s *Server) installPHPExtras(ctx context.Context, jc *jobs.Context, layout 
 		// Debian's php8.4-xml brings php8.4-xsl. Those go in one more run;
 		// should a name nothing provides fail it, one by one, quietly.
 		provided, missing := other, []string(nil)
-		if _, err := s.agent.Pkg(ctx, "install", other...); err != nil {
-			provided, missing = s.installEach(ctx, nil, other)
+		if _, err := s.agent.PkgKeepingFPM(ctx, "install", keep, other...); err != nil {
+			provided, missing = s.installEach(ctx, nil, keep, other)
 		}
 		// An extension that is there all the same — built into a package
 		// the branch has already — is no gap either.
@@ -609,10 +611,11 @@ func (s *Server) installPHPExtras(ctx context.Context, jc *jobs.Context, layout 
 }
 
 // installEach installs packages one run each and tells which went in; logf,
-// when set, gets why each of the others did not.
-func (s *Server) installEach(ctx context.Context, logf func(string, ...any), pkgs []string) (installed, failed []string) {
+// when set, gets why each of the others did not. The runs keep the php-fpm
+// of the branches keep names running (keepFPM).
+func (s *Server) installEach(ctx context.Context, logf func(string, ...any), keep, pkgs []string) (installed, failed []string) {
 	for _, pkg := range pkgs {
-		if _, err := s.agent.Pkg(ctx, "install", pkg); err != nil {
+		if _, err := s.agent.PkgKeepingFPM(ctx, "install", keep, pkg); err != nil {
 			if logf != nil {
 				logf("%s: %s", pkg, pkgFailure(err))
 			}

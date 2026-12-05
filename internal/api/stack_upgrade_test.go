@@ -21,8 +21,9 @@ import (
 )
 
 // upgradeTrace is what the panel had the agent do from call from on, as the
-// upgrade job does it: package actions but queries, checks with what they
-// reload or restart, service actions but status.
+// upgrade job does it: package actions but queries (with the branches whose
+// php-fpm the run keeps running), checks with what they reload or restart,
+// service actions but status.
 func upgradeTrace(f *siteFixture, from int) []string {
 	var out []string
 	for _, c := range f.agent.Calls()[from:] {
@@ -30,7 +31,11 @@ func upgradeTrace(f *siteFixture, from int) []string {
 		case "/v1/pkg":
 			var req agent.PkgRequest
 			if json.Unmarshal(c.Body, &req) == nil && req.Action != "query" {
-				out = append(out, strings.TrimSpace("pkg "+req.Action+" "+strings.Join(req.Packages, " ")))
+				line := strings.TrimSpace("pkg " + req.Action + " " + strings.Join(req.Packages, " "))
+				if len(req.KeepFPM) > 0 {
+					line += " keep-fpm " + strings.Join(req.KeepFPM, " ")
+				}
+				out = append(out, line)
 			}
 		case "/v1/config/apply":
 			req, _ := applyOf(c)
@@ -123,7 +128,7 @@ func TestStackUpgradeUpgradesAndReloads(t *testing.T) {
 		"pkg upgrade nginx",
 		"check /usr/sbin/nginx reload nginx.service",
 		"check /usr/sbin/php-fpm8.4",
-		"pkg upgrade php8.4-fpm php8.4-common",
+		"pkg upgrade php8.4-fpm php8.4-common keep-fpm 8.4",
 		"check /usr/sbin/php-fpm8.4 reload php8.4-fpm.service",
 	}
 	if got := withoutCandidates(trace); !slices.Equal(got, want) {
@@ -420,7 +425,7 @@ func TestStackUpgradeSettlesPHPWithoutASecondRestart(t *testing.T) {
 			if job.Status != store.JobDone {
 				t.Fatalf("php: %s %s\n%s", job.Status, job.Error, job.Log)
 			}
-			want := append([]string{"pkg update-index", "check /usr/sbin/php-fpm8.4", "pkg upgrade php8.4-fpm"}, c.settle...)
+			want := append([]string{"pkg update-index", "check /usr/sbin/php-fpm8.4", "pkg upgrade php8.4-fpm keep-fpm 8.4"}, c.settle...)
 			if got := withoutCandidates(upgradeTrace(f, from)); !slices.Equal(got, want) {
 				t.Fatalf("upgrade:\n%s\nwant:\n%s\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"), job.Log)
 			}
@@ -584,7 +589,7 @@ func TestStackUpgradeChecksBeforeUpgrading(t *testing.T) {
 	if job.Status != store.JobFailed || !strings.Contains(job.Error, "fails with the version that runs now") || !strings.Contains(job.Error, "cannot load certificate") || !strings.Contains(job.Error, "mp stack upgrade nginx") {
 		t.Fatalf("an nginx whose configuration fails now: %s %s", job.Status, job.Error)
 	}
-	want := []string{"pkg update-index", "check /usr/sbin/nginx", "check /usr/sbin/php-fpm8.4", "pkg upgrade php8.4-fpm", "check /usr/sbin/php-fpm8.4 reload php8.4-fpm.service"}
+	want := []string{"pkg update-index", "check /usr/sbin/nginx", "check /usr/sbin/php-fpm8.4", "pkg upgrade php8.4-fpm keep-fpm 8.4", "check /usr/sbin/php-fpm8.4 reload php8.4-fpm.service"}
 	if got := withoutCandidates(upgradeTrace(f, from)); !slices.Equal(got, want) {
 		t.Fatalf("nginx left out, PHP upgraded:\n%s", strings.Join(got, "\n"))
 	}
@@ -1037,10 +1042,11 @@ func TestStackUpgradeLeavesHeldPackages(t *testing.T) {
 	}
 }
 
-// A restart that fails after the check passed ("files applied but restart
-// failed") has taken the service down: the job says that it was restarted
-// and did not come up, and where to look — for nginx, php-fpm, an account's
-// Apache and the database server — never that it runs on as it was.
+// A reload or restart that fails after the check passed ("files applied
+// but restart failed") has taken the service down: the job says which of
+// the two it was and that the service is down, and where to look — for
+// nginx, php-fpm, an account's Apache and the database server — never that
+// it runs on as it was.
 func TestStackUpgradeSaysARestartTookItDown(t *testing.T) {
 	f := newApacheFixture(t)
 	f.createSite(map[string]any{"domain": "a.example.com", "user": "alex", "php_version": "8.4", "ssl": "none", "mode": "apache"})
@@ -1058,10 +1064,14 @@ func TestStackUpgradeSaysARestartTookItDown(t *testing.T) {
 	if job.Status != store.JobFailed || strings.Contains(job.Error, "runs on as it was") {
 		t.Fatalf("upgrade: %s %s", job.Status, job.Error)
 	}
-	for _, unit := range []string{"nginx.service", "php8.4-fpm.service", alexApache} {
+	for _, unit := range []string{"nginx.service", alexApache} {
 		if !strings.Contains(job.Error, unit+" was restarted but did not come up") || !strings.Contains(job.Error, "journalctl -u "+unit) {
 			t.Errorf("%s: %s", unit, job.Error)
 		}
+	}
+	// php-fpm ran the binary in place: the panel reloaded it.
+	if !strings.Contains(job.Error, "php8.4-fpm.service was reloaded and is failed now: journalctl -u php8.4-fpm.service") || strings.Contains(job.Error, "php8.4-fpm.service was restarted") {
+		t.Errorf("php-fpm: %s", job.Error)
 	}
 	job = f.stackJob(t, http.MethodPost, "/stack/upgrade", map[string]any{"component": "db"})
 	if job.Status != store.JobFailed || !strings.Contains(job.Error, "mysql.service was restarted but did not come up (failed): journalctl -u mysql.service") || strings.Contains(job.Error, "runs on as it was") {

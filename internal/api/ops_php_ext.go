@@ -213,8 +213,17 @@ func (s *Server) registerPHPExtensions() {
 				return nil, huma.Error422UnprocessableEntity(in.Body.Name + " is not installed, nothing to switch off")
 			}
 			// The package brings the ini along (and on Debian enables it).
-			if _, err := s.agent.Pkg(ctx, "install", ext.Package); err != nil {
-				return nil, huma.Error502BadGateway(fmt.Sprintf("install %s: %v", ext.Package, err))
+			// Its scripts do not restart the branch's php-fpm on Debian
+			// and Ubuntu, which cut the requests that ran: the reload
+			// below loads the extension. So the run, and the switch and the
+			// reload after it, go on when the client stops waiting
+			// meanwhile — apt may wait minutes for the lock of an
+			// unattended upgrade —: an extension its package enabled and
+			// nothing loaded would pass for one that is on.
+			ctx = context.WithoutCancel(ctx)
+			keep := s.keepFPM(in.Version)
+			if _, err := s.agent.PkgKeepingFPM(ctx, "install", keep, ext.Package); err != nil {
+				return nil, huma.Error502BadGateway(s.extInstallFailed(ctx, layout, ext.Package, keep, err))
 			}
 			s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "php.extension.install", Target: in.Version + ":" + in.Body.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"package": ext.Package}})
 		}
@@ -255,6 +264,26 @@ func (s *Server) registerPHPExtensions() {
 		}
 		return &phpExtOutput{Body: apitypes.PHPExtensions{Version: in.Version, Extensions: mods}}, nil
 	})
+}
+
+// extInstallFailed says why an extension's package did not install. A run
+// that kept the branch's php-fpm running (keepFPM) and failed after the
+// package went in — on another package it brought, in a trigger — leaves
+// the extension enabled by the package's scripts and loaded by nothing: the
+// branch is reloaded all the same, as the package's restart did before.
+// Whether the run is over the agent's answer tells (pkgRunOver).
+func (s *Server) extInstallFailed(ctx context.Context, layout *osprofile.PHPLayout, pkg string, keep []string, err error) string {
+	msg := fmt.Sprintf("install %s: %v", pkg, err)
+	if len(keep) == 0 || !pkgRunOver(err) {
+		return msg
+	}
+	if q, qerr := s.agent.Pkg(ctx, "query", pkg); qerr != nil || q.Installed[pkg] == "" {
+		return msg
+	}
+	if _, rerr := s.guardedService(ctx, s.infof, layout.FPMService, "reload-or-restart"); rerr != nil {
+		return fmt.Sprintf("%s; %s is installed all the same, and the reload of %s that loads it failed: %v", msg, pkg, layout.FPMService, rerr)
+	}
+	return fmt.Sprintf("%s; %s is installed all the same: %s was reloaded, which loads it", msg, pkg, layout.FPMService)
 }
 
 // extLineRe matches the line that loads an extension, live or commented out.
