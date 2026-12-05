@@ -184,6 +184,9 @@ func (s *Server) withMailPolicy(h jobs.Handler) jobs.Handler {
 	return func(ctx context.Context, jc *jobs.Context) error {
 		err := h(ctx, jc)
 		s.refreshMailPolicy(ctx)
+		// A site that took the mail server's host name, or gave it up:
+		// mydestination follows (followMailHostname).
+		s.followMailHostname(context.WithoutCancel(ctx))
 		return err
 	}
 }
@@ -244,7 +247,7 @@ func (s *Server) startMailPolicy(ctx context.Context, logf func(string, ...any))
 	// Whether main.cf names the policy already: the agent reads it with
 	// each probe; when no probe got through, an apply of this version that
 	// went through before says so.
-	configured, told := false, false
+	configured, told, revived := false, false, false
 	for i := 0; i < 25; i++ {
 		res, err := s.agent.MailPolicyProbe(ctx)
 		switch {
@@ -254,6 +257,13 @@ func (s *Server) startMailPolicy(ctx context.Context, logf func(string, ...any))
 			return nil
 		default:
 			last, configured, told = res.Error, res.Configured, true
+			if res.NoListener && !revived {
+				revived = true
+				if err := s.reviveMailPolicySocket(ctx, l, res.Error, logf); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -269,6 +279,35 @@ func (s *Server) startMailPolicy(ctx context.Context, logf func(string, ...any))
 	}
 	logf("warning: the mail policy does not answer yet (%s): mail waits until it does; systemctl status %s %s", last, l.Socket, mailpolicy.Unit)
 	return nil
+}
+
+// reviveMailPolicySocket binds the policy's listener anew where nothing
+// listens at all while its socket unit is active: apt-get purge postfix
+// removes /var/spool/postfix, the socket with it, and PID 1 keeps the unit
+// active on a listener nobody can reach — the install afterwards made a new
+// directory, and every message would wait for a policy postfix cannot
+// connect to. The service, which holds the old listener while it runs, is
+// stopped first (systemd refuses to start a socket whose service is
+// active), then the socket unit restarts and binds the path or port again,
+// and the service starts on it.
+func (s *Server) reviveMailPolicySocket(ctx context.Context, l mailpolicy.Listener, why string, logf func(string, ...any)) error {
+	logf("the mail policy's listener is gone (%s), %s: %s restarts", why, mailPolicyGoneCause(l), l.Socket)
+	for _, step := range []struct{ unit, action string }{{mailpolicy.Unit, "stop"}, {l.Socket, "restart"}, {mailpolicy.Unit, "start"}} {
+		if _, err := s.agent.Service(ctx, step.unit, step.action); err != nil {
+			return fmt.Errorf("mail policy: its listener is gone (%s), and %s %s failed: %w", why, step.action, step.unit, err)
+		}
+	}
+	return nil
+}
+
+// mailPolicyGoneCause is what takes the listener while its socket unit
+// runs: on Debian and Ubuntu the purge of postfix; on EL nothing the panel
+// knows of.
+func mailPolicyGoneCause(l mailpolicy.Listener) string {
+	if l.Network == "unix" {
+		return "apt-get purge postfix removes it with /var/spool/postfix"
+	}
+	return "though " + l.Socket + " runs"
 }
 
 // settingMailPolicy remembers that this version's mail configuration — the
@@ -455,6 +494,12 @@ func (s *Server) mailPolicyCheck(ctx context.Context) *apitypes.Check {
 		case why != "":
 			return fail("fail", "postfix does not ask the mail policy ("+res.ConfigError+"), and every mail.apply fails: "+why+": an account can send as another account's domain; mp config templates diff "+name+", then mp mail apply")
 		}
+		if res.NoListener && l.Network == "unix" {
+			// main.cf and the socket gone together: apt-get purge postfix
+			// took /etc/postfix and /var/spool/postfix, and mp mail apply
+			// would find no postfix to configure.
+			return fail("fail", "postfix does not ask the mail policy ("+res.ConfigError+"), and nothing listens at "+res.Listener+": apt-get purge postfix removes both; mp mail install sets the mail server up again and binds the policy's socket anew")
+		}
 		return fail("fail", "postfix does not ask the mail policy ("+res.ConfigError+"): an account can send as another account's domain; mp mail apply")
 	}
 	units := []string{l.Socket, mailpolicy.Unit}
@@ -472,6 +517,11 @@ func (s *Server) mailPolicyCheck(ctx context.Context) *apitypes.Check {
 		default:
 			return fail("fail", u+" is "+st.Status.ActiveState+" ("+st.Status.SubState+"); "+hint)
 		}
+	}
+	if !res.OK && res.NoListener {
+		// The units run, yet nothing listens: on Debian and Ubuntu the
+		// socket went with /var/spool/postfix (apt-get purge postfix).
+		return fail("fail", "nothing listens at "+res.Listener+" ("+res.Error+"), "+mailPolicyGoneCause(l)+"; mail waits until it is back: mp mail apply binds it again")
 	}
 	if !res.OK {
 		return fail("fail", "it does not answer at "+res.Listener+": "+res.Error+"; "+hint)

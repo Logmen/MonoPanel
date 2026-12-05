@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"time"
 
@@ -35,6 +36,7 @@ func (s *Server) mailPolicyProbe(ctx context.Context, _ *struct{}) (*MailPolicyP
 	resp.OK = err == nil
 	if !resp.OK {
 		resp.Error = err.Error()
+		resp.NoListener = errors.Is(err, mailpolicy.ErrNoListener)
 	}
 	return resp, nil
 }

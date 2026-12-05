@@ -1,6 +1,7 @@
 package mailpolicy
 
 import (
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -44,32 +45,60 @@ func TestMainCFAsks(t *testing.T) {
 // postfix's own 0600 socket.
 func TestCheckListener(t *testing.T) {
 	el := ListenerFor(false)
+	// none: nothing listens at all (ErrNoListener), which a restart of the
+	// socket unit mends; the others are a listener that is not the
+	// policy's.
 	for _, tc := range []struct {
 		name, tcp string
-		ok        bool
+		ok, none  bool
 	}{
-		{"systemd's", "   0: 0100007F:22BA 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 3001 1 0000000000000000 100 0 0 10 0\n", true},
-		{"the policy's own (a run by hand)", "   0: 0100007F:22BA 00000000:0000 0A 00000000:00000000 00:00000000 00000000   983        0 3001 1 0000000000000000 100 0 0 10 0\n", true},
-		{"an account's", "   0: 0100007F:22BA 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 3001 1 0000000000000000 100 0 0 10 0\n", false},
+		{"systemd's", "   0: 0100007F:22BA 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 3001 1 0000000000000000 100 0 0 10 0\n", true, false},
+		{"the policy's own (a run by hand)", "   0: 0100007F:22BA 00000000:0000 0A 00000000:00000000 00:00000000 00000000   983        0 3001 1 0000000000000000 100 0 0 10 0\n", true, false},
+		{"an account's", "   0: 0100007F:22BA 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 3001 1 0000000000000000 100 0 0 10 0\n", false, false},
 		{"an account's on the wildcard", "   0: 0100007F:22BA 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 3001 1 0000000000000000 100 0 0 10 0\n" +
-			"   1: 00000000:22BA 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 3002 1 0000000000000000 100 0 0 10 0\n", false},
-		{"nobody's", "", false},
-		{"a client's, not a listener", "   0: 0100007F:9276 0100007F:22BA 01 00000000:00000000 00:00000000 00000000     0        0 3001 1 0000000000000000 20 4 30 10 -1\n", false},
+			"   1: 00000000:22BA 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 3002 1 0000000000000000 100 0 0 10 0\n", false, false},
+		{"nobody's", "", false, true},
+		{"a client's, not a listener", "   0: 0100007F:9276 0100007F:22BA 01 00000000:00000000 00:00000000 00000000     0        0 3001 1 0000000000000000 20 4 30 10 -1\n", false, true},
 	} {
 		err := CheckListener(fakeProc(t, tc.tcp, ""), el, 983, 89)
-		if (err == nil) != tc.ok {
-			t.Errorf("EL, %s: %v, want ok=%v", tc.name, err, tc.ok)
+		if (err == nil) != tc.ok || errors.Is(err, ErrNoListener) != tc.none {
+			t.Errorf("EL, %s: %v, want ok=%v, nothing listens=%v", tc.name, err, tc.ok, tc.none)
 		}
 	}
 
-	root := t.TempDir()
 	deb := ListenerFor(true)
+	// A path that cannot be looked at (a file where postfix's private
+	// directory belongs) is no missing socket a restart could bind anew.
+	odd := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(filepath.Dir(filepath.Join(odd, deb.Address))), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Dir(filepath.Join(odd, deb.Address)), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckListener(odd, deb, 983, os.Getuid()); err == nil || errors.Is(err, ErrNoListener) {
+		t.Errorf("Debian, a file for the private directory: %v", err)
+	}
+
+	root := t.TempDir()
 	sock := filepath.Join(root, deb.Address)
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckListener(root, deb, 983, os.Getuid()); err == nil || !strings.Contains(err.Error(), "no socket") {
+	// No socket at all — apt-get purge postfix removed it with
+	// /var/spool/postfix: nothing listens.
+	if err := CheckListener(root, deb, 983, os.Getuid()); err == nil || !strings.Contains(err.Error(), "no socket") || !errors.Is(err, ErrNoListener) {
 		t.Errorf("Debian, no socket: %v", err)
+	}
+	// Something else at the path is no missing socket.
+	if err := os.WriteFile(sock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckListener(root, deb, 983, os.Getuid()); err == nil || errors.Is(err, ErrNoListener) {
+		t.Errorf("Debian, a file at the socket's path: %v", err)
+	}
+	if err := os.Remove(sock); err != nil {
+		t.Fatal(err)
 	}
 	// A unix socket's path is at most 107 bytes: it is bound from its
 	// directory.
@@ -85,8 +114,8 @@ func TestCheckListener(t *testing.T) {
 	if err := CheckListener(root, deb, 983, os.Getuid()); err != nil {
 		t.Errorf("Debian, postfix's own socket: %v", err)
 	}
-	if err := CheckListener(root, deb, 983, os.Getuid()+1); err == nil {
-		t.Error("Debian, a socket of another owner passes")
+	if err := CheckListener(root, deb, 983, os.Getuid()+1); err == nil || errors.Is(err, ErrNoListener) {
+		t.Errorf("Debian, a socket of another owner: %v", err)
 	}
 	if err := os.Chmod(sock, 0o660); err != nil {
 		t.Fatal(err)

@@ -722,6 +722,11 @@ type MailPolicyProbeResponse struct {
 	// Listener is where the agent asked (the socket, or 127.0.0.1:8890).
 	Listener string `json:"listener"`
 	Error    string `json:"error,omitempty"`
+	// NoListener: nothing listens there at all — no socket at the path
+	// (apt-get purge postfix removes it with /var/spool/postfix while PID 1
+	// keeps the socket unit active), or nothing on the port —, which a
+	// restart of the socket unit mends (mailpolicy.ErrNoListener).
+	NoListener bool `json:"no_listener,omitempty"`
 	// Configured: smtpd_milters and non_smtpd_milters of main.cf begin
 	// with the policy; ConfigError says what is amiss otherwise.
 	Configured  bool   `json:"configured"`

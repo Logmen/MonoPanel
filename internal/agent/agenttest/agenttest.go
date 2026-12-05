@@ -191,6 +191,15 @@ type Agent struct {
 	// inactive). A paths/remove that reloads one fails the same way after
 	// the removal ("paths removed but reload of <unit> failed").
 	RestartFails map[string]string
+	// MailPolicyGone is the mail policy's listener after apt-get purge
+	// postfix: the socket went with /var/spool/postfix while systemd keeps
+	// its unit active. The probe finds nothing listening (NoListener) until
+	// the socket unit restarts — which, as systemd, the fake refuses while
+	// the policy's service runs.
+	MailPolicyGone bool
+	// MailPolicyStaysGone keeps MailPolicyGone past a restart of the
+	// socket unit: one that does not mend it.
+	MailPolicyStaysGone bool
 	// ServiceFails makes a service call fail with the output (502), keyed
 	// by unit and action as ServiceActions lists them ("dovecot.service
 	// restart"): one daemon that does not start again while the rest of
@@ -530,6 +539,14 @@ func (a *Agent) respond(path string, body []byte) any {
 				resp.Listener, resp.Configured, resp.ConfigError = l.Address, true, ""
 			}
 		}
+		if a.MailPolicyGone {
+			l := mailpolicy.ListenerFor(resp.Listener == mailpolicy.SocketPath)
+			resp.Error, resp.NoListener = "no socket at "+l.Address+" (systemctl status "+l.Socket+"): lstat "+l.Address+": no such file or directory", true
+			if l.Network == "tcp" {
+				resp.Error = "nothing listens on " + l.Address + " (systemctl status " + l.Socket + ")"
+			}
+			return resp
+		}
 		if a.units[mailpolicy.Unit] == "stop" {
 			resp.Error = "milter: session create: connection refused"
 			return resp
@@ -868,6 +885,14 @@ func (a *Agent) respond(path string, body []byte) any {
 		}
 		if strings.Contains(unit, "@") {
 			return a.instanceService(unit, req.Action)
+		}
+		if (unit == mailpolicy.SocketUnitUnix || unit == mailpolicy.SocketUnitInet) && a.MailPolicyGone {
+			switch {
+			case req.Action == "restart" && a.units[mailpolicy.Unit] != "stop":
+				return &agent.Error{Status: http.StatusBadGateway, Message: "restart " + unit + " failed", Output: "Socket service " + mailpolicy.Unit + " already active, refusing."}
+			case req.Action == "restart":
+				a.MailPolicyGone = a.MailPolicyStaysGone // bound anew
+			}
 		}
 		if unit != "" && req.Action != "" && req.Action != "status" {
 			a.units[unit] = req.Action

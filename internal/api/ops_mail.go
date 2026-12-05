@@ -705,8 +705,15 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	if s.profile.Family() != osprofile.FamilyDebian {
 		ca = "smtp_tls_CAfile = /etc/pki/tls/certs/ca-bundle.crt"
 	}
+	// The host name is a local destination unless an account has it as a
+	// domain (mailHostnameUse): system mail to root stays on the host.
+	use, err := s.mailHostnameUse(ctx, c)
+	if err != nil {
+		return err
+	}
+	hostLocal := use.local(c)
 	main, err := s.render.Render("mail/main.cf.tmpl", render.Postfix{
-		Hostname: c.Hostname, MapsDir: postfixMapsDir, MailBase: mailBase,
+		Hostname: c.Hostname, HostnameLocal: hostLocal, MapsDir: postfixMapsDir, MailBase: mailBase,
 		MessageSizeBytes: int64(c.MaxSizeMB) * 1024 * 1024, VmailUID: c.VmailUID, VmailGID: c.VmailGID,
 		TLS: tls, CertPath: certPath, KeyPath: keyPath, RBL: c.RBL, Milters: s.mailMilters(c),
 		CompatLevel: compat, MapType: c.mapType(), CacheType: cacheType, CA: ca, TLSProtocols: tlsProtocols, TLSGroups: pfGroups,
@@ -787,6 +794,10 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	// The policy this render followed, with TLS or (no certificate yet)
 	// without: the start-up refresh compares it with the policy of now.
 	if err := s.db.SetSetting(ctx, settingTLSMailGroups, mailGroupsSig(pfGroups, curveList)); err != nil {
+		logf("warning: %v", err)
+	}
+	// So does the host name's place in mydestination (followMailHostname).
+	if err := s.db.SetSetting(ctx, settingMailHostnameLocal, yesNo(hostLocal)); err != nil {
 		logf("warning: %v", err)
 	}
 	// opendkim re-reads its tables on a reload but keeps the socket it started

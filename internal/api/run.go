@@ -394,6 +394,9 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// /etc/aliases, which Debian's and Ubuntu's postfix did not make for
 	// the mail an earlier version installed, and its database.
 	step(s.refreshMailAliases)
+	// The mail server's host name as a local destination (0.9.16): after
+	// /etc/aliases, which local(8) needs for the mail to root it takes.
+	step(s.followMailHostname)
 	// Once: the mail ports an earlier version opened in firewalld become
 	// the panel's, closed with a switch to localhost only.
 	step(s.adoptMailFirewalld)
@@ -435,4 +438,6 @@ func (s *Server) retryMoves(ctx context.Context) {
 	s.moveMailPolicy(ctx)
 	// A write of the mail policy that failed is done again.
 	s.refreshMailPolicy(ctx)
+	// So is a render for the host name's place in mydestination.
+	s.followMailHostname(ctx)
 }
