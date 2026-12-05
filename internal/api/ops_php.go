@@ -476,6 +476,14 @@ func (s *Server) jobPHPInstall(ctx context.Context, jc *jobs.Context) error {
 	if fpmConf != nil {
 		files = append(files, *fpmConf)
 	}
+	// Not through guardFPMReload: the master this set reloads is the one
+	// the packages started a moment ago, and it runs the distribution's
+	// pool alone, which this very set makes idle — no site's pool, nor
+	// phpMyAdmin's, can be on a branch that is not installed (the install
+	// refuses an installed one), so no request of the panel's runs there to
+	// wait for, and a wait for the other branches' would only hold the
+	// install up. The line goes in with this reload, so the mark is "yes"
+	// right after it.
 	if _, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Files: files, Validate: [][]string{layout.FPMCheckArgv}, Reload: []string{layout.FPMService}, Force: true, Origin: "php:" + p.Version}); err != nil {
 		return s.phpFail(ctx, p.Version, err)
 	}
@@ -856,7 +864,9 @@ func (s *Server) refreshPHPInis(ctx context.Context, layout *osprofile.PHPLayout
 	if reload {
 		req.Validate, req.Reload = [][]string{layout.FPMCheckArgv}, []string{layout.FPMService}
 	}
-	res, err := s.agent.ApplyConfigSet(ctx, req)
+	// The branch's first reload since process_control_timeout went in
+	// waits for the requests that run (guardFPMReload).
+	res, err := s.guardedApply(ctx, s.infof, req)
 	if err != nil {
 		return nil, err
 	}

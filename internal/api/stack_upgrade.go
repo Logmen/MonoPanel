@@ -779,7 +779,11 @@ func (s *Server) settlePHP(ctx context.Context, jc *jobs.Context, ts []upgradeTa
 		case now.ActiveState != "active" && was.ActiveState != "active":
 			jc.Logf("%s did not run before the upgrade and stays so", l.FPMService)
 		default:
-			if _, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Validate: [][]string{l.FPMCheckArgv}, Restart: []string{l.FPMService}, Force: true, Origin: "php:" + t.php}); err != nil {
+			// A restart cuts the requests that run whatever
+			// process_control_timeout says, and the master it starts reads
+			// the line: a branch that was pending is not any more
+			// (guardFPMReload).
+			if _, err := s.guardedApply(ctx, jc.Logf, &agent.ApplyConfigSetRequest{Validate: [][]string{l.FPMCheckArgv}, Restart: []string{l.FPMService}, Force: true, Origin: "php:" + t.php}); err != nil {
 				errs = append(errs, fmt.Sprintf("PHP %s: %s with the new php-fpm: %v; %s", t.php, strings.Join(l.FPMCheckArgv, " "), err, s.settleFailure(ctx, l.FPMService, now, err, "php-fpm was not restarted and runs on as it was")))
 				continue
 			}

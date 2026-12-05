@@ -267,7 +267,9 @@ mp service status [unit] | start | stop | reload | restart | reload-or-restart |
                                      # /var/log/monopanel/sites is not root's alone or not cleared, php-fpm also while
                                      # /run/monopanel/php is not (installing, upgrading and removing packages: as php-fpm);
                                      # monopanel-update and monopanel-pkg-* (the panel's own runs): status only; a mount unit below
-                                     # the web root is never started, reloaded or enabled (use systemctl for those)
+                                     # the web root is never started, reloaded or enabled (use systemctl for those); a reload of
+                                     # the php-fpm of a branch whose master has not taken up the panel's process_control_timeout
+                                     # yet first waits up to 30 s for the pools to finish their requests (03 §5)
 mp service status|stop|start monopanel-apache@<login>   # an account's Apache
                                      # status <unit> prints the unit's fields (JSON with --json); a unit the server does not
                                      # have (load state not-found) is an error, exit code 1 (with --json: JSON, exit code 0)

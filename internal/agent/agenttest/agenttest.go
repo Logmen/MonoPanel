@@ -554,8 +554,9 @@ func (a *Agent) respond(path string, body []byte) any {
 			a.startInstance(u)
 			a.restarted(u, "restart")
 		}
-		// A try-reload leaves a unit that does not run as it is.
-		reloaded := slices.Clone(req.Reload)
+		// Like the agent: the units restarted are among those it names as
+		// reloaded; a try-reload leaves a unit that does not run as it is.
+		reloaded := append(slices.Clone(req.Reload), req.Restart...)
 		for _, u := range req.TryReload {
 			if st, ok := a.ActiveState[systemd.UnitName(u)]; ok && st != "active" {
 				continue
