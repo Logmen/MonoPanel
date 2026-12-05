@@ -18,7 +18,8 @@
 #   php.tbupown.<vm>.test   a site on a second PHP branch (8.3 where it can be
 #             installed, else another one; none where the release offers or
 #             installs no second branch), with max_execution_time=99999,
-#             which releases up to 0.9.13 took and 0.9.14 brings to 86400:
+#             which releases up to 0.9.13 took (later ones refuse it, and
+#             the site keeps its default) and 0.9.14 brings to 86400:
 #             the first start of 0.9.14 gives each branch
 #             process_control_timeout and reloads each once, in one
 #             sites.refresh
@@ -200,7 +201,21 @@ if [ -n "$php2" ]; then
 else
 	log "no second PHP branch beside $php1: $from offers none here, or could not install it"
 fi
-step "mp site set $ini_site --ini max_execution_time=99999" mp site set "$ini_site" --ini max_execution_time=99999
+# Releases up to 0.9.13 took any whole number here, and 0.9.14 brought it
+# into 0..86400 at its first start. A release that refuses 99999 itself
+# (0.9.14 and later) leaves no site with it: nothing for the first start to
+# move, and checks.sh skips that move (no ini_site in tbup.env).
+log "mp site set $ini_site --ini max_execution_time=99999"
+if ! mp site set "$ini_site" --ini max_execution_time=99999 </dev/null >"$out" 2>&1; then
+	if grep -q 'out of the range' "$out"; then
+		log "$from refuses max_execution_time=99999 (0.9.14 and later): no site of it carries a value to bring into range"
+		ini_site=""
+	else
+		echo "--- mp site set $ini_site --ini max_execution_time=99999 failed ---" >&2
+		tail -20 "$out" >&2
+		exit 1
+	fi
+fi
 php_sites="$dom${php2:+ $phpdom}"
 php_branches="$php1${php2:+ $php2}"
 
