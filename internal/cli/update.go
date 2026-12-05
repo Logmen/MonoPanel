@@ -19,6 +19,7 @@ import (
 	"monopanel/internal/config"
 	"monopanel/internal/osprofile"
 	"monopanel/internal/systemd"
+	"monopanel/internal/termsafe"
 	"monopanel/internal/updater"
 )
 
@@ -31,24 +32,41 @@ func updateCmd() *cobra.Command {
 	}})
 
 	var version string
-	apply := &cobra.Command{Use: "apply", Short: T("установить новую версию (панель перезапустится)", "install the new version (the panel restarts)"), RunE: func(cmd *cobra.Command, _ []string) error {
-		cl, err := newClient()
-		if err != nil {
-			return err
-		}
-		ref, err := cl.ApplyUpdate(cmd.Context(), version)
-		if err != nil {
-			return err
-		}
-		if err := followJob(cmd, cl, ref.JobID); err != nil {
-			return err
-		}
-		if !g.json {
-			fmt.Fprintln(os.Stderr, T("установка идёт в фоне; проверить: mp update", "installing in the background; to check: mp update"))
-		}
-		return nil
-	}}
+	var forceTemplates bool
+	apply := &cobra.Command{Use: "apply", Short: T("установить новую версию (панель перезапустится)", "install the new version (the panel restarts)"),
+		Long: T(`Устанавливает новую версию: последнюю в канале или заданную --version. Панель перезапустится.
+
+Если в templates_dir есть переопределения шаблонов, перед установкой бинарник новой версии проверяет их своими
+шаблонами и моделями данных. Переопределение, которое к новой версии не подходит (например, ссылается на поле,
+которого в ней больше нет), останавливает обновление: задача называет файл, строку, поле и тип. Перенесите
+переопределение (mp config templates diff <шаблон>) или установите всё равно: --force-templates — тогда то, что
+этот шаблон настраивает, не применится, пока переопределение не перенесут. Автоматическое обновление
+проверку не пропускает никогда.`, `Installs the new version: the latest in the channel, or the one --version names. The panel restarts.
+
+When templates_dir has template overrides, the new version's binary checks them with its own templates and
+data models before the install. An override that does not fit the new version (one that refers to a field it no
+longer has, say) stops the update: the job names the file, the line, the field and the type. Port the override
+(mp config templates diff <template>) or install anyway with --force-templates — then what the template
+configures fails to apply until the override is ported. The automatic update never skips the check.`),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cl, err := newClient()
+			if err != nil {
+				return err
+			}
+			ref, err := cl.ApplyUpdate(cmd.Context(), apitypes.UpdateApplyRequest{Version: version, ForceTemplates: forceTemplates})
+			if err != nil {
+				return err
+			}
+			if err := followJob(cmd, cl, ref.JobID); err != nil {
+				return err
+			}
+			if !g.json {
+				fmt.Fprintln(os.Stderr, T("установка идёт в фоне; проверить: mp update", "installing in the background; to check: mp update"))
+			}
+			return nil
+		}}
 	apply.Flags().StringVar(&version, "version", "", T("версия или тег (по умолчанию последняя в канале)", "version or tag (default: the latest in the channel)"))
+	apply.Flags().BoolVar(&forceTemplates, "force-templates", false, T("установить, даже если переопределение шаблона не подходит к новой версии", "install even when a template override does not fit the new version"))
 	c.AddCommand(apply)
 
 	var req apitypes.UpdateSettingsRequest
@@ -228,6 +246,13 @@ func printUpdate(st *apitypes.UpdateStatus) {
 	}
 	if st.LastError != "" {
 		fmt.Printf(T("Ошибка:      %s\n", "Error:      %s\n"), st.LastError)
+	}
+	if r := st.TemplatesRefused; r != nil {
+		fmt.Printf(T("Не установлена: %s — к ней не подходят переопределения шаблонов (%s):\n", "Not installed: %s — template overrides do not fit it (%s):\n"), r.Version, r.At.Local().Format("2006-01-02 15:04"))
+		for _, p := range r.Problems {
+			fmt.Println("  " + termsafe.Line(p))
+		}
+		fmt.Println(T("  перенесите их (mp config templates diff <шаблон>) или установите всё равно: mp update apply --force-templates", "  port them (mp config templates diff <template>) or install anyway: mp update apply --force-templates"))
 	}
 	auto := T("по запросу", "installed on request")
 	if st.Settings.AutoApply {

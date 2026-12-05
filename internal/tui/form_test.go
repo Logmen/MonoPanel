@@ -376,6 +376,15 @@ func TestRemoteAndLocalFlags(t *testing.T) {
 	if !offered(findCmd(root, "update trust"), Options{}) {
 		t.Error("update trust is offered locally")
 	}
+	// The overrides are root's files on the server.
+	for _, p := range []string{"config templates copy", "config templates rm", "config templates show", "config templates diff"} {
+		if offered(findCmd(root, p), Options{Server: "https://x"}) || !offered(findCmd(root, p), Options{}) {
+			t.Errorf("%s is local only", p)
+		}
+	}
+	if !offered(findCmd(root, "config templates"), Options{Server: "https://x"}) {
+		t.Error("the list goes through the API")
+	}
 	for _, p := range []string{"api", "setup", "version"} {
 		if offered(findCmd(root, p), Options{}) {
 			t.Errorf("%s is CLI only", p)
@@ -401,6 +410,17 @@ func TestConfirmPolicy(t *testing.T) {
 	}
 	if c := confirmFor(form("site logs", nil, "example.com")); c != nil {
 		t.Errorf("reading a log needs no confirmation: %+v", c)
+	}
+	// An override: a fresh copy needs no question, replacing one or removing
+	// it does — the changes in it are lost.
+	if c := confirmFor(form("config templates copy", nil, "mail/main.cf.tmpl")); c != nil {
+		t.Errorf("a copy that replaces nothing: %+v", c)
+	}
+	if c := confirmFor(form("config templates copy", map[string]string{"force": "true"}, "mail/main.cf.tmpl")); c == nil || !strings.Contains(c.note, "the changes in it are lost") {
+		t.Errorf("copy --force: %+v", c)
+	}
+	if c := confirmFor(form("config templates rm", nil, "mail/main.cf.tmpl")); c == nil || !strings.Contains(c.note, "The override is removed") {
+		t.Errorf("rm: %+v", c)
 	}
 	// The web UI asks before regenerating a site's configuration.
 	if c := confirmFor(form("site apply", nil, "example.com")); c == nil || !strings.Contains(c.note, "example.com") || c.word != "" {

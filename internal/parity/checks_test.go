@@ -883,8 +883,12 @@ func TestChecksOnASmallWorld(t *testing.T) {
 	expect("cli", w.cliProblems(),
 		`mp has no command "thing ghost" (there are: thing add, thing list, thing pause, thing rm, thing start, thing stats, thing stop)`,
 		"mp orphan reaches no operation",
-		"exempt.go: mp config set has no --local", // the real tree's local flags are not in this one
-		"exempt.go: mp config show has no --local")
+		"exempt.go: mp config set has no --local", // the real tree's local flags and commands are not in this one
+		"exempt.go: mp config show has no --local",
+		`exempt.go: mp has no visible command "config templates copy" to run on the server`,
+		`exempt.go: mp has no visible command "config templates diff" to run on the server`,
+		`exempt.go: mp has no visible command "config templates rm" to run on the server`,
+		`exempt.go: mp has no visible command "config templates show" to run on the server`)
 	expect("cli-fields", w.cliFieldProblems(),
 		"body kind cannot be set with mp thing add: no flag --kind",
 		`takes "kick", and no mp command does that`)

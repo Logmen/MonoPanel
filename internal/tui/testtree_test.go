@@ -185,7 +185,12 @@ func testTree() *cobra.Command {
 	cfgSet := cmd("set <key> <value>", "change a setting", cobra.ExactArgs(2))
 	cfgSet.Flags().Bool("restart", false, "restart the API")
 	cfgSet.Flags().Bool("local", false, "write the file directly (root)")
-	root.AddCommand(group("config", cfgSet))
+	tplCopy := cmd("copy <template>", "make an override from the built-in template", cobra.ExactArgs(1))
+	tplCopy.Flags().Bool("force", false, "replace an existing override")
+	tpl := cmd("templates", "the built-in configuration templates and their overrides", cobra.NoArgs)
+	tpl.AddCommand(cmd("show <template>", "this version's built-in template", cobra.ExactArgs(1)), cmd("diff <template>", "how the override differs", cobra.ExactArgs(1)), tplCopy,
+		cmd("rm <template>", "remove the override", cobra.ExactArgs(1)))
+	root.AddCommand(group("config", cfgSet, tpl))
 
 	files := group("files", cmd("ls [path]", "list a directory", cobra.MaximumNArgs(1)), cmd("get <remote> [local]", "download a file", cobra.RangeArgs(1, 2)), cmd("rm <path>", "delete a file", cobra.ExactArgs(1)))
 	files.PersistentFlags().String("user", "", "owner of the files")

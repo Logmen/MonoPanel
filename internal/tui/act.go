@@ -307,6 +307,13 @@ func confirmFor(f *form) *confirmSpec {
 			return about(note)
 		}
 		return nil
+	case "config templates copy":
+		if !set("force") {
+			return nil
+		}
+		return about(T("Переопределение будет заменено копией встроенного шаблона этой версии: правки в нём пропадут (сначала посмотрите их: d).", "The override is replaced with a copy of this version's built-in template: the changes in it are lost (see them first: d)."))
+	case "config templates rm":
+		return about(T("Переопределение будет удалено: при следующем применении того, что оно настраивает, снова действует встроенный шаблон этой версии.", "The override is removed: the next apply of what it configures uses this version's built-in template again."))
 	case "stack install":
 		return about(stackInstallNote(arg0, f.vals["name"] == arg0 && f.vals["installed"] == "true"))
 	case "stack remove":

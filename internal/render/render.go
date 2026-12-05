@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"text/template"
@@ -59,53 +60,99 @@ func (r *Renderer) Source(name string) ([]byte, bool, error) {
 
 // Render executes a template by name (e.g. "nginx/site.conf.tmpl").
 func (r *Renderer) Render(name string, data any) (string, error) {
-	if err := oneLineValues(data); err != nil {
-		return "", fmt.Errorf("render %s: %w", name, err)
-	}
-	src, _, err := r.Source(name)
-	if err != nil {
-		return "", err
-	}
-	t, err := template.New(path.Base(name)).Funcs(r.funcs).Option("missingkey=error").Parse(string(src))
-	if err != nil {
-		return "", fmt.Errorf("parse %s: %w", name, err)
-	}
-	var buf bytes.Buffer
-	if err := t.Execute(&buf, data); err != nil {
-		return "", fmt.Errorf("render %s: %w", name, err)
-	}
-	return buf.String(), nil
+	return r.RenderSet(name, data)
 }
 
 // RenderSet executes a template together with extra files that only define
 // named blocks (e.g. nginx/presets/*.conf.tmpl), so the main template can
 // {{ template "preset-wordpress" . }}.
+//
+// An error names the override it comes from — "render mail/main.cf.tmpl
+// (override /etc/monopanel/templates/mail/main.cf.tmpl): …" — when one was
+// read: a file copied from an older version that asks for a field the
+// model no longer has is the administrator's to port, not the panel's to
+// fix, and the job's error has to say so.
 func (r *Renderer) RenderSet(name string, data any, extra ...string) (string, error) {
 	if err := oneLineValues(data); err != nil {
 		return "", fmt.Errorf("render %s: %w", name, err)
 	}
-	src, _, err := r.Source(name)
-	if err != nil {
-		return "", err
-	}
-	t, err := template.New(path.Base(name)).Funcs(r.funcs).Option("missingkey=error").Parse(string(src))
-	if err != nil {
-		return "", fmt.Errorf("parse %s: %w", name, err)
-	}
-	for _, e := range extra {
-		b, _, err := r.Source(e)
+	var used []overrideUse
+	var t *template.Template
+	for i, f := range append([]string{name}, extra...) {
+		src, override, err := r.Source(f)
 		if err != nil {
 			return "", err
 		}
-		if _, err := t.New(path.Base(e)).Parse(string(b)); err != nil {
-			return "", fmt.Errorf("parse %s: %w", e, err)
+		if override {
+			used = append(used, overrideUse{name: f, path: r.overridePath(f)})
+		}
+		if i == 0 {
+			t = template.New(path.Base(f)).Funcs(r.funcs).Option("missingkey=error")
+		} else {
+			t = t.New(path.Base(f))
+		}
+		if _, err := t.Parse(string(src)); err != nil {
+			label := f
+			if override {
+				label = withOverrides(f, []string{r.overridePath(f)})
+			}
+			return "", fmt.Errorf("parse %s: %w", label, err)
 		}
 	}
 	var buf bytes.Buffer
 	if err := t.ExecuteTemplate(&buf, path.Base(name), data); err != nil {
-		return "", fmt.Errorf("render %s: %w", name, err)
+		return "", fmt.Errorf("render %s: %w", withOverrides(name, blame(used, err)), err)
 	}
 	return buf.String(), nil
+}
+
+// overrideUse is an override a render read.
+type overrideUse struct{ name, path string }
+
+func (r *Renderer) overridePath(name string) string {
+	return filepath.Join(r.overrideDir, filepath.FromSlash(name))
+}
+
+// blame picks the overrides an execute error is down to: the one whose file
+// the error's location names (text/template says "template: <file>:<line>:"),
+// else every override the render read. A block that is not defined is down
+// to every override too: the call fails in the caller's file, and the file
+// that no longer defines the block may be any of them.
+func blame(used []overrideUse, err error) []string {
+	msg := err.Error()
+	var named, all []string
+	for _, u := range used {
+		all = append(all, u.path)
+		if strings.Contains(msg, "template: "+path.Base(u.name)+":") {
+			named = append(named, u.path)
+		}
+	}
+	if len(named) > 0 && !strings.Contains(msg, "\" not defined") {
+		return named
+	}
+	return all
+}
+
+// withOverrides is a template's name with the overrides an error is down to.
+func withOverrides(name string, paths []string) string {
+	switch len(paths) {
+	case 0:
+		return name
+	case 1:
+		return name + " (override " + paths[0] + ")"
+	}
+	return name + " (overrides " + strings.Join(paths, ", ") + ")"
+}
+
+var overrideInError = regexp.MustCompile(`\(overrides? ([^),]+)`)
+
+// OverrideIn is the override a render error (as a job stores it) names,
+// "" when it names none.
+func OverrideIn(msg string) string {
+	if m := overrideInError.FindStringSubmatch(msg); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
 // oneLineValues refuses data with a string that holds a line break, a

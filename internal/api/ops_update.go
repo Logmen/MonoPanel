@@ -48,6 +48,10 @@ type updateConfig struct {
 	// Latest caches the release found by the last check so the status page
 	// does not depend on the repository being reachable.
 	Latest *updater.Release `json:"latest,omitempty"`
+	// Refused is the release the check before the install refused last:
+	// template overrides do not fit it (update_templates.go). An install
+	// that passes the check, or is forced past it, clears it.
+	Refused *updateRefusal `json:"refused,omitempty"`
 }
 
 // repo is where releases are looked for: the configured repository, else
@@ -146,6 +150,9 @@ func (s *Server) updateStatus(ctx context.Context, c updateConfig) apitypes.Upda
 			a.Finished = &t
 		}
 		out.LastAttempt = a
+	}
+	if r := refusedRelease(c); r != nil {
+		out.TemplatesRefused = &apitypes.UpdateRefusal{Version: r.Version, At: r.At, Problems: r.Problems}
 	}
 	_ = ctx
 	return out
@@ -290,18 +297,26 @@ func (s *Server) registerUpdate() {
 		if c.repo() == "" {
 			return nil, huma.Error422UnprocessableEntity("set a release repository")
 		}
-		job, err := s.jobs.Enqueue(ctx, "panel.update", panelUpdatePayload{Version: in.Body.Version},
+		job, err := s.jobs.Enqueue(ctx, "panel.update", panelUpdatePayload{Version: in.Body.Version, ForceTemplates: in.Body.ForceTemplates},
 			jobs.WithLockKey("panel:update"), jobs.WithRequestedBy(p.Login))
 		if err != nil {
 			return nil, err
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "update.apply", Target: in.Body.Version, IP: requestInfo(ctx).IP})
+		var details map[string]any
+		if in.Body.ForceTemplates {
+			details = map[string]any{"force_templates": true}
+		}
+		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "update.apply", Target: in.Body.Version, IP: requestInfo(ctx).IP, Details: details})
 		return &jobRefOutput{Status: http.StatusAccepted, Body: apitypes.JobRef{JobID: job.ID}}, nil
 	})
 }
 
 type panelUpdatePayload struct {
 	Version string `json:"version,omitempty"`
+	// ForceTemplates skips the check of the template overrides against the
+	// release: only an administrator's mp update apply --force-templates
+	// sets it, the automatic update never does.
+	ForceTemplates bool `json:"force_templates,omitempty"`
 }
 
 // jobPanelUpdate downloads a release, verifies it and hands it to the agent.
@@ -368,6 +383,11 @@ func (s *Server) jobPanelUpdate(ctx context.Context, jc *jobs.Context) error {
 		jc.Logf("%s: %d KB, sha256 %s…", asset.Name, asset.Size/1024, sum[:16])
 	} else {
 		jc.Logf("%s: sha256 %s…", asset.Name, sum[:16])
+	}
+	// The package is the release's (checksum, and signature where the host
+	// checks them): its binary may run, to read the overrides.
+	if err := s.checkTemplatesFor(ctx, jc, c, rel, local, p); err != nil {
+		return err
 	}
 
 	jc.Progress(70, "installing")

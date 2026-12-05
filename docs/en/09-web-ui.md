@@ -590,14 +590,19 @@ install the new or any other version, repository, channel, token, schedule and a
 installation; the release signing key is changed only on the server, `mp update trust`;
 when an install rolled back while the package database lists that version already, the
 card says that updating to it installs it once more — the panel does not retry it on its
-own),
+own; when a template override that does not fit the new version kept it from being
+installed, the card names the override and why and offers "Install anyway" — what that
+template configures then fails to apply until the override is ported),
 webhooks signed with HMAC-SHA256 with a test delivery, trusted proxies for the visitor's
 real address (Cloudflare's networks are built in), the "Daily upgrade of nginx, PHP and
 Apache" card (on or off, the hour in server time, when it runs next and how the last run
 ended: what was upgraded, or the error in one line, all of it in the job whose number is
 shown there; the database server is not upgraded this way),
 the SELinux mode on EL, and the list of configuration templates — which of them are
-overridden by files in `/etc/monopanel/templates/`.
+overridden by files in `/etc/monopanel/templates/` and whether the overrides fit this version
+(the "This version" column: ok, base unknown, base changed, does not fit — with the reason).
+The overrides change on the server only: `mp config templates copy`, `diff` and `rm`
+([01](01-architecture.md)).
 
 ## How to retake the screenshots
 

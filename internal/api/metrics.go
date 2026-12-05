@@ -591,15 +591,19 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 			}
 		}
 	}
-	if c := s.loadUpdateConfig(actx); c.Repo != "" {
-		switch {
-		case c.LastError != "":
-			add(check("update", "warn", "update check: "+c.LastError))
-		case c.Latest != nil && updater.Newer(buildinfo.Version, c.Latest.Version):
-			add(check("update", "warn", "version "+c.Latest.Version+" available (mp update apply)"))
-		default:
-			add(check("update", "ok", "version "+buildinfo.Version))
-		}
+	// A release the check before the install refused is named whatever the
+	// repository (the built-in one too, which the other lines leave out).
+	uc := s.loadUpdateConfig(actx)
+	switch r := refusedRelease(uc); {
+	case r != nil:
+		add(check("update", "warn", fmt.Sprintf("version %s is not installed: template overrides do not fit it (%s); port them (mp config templates diff <name>) or install anyway: mp update apply --force-templates", r.Version, strings.Join(shortList(r.Problems, 3), "; "))))
+	case uc.Repo == "":
+	case uc.LastError != "":
+		add(check("update", "warn", "update check: "+uc.LastError))
+	case uc.Latest != nil && updater.Newer(buildinfo.Version, uc.Latest.Version):
+		add(check("update", "warn", "version "+uc.Latest.Version+" available (mp update apply)"))
+	default:
+		add(check("update", "ok", "version "+buildinfo.Version))
 	}
 	// An attempt whose version runs now, or an older one, is history: the
 	// package came in some other way.
@@ -663,6 +667,10 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	}
 	if c := s.keptFilesCheck(actx); c != nil {
 		add(*c)
+	}
+	// The template overrides against this version's models.
+	for _, c := range s.templateChecks() {
+		add(c)
 	}
 	if c := s.mailPolicyCheck(actx); c != nil {
 		add(*c)

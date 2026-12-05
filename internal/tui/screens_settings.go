@@ -141,6 +141,13 @@ func updateLines(st *apitypes.UpdateStatus) []string {
 	if st.LastError != "" {
 		out = append(out, styleErr.Render(T("Ошибка: ", "Error: ")+st.LastError))
 	}
+	if r := st.TemplatesRefused; r != nil {
+		out = append(out, styleErr.Render(fmt.Sprintf(T("Не установлена %s: к ней не подходят переопределения шаблонов", "%s is not installed: template overrides do not fit it"), r.Version)))
+		for _, p := range r.Problems {
+			out = append(out, styleErr.Render("  "+p))
+		}
+		out = append(out, styleWarn.Render(T("перенесите их (Конфигурация → Шаблоны: d — отличия) или установите всё равно: mp update apply --force-templates", "port them (Configuration → Templates: d — the differences) or install anyway: mp update apply --force-templates")))
+	}
 	if a := st.LastAttempt; a != nil {
 		line := fmt.Sprintf(T("Последняя установка: %s → %s, %s", "Last install: %s → %s, %s"), a.From, a.To, a.Status)
 		if a.Error != "" {
@@ -218,22 +225,43 @@ func panelConfigScreen(m *model) screen {
 
 func templatesScreen(m *model) screen {
 	s := &listScreen{screenBase: screenBase{title: T("Шаблоны", "Templates")},
-		cols: []column{{title: T("Шаблон", "Template")}, {title: T("Переопределён", "Overridden")}, {title: T("Файл", "File")}}}
+		cols: []column{{title: T("Шаблон", "Template")}, {title: T("Переопределён", "Overridden")}, {title: T("К этой версии", "This version")}, {title: T("Файл", "File")}}}
 	s.fetch = func(ctx context.Context, cl *client.Client, _ map[string]string) (*result, error) {
 		list, err := cl.Templates(ctx)
 		if err != nil {
 			return nil, err
 		}
-		res := &result{info: []string{styleMuted.Render(fmt.Sprintf(T("Файл с тем же именем в %s заменяет встроенный шаблон.", "A file of the same name in %s replaces the built-in template."), list.Dir))}}
+		res := &result{info: []string{styleMuted.Render(fmt.Sprintf(T("Файл с тем же именем в %s заменяет встроенный шаблон и замораживает его на версии, с которой снят: c — копия встроенного, d — отличия, v — встроенный, x — удалить.", "A file of the same name in %s replaces the built-in template and freezes it at the version it was copied from: c — a copy of the built-in, d — the differences, v — the built-in, x — remove."), list.Dir))}}
 		for _, t := range list.Templates {
-			ov := ""
+			ov, fit, fitTone := "", "", toneMuted
 			if t.Override {
 				ov = T("да", "yes")
+				switch t.Fit {
+				case "misfit":
+					fit, fitTone = T("не подходит", "does not fit"), toneErr
+				case "base_changed":
+					fit, fitTone = T("основа изменилась", "base changed"), toneWarn
+				case "base_unknown":
+					fit = T("основа неизвестна", "base unknown")
+				case "ok":
+					fit, fitTone = T("подходит", "ok"), toneOK
+				}
 			}
-			res.rows = append(res.rows, row{cells: []string{t.Name, ov, t.Path}, tones: []tone{toneNone, toneWarn, toneMuted}})
+			for _, p := range t.Problems {
+				res.info = append(res.info, styleErr.Render(p))
+			}
+			res.rows = append(res.rows, row{cells: []string{t.Name, ov, fit, t.Path}, tones: []tone{toneNone, toneWarn, fitTone, toneMuted}, vals: map[string]string{"template": t.Name}})
 		}
 		return res, nil
 	}
-	s.acts = []*act{{path: "config templates", quick: true}}
+	// The overrides themselves are root's files on the server: these run
+	// mp there, without the API (and are not offered with --server).
+	s.acts = []*act{
+		{path: "config templates show", key: "v", args: []string{"template"}, quick: true},
+		{path: "config templates diff", key: "d", args: []string{"template"}, quick: true},
+		{path: "config templates copy", key: "c", args: []string{"template"}},
+		{path: "config templates rm", key: "x", args: []string{"template"}},
+		{path: "config templates", quick: true},
+	}
 	return s
 }

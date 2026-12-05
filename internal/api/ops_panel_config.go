@@ -20,6 +20,7 @@ import (
 	"monopanel/internal/agent"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/config"
+	"monopanel/internal/render"
 	"monopanel/internal/store"
 	"monopanel/internal/updater"
 )
@@ -161,12 +162,24 @@ func (s *Server) registerPanelConfig() {
 		if err != nil {
 			return nil, err
 		}
+		overrides, _, err := s.render.Overrides()
+		if err != nil {
+			return nil, err
+		}
+		fits := map[string]render.Override{}
+		for _, o := range overrides {
+			fits[o.Name] = o
+		}
 		out := apitypes.TemplateList{Dir: s.cfg.TemplatesDir, Templates: make([]apitypes.TemplateInfo, 0, len(names))}
 		for _, name := range names {
 			t := apitypes.TemplateInfo{Name: name}
 			// The renderer's own answer: an override it cannot read is not used.
-			if _, override, _ := s.render.Source(name); override {
+			if o, ok := fits[name]; ok && o.Unreadable == "" {
 				t.Override, t.Path = true, filepath.Join(s.cfg.TemplatesDir, filepath.FromSlash(name))
+				t.Fit, t.Problems = overrideFit(o), o.Problems
+				if o.Base != nil {
+					t.BaseVersion = o.Base.Version
+				}
 			}
 			out.Templates = append(out.Templates, t)
 		}

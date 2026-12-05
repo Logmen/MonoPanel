@@ -155,9 +155,17 @@
     run: () => applyUpdate(version)
   });
   function submitVersion(e: Event) { e.preventDefault(); const v = updVersion.trim(); if (v) ask = askUpdate(v); }
-  async function applyUpdate(version: string) {
+  // Переопределения шаблонов, которые не подходят к новой версии, останавливают
+  // обновление (templates_refused); «установить всё равно» шлёт force_templates.
+  const askForceUpdate = (version: string): Ask => ({
+    title: t('settings.updateForceTitle', { version }),
+    note: t('settings.updateRefusedNote'),
+    danger: true, action: t('settings.updateForceAction'),
+    run: () => applyUpdate(version, true)
+  });
+  async function applyUpdate(version: string, force = false) {
     let r: any;
-    try { r = await api('/system/update/apply', { method: 'POST', json: version ? { version } : {} }); } catch (e) { fail(e); return; }
+    try { r = await api('/system/update/apply', { method: 'POST', json: { version: version || undefined, force_templates: force || undefined } }); } catch (e) { fail(e); return; }
     updJob = r.job_id; updVersion = '';
     waitUpdate(version || upd.latest);
   }
@@ -303,6 +311,11 @@
 
   /* ── templates ───────────────────────────────────────────────────────── */
   const tplOverrides = $derived<any[]>((tpl?.templates ?? []).filter((x: any) => x.override));
+  const tplMisfits = $derived(tplOverrides.filter((x: any) => x.fit === 'misfit').length);
+  // Подходит ли переопределение к этой версии: метка и подсказка.
+  const fitTag = (x: any) => (x.fit === 'misfit' ? 'tag-err' : x.fit === 'base_changed' ? 'tag-warn' : x.fit === 'ok' ? 'tag-ok' : 'tag-muted');
+  const fitText = (x: any) => (x.fit === 'misfit' ? t('settings.tplFitMisfit') : x.fit === 'base_changed' ? t('settings.tplFitBaseChanged', { version: x.base_version ?? '' }) : x.fit === 'ok' ? t('settings.tplFitOk') : t('settings.tplFitBaseUnknown'));
+  const fitHint = (x: any) => (x.fit === 'misfit' ? t('settings.tplFitMisfitHint') : x.fit === 'base_changed' ? t('settings.tplFitBaseChangedHint') : x.fit === 'ok' ? t('settings.tplFitOkHint') : t('settings.tplFitBaseUnknownHint'));
   const tplShown = $derived<any[]>(tplAll ? (tpl?.templates ?? []) : tplOverrides);
 
   const modes: [ThemeMode, string, MsgKey][] = [['system', 'monitor', 'settings.themeSystem'], ['light', 'sun', 'settings.themeLight'], ['dark', 'moon', 'settings.themeDark']];
@@ -422,7 +435,7 @@
         </div>
       </div>
       {#if updating}<p class="text-sm text-accent-ink mb-3">{updating}</p>{/if}
-      {#if updJob}<div class="mb-3"><JobLog jobId={updJob} onfinish={(s) => { if (s === 'failed') updating = ''; }} /></div>{/if}
+      {#if updJob}<div class="mb-3"><JobLog jobId={updJob} onfinish={(s) => { if (s === 'failed') { updating = ''; loadUpdate(); } }} /></div>{/if}
       {#if upd && !upd.settings?.repo}<p class="text-sm text-muted mb-3">{t('settings.updateRepoNone')}</p>{/if}
       {#if upd?.latest}
         <div class="p-3 rounded-lg border mb-3 {upd.available ? 'border-accent bg-accent-soft' : 'border-line'}">
@@ -431,6 +444,15 @@
         </div>
       {/if}
       {#if upd?.last_error}<p class="text-sm text-danger mb-3">{upd.last_error}</p>{/if}
+      {#if upd?.templates_refused}
+        {@const r = upd.templates_refused}
+        <div class="p-3 rounded-lg border border-danger bg-danger-soft text-sm mb-3">
+          <div class="font-medium">{t('settings.updateRefusedHead', { version: r.version })}</div>
+          <ul class="font-mono text-xs mt-1 space-y-0.5">{#each r.problems ?? [] as p}<li class="break-all">{p}</li>{/each}</ul>
+          <p class="text-xs mt-1">{t('settings.updateRefusedNote')}</p>
+          <button class="btn btn-danger btn-sm mt-2" onclick={() => (ask = askForceUpdate(r.version))} disabled={!!updating}>{t('settings.updateForce')}</button>
+        </div>
+      {/if}
       {#if upd?.last_attempt}
         {@const a = upd.last_attempt}
         <div class="text-sm mb-3 {a.status === 'done' ? 'text-muted' : 'text-danger'}">
@@ -522,13 +544,14 @@
             <div class="font-medium">{t('settings.tplTitle')}</div>
             <p class="text-xs text-muted mt-1">{t('settings.tplHint')} <span class="font-mono">{tpl.dir}</span></p>
             <p class="text-xs text-muted">{t('settings.tplCount', { n: (tpl.templates ?? []).length, m: tplOverrides.length })}</p>
+            {#if tplMisfits}<p class="text-xs text-danger font-medium">{t('settings.tplMisfits', { n: tplMisfits })}</p>{/if}
           </div>
           <button class="btn btn-sm" onclick={() => (tplAll = !tplAll)}>{tplAll ? t('settings.tplOnlyOverrides') : t('settings.tplShowAll')}</button>
         </div>
         <div class="overflow-x-auto">
-          <table class="tbl"><thead><tr><th>{t('settings.tplColName')}</th><th>{t('settings.tplColSource')}</th><th>{t('settings.tplColPath')}</th></tr></thead><tbody>
-            {#each tplShown as x (x.name)}<tr><td data-label={t('settings.tplColName')} class="font-mono text-xs">{x.name}</td><td data-label={t('settings.tplColSource')}><span class="tag {x.override ? 'tag-warn' : 'tag-muted'}">{x.override ? t('settings.tplOverride') : t('settings.tplBuiltin')}</span></td><td data-label={t('settings.tplColPath')} class="font-mono text-xs break-all">{x.path || '—'}</td></tr>{/each}
-            {#if !tplShown.length}<Empty text={t('settings.tplNoOverrides')} cols={3} />{/if}
+          <table class="tbl"><thead><tr><th>{t('settings.tplColName')}</th><th>{t('settings.tplColSource')}</th><th>{t('settings.tplColFit')}</th><th>{t('settings.tplColPath')}</th></tr></thead><tbody>
+            {#each tplShown as x (x.name)}<tr><td data-label={t('settings.tplColName')} class="font-mono text-xs">{x.name}</td><td data-label={t('settings.tplColSource')}><span class="tag {x.override ? 'tag-warn' : 'tag-muted'}">{x.override ? t('settings.tplOverride') : t('settings.tplBuiltin')}</span></td><td data-label={t('settings.tplColFit')}>{#if x.override}<span class="tag {fitTag(x)}" title={fitHint(x)}>{fitText(x)}</span>{#each x.problems ?? [] as p}<div class="font-mono text-[11px] text-danger break-all mt-1">{p}</div>{/each}{:else}—{/if}</td><td data-label={t('settings.tplColPath')} class="font-mono text-xs break-all">{x.path || '—'}</td></tr>{/each}
+            {#if !tplShown.length}<Empty text={t('settings.tplNoOverrides')} cols={4} />{/if}
           </tbody></table>
         </div>
       </div>

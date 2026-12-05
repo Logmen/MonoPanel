@@ -301,6 +301,9 @@ func (s *Server) siteLogsLabelled(ctx context.Context) bool {
 	return v == s.selinuxSiteLogsContext()[0]
 }
 
+// siteTemplates are the templates a site's apply renders.
+var siteTemplates = []string{"nginx/site.conf.tmpl", "nginx/site-suspended.conf.tmpl", "php-fpm/pool.conf.tmpl", "apache/site.conf.tmpl", "apache/account.conf.tmpl"}
+
 // siteLogsCheck is the doctor's word on the move of the site logs: the sites
 // that still log into their accounts' data/logs, and why. The rotation and
 // fail2ban do not cover those logs, and the agent would not let them: root
@@ -357,5 +360,11 @@ func (s *Server) siteLogsCheck(ctx context.Context) *apitypes.Check {
 		n++
 	}
 	c := check("site logs", "warn", fmt.Sprintf("still logging into their accounts' data/logs as an older panel set them up (%d): %s — root opens those logs in a directory the account owns, and neither the rotation nor fail2ban covers them. Fix the cause and run mp site apply <domain>; the panel also tries again by itself", n, strings.Join(parts, "; ")))
+	// An override of a site's templates that does not fit this version
+	// fails every try: no wait, a failure, and the override named.
+	if name, why := s.overrideMisfit(siteTemplates...); why != "" {
+		c.Status = "fail"
+		c.Detail = "every site.apply fails: " + why + "; port it (mp config templates diff " + name + "), then mp site apply <domain>. " + c.Detail
+	}
 	return &c
 }
