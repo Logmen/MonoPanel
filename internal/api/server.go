@@ -88,12 +88,13 @@ type Server struct {
 	// poolListens tells whether a php-fpm master listens on a pool's socket
 	// (unixListening); tests have no php-fpm.
 	poolListens func(path string) bool
-	// fpmFirstMu lets one first reload of a branch since the panel wrote
-	// its process_control_timeout run at a time (guardFPMReload). That
-	// reload waits fpmFirstWait at most (fpmControlWait) for the requests
-	// countPoolRequests counts (poolRequests); tests have no php-fpm, and
-	// set their own.
+	// fpmFirst lets one first reload of a branch since the panel wrote its
+	// process_control_timeout run at a time, by version (lockFPMFirst;
+	// fpmFirstMu guards the map). That reload waits fpmFirstWait at most
+	// (fpmControlWait) for the requests countPoolRequests counts
+	// (poolRequests); tests have no php-fpm, and set their own.
 	fpmFirstMu        sync.Mutex
+	fpmFirst          map[string]*sync.Mutex
 	fpmFirstWait      time.Duration
 	countPoolRequests func(dir string) int
 	// apacheWait is how long an account's Apache that has just started may

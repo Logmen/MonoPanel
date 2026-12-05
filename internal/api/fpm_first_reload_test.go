@@ -656,14 +656,14 @@ func TestFirstReloadsOfABranchTakeTurns(t *testing.T) {
 // A request whose client stops waiting while the branch's first reload
 // waits for the pools does not leave its change half done: the ini files
 // of the server-wide settings and the switch of an extension are reloaded
-// all the same, and the branch is marked.
+// all the same, the branch is marked, and the audit log has the change.
 func TestFirstReloadGoesOnWhenTheClientLeaves(t *testing.T) {
 	for _, c := range []struct {
-		name, method, path string
-		body               map[string]any
+		name, method, path, action string
+		body                       map[string]any
 	}{
-		{"server-wide PHP settings", http.MethodPut, "/php/settings", map[string]any{"php_ini": map[string]string{"opcache.memory_consumption": "256"}}},
-		{"extension", http.MethodPost, "/php/versions/8.4/extensions", map[string]any{"name": "imagick", "enabled": false}},
+		{"server-wide PHP settings", http.MethodPut, "/php/settings", "php.settings", map[string]any{"php_ini": map[string]string{"opcache.memory_consumption": "256"}}},
+		{"extension", http.MethodPost, "/php/versions/8.4/extensions", "php.extension", map[string]any{"name": "imagick", "enabled": false}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newSiteFixture(t)
@@ -692,8 +692,25 @@ func TestFirstReloadGoesOnWhenTheClientLeaves(t *testing.T) {
 				}
 				time.Sleep(50 * time.Millisecond)
 			}
+			// The change is in the audit log as well.
+			for !audited(t, f, c.action) {
+				if time.Now().After(deadline) {
+					t.Fatalf("no %s entry in the audit log after the client left", c.action)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
 		})
 	}
+}
+
+// audited tells whether the audit log has an entry of exactly that action.
+func audited(t *testing.T, f *siteFixture, action string) bool {
+	t.Helper()
+	entries, err := f.db.ListAudit(f.ctx, store.AuditFilter{Action: action})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(entries, func(e store.AuditEntry) bool { return e.Action == action })
 }
 
 // A wait the caller gave up on (its context ended) says nothing of a cut:
@@ -708,5 +725,158 @@ func TestWaitPoolsIdleGivenUp(t *testing.T) {
 	f.s.waitPoolsIdle(ctx, func(format string, args ...any) { fmt.Fprintf(&log, format+"\n", args...) }, []string{"php8.4-fpm.service"}, 10*time.Second)
 	if !strings.Contains(log.String(), "2 requests run") || strings.Contains(log.String(), "cuts those") || strings.Contains(log.String(), "finished") {
 		t.Fatalf("log:\n%s", log.String())
+	}
+}
+
+// A set that is not forced and changes no file reloads nothing at the
+// agent, so its wait would only hold the caller up — and the mark would
+// stay, for the next reload to wait again: such a set goes in two calls,
+// and waits only when a file changed. A change that changes nothing (a
+// setting given its own value again) waits for nothing, and the branch
+// stays pending.
+func TestAFirstReloadThatChangesNothingWaitsForNothing(t *testing.T) {
+	f := newSiteFixture(t)
+	const unit = "php8.4-fpm.service"
+	setFPMMark(t, f, "8.4", fpmControlPending)
+	load := &poolLoad{n: 1, busy: 2}
+	f.s.countPoolRequests = load.count
+	f.s.fpmFirstWait = 2 * time.Second
+	logs := &logBuffer{}
+	logf := func(format string, args ...any) { fmt.Fprintf(logs, format+"\n", args...) }
+	pool := agent.FileSpec{Path: "/etc/php/8.4/fpm/pool.d/x.conf", Content: "[x]\n", Mode: 0o644}
+	apply := func() *agent.ApplyConfigSetResponse {
+		t.Helper()
+		res, err := f.s.guardedApply(f.ctx, logf, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{pool}, Validate: [][]string{{"/usr/sbin/php-fpm8.4", "-t"}}, Reload: []string{unit}, Origin: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	sets := len(f.agent.ConfigSets())
+	if res := apply(); !slices.Equal(res.Written, []string{pool.Path}) || !slices.Equal(res.Reloaded, []string{unit}) || fpmMark(t, f, "8.4") != "yes" {
+		t.Fatalf("a change: %+v, mark %q", res, fpmMark(t, f, "8.4"))
+	}
+	if polls, idle := load.state(); polls == 0 || !idle || !strings.Contains(logs.String(), "waits for them") {
+		t.Fatalf("a change did not wait: %d polls\n%s", polls, logs.String())
+	}
+	got := f.agent.ConfigSets()[sets:]
+	if len(got) != 2 || len(got[0].Reload) != 0 || len(got[0].Files) != 1 || len(got[1].Files) != 0 || !got[1].Force || !slices.Equal(got[1].Reload, []string{unit}) {
+		t.Fatalf("the files, then the reload: %+v", got)
+	}
+
+	setFPMMark(t, f, "8.4", fpmControlPending)
+	load.set(1, -1)
+	polls, _ := load.state()
+	res := apply()
+	if n, _ := load.state(); n != polls || len(res.Written) != 0 || len(res.Reloaded) != 0 || fpmMark(t, f, "8.4") != fpmControlPending {
+		t.Fatalf("no change: %d polls, %+v, mark %q", n-polls, res, fpmMark(t, f, "8.4"))
+	}
+}
+
+// First reloads of two branches do not queue behind each other: one of
+// 8.4 that comes while 8.3's waits for the pools waits beside it, not
+// after it, and both end marked.
+func TestFirstReloadsOfOtherBranchesGoSideBySide(t *testing.T) {
+	f := newSiteFixture(t)
+	if err := f.db.UpsertPHPVersion(f.ctx, &store.PHPVersion{Version: "8.3", Source: "sury", Status: store.PHPInstalled}); err != nil {
+		t.Fatal(err)
+	}
+	setFPMMark(t, f, "8.3", fpmControlPending)
+	setFPMMark(t, f, "8.4", fpmControlPending)
+	f.s.fpmFirstWait = 2 * time.Second
+	load := &poolLoad{n: 1, busy: -1}
+	f.s.countPoolRequests = load.count
+	waiting := func(ch chan struct{}) func(string, ...any) {
+		var once sync.Once
+		return func(format string, _ ...any) {
+			if strings.Contains(format, "waits for them") {
+				once.Do(func() { close(ch) })
+			}
+		}
+	}
+	w83, w84, done83, done84 := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done83)
+		if _, err := f.s.guardedService(f.ctx, waiting(w83), "php8.3-fpm.service", "reload"); err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case <-w83:
+	case <-time.After(10 * time.Second):
+		t.Fatal("8.3 did not wait")
+	}
+	go func() {
+		defer close(done84)
+		if _, err := f.s.guardedService(f.ctx, waiting(w84), "php8.4-fpm.service", "reload"); err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case <-w84:
+	case <-done83:
+		t.Fatal("8.4's first reload waited for 8.3's to end before its own wait")
+	case <-time.After(10 * time.Second):
+		t.Fatal("8.4 did not wait")
+	}
+	for _, ch := range []chan struct{}{done83, done84} {
+		select {
+		case <-ch:
+		case <-time.After(20 * time.Second):
+			t.Fatal("the reloads did not end")
+		}
+	}
+	if fpmMark(t, f, "8.3") != "yes" || fpmMark(t, f, "8.4") != "yes" {
+		t.Fatalf("marks: 8.3 %q, 8.4 %q", fpmMark(t, f, "8.3"), fpmMark(t, f, "8.4"))
+	}
+}
+
+// A pending branch whose master started after its php-fpm.conf was last
+// written — restarted outside the panel's reloads, by mp service stop and
+// start, by a reboot — runs with the line already: its reload waits for
+// nothing, and the branch is marked at once. So does the reload of a master
+// that does not run: nothing runs to be cut. A master that started within
+// a few seconds of the write, or one whose start the panel cannot tell,
+// is waited for.
+func TestAMasterStartedWithTheLineIsNotWaitedFor(t *testing.T) {
+	const unit, conf = "php8.4-fpm.service", "/etc/php/8.4/fpm/php-fpm.conf"
+	written := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for _, c := range []struct {
+		name  string
+		since time.Duration
+		state string
+		waits bool
+	}{
+		{"started a minute after the write", time.Minute, "", false},
+		{"started within the slack", 2 * time.Second, "", true},
+		{"started before the write", -time.Minute, "", true},
+		{"start unknown", 0, "", true},
+		{"stopped", 0, "inactive", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newSiteFixture(t)
+			setFPMMark(t, f, "8.4", fpmControlPending)
+			f.agent.ModTime = map[string]time.Time{conf: written}
+			if c.since != 0 {
+				f.agent.ActiveSince = map[string]time.Time{unit: written.Add(c.since)}
+			}
+			if c.state != "" {
+				f.agent.ActiveState = map[string]string{unit: c.state}
+			}
+			load := &poolLoad{n: 1, busy: -1}
+			f.s.countPoolRequests = load.count
+			f.s.fpmFirstWait = 200 * time.Millisecond
+			var log strings.Builder
+			if _, err := f.s.guardedService(f.ctx, func(format string, args ...any) { fmt.Fprintf(&log, format+"\n", args...) }, unit, "reload-or-restart"); err != nil {
+				t.Fatal(err)
+			}
+			polls, _ := load.state()
+			if (polls > 0) != c.waits || fpmMark(t, f, "8.4") != "yes" {
+				t.Fatalf("%d polls, mark %q\n%s", polls, fpmMark(t, f, "8.4"), log.String())
+			}
+			if fresh := strings.Contains(log.String(), "started after process_control_timeout was written"); fresh != (c.since == time.Minute) {
+				t.Fatalf("log:\n%s", log.String())
+			}
+		})
 	}
 }

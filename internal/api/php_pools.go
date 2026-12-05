@@ -8,6 +8,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"monopanel/internal/agent"
@@ -304,8 +305,9 @@ func (s *Server) setFPMControl(ctx context.Context, version, value string) {
 // long as the reloads after it let them (fpmControlTimeout).
 const fpmControlWait = 30 * time.Second
 
-// fpmBranch is a PHP branch by its version and its php-fpm unit.
-type fpmBranch struct{ version, unit string }
+// fpmBranch is a PHP branch by its version, its php-fpm unit and the
+// php-fpm.conf its master reads.
+type fpmBranch struct{ version, unit, conf string }
 
 // sameUnit tells whether two names are one unit: systemd completes
 // php8.4-fpm to php8.4-fpm.service, and a caller may name it either way.
@@ -328,10 +330,96 @@ func (s *Server) fpmReloadsPending(ctx context.Context, units []string) []fpmBra
 			continue
 		}
 		if st, _ := s.db.GetSetting(ctx, settingFPMControl(v.Version)); st == fpmControlPending {
-			out = append(out, fpmBranch{v.Version, l.FPMService})
+			out = append(out, fpmBranch{v.Version, l.FPMService, l.FPMConf})
 		}
 	}
 	return out
+}
+
+// lockFPMFirst takes the turn of each of the branches for its first reload
+// (guardFPMReload), in the order of their versions, so that two calls that
+// name the same branches never hold one each; the first reloads of other
+// branches do not wait for these. It answers the branches it holds and how
+// to let them go.
+func (s *Server) lockFPMFirst(bs []fpmBranch) (held []string, unlock func()) {
+	for _, b := range bs {
+		held = append(held, b.version)
+	}
+	slices.Sort(held)
+	held = slices.Compact(held)
+	s.fpmFirstMu.Lock()
+	if s.fpmFirst == nil {
+		s.fpmFirst = map[string]*sync.Mutex{}
+	}
+	locks := make([]*sync.Mutex, len(held))
+	for i, v := range held {
+		if s.fpmFirst[v] == nil {
+			s.fpmFirst[v] = &sync.Mutex{}
+		}
+		locks[i] = s.fpmFirst[v]
+	}
+	s.fpmFirstMu.Unlock()
+	for _, m := range locks {
+		m.Lock()
+	}
+	return held, func() {
+		for i := len(locks) - 1; i >= 0; i-- {
+			locks[i].Unlock()
+		}
+	}
+}
+
+// fpmStartSlack is how long after its php-fpm.conf was last written a
+// master must have started for the panel to take it that the master read
+// the file: php-fpm reads it before it reports itself started, and the
+// agent tells the file's time in whole seconds.
+const fpmStartSlack = 5 * time.Second
+
+// fpmMaster is what a pending branch's master tells of the cut its next
+// reload would make.
+type fpmMaster int
+
+const (
+	// fpmMasterOld started before its process_control_timeout went in, or
+	// the panel cannot tell: the reload waits.
+	fpmMasterOld fpmMaster = iota
+	// fpmMasterFresh started after: it runs with the line already — a
+	// restart outside the panel's reloads, mp service stop and start, a
+	// reboot — and its reload cuts nothing.
+	fpmMasterFresh
+	// fpmMasterDown does not run: no request runs to be cut, and the
+	// master the call starts reads the line.
+	fpmMasterDown
+)
+
+// fpmMasterOf asks systemd when the branch's master started and the agent
+// when its php-fpm.conf was last written (the file's time is a fair
+// witness: the agent writes only a file whose content differs, and puts a
+// refused one back with its old times, dbConfigPending).
+func (s *Server) fpmMasterOf(ctx context.Context, b fpmBranch) fpmMaster {
+	svc, err := s.agent.Service(ctx, b.unit, "status")
+	if err != nil {
+		return fpmMasterOld
+	}
+	switch svc.Status.ActiveState {
+	case "inactive", "failed":
+		return fpmMasterDown
+	case "active":
+	default:
+		return fpmMasterOld
+	}
+	if svc.Status.ActiveSince.IsZero() {
+		return fpmMasterOld
+	}
+	st, err := s.agent.Stat(ctx, b.conf)
+	if err != nil || len(st.Entries) == 0 || !st.Entries[0].Exists {
+		return fpmMasterOld
+	}
+	mod, err := time.Parse(time.RFC3339, st.Entries[0].ModTime)
+	if err != nil || !svc.Status.ActiveSince.After(mod.Add(fpmStartSlack)) {
+		return fpmMasterOld
+	}
+	return fpmMasterFresh
 }
 
 // guardFPMReload runs call — one agent call that reloads the units in
@@ -343,32 +431,46 @@ func (s *Server) fpmReloadsPending(ctx context.Context, units []string) []fpmBra
 // (waitPoolsIdle), for fpmFirstWait at most — under a load that never lets
 // up, the reload cuts what runs then, once, and the log says how many. A
 // restart cuts them whatever the setting (systemd stops the master and its
-// workers), so it waits for nothing. A pending branch that call reloaded
-// or restarted runs with the line from then on: its mark becomes "yes",
-// and its later reloads let the requests finish by themselves. A call that
-// failed leaves the mark: the reload may not have happened. Only the
-// branches pending before the call are marked — one whose line was written
-// meanwhile may have been reloaded before that. One such first reload runs
-// at a time (fpmFirstMu): another of the same branch — a site's apply
-// beside the start-up refresh — finds the mark "yes" in its turn and waits
-// for nothing.
+// workers), so it waits for nothing; neither does the reload of a master
+// that does not run, or of one that started after the line went in
+// (fpmMasterOf), which is marked at once. A pending branch that call
+// reloaded or restarted runs with the line from then on: its mark becomes
+// "yes", and its later reloads let the requests finish by themselves. A
+// call that failed leaves the mark: the reload may not have happened. Only
+// the branches pending before the call are marked — one whose line was
+// written meanwhile may have been reloaded before that. One first reload of
+// a branch runs at a time (lockFPMFirst): another of the same branch — a
+// site's apply beside the start-up refresh — finds the mark "yes" in its
+// turn and waits for nothing, while one of another branch goes its own way.
 func (s *Server) guardFPMReload(ctx context.Context, logf func(string, ...any), reload, restart []string, call func() ([]string, error)) error {
 	units := append(slices.Clone(reload), restart...)
-	if len(s.fpmReloadsPending(ctx, units)) == 0 {
+	pending := s.fpmReloadsPending(ctx, units)
+	if len(pending) == 0 {
 		_, err := call()
 		return err
 	}
-	s.fpmFirstMu.Lock()
-	defer s.fpmFirstMu.Unlock()
+	held, unlock := s.lockFPMFirst(pending)
+	defer unlock()
 	// Asked again in turn: the first reload before this one may have ended
-	// the mark.
-	pending := s.fpmReloadsPending(ctx, units)
-	if first := s.fpmReloadsPending(ctx, reload); len(first) > 0 {
-		names := make([]string, len(first))
-		for i, b := range first {
-			names[i] = b.unit
+	// the mark. A branch whose line went in since is not this call's to
+	// wait for or mark.
+	pending = slices.DeleteFunc(s.fpmReloadsPending(ctx, units), func(b fpmBranch) bool { return !slices.Contains(held, b.version) })
+	var wait []string
+	for _, b := range pending {
+		if !slices.ContainsFunc(reload, func(u string) bool { return sameUnit(u, b.unit) }) {
+			continue
 		}
-		s.waitPoolsIdle(ctx, logf, names, s.fpmFirstWait)
+		switch s.fpmMasterOf(ctx, b) {
+		case fpmMasterFresh:
+			logf("php-fpm: the master of %s started after process_control_timeout was written and runs with it; its reload cuts nothing", b.unit)
+			s.markFPMControl(ctx, b.version)
+		case fpmMasterDown:
+		default:
+			wait = append(wait, b.unit)
+		}
+	}
+	if len(wait) > 0 {
+		s.waitPoolsIdle(ctx, logf, wait, s.fpmFirstWait)
 	}
 	done, err := call()
 	if err != nil {
@@ -385,9 +487,30 @@ func (s *Server) guardFPMReload(ctx context.Context, logf func(string, ...any), 
 // guardedApply is the agent's config/apply through guardFPMReload: a set
 // whose Reload (or TryReload) names a pending branch's php-fpm waits for
 // the requests that run, and one that reloaded or restarted it marks it.
+// The agent reloads a set that is not forced only when it changed a file:
+// such a set goes in two calls then — the files, checked as asked, and the
+// reload through the guard only when one of them changed — so that a
+// change that changes nothing (a setting given its own value again, an
+// install done twice) waits for nothing.
 func (s *Server) guardedApply(ctx context.Context, logf func(string, ...any), req *agent.ApplyConfigSetRequest) (*agent.ApplyConfigSetResponse, error) {
+	reload := append(slices.Clone(req.Reload), req.TryReload...)
+	if !req.Force && (len(req.Files) > 0 || len(req.Validate) > 0) && len(s.fpmReloadsPending(ctx, reload)) > 0 {
+		files := *req
+		files.Reload, files.Restart, files.TryReload = nil, nil, nil
+		res, err := s.agent.ApplyConfigSet(ctx, &files)
+		if err != nil || len(res.Written) == 0 {
+			return res, err
+		}
+		then := &agent.ApplyConfigSetRequest{Validate: req.Validate, Reload: req.Reload, Restart: req.Restart, TryReload: req.TryReload, Force: true, Origin: req.Origin}
+		applied, err := s.guardedApply(ctx, logf, then)
+		if err != nil {
+			return nil, err
+		}
+		res.Reloaded = applied.Reloaded
+		return res, nil
+	}
 	var res *agent.ApplyConfigSetResponse
-	err := s.guardFPMReload(ctx, logf, append(slices.Clone(req.Reload), req.TryReload...), req.Restart, func() ([]string, error) {
+	err := s.guardFPMReload(ctx, logf, reload, req.Restart, func() ([]string, error) {
 		var err error
 		if res, err = s.agent.ApplyConfigSet(ctx, req); err != nil {
 			return nil, err
