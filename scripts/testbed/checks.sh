@@ -774,6 +774,10 @@ carried_php() {
 		info "what the first start's jobs did was checked by an earlier run of these checks: $(cut -c1-240 "$done_mark")"
 		return 0
 	fi
+	if ! moved_by_0914; then
+		info "$from gave each branch process_control_timeout at its own first start: no sites.refresh of this build's first start to check"
+		return 0
+	fi
 	fails=$nfail
 	carried_php_start "$svcs" "$done_mark"
 	[ "$nfail" = "$fails" ] || rm -f "$done_mark"
@@ -923,6 +927,15 @@ carried_mysql() {
 		else
 			fail "$svc runs since ${since:-?}, the first start of this build was at ${first:-?}: the upgrade restarted MySQL, or the journal does not tell"
 		fi
+		if ! moved_by_0914; then
+			# zz-monopanel.cnf is as $from wrote it: no restart is due, and
+			# none is made here
+			st=$(doctor_line "mysql config")
+			if [ -z "$st" ]; then pass "doctor: no mysql config line: the first start left zz-monopanel.cnf as $from wrote it"; else fail "doctor: mysql config after the upgrade: $st"; fi
+			st=$(doctor_line "mysql network")
+			if [ "${st%% *}" = ok ]; then pass "doctor: mysql network ok: ${st#ok }"; else fail "doctor: mysql network after the upgrade: ${st:-no line}"; fi
+			return
+		fi
 		st=$(doctor_line "mysql config")
 		if [ "${st%% *}" = warn ] && grep -qF 'zz-monopanel.cnf changed after MySQL started' <<<"$st"; then
 			pass "doctor: mysql config: the first start rewrote the file, a restart is due: $(cut -c1-160 <<<"${st#warn }")"
@@ -957,12 +970,36 @@ carried_mysql() {
 		fail "the X Protocol listens on $out"
 	fi
 }
+# moved_by_0914: the previous release (from= in tbup.env) is older than
+# 0.9.14, whose first start moved app commands, php-fpm's
+# process_control_timeout and zz-monopanel.cnf once. From a later release
+# there is nothing of that left to move, and the checks turn round: the first
+# start of this build must leave all of it as it was.
+moved_by_0914() {
+	[ "$(printf '%s\n%s\n' "${from%%-*}" 0.9.14 | sort -V | head -1)" != 0.9.14 ]
+}
+# carried_apps_kept: from 0.9.14 on a release stores an app's command as
+# typed, so the seed's command (with %% in it) is what it runs: the first
+# start of this build changes nothing of it and writes no app.update.
+carried_apps_kept() {
+	local unit=monopanel-app-tbupown-$app.service cmd moves
+	cmd=$(app_command)
+	if [ "$cmd" = "$app_was" ]; then pass "$app: the command stays as $from stored it: $cmd"; else fail "$app: the command is '$cmd', $from stored '$app_was'"; fi
+	moves=$(app_moves)
+	if [ -z "$moves" ]; then pass "audit: no app.update of tbupown/$app by system"; else fail "audit: app.update of tbupown/$app by system: $(tr '\n' ';' <<<"$moves" | cut -c1-300)"; fi
+	if unit_active "$unit"; then pass "$unit runs after the upgrade"; else fail "$unit after the upgrade: $(systemctl is-active "$unit" 2>&1)"; fi
+}
 firstrun_checks() {
 	if [ -z "${app:-}" ]; then
 		fail "/root/tbup.env names none of what the first start of 0.9.14 moves (app=): an upgrade-seed.sh older than these checks"
 		return
 	fi
-	carried_apps
+	if moved_by_0914; then
+		carried_apps
+	else
+		info "$from stores app commands as typed already: nothing for the first start to move"
+		carried_apps_kept
+	fi
 	carried_firewall
 	carried_tokens
 	carried_php
