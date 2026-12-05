@@ -67,19 +67,25 @@ func (a *Agent) failedRestart(body []byte) string {
 		for _, f := range req.Files {
 			a.files[f.Path] = f
 		}
-		a.units[u] = "restart"
-		if strings.Contains(u, "@") {
-			a.instance(u).active = false
-		} else {
-			if a.ActiveState == nil {
-				a.ActiveState = map[string]string{}
-			}
-			a.ActiveState[u] = "failed"
-		}
-		delete(a.BinaryReplaced, u)
+		a.unitFailed(u)
 		return out
 	}
 	return ""
+}
+
+// unitFailed is a unit whose reload or restart RestartFails failed: down
+// from then on. The caller holds mu.
+func (a *Agent) unitFailed(u string) {
+	a.units[u] = "restart"
+	if strings.Contains(u, "@") {
+		a.instance(u).active = false
+	} else {
+		if a.ActiveState == nil {
+			a.ActiveState = map[string]string{}
+		}
+		a.ActiveState[u] = "failed"
+	}
+	delete(a.BinaryReplaced, u)
 }
 
 // SetRestartFails has a config/apply that reloads or restarts the unit fail

@@ -93,6 +93,10 @@ type Server struct {
 	// apacheLegacySites is the shared Apache's directory of 0.8.19 that
 	// /v1/apache/legacy reads (confcheck.ApacheLegacySites). Tests move it.
 	apacheLegacySites string
+	// nginxCheckTook is how long the last nginx -t that passed took, in
+	// nanoseconds: the wait for a new worker after a reload grows with it
+	// (nginxRefuseBound).
+	nginxCheckTook atomic.Int64
 }
 
 // NewServer builds an agent.

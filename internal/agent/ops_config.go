@@ -252,7 +252,7 @@ func (s *Server) applyConfigSet(ctx context.Context, req *ApplyConfigSetRequest)
 		if err := s.prepareValidator(argv); err != nil {
 			s.log.Warn("config validation: cannot prepare the check", "validator", argv[0], "err", err)
 		}
-		out, err := runArgv(ctx, nil, argv...)
+		out, err := s.runCheck(ctx, argv)
 		if err != nil {
 			tx.rollback()
 			s.log.Warn("config validation failed; rolled back", "origin", req.Origin, "validator", argv[0], "err", err)

@@ -298,19 +298,29 @@ func TestStartLimitRetryPassesTheChecksAgain(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
 		name string
-		call func(s *Server) error
+		call func(s *Server, allowed string) error
+		// gone: the answer says that the paths are removed.
+		gone bool
 	}{
-		{"service", func(s *Server) error {
+		{"service", func(s *Server, _ string) error {
 			_, err := s.service(ctx, &ServiceRequest{Unit: unit, Action: "restart"})
 			return err
-		}},
-		{"config/apply", func(s *Server) error {
+		}, false},
+		{"config/apply", func(s *Server, _ string) error {
 			_, err := s.applyConfigSet(ctx, &ApplyConfigSetRequest{Reload: []string{unit}, Force: true})
 			return err
-		}},
+		}, false},
+		{"paths/remove", func(s *Server, allowed string) error {
+			old := filepath.Join(allowed, "old.conf")
+			if err := os.WriteFile(old, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := s.removePaths(ctx, &RemovePathsRequest{Paths: []string{old}, Reload: []string{unit}})
+			return err
+		}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			s, run, _, _ := startLimitHost(t)
+			s, run, allowed, _ := startLimitHost(t)
 			php := filepath.Join(run, "php")
 			sd := withFakeSystemd(t)
 			sd.script(unit, hit)
@@ -320,9 +330,12 @@ func TestStartLimitRetryPassesTheChecksAgain(t *testing.T) {
 				}
 			}
 			defer os.Chmod(php, 0o755) //nolint:errcheck // the test's own directory
-			err := c.call(s)
+			err := c.call(s, allowed)
 			if agentStatus(err) != http.StatusForbidden || !strings.Contains(err.Error(), php) || !strings.Contains(err.Error(), "refusing to start, restart or reload "+unit) {
 				t.Fatalf("got %v, want the refusal of the trees", err)
+			}
+			if gone := strings.Contains(err.Error(), "paths removed but reload of "+unit+" refused"); gone != c.gone {
+				t.Errorf("the answer says the paths are gone: %v, want %v: %v", gone, c.gone, err)
 			}
 			if got := sd.asked(); strings.Contains(got, "reset-failed") || strings.Count(got, unit) != 1 {
 				t.Fatalf("asked systemd: %s", got)

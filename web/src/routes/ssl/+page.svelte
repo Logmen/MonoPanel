@@ -245,8 +245,9 @@
       case 'off': return e.reason === 'own' && e.group ? t('ssl.epOffOwn', { group: e.group }) : t('ssl.epOff');
       case 'not_installed': return t('ssl.epNotInstalled');
       case 'refused':
-        // nginx's master runs the OpenSSL it was started with: a restart first; the panel's list not applied yet.
+        // nginx's master runs the OpenSSL it was started with: a restart first; nginx's master refuses its configuration for something else: its error log first, no restart; the panel's list not applied yet.
         if (e.reason === 'restart') return t('ssl.epRestart');
+        if (e.reason === 'reload') return t('ssl.epReload');
         if (e.reason === 'pending') return t('ssl.epPending');
         return t('ssl.epRefused');
       case 'unavailable':

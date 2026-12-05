@@ -180,7 +180,8 @@ type Agent struct {
 	// does ("files applied but restart failed", 500): the files are in
 	// place, as the agent commits them before the reload, and the unit is
 	// down from then on (status reports it failed, an account's Apache
-	// inactive).
+	// inactive). A paths/remove that reloads one fails the same way after
+	// the removal ("paths removed but reload of <unit> failed").
 	RestartFails map[string]string
 	// LibSSLDeleted answers the status of nginx with the OpenSSL library its
 	// master has loaded from a file an upgrade replaced (agent.Status).
@@ -786,9 +787,14 @@ func (a *Agent) respond(path string, body []byte) any {
 				gone = append(gone, p)
 			}
 		}
-		// Like the agent: the units reload only when something went.
+		// Like the agent: the units reload only when something went; one
+		// RestartFails names fails after the removal, as the agent says.
 		if len(gone) > 0 {
 			for _, u := range req.Reload {
+				if out, ok := a.RestartFails[systemd.UnitName(u)]; ok {
+					a.unitFailed(systemd.UnitName(u))
+					return &agent.Error{Status: http.StatusInternalServerError, Message: "paths removed but reload of " + u + " failed", Output: out}
+				}
 				a.startInstance(u)
 			}
 		}

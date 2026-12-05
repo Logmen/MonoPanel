@@ -266,7 +266,9 @@ first), "off", "unavailable: OpenSSL 3.0.13, comes with Ubuntu 26.04", "unavaila
 server's own sshd settings" (an administrator's `KexAlgorithms`, which the panel leaves
 alone), "not installed" or "refused" (the badge's tooltip and `mp doctor` say more; "refused:
 restart nginx, then turn it on again" — nginx's master runs the older OpenSSL it was started
-with; "not applied yet" — the panel's list is not applied yet); below the badges are the minimum
+with; "refused: nginx does not take its configuration on reload" — the cause is not the list,
+nginx's error log names it, and nginx must not be restarted before it is fixed; "not applied
+yet" — the panel's list is not applied yet); below the badges are the minimum
 of ECDSA P-384 / RSA-3072 and how many certificates are below it: how many renew early, how
 many renew within 30 days and how many are imported. Switching post-quantum
 key exchange runs a job whose log shows on the page. Then comes the panel's own

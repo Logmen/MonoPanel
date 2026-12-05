@@ -312,10 +312,12 @@ func TestSSLPolicy(t *testing.T) {
 	f.none(t, "PUT", "/ssl/policy")
 
 	// So are sshd's own hybrid with the switch off, the panel's list not
-	// applied yet, an nginx that needs a restart and FIPS of either kind:
+	// applied yet, an nginx that needs a restart, one that refuses its
+	// configuration on reload for another cause and FIPS of either kind:
 	// the API gives each a reason.
 	reasons := map[string]any{"post_quantum": true, "early_renewal": true, "minimum": "ECDSA P-384 / RSA-3072", "endpoints": []any{
 		map[string]any{"name": "nginx", "state": "refused", "reason": "restart", "detail": "nginx runs with the OpenSSL it was started with (/usr/lib64/libssl.so.3.2.2; OpenSSL 3.5.1 is on disk): restart nginx (systemctl restart nginx.service), then mp ssl policy --pq on"},
+		map[string]any{"name": "nginx", "state": "refused", "reason": "reload", "detail": "nginx refuses its configuration on reload although nginx -t passes, even without the panel's key exchange groups, and serves on with the configuration it read before: nginx's error log says why"},
 		map[string]any{"name": "smtp", "state": "unavailable", "reason": "fips", "detail": "the crypto policy is FIPS:OSPP, where X25519 and its hybrids are not allowed"},
 		map[string]any{"name": "imap", "state": "unavailable", "reason": "fips", "detail": "the kernel is in FIPS mode, where X25519 and its hybrids are not allowed"},
 		map[string]any{"name": "ssh", "state": "off", "reason": "own", "group": "mlkem768x25519-sha256", "detail": "the server's own list offers mlkem768x25519-sha256"},
@@ -329,13 +331,13 @@ func TestSSLPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"nginx работает с OpenSSL, с которой был запущен", "криптополитика FIPS:OSPP: X25519 и гибриды с ним там не разрешены", "ядро в режиме FIPS",
+	for _, want := range []string{"nginx работает с OpenSSL, с которой был запущен", "не перезапускайте nginx, пока она не устранена", "криптополитика FIPS:OSPP: X25519 и гибриды с ним там не разрешены", "ядро в режиме FIPS",
 		"сервер сам предлагает mlkem768x25519-sha256", "sshd пока не предлагает гибридного обмена ключами", "Bad key exchange"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("Russian lacks %q:\n%s", want, out)
 		}
 	}
-	for _, english := range []string{"runs with the OpenSSL", "the crypto policy is", "the kernel is in", "own list offers", "offers no hybrid"} {
+	for _, english := range []string{"runs with the OpenSSL", "refuses its configuration", "the crypto policy is", "the kernel is in", "own list offers", "offers no hybrid"} {
 		if strings.Contains(out, english) {
 			t.Errorf("English %q in Russian:\n%s", english, out)
 		}

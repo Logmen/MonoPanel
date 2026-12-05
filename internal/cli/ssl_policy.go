@@ -61,7 +61,8 @@ func tlsEndpointText(name string) string {
 // tlsDetailText is an endpoint's detail in the terminal's language. The
 // API's sentence is English; where the endpoint has a reason — the host's
 // versions keep it from the hybrid, sshd offers one of its own, the panel's
-// list is not applied yet, nginx needs a restart — its reason, version,
+// list is not applied yet, nginx needs a restart or refuses its
+// configuration on reload — its reason, version,
 // group and upgrade say the same, and the Russian text is made of them (as
 // the Web UI does). A refusal or an administrator's setting is the
 // service's own words: those stay.
@@ -77,6 +78,9 @@ func tlsDetailText(e apitypes.TLSEndpoint) string {
 	case e.State == "refused" && e.Reason == "restart":
 		return T("nginx работает с OpenSSL, с которой был запущен, и не берёт список групп: перезапустите nginx (systemctl restart nginx), затем mp ssl policy --pq on; причину называет mp doctor",
 			"nginx runs with the OpenSSL it was started with and does not take the group list: restart nginx (systemctl restart nginx), then mp ssl policy --pq on; mp doctor says why")
+	case e.State == "refused" && e.Reason == "reload":
+		return T("nginx не принимает свою конфигурацию при перезагрузке, хотя nginx -t её принимает, — и без списка групп панели; причина — в журнале ошибок nginx, не перезапускайте nginx, пока она не устранена; подробности — в mp doctor",
+			"nginx refuses its configuration on reload although nginx -t passes, even without the panel's group list; nginx's error log says why, do not restart nginx before that is fixed; mp doctor says more")
 	case e.State != "unavailable":
 		return e.Detail
 	}

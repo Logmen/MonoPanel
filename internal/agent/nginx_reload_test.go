@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -189,6 +190,11 @@ func TestNginxReloadThatTheMasterRefusedFails(t *testing.T) {
 	if _, err := s.service(ctx, &ServiceRequest{Unit: "nginx", Action: "reload"}); err == nil || !strings.Contains(err.Error(), NginxKeptConfig) {
 		t.Errorf("/v1/service reload: %v", err)
 	}
+	// paths/remove: the file is gone, and the answer says so.
+	_, err = s.removePaths(ctx, &RemovePathsRequest{Paths: []string{filepath.Join(allowed, "groups.conf")}, Reload: []string{"nginx.service"}})
+	if !errors.As(err, &ae) || ae.Message != "paths removed but reload of nginx.service failed" || !strings.Contains(ae.Output, NginxKeptConfig) {
+		t.Fatalf("paths/remove: %v", err)
+	}
 
 	// A master that is another process after the job (a restart) runs only
 	// workers of its own: done.
@@ -200,6 +206,141 @@ func TestNginxReloadThatTheMasterRefusedFails(t *testing.T) {
 	if err := s.startUnit(ctx, f, "reload-or-restart", "nginx.service"); err != nil {
 		t.Errorf("a restarted master: %v", err)
 	}
+}
+
+// The master reads the whole configuration before it starts a worker — on
+// a host of thousands of certificates, or with a proxy_pass host name
+// behind a nameserver that does not answer, longer than nginxRefuseTimeout
+// — and nginx -t reads the same before the reload. So the wait for a new
+// worker grows with what the last nginx -t that passed took, whichever way
+// it ran (config/apply, paths/remove); no other check counts, nor an
+// nginx -t that failed (it stops at the first error).
+func TestNginxReloadWaitGrowsWithTheCheck(t *testing.T) {
+	proc := withFakeProc(t)
+	proc.run(100, 1, "nginx: master process")
+	proc.run(101, 100, nginxWorkerTitle)
+	proc.run(102, 100, nginxWorkerTitle)
+	f := withFakeSystemd(t)
+	f.mainPID = map[string]uint32{"nginx.service": 100}
+	withNginxWaits(t, 50*time.Millisecond, 200*time.Millisecond)
+	const load = 500 * time.Millisecond
+	f.afterJob = func(_, _ string) {
+		go func() {
+			time.Sleep(load)
+			proc.run(103, 100, nginxWorkerTitle)
+			proc.exit(101)
+			proc.exit(102)
+		}()
+	}
+	s, _, allowed, _ := startLimitHost(t)
+	ctx := context.Background()
+	s.noteCheck([]string{"/usr/sbin/nginx", "-t", "-q"}, 300*time.Millisecond)
+	s.noteCheck([]string{"/usr/sbin/sshd", "-t"}, 10*time.Second)
+	if got := s.nginxRefuseBound(); got != 900*time.Millisecond {
+		t.Fatalf("bound after nginx -t of 300ms: %s", got)
+	}
+	start := time.Now()
+	if err := s.startUnit(ctx, f, "reload-or-restart", "nginx.service"); err != nil {
+		t.Fatalf("a master that reads its configuration for %s: %v", load, err)
+	}
+	if took := time.Since(start); took < load {
+		t.Errorf("returned after %s", took)
+	}
+
+	// The checks of config/apply and paths/remove are timed.
+	dir := t.TempDir()
+	check := func(name string, exit int) []string {
+		p := filepath.Join(dir, name, "nginx")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(fmt.Sprintf("#!/bin/sh\nsleep 0.4\nexit %d\n", exit)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return []string{p, "-t", "-q"}
+	}
+	passes, fails := check("passes", 0), check("fails", 1)
+	prev := extraValidators
+	extraValidators = append(append([][]string{}, prev...), passes, fails)
+	t.Cleanup(func() { extraValidators = prev })
+	s.nginxCheckTook.Store(0)
+	conf := filepath.Join(allowed, "x.conf")
+	if _, err := s.applyConfigSet(ctx, &ApplyConfigSetRequest{Files: []FileSpec{{Path: conf, Content: "x"}}, Validate: [][]string{passes}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.nginxRefuseBound(); got < 1200*time.Millisecond {
+		t.Errorf("config/apply's nginx -t of 0.4s: bound %s", got)
+	}
+	s.nginxCheckTook.Store(0)
+	if _, err := s.removePaths(ctx, &RemovePathsRequest{Paths: []string{conf}, Validate: [][]string{passes}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.nginxRefuseBound(); got < 1200*time.Millisecond {
+		t.Errorf("paths/remove's nginx -t of 0.4s: bound %s", got)
+	}
+	s.nginxCheckTook.Store(0)
+	if _, err := s.applyConfigSet(ctx, &ApplyConfigSetRequest{Files: []FileSpec{{Path: conf, Content: "y"}}, Validate: [][]string{fails}}); err == nil {
+		t.Fatal("a check that failed passed")
+	}
+	if got := s.nginxRefuseBound(); got != nginxRefuseTimeout {
+		t.Errorf("an nginx -t that failed counts: bound %s", got)
+	}
+}
+
+// A paths/remove whose check or reload fails after the paths are gone says
+// so ("paths removed but …", as config/apply's "files applied but …"): the
+// caller puts back what it removed — a site's custom directives — and
+// knows from the answer that there is something to put back. A check that
+// fails with nothing removed says what it said before.
+func TestRemovePathsSaysThePathsAreGone(t *testing.T) {
+	falsePath, err := exec.LookPath("false")
+	if err != nil {
+		t.Skip("false not found")
+	}
+	s, _, allowed, _ := startLimitHost(t)
+	ctx := context.Background()
+	conf := filepath.Join(allowed, "custom.conf")
+	write := func() {
+		if err := os.WriteFile(conf, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := func(what string) {
+		if _, err := os.Stat(conf); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: the file stays: %v", what, err)
+		}
+	}
+	write()
+	_, err = s.removePaths(ctx, &RemovePathsRequest{Paths: []string{conf}, Validate: [][]string{{falsePath}}})
+	var ae *Error
+	if !errors.As(err, &ae) || ae.Status != http.StatusUnprocessableEntity || ae.Message != "paths removed but validation failed: "+falsePath {
+		t.Fatalf("a check that fails after the removal: %v", err)
+	}
+	gone("the check")
+	_, err = s.removePaths(ctx, &RemovePathsRequest{Paths: []string{conf}, Validate: [][]string{{falsePath}}})
+	if !errors.As(err, &ae) || ae.Message != "validation failed after removal: "+falsePath {
+		t.Fatalf("a check that fails with nothing removed: %v", err)
+	}
+
+	const unit = "php8.4-fpm.service"
+	sd := withFakeSystemd(t)
+	sd.script(unit, fakeJob{"failed", "exit-code"})
+	write()
+	_, err = s.removePaths(ctx, &RemovePathsRequest{Paths: []string{conf}, Reload: []string{unit}})
+	if !errors.As(err, &ae) || ae.Message != "paths removed but reload of "+unit+" failed" {
+		t.Fatalf("a reload that fails: %v", err)
+	}
+	gone("the reload")
+
+	prev := connectSystemd
+	connectSystemd = func(context.Context) (systemdConn, error) { return nil, errors.New("no bus") }
+	write()
+	_, err = s.removePaths(ctx, &RemovePathsRequest{Paths: []string{conf}, Reload: []string{unit}})
+	connectSystemd = prev
+	if !errors.As(err, &ae) || ae.Message != "paths removed but systemd is unreachable" {
+		t.Fatalf("systemd out of reach: %v", err)
+	}
+	gone("systemd out of reach")
 }
 
 // withNginxWaits shortens the waits after a reload of nginx for one test.

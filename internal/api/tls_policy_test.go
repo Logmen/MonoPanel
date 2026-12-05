@@ -838,7 +838,8 @@ func TestNginxKeptItsConfiguration(t *testing.T) {
 		t.Errorf("recorded as written: %q", v)
 	}
 	e := endpointOf(f.tlsPolicyNow(), "nginx")
-	if e.State != "refused" || e.Reason != "restart" || !strings.HasPrefix(e.Detail, nginxOldOpenSSL+" and kept its previous configuration") || !strings.HasSuffix(e.Detail, "restart nginx (systemctl restart nginx.service), then mp ssl policy --pq on") {
+	if e.State != "refused" || e.Reason != "restart" || !strings.HasPrefix(e.Detail, nginxOldOpenSSL+": its master refused the key exchange groups on reload") ||
+		!strings.Contains(e.Detail, "its master maps /usr/lib/x86_64-linux-gnu/libssl.so.3, which an upgrade replaced") || !strings.HasSuffix(e.Detail, "restart nginx (systemctl restart nginx.service), then mp ssl policy --pq on") {
 		t.Errorf("nginx: %+v", e)
 	}
 	if got := f.doctorCheck("post-quantum nginx"); !strings.HasPrefix(got, "warn: "+nginxOldOpenSSL) || strings.Contains(got, "tries again") {
@@ -846,9 +847,12 @@ func TestNginxKeptItsConfiguration(t *testing.T) {
 	}
 
 	// A list written before (the switch off: the classical one) stays
-	// recorded when the next one is refused so: the comment goes back.
+	// recorded when the next one is refused so: the comment goes back. The
+	// master that took the comment refused the list alone: the restart is
+	// the cure even where the agent sees no library an upgrade replaced.
 	f.agent.SetBefore(nil)
 	f.agent.SetRestartFails("nginx.service", "")
+	f.agent.LibSSLDeleted = nil
 	var ch apitypes.TLSPolicyChange
 	f.call(http.MethodPut, "/ssl/policy", map[string]any{"post_quantum": false}, http.StatusOK, &ch)
 	if job := f.waitJob(ch.JobID); job.Status != store.JobDone {
@@ -879,6 +883,9 @@ func TestNginxKeptItsConfiguration(t *testing.T) {
 	if v, _ := f.db.GetSetting(f.ctx, settingTLSNginxGroups); v != "written" {
 		t.Errorf("the setting changed: %q", v)
 	}
+	if e := endpointOf(f.tlsPolicyNow(), "nginx"); e.Reason != "restart" || strings.Contains(e.Detail, "which an upgrade replaced") {
+		t.Errorf("nginx: %+v", e)
+	}
 
 	// systemctl restart nginx: the master runs the library on disk.
 	f.agent.SetBefore(nil)
@@ -893,6 +900,69 @@ func TestNginxKeptItsConfiguration(t *testing.T) {
 	}
 	if e := endpointOf(f.tlsPolicyNow(), "nginx"); e.State != "active" {
 		t.Errorf("after the restart: %+v", e)
+	}
+}
+
+// A master that refuses the file's comment as well refuses its
+// configuration for something else than the panel's list: a port another
+// program holds (nginx -t does not bind it), a file its SELinux domain may
+// not read. A restart would read the same configuration and fail — every
+// site down — so the refusal does not blame OpenSSL nor ask for one, even
+// where the master maps a library an upgrade replaced: the error log first
+// (reason "reload"). The same for a list the panel takes back.
+func TestNginxRefusesItsConfigurationAnyway(t *testing.T) {
+	f := newSiteFixture(t)
+	f.tlsHost(map[string]string{"libssl3t64": "3.5.4-1~deb13u1", "openssh-server": "1:10.0p1-7", "nginx": "1.28.0-1~trixie"},
+		"kexalgorithms mlkem768x25519-sha256,curve25519-sha256\n")
+	conf := path.Join("/etc/nginx", "monopanel", "http.d", nginxGroupsName)
+	kept := agent.NginxKeptConfig + ": no new worker within 15s of the reload; nginx's error log says why"
+	f.agent.SetRestartFails("nginx.service", kept)
+	f.s.refreshTLSPolicy(f.ctx)
+	var applies []string
+	for _, set := range f.agent.ConfigSets() {
+		if len(set.Files) == 1 && set.Files[0].Path == conf {
+			applies = append(applies, set.Files[0].Content)
+		}
+	}
+	if len(applies) != 2 || applies[1] != nginxGroupsNone {
+		t.Fatalf("applies of the groups file: %q", applies)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingTLSNginxGroups); v != "" {
+		t.Errorf("recorded as written: %q", v)
+	}
+	e := endpointOf(f.tlsPolicyNow(), "nginx")
+	if e.State != "refused" || e.Reason != "reload" || !strings.HasPrefix(e.Detail, nginxRefusesReload+", even without the panel's key exchange groups") ||
+		!strings.Contains(e.Detail, "do not restart nginx before that is fixed") || strings.Contains(e.Detail, "OpenSSL") || strings.Contains(e.Detail, "upgrade replaced") {
+		t.Errorf("nginx: %+v", e)
+	}
+	if got := f.doctorCheck("post-quantum nginx"); !strings.HasPrefix(got, "warn: "+nginxRefusesReload) || !strings.HasSuffix(got, "once it is fixed, mp ssl policy --pq on tries again") {
+		t.Errorf("doctor: %q", got)
+	}
+
+	// A master that maps a replaced library and refuses the comment too:
+	// the library is named, and still no restart.
+	f.agent.LibSSLDeleted = map[string]string{"nginx.service": "/usr/lib/x86_64-linux-gnu/libssl.so.3"}
+	f.s.refreshTLSPolicy(f.ctx)
+	if e := endpointOf(f.tlsPolicyNow(), "nginx"); e.Reason != "reload" || !strings.Contains(e.Detail, "its master maps /usr/lib/x86_64-linux-gnu/libssl.so.3, which an upgrade replaced") || strings.HasPrefix(e.Detail, nginxOldOpenSSL) {
+		t.Errorf("nginx with a replaced library: %+v", e)
+	}
+
+	// A list written before and taken back (a master of OpenSSL 3.2 on
+	// EL): the comment alone refused is the same refusal.
+	f.agent.SetRestartFails("nginx.service", "")
+	f.agent.LibSSLDeleted = nil
+	f.s.refreshTLSPolicy(f.ctx)
+	if v, _ := f.db.GetSetting(f.ctx, settingTLSNginxGroups); v != "written" {
+		t.Fatalf("the list is not written: %q", v)
+	}
+	f.agent.LibSSLDeleted = map[string]string{"nginx.service": "/usr/lib64/libssl.so.3.2.2"}
+	f.agent.SetRestartFails("nginx.service", kept)
+	f.s.refreshTLSPolicy(f.ctx)
+	if got, _ := f.agent.File(conf); got != nginxGroupsNone {
+		t.Errorf("the list stays:\n%s", got)
+	}
+	if e := endpointOf(f.tlsPolicyNow(), "nginx"); e.Reason != "reload" || !strings.HasPrefix(e.Detail, nginxRefusesReload) || !strings.Contains(e.Detail, "libssl.so.3.2.2") {
+		t.Errorf("nginx taking the list back: %+v", e)
 	}
 }
 

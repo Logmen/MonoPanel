@@ -273,12 +273,14 @@ type TLSPolicy struct {
 // did not take the panel's list, or offers no hybrid although it should:
 // Detail says why; Reason pending when no apply has put the panel's list in
 // effect yet, restart when nginx's master runs an older OpenSSL than the
-// one on disk and has to be restarted).
+// one on disk and has to be restarted, reload when nginx's master refuses
+// its configuration on reload for another reason, which its error log
+// names and which a restart would not cure).
 type TLSEndpoint struct {
 	Name    string `json:"name" enum:"nginx,smtp,imap,panel,ssh"`
 	State   string `json:"state" enum:"active,off,unavailable,not_installed,refused"`
 	Group   string `json:"group,omitempty" doc:"The hybrid offered first, or what the server offers instead"`
-	Reason  string `json:"reason,omitempty" doc:"Why unavailable: openssl, postfix, openssh, fips or policy; for off: own (the server offers a hybrid itself); for refused: pending (not applied yet) or restart (restart nginx first)"`
+	Reason  string `json:"reason,omitempty" doc:"Why unavailable: openssl, postfix, openssh, fips or policy; for off: own (the server offers a hybrid itself); for refused: pending (not applied yet), restart (restart nginx first) or reload (nginx refuses its configuration on reload: its error log first, no restart)"`
 	Version string `json:"version,omitempty" doc:"The version the reason is about"`
 	Upgrade string `json:"upgrade,omitempty" doc:"The release of this OS that brings what is missing"`
 	Detail  string `json:"detail,omitempty"`

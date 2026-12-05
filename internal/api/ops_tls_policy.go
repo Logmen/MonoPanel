@@ -208,10 +208,15 @@ func (s *Server) tlsEndpoints(ctx context.Context, c tlsCaps, pq bool) []apitype
 		nginx.State, nginx.Group = "off", tlsGroupsClassical
 	case refusal(settingTLSNginxError) != "":
 		nginx.State, nginx.Detail = "refused", refusal(settingTLSNginxError)
-		if strings.HasPrefix(nginx.Detail, nginxOldOpenSSL) {
+		switch {
+		case strings.HasPrefix(nginx.Detail, nginxOldOpenSSL):
 			// Its master runs an older OpenSSL than nginx -t: a restart
 			// of nginx, then mp ssl policy --pq on.
 			nginx.Reason = "restart"
+		case strings.HasPrefix(nginx.Detail, nginxRefusesReload):
+			// Its master refuses the configuration for something else:
+			// the error log first, and no restart until then.
+			nginx.Reason = "reload"
 		}
 	default:
 		nginx.State, nginx.Group, nginx.Detail = "active", hybrid, "http.d/"+nginxGroupsName
@@ -513,8 +518,11 @@ func (s *Server) tlsDoctorChecks(ctx context.Context) []apitypes.Check {
 			out = append(out, check(name, "ok", "unavailable: "+e.Detail))
 		case "refused":
 			d := e.Detail + "; mp ssl policy --pq on tries again"
-			if e.Reason == "restart" {
+			switch e.Reason {
+			case "restart":
 				d = e.Detail // it says what to do first
+			case "reload":
+				d = e.Detail + "; once it is fixed, mp ssl policy --pq on tries again"
 			}
 			out = append(out, check(name, "warn", d))
 		case "active":

@@ -97,6 +97,10 @@ const (
 	// runs an older OpenSSL than the one on disk (applyNginxGroups); the
 	// policy's endpoint gives it the reason "restart".
 	nginxOldOpenSSL = "nginx runs with the OpenSSL it was started with"
+	// nginxRefusesReload starts the refusal of a reload whose cause is not
+	// the panel's list: the master took the file without it no better. The
+	// endpoint's reason is "reload": the error log first, no restart.
+	nginxRefusesReload = "nginx refuses its configuration on reload although nginx -t passes"
 )
 
 // tlsCaps is what the host can do: the versions of its libraries and
@@ -311,8 +315,13 @@ func nginxGroupsConf(c tlsCaps, pq bool) string {
 // list is not written while the agent sees the master run a replaced
 // OpenSSL older than 3.5 (a list the panel wrote before is taken back
 // then), and a reload the master did not take (agent.NginxKeptConfig) has
-// the file's comment put back, which the master takes: the setting stays as
-// it was, and the refusal says to restart nginx.
+// the file's comment put back. A master that takes that reload refused the
+// list alone, which nginx -t took: its OpenSSL is not the one on disk, the
+// setting stays as it was, and the refusal says to restart nginx. One that
+// refuses the comment as well refuses its configuration for something else
+// — a port another program holds, which nginx -t does not bind; a file the
+// master's SELinux domain may not read — and a restart would read the same
+// configuration and fail: that refusal says to read the error log first.
 func (s *Server) applyNginxGroups(ctx context.Context, c tlsCaps, pq bool, logf func(string, ...any)) error {
 	if c.Nginx == "" {
 		return nil
@@ -353,12 +362,21 @@ func (s *Server) applyNginxGroups(ctx context.Context, c tlsCaps, pq bool, logf 
 		})
 	}
 	res, err := apply(content)
-	if err != nil && listed && strings.Contains(err.Error(), agent.NginxKeptConfig) {
-		err = fmt.Errorf("%s and kept its previous configuration after the reload (nginx -t, a new process, took the list; nginx's error log says why): %s", nginxOldOpenSSL, cure)
-		if _, rerr := apply(nginxGroupsNone); rerr != nil {
-			err = fmt.Errorf("%w; putting back the file without the list failed as well: %v", err, rerr)
-		} else {
+	if err != nil && strings.Contains(err.Error(), agent.NginxKeptConfig) {
+		replaced := ""
+		if lib := s.nginxDeletedLib(ctx, web.NginxService); lib != "" {
+			replaced = fmt.Sprintf("; its master maps %s, which an upgrade replaced", lib)
+		}
+		rerr := err
+		if listed {
+			_, rerr = apply(nginxGroupsNone)
+		}
+		if rerr == nil {
+			err = fmt.Errorf("%s: its master refused the key exchange groups on reload, which nginx -t (a new process, with the library on disk) took, and took the configuration without them%s: %s", nginxOldOpenSSL, replaced, cure)
 			logf("nginx: kept its previous configuration after the reload; the panel's key exchange groups are taken out again")
+		} else {
+			err = fmt.Errorf("%s, even without the panel's key exchange groups, and serves on with the configuration it read before%s: nginx's error log says why (a port another program holds, a file the master may not read); do not restart nginx before that is fixed, a restart reads the same configuration (%v)", nginxRefusesReload, replaced, rerr)
+			logf("nginx: refuses its configuration on reload with or without the panel's key exchange groups: %v", rerr)
 		}
 		s.setTLSError(ctx, settingTLSNginxError, err)
 		return fmt.Errorf("nginx did not take the key exchange groups: %w", err)
@@ -396,11 +414,10 @@ func (s *Server) applyNginxGroups(ctx context.Context, c tlsCaps, pq bool, logf 
 // (applyNginxGroups) — or one of 3.5 or later (a security update since the
 // start, which takes the list as well).
 func (s *Server) nginxOldLibSSL(ctx context.Context, unit string) string {
-	st, err := s.agent.Service(ctx, unit, "status")
-	if err != nil || st.Status.LibSSLDeleted == "" {
+	lib := s.nginxDeletedLib(ctx, unit)
+	if lib == "" {
 		return ""
 	}
-	lib := st.Status.LibSSLDeleted
 	base := path.Base(lib)
 	for _, p := range []string{"libssl.so.", "libcrypto.so."} {
 		if v, ok := strings.CutPrefix(base, p); ok {
@@ -410,6 +427,17 @@ func (s *Server) nginxOldLibSSL(ctx context.Context, unit string) string {
 		}
 	}
 	return ""
+}
+
+// nginxDeletedLib is the OpenSSL library nginx's master maps from a file an
+// upgrade replaced, whatever its version; "" when there is none, or the
+// agent cannot tell.
+func (s *Server) nginxDeletedLib(ctx context.Context, unit string) string {
+	st, err := s.agent.Service(ctx, unit, "status")
+	if err != nil {
+		return ""
+	}
+	return st.Status.LibSSLDeleted
 }
 
 // mailTLSGroups are the group settings of the mail services for the host:
