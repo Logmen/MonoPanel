@@ -238,6 +238,13 @@ func TestMigratedCertificateBelowMinimum(t *testing.T) {
 		if err != nil || c.Kind != tc.kind || c.KeyType != tc.keyType {
 			t.Errorf("%s: %+v %v", tc.domain, c, err)
 		}
+		// Waiting for the early renewal alone asks nothing of the
+		// administrator: ok, with the count.
+		if tc.kind == store.CertKindACME {
+			if got := f.doctorCheck("certificate minimum"); got != "ok: 1 below ECDSA P-384 / RSA-3072: 1 renewed ahead of time by the panel, a few a day" {
+				t.Errorf("doctor with only a waiting certificate: %q", got)
+			}
+		}
 	}
 	got := f.doctorCheck("certificate minimum")
 	if got != "warn: 2 below ECDSA P-384 / RSA-3072: 1 renewed ahead of time by the panel, a few a day; 1 imported: import one with a stronger key (mp ssl import)" {

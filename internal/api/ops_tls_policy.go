@@ -500,10 +500,19 @@ func (s *Server) tlsDoctorChecks(ctx context.Context) []apitypes.Check {
 			if imported > 0 {
 				parts = append(parts, fmt.Sprintf("%d imported: import one with a stronger key (mp ssl import)", imported))
 			}
-			if rest := below - waiting - imported; rest > 0 {
+			rest := below - waiting - imported
+			if rest > 0 {
 				parts = append(parts, fmt.Sprintf("%d without auto-renew or with the early renewal off: mp ssl renew <name>", rest))
 			}
-			out = append(out, check("certificate minimum", "warn", fmt.Sprintf("%d below %s: %s", below, acme.Minimum, strings.Join(parts, "; "))))
+			// Certificates that only wait for their turn in the early renewal
+			// need nothing from the administrator: a server with dozens of
+			// them would otherwise warn for days. A failed try, an imported
+			// certificate or one the panel will not renew does.
+			status := "ok"
+			if failed > 0 || imported > 0 || rest > 0 {
+				status = "warn"
+			}
+			out = append(out, check("certificate minimum", status, fmt.Sprintf("%d below %s: %s", below, acme.Minimum, strings.Join(parts, "; "))))
 		}
 	}
 	return out
