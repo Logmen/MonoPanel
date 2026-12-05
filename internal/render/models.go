@@ -367,9 +367,11 @@ type Postfix struct {
 	// not find a domain both in mydestination and in the virtual
 	// domains, and a site's domain gets its mail at its MX. With it,
 	// smtpd refuses the name's local recipients to outside clients but
-	// the postmaster (the hostname_recipients table in MapsDir): root,
-	// the system's aliases and every account's login would take mail
-	// from the internet otherwise, the name being in the banner.
+	// the postmaster (the hostname_recipients table in MapsDir, which
+	// main.cf reads whatever the host name, for localhost,
+	// localhost.localdomain and the host's address literals): root, the
+	// system's aliases and every account's login would take mail from the
+	// internet otherwise, the name being in the banner.
 	HostnameLocal    bool
 	MapsDir          string
 	MailBase         string

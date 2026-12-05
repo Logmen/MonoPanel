@@ -298,7 +298,7 @@ const badMapDomain = "is not a domain name (lower-case Latin letters, digits, hy
 // mailMaps renders the data files: what postfix accepts, where dovecot finds
 // passwords and which keys opendkim signs with. hostLocal is the host name's
 // place in mydestination (mailHostnameUse), which the hostname_recipients
-// table guards.
+// table guards with the host's other own names.
 func (s *Server) mailMaps(ctx context.Context, c mailConfig, hostLocal bool) ([]agent.FileSpec, []string, error) {
 	domains, err := s.db.ListMailDomains(ctx, 0)
 	if err != nil {
@@ -638,7 +638,8 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	}
 	// The host name is a local destination unless an account has it as a
 	// domain (mailHostnameUse): system mail to root stays on the host. The
-	// maps guard it (hostname_recipients), main.cf lists it.
+	// maps guard it with localhost and the address literals
+	// (hostname_recipients), main.cf lists it.
 	use, err := s.mailHostnameUse(ctx, c)
 	if err != nil {
 		return err
@@ -654,11 +655,12 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	}
 	// Таблицы ключей opendkim читает при старте: пока его не перезагрузить,
 	// письма нового домена уйдут без подписи.
-	dkimChanged := false
+	dkimChanged, mapsChanged := false, false
 	for _, p := range data.Written {
 		if strings.HasPrefix(p, dkimDir+"/") {
 			dkimChanged = true
 		}
+		mapsChanged = mapsChanged || postfixKeepsOld(c, maps, p)
 	}
 	// One that does not run yet — a fresh install — is not started here: it
 	// would start on the distribution's opendkim.conf, which the panel's
@@ -795,13 +797,25 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 		curveList = ""
 		force = true
 	}
+	// The tables postfix's daemons hold open take the change now, before
+	// the answer: a postfix whose main.cf stayed as it was is reloaded once
+	// a table it keeps changed (postfixKeepsOld, postfixTakesMaps).
+	if mapsChanged && !slices.Contains(apply.Reloaded, postfixService) {
+		if err := s.postfixTakesMaps(ctx); err != nil {
+			return err
+		}
+	}
 	// The policy this render followed, with TLS or (no certificate yet)
 	// without: the start-up refresh compares it with the policy of now.
 	if err := s.db.SetSetting(ctx, settingTLSMailGroups, mailGroupsSig(pfGroups, curveList)); err != nil {
 		logf("warning: %v", err)
 	}
-	// So does the host name's place in mydestination (followMailHostname).
+	// So does the host name's place in mydestination, and the guard of the
+	// host's own names (followMailHostname).
 	if err := s.db.SetSetting(ctx, settingMailHostnameLocal, yesNo(hostLocal)); err != nil {
+		logf("warning: %v", err)
+	}
+	if err := s.db.SetSetting(ctx, settingMailLocalGuard, mailLocalGuard); err != nil {
 		logf("warning: %v", err)
 	}
 	// opendkim re-reads its tables on a reload but keeps the socket it started
@@ -820,6 +834,44 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	}
 	// The daemons present the certificate of now: the webmail follows it.
 	s.webmailFollowsCertificate(ctx)
+	return nil
+}
+
+// postfixKeepsOld says whether postfix's running daemons go on with what a
+// file of the maps the render wrote (p) said before: a table of Berkeley DB
+// (hash:, btree: — Debian, Ubuntu, EL 9), which they look at again only
+// lazily (postfixTakesMaps), and a regexp table, which they read once at
+// their start. LMDB's tables (EL 10) are multi-writer for postfix: every
+// lookup reads the last transaction committed, and postmap rebuilds one in
+// a single transaction, so nothing waits for a reload there.
+func postfixKeepsOld(c mailConfig, maps []string, p string) bool {
+	dir, name := path.Split(p)
+	if dir != postfixMapsDir+"/" {
+		return false
+	}
+	return c.mapType() != "lmdb" || !slices.Contains(maps, name)
+}
+
+// postfixTakesMaps has postfix's running daemons read the maps postmap just
+// built: a reload, which ends the daemons that hold the tables open as soon
+// as they are idle, and the next ones open the new files. Without it a
+// domain added a moment ago took no mail, "554 Relay access denied" — a
+// refusal for good, which bounces the sender's message —, in about one try
+// in four on the testbed, for up to ten seconds and often longer: whether a
+// domain is this host's is trivial-rewrite's answer to smtpd
+// (reject_unauth_destination); trivial-rewrite, whose clients stay
+// connected, looks whether its tables changed only every ten seconds, and
+// smtpd keeps the answers it got for the next sessions of its process (up
+// to a hundred). And a daemon compares a table's time in whole seconds: one
+// that opened it within the second postmap rewrote it never noticed — a
+// new mailbox "User unknown" (550) until it ended. A try-reload: a postfix
+// that does not run reads the tables at its start. A failure fails the
+// change, whose maps are in place already: mp mail apply reloads postfix
+// whatever changed, and so does the next change of a map.
+func (s *Server) postfixTakesMaps(ctx context.Context) error {
+	if _, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{TryReload: []string{postfixService}, Force: true, Origin: "mail:maps"}); err != nil {
+		return fmt.Errorf("the mail maps are in place, but postfix was not reloaded to read them: %w", err)
+	}
 	return nil
 }
 

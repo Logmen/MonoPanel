@@ -58,10 +58,18 @@ smtpd_relay_restrictions = permit_mynetworks permit_sasl_authenticated reject_un
 # Sender and HELO checks share the list with the recipient checks because only
 # here is the recipient known: a lenient domain (the lenient map) ends the list
 # with OK and receives even what a regular domain would reject.
+# The host's own names are local destinations for its own mail: outside
+# clients reach no local recipient of localhost, localhost.localdomain, an
+# address literal of the host or, while it is a local destination, the host
+# name, but the postmaster of a literal and of the host name — refused before
+# reject_unlisted_recipient, so that no answer tells which logins exist (the
+# hostname_recipients table, patterns: a domain in an access table would
+# match its subdomains too).
 smtpd_recipient_restrictions =
     permit_mynetworks
     permit_sasl_authenticated
     reject_unauth_destination
+    check_recipient_access regexp:/etc/postfix/monopanel/hostname_recipients
     reject_unknown_recipient_domain
     reject_unlisted_recipient
     check_recipient_access hash:/etc/postfix/monopanel/lenient
