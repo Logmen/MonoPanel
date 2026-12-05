@@ -150,10 +150,17 @@ mp db phpmyadmin open <name>                      # one-time link (one minute, o
 
 mp ssl list | show <id|name> | rm <id|name>   # name: the record's name (NAME), else a name the certificate carries; show prints a card, --json the record
 mp ssl renew <id|name> | --all                # ACME only: an imported one is refused with exit code 2; --all skips the others and counts them
-mp ssl issue <name> [name…] [--dns <provider>] [--staging] [--rsa] [--email …] [--no-auto-renew] [--directory URL]
-mp ssl import [name] --cert f --key f [--chain f] [--no-auto-renew] [--site <domain>…]   # --site: the site keeps this certificate
+mp ssl issue <name> [name…] [--dns <provider>] [--staging] [--key-type ec384|rsa3072|rsa4096] [--rsa] [--email …] [--no-auto-renew] [--directory URL]
+                                     # the default key is ECDSA P-384, --rsa is RSA-3072; ec256 and rsa2048 (in the API) are ordered as ec384 and rsa3072
+mp ssl import [name] --cert f --key f [--chain f] [--no-auto-renew] [--site <domain>…]   # --site: the site keeps this certificate;
+                                     # one the panel will not renew itself with a key below ECDSA P-384 / RSA-3072 is refused (422)
 mp ssl panel                         # the panel's own certificate and the record behind it
-mp ssl panel issue [--dns …] [--staging] [--rsa] [--email …] | import --cert f --key f | self-signed
+mp ssl panel issue [--dns …] [--staging] [--key-type …] [--rsa] [--email …] | import --cert f --key f | self-signed
+mp ssl policy                        # post-quantum key exchange per service (nginx, SMTP, IMAP, the panel, SSH), the certificate
+                                     # minimum and how many certificates are below it
+mp ssl policy --pq on|off            # the hybrid X25519MLKEM768 first (on by default) — the tls.apply job: nginx -t and a reload,
+                                     # mail, sshd (reload), the panel's port without a restart; on also retries what a service refused
+mp ssl policy --early-renew on|off   # early renewal of ACME certificates below the minimum (on by default, ≤3 per 11 hours)
 mp web tls                           # which certificate the panel is serving right now
 mp dns-provider types | list
 mp dns-provider add <name> --type cloudflare --cred CLOUDFLARE_DNS_API_TOKEN=…|--cred-stdin | rm <name>
@@ -404,6 +411,7 @@ POST            /stack/upgrade                    (job stack.upgrade, body {comp
                  wait for the move, and its service — the shared apache2.service that serves them)
 GET/POST        /certificates                     GET/DELETE /certificates/{id}      POST /certificates/import | /{id}/renew
 GET/DELETE      /ssl/panel                        POST /ssl/panel/issue | import      GET /web/tls
+GET/PUT         /ssl/policy                       {post_quantum, early_renewal}: a PUT with post_quantum queues the tls.apply job (job_id)
 GET/POST        /dns-providers                    DELETE /dns-providers/{name}        GET /dns-providers/types
 GET/POST        /backups/targets                  DELETE /backups/targets/{ref}       GET /backups/targets/{ref}/snapshots
 GET             /backups                          POST /backups/run | restore

@@ -1334,7 +1334,7 @@ func TestMailSettingsKeepWhatChangedMeanwhile(t *testing.T) {
 	f.agent.PackageVersions = map[string]string{"dovecot-core": "1:2.3.21+dfsg1-3"}
 	var once sync.Once
 	f.agent.SetBefore(func(p string, body []byte) {
-		if p == "/v1/pkg" && strings.Contains(string(body), `"action":"query","packages":["dovecot-core"]`) {
+		if p == "/v1/pkg" && dovecotQuery(body) {
 			once.Do(func() { beside(77) })
 		}
 	})

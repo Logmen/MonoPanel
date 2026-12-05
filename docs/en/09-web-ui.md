@@ -258,9 +258,17 @@ sql, yaml and ini, find and replace, multiple cursors, folding, the command pale
 
 ![SSL: the panel's certificate, the sites' certificates, other certificates and DNS providers](img/ssl.webp)
 
-All the server's certificates on one administrator's page. At the top is the panel's own
-certificate: self-signed, issued over ACME (HTTP-01 or DNS-01, an ECDSA P-256 or RSA-2048
-key, staging if wanted) or imported; it can be renewed, or the self-signed one put back.
+All the server's certificates on one administrator's page. The first card is "Key exchange
+and certificate minimum" (`mp ssl policy`): the switches of post-quantum key exchange and of
+the early renewal of weak certificates, and a badge per service — nginx (sites,
+phpMyAdmin, webmail), SMTP, IMAP/POP3, the panel's port, SSH: "X25519MLKEM768" (the hybrid
+first), "off", "unavailable: OpenSSL 3.0.13, comes with Ubuntu 26.04", "unavailable: the
+server's own sshd settings" (an administrator's `KexAlgorithms`, which the panel leaves
+alone), "not installed" or "refused" (the badge's tooltip and `mp doctor` say more); below the badges are the minimum
+of ECDSA P-384 / RSA-3072 and how many certificates are below it. Switching post-quantum
+key exchange runs a job whose log shows on the page. Then comes the panel's own
+certificate: self-signed, issued over ACME (HTTP-01 or DNS-01, an ECDSA P-384, RSA-3072 or
+RSA-4096 key, staging if wanted) or imported; it can be renewed, or the self-signed one put back.
 While the panel has only an address and no name, none can be issued — the name is set in
 Settings. Below are the sites: which certificate serves their HTTPS and whether it covers
 all of a site's names, the issuer and the expiry; a site's certificate is issued,
@@ -272,8 +280,10 @@ host's: they are ordered for any names — wildcards through DNS-01 — from Let
 its staging or another ACME directory, imported and deleted. At the bottom are the DNS
 providers for DNS-01: the fields are lego's variables for that provider, and the values
 are stored encrypted and never shown again. "Renew all" orders new ACME certificates
-right away; "Details" shows the names, the serial number, the validity, the last attempt
-and what serves the certificate.
+right away; "Details" shows the names, the serial number, the validity, the certificate's
+key (and the next order's, when it differs), the last attempt and what serves the
+certificate. A certificate whose key is below the minimum is marked "below the minimum",
+and an ACME one the panel reissues ahead of time also "early renewal pending".
 
 ## Jobs
 

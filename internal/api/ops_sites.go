@@ -1899,7 +1899,9 @@ func (s *Server) orderSiteCertificate(ctx context.Context, jc *jobs.Context, sit
 	if c == nil {
 		c = &store.Certificate{Name: site.Domain, AutoRenew: true}
 	}
-	c.Names, c.Kind, c.DirectoryURL, c.Email, c.KeyType = names, store.CertKindACME, acme.LetsEncrypt, email, "ec256"
+	// An existing record keeps its key's family (an RSA one stays RSA), at
+	// the minimum.
+	c.Names, c.Kind, c.DirectoryURL, c.Email, c.KeyType = names, store.CertKindACME, acme.LetsEncrypt, email, orderKeyTypeOf(existing)
 	c.Status, c.LastError = store.CertPending, ""
 	uid := site.UserID
 	c.UserID = &uid

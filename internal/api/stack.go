@@ -528,6 +528,12 @@ func (s *Server) installNginx(ctx context.Context, jc *jobs.Context) error {
 	}
 	s.defaultWith.Store(in)
 	jc.Logf("configuration: %d written, %d unchanged, validated with %s", len(apply.Written), len(apply.Unchanged), web.NginxCheckArgv[0])
+	// The key exchange groups (mp ssl policy) from the first start on,
+	// where the host's OpenSSL has the hybrid; one nginx refuses is put
+	// back and shown by the doctor, and the install goes on.
+	if err := s.applyNginxGroups(ctx, s.tlsCaps(ctx), s.postQuantum(ctx), jc.Logf); err != nil {
+		jc.Logf("warning: %v", err)
+	}
 
 	s.firewalldOpen(ctx, jc.Logf, "80/tcp", "443/tcp")
 	if err := s.ensureNginxBoot(ctx); err != nil {

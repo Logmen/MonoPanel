@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
@@ -1198,9 +1197,15 @@ func (s *Server) importCertificate(ctx context.Context, u *store.User, mc apityp
 	uid := u.ID
 	now := time.Now()
 	nb, na := info.NotBefore, info.NotAfter
-	c := &store.Certificate{Name: mc.Name, UserID: &uid, Names: names, Kind: mc.Kind, AutoRenew: mc.AutoRenew, KeyType: certKeyType(mc.Cert, mc.Key)}
+	// Never refused for its key: a move must not leave a site without its
+	// certificate. One the panel renews is ordered at the minimum and
+	// replaced ahead of time (renewEarly); the doctor names the others.
+	c := &store.Certificate{Name: mc.Name, UserID: &uid, Names: names, Kind: mc.Kind, AutoRenew: mc.AutoRenew, KeyType: importedKeyType(info.Key, mc.Kind == store.CertKindACME)}
 	if c.Kind == store.CertKindACME {
 		c.DirectoryURL = acme.LetsEncrypt
+		if stagingIssuer(info) {
+			c.DirectoryURL = acme.LetsEncryptStaging
+		}
 		c.Email, _ = s.db.GetSetting(ctx, settingACMEEmail)
 	}
 	c.CertPath, c.KeyPath, c.ChainPath = certPath, keyPath, chainPath
@@ -1208,17 +1213,6 @@ func (s *Server) importCertificate(ctx context.Context, u *store.User, mc apityp
 	c.NotBefore, c.NotAfter, c.LastAttempt = &nb, &na, &now
 	c.Status, c.LastError = store.CertValid, ""
 	return s.db.UpsertCertificate(ctx, c)
-}
-
-// certKeyType names the key the way certificates-import does.
-func certKeyType(certPEM, keyPEM string) string {
-	pair, err := tls.X509KeyPair([]byte(strings.TrimSpace(certPEM)+"\n"), []byte(strings.TrimSpace(keyPEM)+"\n"))
-	if err == nil {
-		if _, ok := pair.PrivateKey.(*ecdsa.PrivateKey); ok {
-			return "ec256"
-		}
-	}
-	return "rsa2048"
 }
 
 // saveMigratedNginx puts the directives an administrator wrote by hand on the

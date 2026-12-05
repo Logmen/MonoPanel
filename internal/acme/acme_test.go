@@ -211,8 +211,8 @@ func TestParallelOrdersShareOneAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	point := pub.Bytes() // 0x04 || X || Y
-	if x := base64.RawURLEncoding.EncodeToString(point[1:33]); x != regs[0] {
+	point := pub.Bytes() // 0x04 || X || Y, X and Y of the curve's size (48 bytes each on P-384)
+	if x := base64.RawURLEncoding.EncodeToString(point[1 : 1+(len(point)-1)/2]); x != regs[0] {
 		t.Fatal("the key on disk is not the key that registered the account")
 	}
 

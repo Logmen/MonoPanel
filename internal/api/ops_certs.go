@@ -52,6 +52,14 @@ type tlsInfoOutput struct {
 
 type certIssuePayload struct {
 	CertID int64 `json:"cert_id"`
+	// RequestedKey is the key type the order asked for when it was below
+	// the minimum (ec256, rsa2048) and is ordered one step up: the job's log
+	// says so.
+	RequestedKey string `json:"requested_key,omitempty"`
+	// Early marks the renewal loop's replacement of a certificate below the
+	// minimum ahead of its time (renewEarly): optional, so it orders nothing
+	// that would fail at the CA.
+	Early bool `json:"early,omitempty"`
 }
 
 func (s *Server) registerCerts() {
@@ -315,6 +323,36 @@ func (s *Server) jobCertIssue(ctx context.Context, jc *jobs.Context) error {
 	if err != nil {
 		return err
 	}
+	if p.RequestedKey != "" {
+		jc.Logf("key type %s is below the minimum (%s): ordering %s", p.RequestedKey, acme.Minimum, c.KeyType)
+	}
+	// What a record orders: a type below the minimum, from a database of an
+	// older panel restored here or written by hand, orders one step up.
+	if canon, up, err := acme.NormalizeKeyType(c.KeyType); err != nil {
+		return s.certFail(ctx, c, err)
+	} else if up {
+		jc.Logf("key type %s is below the minimum (%s): ordering %s", c.KeyType, acme.Minimum, canon)
+		c.KeyType = canon
+	}
+	if p.Early {
+		// Queued hours ago, maybe: a renewal or an import may have done it
+		// meanwhile, or the record no longer renews itself.
+		leaf, ok, _ := s.certLeafKey(c)
+		if c.Kind != store.CertKindACME || !c.AutoRenew || ok || leaf == "" {
+			jc.Logf("%s: already at the minimum or no longer renewed by the panel (key %s); nothing to order", c.Name, acme.KeyTypeText(leaf))
+			return nil
+		}
+		jc.Logf("early renewal: the key of %s is %s, below the minimum (%s); the new certificate gets %s, the current one is served until then", c.Name, acme.KeyTypeText(leaf), acme.Minimum, acme.KeyTypeText(c.KeyType))
+		// Queued hours ago: the names may have moved away meanwhile. An
+		// early renewal is optional and must not cost a name one of the
+		// CA's few authorization failures an hour: it waits a week, and
+		// the job is done, not failed — nothing went wrong.
+		if why := s.earlyDNSWait(ctx, c); why != "" {
+			s.earlyWait(ctx, c, why)
+			jc.Logf("early renewal waits: %s; the current certificate stays, the next try is in a week", why)
+			return nil
+		}
+	}
 	if c.DNSProvider == "" && wildcardName(c.Names) {
 		// A wildcard that arrived from another server (a migration) has no
 		// DNS provider here, and HTTP-01 cannot prove one.
@@ -330,10 +368,9 @@ func (s *Server) jobCertIssue(ctx context.Context, jc *jobs.Context) error {
 	}
 	jc.Progress(5, "checking DNS")
 	local := s.hostIPs()
-	localSet := map[string]bool{}
-	for _, ip := range local {
-		localSet[ip] = true
-	}
+	// A name with an AAAA record of this host points here too: the CA
+	// validates over IPv6 first.
+	own := s.ownAddrs()
 	for _, n := range c.Names {
 		if c.DNSProvider != "" {
 			continue // DNS-01: the name need not resolve here (wildcards, other hosts)
@@ -343,16 +380,12 @@ func (s *Server) jobCertIssue(ctx context.Context, jc *jobs.Context) error {
 			return s.certFail(ctx, c, fmt.Errorf("DNS: %s does not resolve (%v); create an A record pointing to %s", n, err, strings.Join(local, " / ")))
 		}
 		jc.Logf("%s → %s", n, strings.Join(addrs, ", "))
-		points := false
-		for _, a := range addrs {
-			if localSet[a] {
-				points = true
-			}
-		}
-		if !points && behindCloudflare(addrs) {
+		points := pointsToAny(addrs, own)
+		switch {
+		case !points && behindCloudflare(addrs):
 			jc.Logf("%s is proxied by Cloudflare: the DNS record's origin must be this host (%s) for HTTP-01 to pass", n, strings.Join(local, " / "))
-		} else if !points {
-			jc.Logf("warning: %s does not point to this host (%s); validation will fail unless port 80 is forwarded here", n, strings.Join(local, ", "))
+		case !points:
+			jc.Logf("warning: %s does not point to this host (%s); validation will fail unless port 80 is forwarded here", n, strings.Join(own, ", "))
 		}
 	}
 	if c.DNSProvider == "" {
@@ -450,6 +483,7 @@ func (s *Server) renewDue(ctx context.Context) {
 		}
 		s.log.Info("renewal scheduled", "cert", c.Name, "expires", c.NotAfter)
 	}
+	s.renewEarly(ctx, time.Now())
 	if err := s.tls.Reload(); err != nil {
 		s.log.Error("panel certificate reload", "err", err)
 	}
@@ -554,11 +588,12 @@ func (s *Server) issueCertificate(ctx context.Context, p *principal, req apitype
 	} else if err != nil {
 		return nil, 0, err
 	}
-	c.Names, c.Kind, c.DirectoryURL, c.Email, c.DNSProvider = names, store.CertKindACME, directory, email, req.DNS
-	c.KeyType = req.KeyType
-	if c.KeyType == "" {
-		c.KeyType = "ec256"
+	keyType, upgraded, err := acme.NormalizeKeyType(req.KeyType)
+	if err != nil {
+		return nil, 0, huma.Error422UnprocessableEntity(err.Error())
 	}
+	c.Names, c.Kind, c.DirectoryURL, c.Email, c.DNSProvider = names, store.CertKindACME, directory, email, req.DNS
+	c.KeyType = keyType
 	if req.AutoRenew != nil {
 		c.AutoRenew = *req.AutoRenew
 	}
@@ -570,10 +605,14 @@ func (s *Server) issueCertificate(ctx context.Context, p *principal, req apitype
 	if err := s.db.UpsertCertificate(ctx, c); err != nil {
 		return nil, 0, err
 	}
-	job, err := s.jobs.Enqueue(ctx, "cert.issue", certIssuePayload{CertID: c.ID}, jobs.WithLockKey("cert:"+c.Name), jobs.WithRequestedBy(p.Login))
+	payload := certIssuePayload{CertID: c.ID}
+	if upgraded {
+		payload.RequestedKey = req.KeyType
+	}
+	job, err := s.jobs.Enqueue(ctx, "cert.issue", payload, jobs.WithLockKey("cert:"+c.Name), jobs.WithRequestedBy(p.Login))
 	if err != nil {
 		return nil, 0, err
 	}
-	s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "cert.issue", Target: c.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"names": names, "directory": directory}})
+	s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "cert.issue", Target: c.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"names": names, "directory": directory, "key_type": keyType}})
 	return c, job.ID, nil
 }

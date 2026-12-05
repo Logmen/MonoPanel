@@ -9,7 +9,7 @@
   import Empty from '$lib/components/Empty.svelte';
   import Skeleton from '$lib/components/Skeleton.svelte';
   import Icon from '$lib/components/Icon.svelte';
-  import { t, tn } from '$lib/i18n/index.svelte';
+  import { t, tn, type MsgKey } from '$lib/i18n/index.svelte';
 
   // Three things live here and follow different rules: the panel's own
   // certificate (one name, the hostname), the certificates of sites (ordered
@@ -20,11 +20,14 @@
   let certs = $state<any[]>([]);
   let sites = $state<any[]>([]);
   let providers = $state<any[]>([]);
+  // mp ssl policy: hybrid post-quantum key exchange per endpoint, the
+  // certificate minimum and how many certificates are still below it.
+  let policy = $state<any>(null);
   let loaded = $state(false);
   let jobs = $state<number[]>([]); // orders run as jobs; «renew all» starts several at once
   let error = $state('');
   let mode = $state<'' | 'panel-issue' | 'panel-import' | 'provider' | 'issue' | 'import'>('');
-  let form = $state({ email: '', staging: false, dns: '', key_type: 'ec256' });
+  let form = $state({ email: '', staging: false, dns: '', key_type: 'ec384' });
   let imp = $state({ certificate: '', private_key: '' });
   // The provider form takes its fields from GET /dns-providers/types: one input
   // per credential key of the chosen type, plus free lines for lego's optional settings.
@@ -33,7 +36,7 @@
   let pform = $state(blankProvider());
   let showCreds = $state(false);
   // A certificate for any names (POST /certificates) and an import under any name.
-  const blankIssue = () => ({ names: '', dns: '', ca: 'le', directory: '', email: '', key_type: 'ec256', auto_renew: true });
+  const blankIssue = () => ({ names: '', dns: '', ca: 'le', directory: '', email: '', key_type: 'ec384', auto_renew: true });
   let iform = $state(blankIssue());
   const blankImport = () => ({ name: '', certificate: '', private_key: '', no_renew: false });
   let nimp = $state(blankImport());
@@ -49,7 +52,7 @@
   const errText = (e: unknown) => (e instanceof ApiError ? e.text : String(e));
   const fail = (e: unknown) => { error = errText(e); notify(error, 'err'); };
   async function load() {
-    try { const [p, c, s, d] = await Promise.all([api('/ssl/panel'), api('/certificates'), api('/sites'), api('/dns-providers')]); panel = p; certs = c as any[]; sites = s as any[]; providers = d as any[]; loaded = true; } catch (e) { error = errText(e); }
+    try { const [p, c, s, d, pol] = await Promise.all([api('/ssl/panel'), api('/certificates'), api('/sites'), api('/dns-providers'), api('/ssl/policy')]); panel = p; certs = c as any[]; sites = s as any[]; providers = d as any[]; policy = pol; loaded = true; } catch (e) { error = errText(e); }
   }
   onMount(load);
   // A job can report its end more than once (a stream that reconnects replays
@@ -218,15 +221,51 @@
   }
   const kindText = (k: string) => (k === 'acme' ? t('ssl.kindAcme') : k === 'custom' ? t('ssl.kindCustom') : k === 'selfsigned' ? t('ssl.selfSigned') : k);
   const caText = (u: string) => (!u ? '—' : u.includes('acme-staging') ? t('ssl.caStaging') : u.includes('letsencrypt.org') ? "Let's Encrypt" : t('ssl.caOther'));
-  const keyText = (k: string) => (k === 'ec256' ? 'ECDSA P-256' : k === 'rsa2048' ? 'RSA-2048' : k || '—');
+  // ec384 → ECDSA P-384, rsa3072 → RSA-3072: the key types the API stores.
+  const keyText = (k: string) => (!k ? '—' : k.startsWith('ec') ? 'ECDSA P-' + k.slice(2) : k.startsWith('rsa') ? 'RSA-' + k.slice(3) : k === 'ed25519' ? 'Ed25519' : k);
+  const minimum = $derived(policy?.minimum || 'ECDSA P-384 / RSA-3072');
+  // PUT /ssl/policy: the post-quantum switch runs a job (nginx -t and a
+  // reload, the mail services, sshd); the early renewal is a setting only.
+  async function setPolicy(change: Record<string, boolean>) {
+    error = '';
+    try {
+      const r: any = await api('/ssl/policy', { method: 'PUT', json: change });
+      policy = r.policy;
+      if (r.job_id) jobs = [r.job_id];
+      notify(t('ssl.policySaved'));
+    } catch (e) { fail(e); await load(); }
+  }
+  const epNames: Record<string, MsgKey> = { nginx: 'ssl.epNginx', smtp: 'ssl.epSmtp', imap: 'ssl.epImap', panel: 'ssl.epPanel', ssh: 'ssl.epSsh' };
+  const epName = (n: string) => (n in epNames ? t(epNames[n]) : n);
+  const epTag = (e: any) => (e.state === 'active' ? 'tag-ok' : e.state === 'refused' ? 'tag-err' : 'tag-muted');
+  function epText(e: any): string {
+    switch (e.state) {
+      case 'active': return t('ssl.epActive', { group: e.group });
+      // Only sshd offers a hybrid of its own with the switch off; the group of nginx or IMAP when off is the classical list.
+      case 'off': return e.name === 'ssh' && e.group ? t('ssl.epOffOwn', { group: e.group }) : t('ssl.epOff');
+      case 'not_installed': return t('ssl.epNotInstalled');
+      case 'refused': return t('ssl.epRefused');
+      case 'unavailable':
+        if (e.reason === 'openssl') return e.upgrade ? t('ssl.epNoOpenSSLUpgrade', { version: e.version, upgrade: e.upgrade }) : t('ssl.epNoOpenSSL', { version: e.version });
+        if (e.reason === 'postfix') return t('ssl.epNoPostfix', { version: e.version });
+        if (e.reason === 'openssh') return t('ssl.epNoOpenSSH', { version: e.version });
+        if (e.reason === 'fips') return t('ssl.epFips');
+        if (e.reason === 'policy') return t('ssl.epPolicy');
+        return t('ssl.epUnavailable');
+    }
+    return e.state;
+  }
   const usedText = (c: any) => [c.used_by_panel ? t('ssl.usedPanel') : '', c.used_by_sites?.length ? t('ssl.usedSites', { sites: c.used_by_sites.join(', ') }) : ''].filter(Boolean).join('; ') || t('ssl.usedNone');
   const ownerOf = (id: number | null | undefined) => (!id ? '—' : (users?.find((u) => u.id === id)?.login ?? sites.find((s) => s.user_id === id)?.login ?? '#' + id));
   const expiryTag = (s: string | null) => { if (!s) return 'tag-muted'; const d = days(s); return d < 14 ? 'tag-err' : d < 30 ? 'tag-warn' : 'tag-muted'; };
   const statusTag = (st: string) => (st === 'valid' ? 'tag-ok' : st === 'error' || st === 'expired' ? 'tag-err' : 'tag-warn');
 </script>
 
+{#snippet keyTags(c: any)}
+  {#if c?.below_minimum}{' '}<span class="tag tag-warn" title={t('ssl.belowMinimumHint', { key: keyText(c.leaf_key), minimum })}>{t('ssl.belowMinimum')}</span>{#if c.early_renewal}{' '}<span class="tag tag-muted" title={t('ssl.earlyRenewalHint', { key: keyText(c.key_type) })}>{t('ssl.earlyRenewal')}</span>{/if}{/if}
+{/snippet}
 {#snippet certStatus(c: any, full: boolean)}
-  <span class="tag {statusTag(c.status)}">{c.status}</span>{#if isStaging(c)}{' '}<span class="tag tag-warn">staging</span>{/if}
+  <span class="tag {statusTag(c.status)}">{c.status}</span>{#if isStaging(c)}{' '}<span class="tag tag-warn">staging</span>{/if}{@render keyTags(c)}
   {#if c.last_error}<div class="text-xs text-danger {full ? 'break-words' : 'max-w-xs truncate'}" title={c.last_error}>{c.last_error}</div>{/if}
 {/snippet}
 {#snippet pemLabel(id: string, label: string, add: boolean, set: (text: string) => void)}
@@ -243,6 +282,24 @@
 {#if error}<p class="text-danger text-sm mb-3">{error}</p>{/if}
 {#if jobs.length}<div class="space-y-2 mb-4">{#each jobs as id (id)}<JobLog jobId={id} onfinish={() => jobFinished(id)} />{/each}</div>{/if}
 
+<!-- mp ssl policy: the key exchange of every TLS and SSH endpoint the panel
+     configures, and the certificate minimum. -->
+{#if policy}
+<div class="card mb-4 rise">
+  <div class="flex flex-wrap items-start justify-between gap-3">
+    <div class="min-w-0"><div class="font-medium">{t('ssl.kexTitle')}</div><div class="text-xs text-muted mt-0.5">{t('ssl.kexNote')}</div></div>
+    <div class="flex flex-wrap gap-4 text-sm">
+      <label class="flex items-center gap-1"><input type="checkbox" checked={policy.post_quantum} onchange={(e) => setPolicy({ post_quantum: e.currentTarget.checked })} /> {t('ssl.pqToggle')}</label>
+      <label class="flex items-center gap-1" title={t('ssl.earlyToggleHint')}><input type="checkbox" checked={policy.early_renewal} onchange={(e) => setPolicy({ early_renewal: e.currentTarget.checked })} /> {t('ssl.earlyToggle')}</label>
+    </div>
+  </div>
+  <div class="flex flex-wrap gap-2 mt-3 text-xs">
+    {#each policy.endpoints ?? [] as e (e.name)}<span class="tag {epTag(e)}" title={e.detail || ''}>{epName(e.name)}: {epText(e)}</span>{/each}
+  </div>
+  <div class="text-xs text-muted mt-2">{t('ssl.minimum', { minimum })}{#if policy.below_minimum}{' '}· <span class="text-warn">{t('ssl.belowCount', { n: policy.below_minimum, waiting: policy.waiting_early_renewal, imported: policy.imported_below_minimum })}</span>{/if}</div>
+</div>
+{/if}
+
 <!-- The panel's own certificate: one name, the hostname; no free-form input. -->
 <div class="card mb-4 rise">
   <div class="flex flex-wrap items-start justify-between gap-3">
@@ -254,7 +311,7 @@
         </div>
         {#if panel.record}
           <div class="text-xs mt-1 flex flex-wrap items-center gap-2">
-            <span class="tag {statusTag(panel.record.status)}">{panel.record.status}</span>{#if isStaging(panel.record)}<span class="tag tag-warn">staging</span>{/if}
+            <span class="tag {statusTag(panel.record.status)}">{panel.record.status}</span>{#if isStaging(panel.record)}<span class="tag tag-warn">staging</span>{/if}{@render keyTags(panel.record)}
             <span class="text-muted">{t('ssl.record', { id: panel.record.id, auto: panel.record.auto_renew ? t('ssl.yes') : t('ssl.no') })}{panel.record.dns_provider ? `, ${t('ssl.viaDns', { provider: panel.record.dns_provider })}` : ''}</span>
             {#if panel.record.used_by_sites?.length}<span class="text-muted">· {t('ssl.sameAsSite', { sites: panel.record.used_by_sites.join(', ') })}</span>{/if}
           </div>
@@ -275,7 +332,7 @@
     <form class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 items-end mt-4 rise" onsubmit={issuePanel}>
       <div><label class="label" for="pe">{t('ssl.acmeEmail')}</label><input id="pe" type="email" class="input" bind:value={form.email} placeholder={t('ssl.optional')} /></div>
       <div><label class="label" for="pd">{t('ssl.challenge')}</label><select id="pd" class="input" bind:value={form.dns}><option value="">{t('ssl.http01Panel')}</option>{#each providers as p}<option value={p.name}>DNS-01: {p.name} ({p.type})</option>{/each}</select></div>
-      <div><label class="label" for="pky">{t('ssl.keyType')}</label><select id="pky" class="input" bind:value={form.key_type}><option value="ec256">{t('ssl.keyEc')}</option><option value="rsa2048">{t('ssl.keyRsa')}</option></select></div>
+      <div><label class="label" for="pky">{t('ssl.keyType')}</label><select id="pky" class="input" bind:value={form.key_type}><option value="ec384">{t('ssl.keyEc')}</option><option value="rsa3072">{t('ssl.keyRsa')}</option><option value="rsa4096">{t('ssl.keyRsa4096')}</option></select></div>
       <label class="text-sm flex items-center gap-1"><input type="checkbox" bind:checked={form.staging} /> {t('ssl.stagingPanel')}</label>
       <button class="btn btn-primary">{t('ssl.issueFor', { host: panel?.hostname ?? '' })}</button>
     </form>
@@ -349,7 +406,7 @@
       <div><label class="label" for="nd">{t('ssl.challenge')}</label><select id="nd" class="input" bind:value={iform.dns}><option value="">{t('ssl.http01Names')}</option>{#each providers as p}<option value={p.name}>{t('ssl.dns01Names', { name: p.name, type: p.type })}</option>{/each}</select></div>
       <div><label class="label" for="nc">{t('ssl.ca')}</label><select id="nc" class="input" bind:value={iform.ca}><option value="le">Let's Encrypt</option><option value="staging">{t('ssl.caStaging')}</option><option value="custom">{t('ssl.caCustom')}</option></select></div>
       <div><label class="label" for="ne">{t('ssl.acmeEmail')}</label><input id="ne" type="email" class="input" bind:value={iform.email} placeholder={t('ssl.optional')} /></div>
-      <div><label class="label" for="nk">{t('ssl.keyType')}</label><select id="nk" class="input" bind:value={iform.key_type}><option value="ec256">{t('ssl.keyEc')}</option><option value="rsa2048">{t('ssl.keyRsa')}</option></select></div>
+      <div><label class="label" for="nk">{t('ssl.keyType')}</label><select id="nk" class="input" bind:value={iform.key_type}><option value="ec384">{t('ssl.keyEc')}</option><option value="rsa3072">{t('ssl.keyRsa')}</option><option value="rsa4096">{t('ssl.keyRsa4096')}</option></select></div>
       {#if iform.ca === 'custom'}<div class="sm:col-span-2"><label class="label" for="nu">{t('ssl.directory')}</label><input id="nu" type="url" class="input" bind:value={iform.directory} required placeholder="https://acme.example.com/directory" spellcheck="false" /></div>{/if}
       <div class="sm:col-span-2 flex flex-wrap items-center gap-3 text-xs text-muted">
         <label class="text-sm text-ink flex items-center gap-1"><input type="checkbox" bind:checked={iform.auto_renew} /> {t('ssl.autoRenew')}</label>
@@ -458,7 +515,7 @@
         {@render kv(t('ssl.colIssuer'), c.issuer || '—')}
         {@render kv(t('ssl.fSerial'), c.serial || '—', true)}
         {@render kv(t('ssl.fValid'), c.not_after ? `${certDay(c.not_before)} — ${daysLeft(c.not_after)}` : '—')}
-        {@render kv(t('ssl.keyType'), keyText(c.key_type))}
+        <dt class="text-muted">{t('ssl.keyType')}</dt><dd class="min-w-0">{keyText(c.leaf_key || c.key_type)}{@render keyTags(c)}{#if c.kind === 'acme' && c.key_type && c.leaf_key && c.key_type !== c.leaf_key}<div class="text-xs text-muted">{t('ssl.nextOrder', { key: keyText(c.key_type) })}</div>{/if}</dd>
         {@render kv(t('ssl.fLastAttempt'), when(c.last_attempt))}
         {@render kv(t('ssl.fUsedBy'), usedText(c))}
         {@render kv(t('ssl.fOwner'), ownerOf(c.user_id))}

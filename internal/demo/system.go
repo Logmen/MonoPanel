@@ -53,6 +53,7 @@ var packageVersions = map[string]string{
 	"logrotate":             "3.21.0-2build1",
 	"unzip":                 "6.0-28ubuntu4.1",
 	"openssh-server":        "1:9.6p1-3ubuntu13.14",
+	"libssl3t64":            "3.0.13-0ubuntu3.6",
 	"ca-certificates":       "20240203",
 	"curl":                  "8.5.0-2ubuntu10.6",
 }
@@ -315,7 +316,10 @@ func (a *Agent) tool(_ context.Context, req *agent.ToolRequest) (*agent.ToolResp
 	case "journalctl":
 		return okOut(journal(req.Args))
 	case "sshd":
-		return okOut("port 22\npermitrootlogin prohibit-password\npasswordauthentication yes\npubkeyauthentication yes\nsubsystem sftp internal-sftp\n")
+		// OpenSSH 9.6 of Ubuntu 24.04: the hybrid sntrup761x25519 first
+		// (mp ssl policy, the doctor's post-quantum ssh).
+		return okOut("port 22\npermitrootlogin prohibit-password\npasswordauthentication yes\npubkeyauthentication yes\nsubsystem sftp internal-sftp\n" +
+			"kexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256\n")
 	case "du":
 		dir := ""
 		if len(req.Args) > 0 {
@@ -604,7 +608,7 @@ func (a *Agent) restic(args []string) (*agent.ToolResponse, error) {
 func (a *Agent) BaseSystem() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, p := range []string{"acl", "quota", "cron", "logrotate", "unzip", "openssh-server", "ca-certificates", "curl", "nftables"} {
+	for _, p := range []string{"acl", "quota", "cron", "logrotate", "unzip", "openssh-server", "libssl3t64", "ca-certificates", "curl", "nftables"} {
 		a.installPackage(p, packageVersions[p])
 	}
 	for _, u := range []string{"monopanel-agent.service", "monopanel-api.service", "cron.service", "ssh.service", "systemd-journald.service"} {

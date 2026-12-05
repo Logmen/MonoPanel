@@ -227,13 +227,14 @@ func TestWebmailSiteLookupErrorKeepsTheWebmail(t *testing.T) {
 
 // renderMeanwhile has mp mail settings asked for while another mail render
 // is under way — inside its first agent call, the query of the installed
-// dovecot — and waits until the change is saved and, for half a second, for
-// its answer: a render of its own that ran beside the one under way would
-// answer by then. It hands over the answer once there is one.
+// dovecot, postfix and TLS library — and waits until the change is saved
+// and, for half a second, for its answer: a render of its own that ran
+// beside the one under way would answer by then. It hands over the answer
+// once there is one.
 func (f *siteFixture) renderMeanwhile(put map[string]any, saved func(mailConfig) bool) (fired *atomic.Bool, answered chan sent) {
 	fired, answered = &atomic.Bool{}, make(chan sent, 1)
 	f.agent.SetBefore(func(p string, body []byte) {
-		if p != "/v1/pkg" || !strings.Contains(string(body), `"action":"query","packages":["dovecot-core"]`) || !fired.CompareAndSwap(false, true) {
+		if p != "/v1/pkg" || !dovecotQuery(body) || !fired.CompareAndSwap(false, true) {
 			return
 		}
 		go f.sendBeside(answered, http.MethodPut, "/mail/settings", put)
@@ -251,6 +252,13 @@ func (f *siteFixture) renderMeanwhile(put map[string]any, saved func(mailConfig)
 	})
 	f.t.Cleanup(func() { f.agent.SetBefore(nil) })
 	return fired, answered
+}
+
+// dovecotQuery says whether an agent call's body is the package query that
+// opens a mail render: the installed versions of dovecot, postfix and the
+// TLS library (tlsCaps).
+func dovecotQuery(body []byte) bool {
+	return strings.Contains(string(body), `"action":"query"`) && strings.Contains(string(body), `"dovecot-core"`)
 }
 
 // messageSizeLine is main.cf's message_size_limit line.

@@ -77,6 +77,10 @@ ssl_server_cert_file = {{ .CertPath }}
 ssl_server_key_file = {{ .KeyPath }}
 ssl_min_protocol = TLSv1.2
 ssl_server_prefer_ciphers = server
+{{- with .CurveList }}
+# Key exchange groups (mp ssl policy): the hybrid post-quantum ones first.
+ssl_curve_list = {{ . }}
+{{- end }}
 {{- else }}
 
 # No certificate: mail clients can only connect without encryption.

@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -100,10 +99,11 @@ func (s *Server) Serve(ctx context.Context, l *Listeners) error {
 	s.revokeForgedMigrationTokens(ctx)
 	// Once: the names certificates of OpenSSL 4 listed twice.
 	s.repairCertNames(ctx)
+	s.tlsPQ.Store(s.postQuantum(ctx))
 	tlsSrv := &http.Server{
 		Addr:              s.cfg.Web.Listen,
 		Handler:           s.Handler(),
-		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: s.tls.GetCertificate, NextProtos: []string{"h2", "http/1.1"}},
+		TLSConfig:         s.panelTLSConfig(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
@@ -335,6 +335,10 @@ func (s *Server) startupRefresh(ctx context.Context) {
 		f(ctx)
 	}
 	step(s.refreshDefaultServers)
+	// The key exchange of nginx, sshd and the mail services (mp ssl
+	// policy): after the default servers, whose nginx -t it shares the
+	// host's state with.
+	step(s.refreshTLSPolicy)
 	step(s.refreshDBConfig)
 	// Once: the pattern grants of older databases name them literally.
 	step(s.refreshLiteralGrants)

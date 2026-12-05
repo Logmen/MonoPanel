@@ -48,3 +48,19 @@ expect ' mail=none$' 'sendmail' '^PHP sites send mail through /usr/sbin/sendmail
 # cure is at the source: sources.sh renew fastpanel gives it a new
 # certificate in place (a new seed stops at the rows already there), before
 # it has two weeks left.
+
+# The FASTPANEL source serves the Let's Encrypt certificate sources.sh
+# issued for its wp. site through a MonoPanel VM (DNS-01); issued under
+# 0.9.15, its key is P-256. A move takes it as Let's Encrypt's with
+# auto-renew (migrate_fastpanel.go; the source's self-signed certificates
+# stay behind, certificateFromPEM), so on the target it is one the panel
+# renews ahead of time, and the doctor (0.9.16 on) counts it below the
+# minimum of ECDSA P-384 / RSA-3072 until then. Its name points at the
+# source VM, not at the target: the early renewal waits a week at a time
+# (no order and no job, earlyDNSWait), and the line stays. Only on the
+# FASTPANEL target of full-run.sh's sources stage, and only in that form:
+# an imported certificate below the minimum, or one without auto-renew,
+# still fails the run. The cure is at the source: sources.sh renew
+# fastpanel <a VM with 0.9.16 or later> gives it a P-384 certificate (a new
+# record there orders ec384), and then checks.sh says this rule can go.
+expect '^rocky9 [^ ]+ deploy ' 'certificate minimum' '^[0-9]+ below ECDSA P-384 / RSA-3072: [0-9]+ renewed ahead of time by the panel, a few a day( \([0-9]+ not renewed on the last try, which waits a week: mp ssl list says why\))?$' "the FASTPANEL source's Let's Encrypt certificate (P-256, sources.sh under 0.9.15) migrated with auto-renew: renewed early once its name points here, which on the testbed it never does (sources.sh renew fastpanel from a 0.9.16 VM makes it P-384)"

@@ -91,9 +91,9 @@ ca=/root/example-ca
 mkdir -p "$ca"
 cd "$ca"
 if [ ! -s tls-ca.crt ]; then
-	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -days 3650 \
 		-subj "/O=Example Corp/CN=Example Corp Root CA" -keyout ca.key -out ca.crt 2>/dev/null
-	openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+	openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
 		-subj "/O=Example Corp/CN=Example Corp TLS CA" -keyout tls-ca.key -out tls-ca.csr 2>/dev/null
 	printf 'basicConstraints=critical,CA:true,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n' >tls-ca.ext
 	openssl x509 -req -in tls-ca.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 3650 -extfile tls-ca.ext -out tls-ca.crt 2>/dev/null
@@ -107,7 +107,7 @@ leaf() {
 	[ -s "$f.crt" ] && return 0
 	san=$(printf 'DNS:%s,' "$@")
 	printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' "${san%,}" >"$f.ext"
-	openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$1" -keyout "$f.key" -out "$f.csr" 2>/dev/null
+	openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -subj "/CN=$1" -keyout "$f.key" -out "$f.csr" 2>/dev/null
 	openssl x509 -req -in "$f.csr" -CA tls-ca.crt -CAkey tls-ca.key -CAcreateserial -days "$days" -extfile "$f.ext" -out "$f.crt" 2>/dev/null
 }
 leaf panel 397 panel.example.com

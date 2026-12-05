@@ -23,6 +23,11 @@ const (
 	// whose NotAfter has passed so (nothing else changes the record once it
 	// runs out — an imported one is never renewed).
 	CertExpired = "expired"
+
+	// DefaultCertKeyType is the key type of a record that names none: the
+	// certificate minimum's ECDSA P-384 (acme.DefaultKeyType, which the API
+	// checks this against; the store does not import the ACME client).
+	DefaultCertKeyType = "ec384"
 )
 
 // Certificate is a TLS certificate managed by the panel. Name is the primary
@@ -49,12 +54,21 @@ type Certificate struct {
 	// somebody serves cannot simply be deleted.
 	UsedByPanel bool     `json:"used_by_panel"`
 	UsedBySites []string `json:"used_by_sites"`
-	CertPath    string   `json:"cert_path,omitempty"`
-	KeyPath     string   `json:"key_path,omitempty"`
-	ChainPath   string   `json:"chain_path,omitempty"`
-	DNSProvider string   `json:"dns_provider,omitempty"`
-	CreatedAt   Time     `json:"created_at"`
-	UpdatedAt   Time     `json:"updated_at"`
+	// LeafKey, BelowMinimum and EarlyRenewal are computed by the API from
+	// the certificate file, never stored: the key the certificate has now
+	// (ec256, ec384, rsa2048, …; KeyType is what an ACME record orders
+	// next), whether that key is below the minimum (ECDSA P-384 /
+	// RSA-3072), and whether the renewal loop replaces it ahead of time (an
+	// ACME certificate that renews itself).
+	LeafKey      string `json:"leaf_key,omitempty"`
+	BelowMinimum bool   `json:"below_minimum,omitempty"`
+	EarlyRenewal bool   `json:"early_renewal,omitempty"`
+	CertPath     string `json:"cert_path,omitempty"`
+	KeyPath      string `json:"key_path,omitempty"`
+	ChainPath    string `json:"chain_path,omitempty"`
+	DNSProvider  string `json:"dns_provider,omitempty"`
+	CreatedAt    Time   `json:"created_at"`
+	UpdatedAt    Time   `json:"updated_at"`
 }
 
 const certCols = `id, user_id, name, names, kind, directory_url, key_type, email, issuer, serial, not_before, not_after, auto_renew, status, last_error, last_attempt, cert_path, key_path, chain_path, created_at, updated_at, dns_provider`
@@ -102,7 +116,7 @@ func (d *DB) UpsertCertificate(ctx context.Context, c *Certificate) error {
 		c.Kind = CertKindACME
 	}
 	if c.KeyType == "" {
-		c.KeyType = "ec256"
+		c.KeyType = DefaultCertKeyType
 	}
 	if c.Status == "" {
 		c.Status = CertPending

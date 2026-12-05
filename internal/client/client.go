@@ -1240,3 +1240,17 @@ func (c *Client) Templates(ctx context.Context) (*apitypes.TemplateList, error) 
 	var out apitypes.TemplateList
 	return &out, c.do(ctx, http.MethodGet, "/system/templates", nil, &out)
 }
+
+// TLSPolicy reads the key exchange and certificate policy and what it does
+// on the host.
+func (c *Client) TLSPolicy(ctx context.Context) (*apitypes.TLSPolicy, error) {
+	var out apitypes.TLSPolicy
+	return &out, c.do(ctx, http.MethodGet, "/ssl/policy", nil, &out)
+}
+
+// SetTLSPolicy changes it; turning post-quantum key exchange on or off
+// starts a job that applies it.
+func (c *Client) SetTLSPolicy(ctx context.Context, req apitypes.TLSPolicyUpdate) (*apitypes.TLSPolicyChange, error) {
+	var out apitypes.TLSPolicyChange
+	return &out, c.do(ctx, http.MethodPut, "/ssl/policy", req, &out)
+}

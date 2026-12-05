@@ -262,7 +262,7 @@ step "mp token revoke $tok_gone" mp token revoke "$tok_gone"
 # A self-signed certificate for a name no site has (so that it goes to none):
 # a serial whose first byte is 0x0a and its first name twice in the SAN.
 cert_cn=tbupcert.$vm.test
-openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=$cert_cn" -addext "subjectAltName=DNS:$cert_cn,DNS:$cert_cn,DNS:www.$cert_cn" \
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -days 365 -subj "/CN=$cert_cn" -addext "subjectAltName=DNS:$cert_cn,DNS:$cert_cn,DNS:www.$cert_cn" \
 	-set_serial 0x0A1B2C3D4E5F60 -keyout "$certdir/key.pem" -out "$certdir/cert.pem" >"$out" 2>&1 || {
 	echo "--- openssl req for $cert_cn failed ---" >&2
 	tail -5 "$out" >&2

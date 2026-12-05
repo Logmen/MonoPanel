@@ -51,6 +51,11 @@ smtp_tls_protocols = {{ .TLSProtocols }}
 smtp_tls_session_cache_database = {{ .CacheType }}:${data_directory}/smtp_scache
 {{ .CA }}
 tls_preempt_cipherlist = no
+{{- with .TLSGroups }}
+# Key exchange groups (mp ssl policy), for smtpd and the smtp client alike.
+tls_eecdh_auto_curves = {{ .EECDH }}
+tls_ffdhe_auto_groups = {{ .FFDHE }}
+{{- end }}
 {{- else }}
 # No certificate yet: STARTTLS is not offered and submission does not work.
 smtpd_tls_security_level = none
