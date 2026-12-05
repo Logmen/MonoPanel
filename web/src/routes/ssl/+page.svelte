@@ -245,10 +245,11 @@
       case 'off': return e.reason === 'own' && e.group ? t('ssl.epOffOwn', { group: e.group }) : t('ssl.epOff');
       case 'not_installed': return t('ssl.epNotInstalled');
       case 'refused':
-        // nginx's master runs the OpenSSL it was started with: a restart first; nginx's master refuses its configuration for something else: its error log first, no restart; the panel's list not applied yet.
+        // nginx's master runs the OpenSSL it was started with: a restart first; nginx's master refuses its configuration for something else: its error log first, no restart; the panel's list not applied yet; sshd not reloaded after the panel took its list back.
         if (e.reason === 'restart') return t('ssl.epRestart');
         if (e.reason === 'reload') return t('ssl.epReload');
         if (e.reason === 'pending') return t('ssl.epPending');
+        if (e.reason === 'not_reloaded') return t('ssl.epNotReloaded');
         return t('ssl.epRefused');
       case 'unavailable':
         if (e.reason === 'openssl') return e.upgrade ? t('ssl.epNoOpenSSLUpgrade', { version: e.version, upgrade: e.upgrade }) : t('ssl.epNoOpenSSL', { version: e.version });
@@ -266,8 +267,10 @@
   const statusTag = (st: string) => (st === 'valid' ? 'tag-ok' : st === 'error' || st === 'expired' ? 'tag-err' : 'tag-warn');
 </script>
 
+<!-- An ACME certificate within 30 days of its end is the ordinary renewal's (renews_soon), which
+     orders it at the minimum; the early renewal leaves it alone, so the tag names the one that takes it. -->
 {#snippet keyTags(c: any)}
-  {#if c?.below_minimum}{' '}<span class="tag tag-warn" title={t('ssl.belowMinimumHint', { key: keyText(c.leaf_key), minimum })}>{t('ssl.belowMinimum')}</span>{#if c.early_renewal}{' '}<span class="tag tag-muted" title={t('ssl.earlyRenewalHint', { key: keyText(c.key_type) })}>{t('ssl.earlyRenewal')}</span>{/if}{/if}
+  {#if c?.below_minimum}{' '}<span class="tag tag-warn" title={t('ssl.belowMinimumHint', { key: keyText(c.leaf_key), minimum })}>{t('ssl.belowMinimum')}</span>{#if c.renews_soon}{' '}<span class="tag tag-muted" title={t('ssl.renewsSoonHint', { key: keyText(c.key_type) })}>{t('ssl.renewsSoon', { key: keyText(c.key_type) })}</span>{:else if c.early_renewal}{' '}<span class="tag tag-muted" title={t('ssl.earlyRenewalHint', { key: keyText(c.key_type) })}>{t('ssl.earlyRenewal')}</span>{/if}{/if}
 {/snippet}
 {#snippet certStatus(c: any, full: boolean)}
   <span class="tag {statusTag(c.status)}">{c.status}</span>{#if isStaging(c)}{' '}<span class="tag tag-warn">staging</span>{/if}{@render keyTags(c)}

@@ -70,13 +70,18 @@ func (s *Server) certLeafKey(c *store.Certificate) (name string, ok bool, err er
 }
 
 // decorateCertKeys fills the computed key fields of certificates: the key
-// the certificate has, whether it is below the minimum, and whether the
-// renewal loop replaces it ahead of time; and, in KeyType, the key type an
-// ACME record orders next (orderKeyTypeOf) — a record of an older panel
+// the certificate has, whether it is below the minimum, whether the
+// renewal loop replaces it ahead of time, and whether the ordinary renewal
+// takes it within renewBefore (renewsSoon); and, in KeyType, the key type
+// an ACME record orders next (orderKeyTypeOf) — a record of an older panel
 // keeps its ec256 or rsa2048 in the store (recordKeyType), which is not what
-// it orders. Decorated records are shown, never stored.
+// it orders. Decorated records are shown, never stored. EarlyRenewal keeps
+// its meaning inside the 30 days as well (pickEarly and certMinimumCounts
+// look at the end themselves): RenewsSoon is what mp ssl show and the Web
+// UI name first there.
 func (s *Server) decorateCertKeys(ctx context.Context, certs []*store.Certificate) {
 	early := s.earlyRenewalOn(ctx)
+	now := time.Now()
 	for _, c := range certs {
 		if c.Kind == store.CertKindACME {
 			c.KeyType = orderKeyTypeOf(c)
@@ -87,6 +92,7 @@ func (s *Server) decorateCertKeys(ctx context.Context, certs []*store.Certificat
 		}
 		c.LeafKey, c.BelowMinimum = name, !ok
 		c.EarlyRenewal = !ok && early && renewsItself(c)
+		c.RenewsSoon = !ok && renewsSoon(c, now)
 	}
 }
 
@@ -94,6 +100,13 @@ func (s *Server) decorateCertKeys(ctx context.Context, certs []*store.Certificat
 // itself: an ACME one with auto-renew.
 func renewsItself(c *store.Certificate) bool {
 	return c.Kind == store.CertKindACME && c.AutoRenew
+}
+
+// renewsSoon says whether the ordinary renewal takes a record's
+// certificate: one that renews itself, within renewBefore of its end (or
+// without one); renewDue orders it at the minimum.
+func renewsSoon(c *store.Certificate, now time.Time) bool {
+	return renewsItself(c) && (c.NotAfter == nil || !c.NotAfter.After(now.Add(renewBefore)))
 }
 
 // pickEarly lists the candidates of the early renewal from decorated

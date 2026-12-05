@@ -395,6 +395,37 @@ func TestSiteWithAnExpiredCertificateSaysSo(t *testing.T) {
 	}
 }
 
+// The SSL page names what replaces a certificate below the minimum within
+// the 30 days before its end — the ordinary renewal (renews_soon), not the
+// early renewal, which leaves those to it — as mp ssl show and the doctor
+// do; and an sshd that the panel's taking back of its list did not reach
+// (reason not_reloaded) says so, rather than the bare "refused".
+func TestSSLPageNamesWhatTakesTheCertificate(t *testing.T) {
+	b, err := os.ReadFile("src/routes/ssl/+page.svelte")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	for _, want := range []string{
+		`{#if c.renews_soon}{' '}<span class="tag tag-muted" title={t('ssl.renewsSoonHint', { key: keyText(c.key_type) })}>{t('ssl.renewsSoon', { key: keyText(c.key_type) })}</span>{:else if c.early_renewal}`,
+		`if (e.reason === 'not_reloaded') return t('ssl.epNotReloaded');`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("the SSL page lacks %s", want)
+		}
+	}
+	b, err = os.ReadFile("src/lib/i18n/msgs/ssl.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"'ssl.renewsSoon': 'renews within 30 days with {key}'", "'ssl.renewsSoon': 'продлится в ближайшие 30 дней с ключом {key}'",
+		`'ssl.epNotReloaded': "not reloaded: sshd still offers the panel's list`, "'ssl.epNotReloaded': 'не перезагружен: sshd всё ещё предлагает список панели"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("the SSL messages lack %s", want)
+		}
+	}
+}
+
 // The restore dialog takes one path a line, as mp backup restore takes one
 // path an --include: a ticked file whose name holds a comma (a,b.txt) stays
 // whole, where splitting on commas made two paths of it and refused one.

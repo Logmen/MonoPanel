@@ -54,17 +54,21 @@ type Certificate struct {
 	// somebody serves cannot simply be deleted.
 	UsedByPanel bool     `json:"used_by_panel"`
 	UsedBySites []string `json:"used_by_sites"`
-	// LeafKey, BelowMinimum and EarlyRenewal are computed by the API from
-	// the certificate file, never stored: the key the certificate has now
-	// (ec256, ec384, rsa2048, …; for an ACME record the API reports in
-	// KeyType what it orders next — the stored type moved up to the
-	// minimum, the stored one staying as it is for a panel of an older
-	// version), whether that key is below the minimum (ECDSA P-384 /
-	// RSA-3072), and whether the renewal loop replaces it ahead of time (an
-	// ACME certificate that renews itself).
+	// LeafKey, BelowMinimum, EarlyRenewal and RenewsSoon are computed by
+	// the API from the certificate file, never stored: the key the
+	// certificate has now (ec256, ec384, rsa2048, …; for an ACME record the
+	// API reports in KeyType what it orders next — the stored type moved up
+	// to the minimum, the stored one staying as it is for a panel of an
+	// older version), whether that key is below the minimum (ECDSA P-384 /
+	// RSA-3072), whether the renewal loop replaces it ahead of time (an
+	// ACME certificate that renews itself, while the early renewal is on),
+	// and whether, below the minimum, it is within the 30 days before its
+	// end that the ordinary renewal takes, at the minimum, whatever the
+	// early renewal says.
 	LeafKey      string `json:"leaf_key,omitempty"`
 	BelowMinimum bool   `json:"below_minimum,omitempty"`
 	EarlyRenewal bool   `json:"early_renewal,omitempty"`
+	RenewsSoon   bool   `json:"renews_soon,omitempty"`
 	CertPath     string `json:"cert_path,omitempty"`
 	KeyPath      string `json:"key_path,omitempty"`
 	ChainPath    string `json:"chain_path,omitempty"`

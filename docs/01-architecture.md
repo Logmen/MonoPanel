@@ -165,7 +165,11 @@ sites            id, user_id, domain, aliases(json), mode(fpm|apache), php_versi
                  fpm_pm(ondemand|dynamic|static), fpm_max_children, php_ini(json), disable_functions(json),
                  allow_exec(bool), static_by_nginx(bool), cert_id, status(active|suspended|disabled)
 certificates     id, user_id, kind(acme|custom|selfsigned), names(json), acme_account_id, dns_provider_id,
-                 not_before, not_after, key_type(ec384|rsa3072|rsa4096; импортированные — ключ как есть), auto_renew, last_error
+                 not_before, not_after, key_type, auto_renew, last_error
+                 key_type: ACME-записи до 0.9.16 — ec256|rsa2048 как есть (каждый заказ поднимает ключ
+                 до ec384|rsa3072); записи, созданные 0.9.16, — тип заказа ec384|rsa3072|rsa4096;
+                 импортированный ACME-сертификат — тип, который панель закажет следующим для семейства
+                 его ключа; импортированный свой — ключ самого сертификата
 acme_accounts    id, directory_url, email, key(enc), registered_at
 dns_providers    id, user_id, type(cloudflare|route53|hetzner|rfc2136|...), credentials(enc)
 ip_addresses     id, ip, iface, is_default, note

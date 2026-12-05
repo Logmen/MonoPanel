@@ -1082,3 +1082,44 @@ func TestCertMinimumDoctorWithin30Days(t *testing.T) {
 		t.Errorf("policy counts: %+v", p)
 	}
 }
+
+// A certificate below the minimum within the 30 days before its end is the
+// ordinary renewal's, at the minimum, with the early renewal on or off:
+// renews_soon says so for mp ssl show and the Web UI, in step with the
+// doctor's "renew within 30 days". early_renewal keeps its meaning (the
+// early renewal is on and the certificate renews itself): pickEarly and the
+// counts look at the end themselves.
+func TestCertRenewsSoon(t *testing.T) {
+	f := newSiteFixture(t)
+	day := 24 * time.Hour
+	f.acmeRecord("early.example.com", ecKey(t, elliptic.P256()), 60*day, "ec256")
+	f.acmeRecord("soon.example.com", ecKey(t, elliptic.P256()), 10*day, "ec256")
+	f.acmeRecord("strong.example.com", ecKey(t, elliptic.P384()), 10*day, "ec384")
+	manual := f.acmeRecord("manual.example.com", ecKey(t, elliptic.P256()), 10*day, "ec256")
+	manual.AutoRenew = false
+	if err := f.db.UpsertCertificate(f.ctx, manual); err != nil {
+		t.Fatal(err)
+	}
+	check := func(early bool) {
+		t.Helper()
+		var list []store.Certificate
+		f.call(http.MethodGet, "/certificates", nil, http.StatusOK, &list)
+		want := map[string][2]bool{ // renews_soon, early_renewal
+			"early.example.com": {false, early}, "soon.example.com": {true, early}, "strong.example.com": {false, false}, "manual.example.com": {false, false},
+		}
+		for _, c := range list {
+			if w, ok := want[c.Name]; ok && (c.RenewsSoon != w[0] || c.EarlyRenewal != w[1]) {
+				t.Errorf("early renewal %v: %s renews_soon %v early_renewal %v, want %v", early, c.Name, c.RenewsSoon, c.EarlyRenewal, w)
+			}
+		}
+		var one store.Certificate
+		id := list[slices.IndexFunc(list, func(c store.Certificate) bool { return c.Name == "soon.example.com" })].ID
+		f.call(http.MethodGet, fmt.Sprintf("/certificates/%d", id), nil, http.StatusOK, &one)
+		if !one.RenewsSoon {
+			t.Errorf("early renewal %v: GET /certificates/%d: %+v", early, id, one)
+		}
+	}
+	check(true)
+	f.call(http.MethodPut, "/ssl/policy", map[string]any{"early_renewal": false}, http.StatusOK, nil)
+	check(false)
+}

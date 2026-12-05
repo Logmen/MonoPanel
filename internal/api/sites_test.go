@@ -543,6 +543,140 @@ func TestSiteCustomNginxReloadRefused(t *testing.T) {
 	delete(f.agent.Fail, "/v1/paths/remove")
 }
 
+// A client that leaves while nginx is waited for — a page reloaded, a tab
+// closed, Ctrl-C in the 15 s and more a refused reload takes — leaves no
+// directives in place that the master refuses: the write and the putting
+// back of the previous version run to their end on a context of their own,
+// for a write and for a removal alike.
+func TestSiteCustomNginxClientGone(t *testing.T) {
+	f := newSiteFixture(t)
+	site := f.createSite(map[string]any{"domain": "custom.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	customPath := "/etc/nginx/monopanel/sites/custom.example.com.d/custom.conf"
+	kept := agent.NginxKeptConfig + ": no new worker within 15s of the reload; nginx's error log says why"
+	t.Cleanup(func() { f.agent.SetBefore(nil) })
+	// gone sends the PUT and leaves inside the agent's call that refused
+	// matches (a config/apply with it in the body; "" a paths/remove): the
+	// master refuses that reload and takes every other.
+	gone := func(custom, refused string) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(f.ctx)
+		defer cancel()
+		f.agent.SetBefore(func(p string, body []byte) {
+			f.agent.SetRestartFails("nginx.service", "")
+			if (p == "/v1/config/apply" && refused != "" && strings.Contains(string(body), refused)) || (p == "/v1/paths/remove" && refused == "") {
+				f.agent.SetRestartFails("nginx.service", kept)
+				cancel()
+				time.Sleep(200 * time.Millisecond)
+			}
+		})
+		raw, err := json.Marshal(map[string]any{"custom": custom})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, f.ts.URL+"/api/v1/sites/"+site.Domain+"/nginx", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(f.cookie)
+		if res, err := http.DefaultClient.Do(req); err == nil {
+			res.Body.Close()
+		}
+	}
+	// settled waits for the handler, which goes on without the client, to
+	// put the previous version back (a removal of the file, or a write of
+	// it), and says what the file holds then.
+	settled := func(back func() bool) string {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); !back(); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the previous version was not put back")
+			}
+		}
+		got, _ := f.agent.File(customPath)
+		return got
+	}
+
+	gone("listen 3000;", "listen 3000;")
+	if got := settled(func() bool { return slices.Contains(f.agent.Removed(), customPath) }); got != "" {
+		t.Errorf("the directives stay: %q", got)
+	}
+
+	// Directives before, and their removal is refused: they go back. The
+	// panel reads them from the host; the agent holds them too.
+	old := "add_header X-Old 1 always;\n"
+	f.hostFiles(map[string][]byte{customPath: []byte(old)})
+	if _, err := f.s.agent.ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: customPath, Content: old, Mode: 0o644}}}); err != nil {
+		t.Fatal(err)
+	}
+	gone("", "")
+	restored := func() bool {
+		for _, set := range f.agent.ConfigSets() {
+			if len(set.Files) == 1 && set.Files[0].Path == customPath && set.Origin == "site:custom.example.com:custom:restore" {
+				return true
+			}
+		}
+		return false
+	}
+	if got := settled(restored); got != old {
+		t.Errorf("the directives after the removal: %q", got)
+	}
+}
+
+// A write of a site's directives the agent gave no answer to — it ran out
+// of time, or the agent went away in the middle — may have changed the file
+// or not: the answer says that, and never "previous version restored". The
+// same for a putting back that got no answer.
+func TestSiteCustomNginxNoAnswer(t *testing.T) {
+	f := newSiteFixture(t)
+	site := f.createSite(map[string]any{"domain": "custom.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	customPath := "/etc/nginx/monopanel/sites/custom.example.com.d/custom.conf"
+	kept := agent.NginxKeptConfig + ": no new worker within 15s of the reload; nginx's error log says why"
+	was := siteCustomWriteTimeout
+	siteCustomWriteTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { siteCustomWriteTimeout = was })
+	release := make(chan struct{})
+	// hold keeps the agent's call that matches until the test ends (5 s at
+	// most): far beyond the bound of the write.
+	hold := func(match func(p string, body []byte) bool) {
+		f.agent.SetBefore(func(p string, body []byte) {
+			f.agent.SetRestartFails("nginx.service", "")
+			if p == "/v1/config/apply" && strings.Contains(string(body), "listen 3000;") {
+				f.agent.SetRestartFails("nginx.service", kept)
+			}
+			if match(p, body) {
+				select {
+				case <-release:
+				case <-time.After(5 * time.Second):
+				}
+			}
+		})
+	}
+	t.Cleanup(func() { close(release); f.agent.SetBefore(nil) })
+	var msg struct {
+		Detail string `json:"detail"`
+	}
+
+	hold(func(p string, body []byte) bool {
+		return p == "/v1/config/apply" && strings.Contains(string(body), "listen 3000;")
+	})
+	f.call(http.MethodPut, "/sites/"+site.Domain+"/nginx", map[string]any{"custom": "listen 3000;"}, http.StatusBadGateway, &msg)
+	if !strings.HasPrefix(msg.Detail, "the agent gave no answer to the write of the directives (agent call /v1/config/apply timed out") || strings.Contains(msg.Detail, "restored") {
+		t.Errorf("answer: %q", msg.Detail)
+	}
+	if slices.Contains(f.agent.Removed(), customPath) {
+		t.Errorf("put back blindly: %v", f.agent.Removed())
+	}
+
+	// The write is refused on reload, and the putting back gets no answer.
+	hold(func(p string, _ []byte) bool { return p == "/v1/paths/remove" })
+	f.call(http.MethodPut, "/sites/"+site.Domain+"/nginx", map[string]any{"custom": "listen 3000;"}, http.StatusUnprocessableEntity, &msg)
+	if !strings.Contains(msg.Detail, ", and the agent gave no answer to putting the previous version back: which version the file holds now is not known") ||
+		strings.Contains(msg.Detail, "restored") || strings.Contains(msg.Detail, "still in place") {
+		t.Errorf("answer: %q", msg.Detail)
+	}
+}
+
 // Смена ветки PHP: пул старой версии удаляется, и её мастер перезапускается
 // раньше, чем занимает сокет новый — иначе новый не стартует.
 func TestSitePHPSwitchReleasesOldPoolFirst(t *testing.T) {

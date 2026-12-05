@@ -280,7 +280,7 @@ type TLSEndpoint struct {
 	Name    string `json:"name" enum:"nginx,smtp,imap,panel,ssh"`
 	State   string `json:"state" enum:"active,off,unavailable,not_installed,refused"`
 	Group   string `json:"group,omitempty" doc:"The hybrid offered first, or what the server offers instead"`
-	Reason  string `json:"reason,omitempty" doc:"Why unavailable: openssl, postfix, openssh, fips or policy; for off: own (the server offers a hybrid itself); for refused: pending (not applied yet), restart (restart nginx first) or reload (nginx refuses its configuration on reload: its error log first, no restart)"`
+	Reason  string `json:"reason,omitempty" doc:"Why unavailable: openssl, postfix, openssh, fips or policy; for off: own (the server offers a hybrid itself); for refused: pending (not applied yet), restart (restart nginx first), reload (nginx refuses its configuration on reload: its error log first, no restart) or not_reloaded (sshd was not reloaded after the panel took its list back and offers that list until it is)"`
 	Version string `json:"version,omitempty" doc:"The version the reason is about"`
 	Upgrade string `json:"upgrade,omitempty" doc:"The release of this OS that brings what is missing"`
 	Detail  string `json:"detail,omitempty"`

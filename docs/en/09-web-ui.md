@@ -268,7 +268,9 @@ alone), "not installed" or "refused" (the badge's tooltip and `mp doctor` say mo
 restart nginx, then turn it on again" — nginx's master runs the older OpenSSL it was started
 with; "refused: nginx does not take its configuration on reload" — the cause is not the list,
 nginx's error log names it, and nginx must not be restarted before it is fixed; "not applied
-yet" — the panel's list is not applied yet); below the badges are the minimum
+yet" — the panel's list is not applied yet; "not reloaded" for SSH — the panel took its list
+back and the reload of sshd after that failed, so sshd offers the panel's list until it is
+reloaded); below the badges are the minimum
 of ECDSA P-384 / RSA-3072 and how many certificates are below it: how many renew early, how
 many renew within 30 days and how many are imported. Switching post-quantum
 key exchange runs a job whose log shows on the page. Then comes the panel's own
@@ -288,7 +290,9 @@ are stored encrypted and never shown again. "Renew all" orders new ACME certific
 right away; "Details" shows the names, the serial number, the validity, the certificate's
 key (and the next order's, when it differs), the last attempt and what serves the
 certificate. A certificate whose key is below the minimum is marked "below the minimum",
-and an ACME one the panel reissues ahead of time also "early renewal pending".
+and an ACME one the panel reissues ahead of time also "early renewal pending"; one with less
+than 30 days left "renews within 30 days with ECDSA P-384" (or RSA-3072): the ordinary
+renewal takes it, with a key at the minimum.
 
 ## Jobs
 
