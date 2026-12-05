@@ -119,6 +119,13 @@ type Server struct {
 	// for short steps only, never across the webmail job's work in the
 	// site's tree nor an install.
 	webmailMu sync.Mutex
+	// realIPMu lets one change of the trusted proxies run at a time, from
+	// its read of 10-real-ip.conf — what goes back when nginx does not take
+	// the change — to the setting saved.
+	realIPMu sync.Mutex
+	// pmaServerMu lets one write of phpMyAdmin's server block run at a time
+	// (pmaWriteServer): the install's and the sweep's.
+	pmaServerMu sync.Mutex
 	// pmaMu orders the changes of the list of phpMyAdmin's temporary
 	// accounts (ops_phpmyadmin.go).
 	pmaMu sync.Mutex
@@ -245,6 +252,10 @@ type Server struct {
 	// (writeSiteChange, PATCH /users, PUT /sites/{domain}/nginx): the test
 	// asks for a removal meanwhile.
 	beforeChangeWrite func()
+	// beforeMailRender, set by a test, runs in a request that changed the
+	// mail data or settings before it waits for its turn to render them
+	// (applyMailRequest): the test's client leaves there.
+	beforeMailRender func()
 	// restartDelay is how long a restart of monopanel-api that a request
 	// asked for waits after the answer; tests need no wait.
 	restartDelay time.Duration

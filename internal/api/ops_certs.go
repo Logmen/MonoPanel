@@ -197,13 +197,19 @@ func reorderHint(name string, names []string) string {
 }
 
 // mailFollowsCert re-renders the mail services after a certificate that
-// covers the mail hostname arrived or went: they name its files.
+// covers the mail hostname arrived or went: they name its files. The render
+// runs to its end whatever the request's client does, within its bound
+// (renderMail's detach): the webmail's block on its port goes in with it.
 func (s *Server) mailFollowsCert(ctx context.Context, c *store.Certificate) {
+	// Read whatever the client does as well: read on the request's context
+	// of a client that left, the settings would say no mail server, and the
+	// services would go on naming the files of a certificate that went.
+	ctx = context.WithoutCancel(ctx)
 	mc := s.loadMailConfig(ctx)
 	if !mc.Installed || !certCovers(c.Names, mc.Hostname) {
 		return
 	}
-	if err := s.applyMailConfig(context.WithoutCancel(ctx), func(format string, args ...any) { s.log.Info(fmt.Sprintf(format, args...), "cert", c.Name) }, true); err != nil {
+	if err := s.renderMail(ctx, func(format string, args ...any) { s.log.Info(fmt.Sprintf(format, args...), "cert", c.Name) }, true, true); err != nil {
 		s.log.Warn("mail: the services did not follow the certificate", "cert", c.Name, "err", err)
 	}
 }
@@ -434,7 +440,9 @@ func (s *Server) jobCertIssue(ctx context.Context, jc *jobs.Context) error {
 	jc.Logf("files: %s", res.CertPath)
 	s.reapplySitesForCert(context.WithoutCancel(ctx), jc.Logf, c)
 	if mc := s.loadMailConfig(ctx); mc.Installed && certCovers(c.Names, mc.Hostname) {
-		if err := s.applyMailConfig(context.WithoutCancel(ctx), jc.Logf, true); err != nil {
+		// To its end even when the API stops, within its bound (renderMail's
+		// detach): the files of the certificate are in place already.
+		if err := s.renderMail(ctx, jc.Logf, true, true); err != nil {
 			jc.Logf("warning: the mail services did not pick up the certificate: %v", err)
 		} else {
 			jc.Logf("postfix and dovecot switched to this certificate")

@@ -543,6 +543,31 @@ func TestSiteCustomNginxReloadRefused(t *testing.T) {
 	delete(f.agent.Fail, "/v1/paths/remove")
 }
 
+// Directives the panel cannot read — written by hand as root with umask
+// 077 — are what it would put back when nginx does not take a change: it
+// changes nothing then and says why (502), rather than "restore" them as
+// an empty file, which would remove them.
+func TestSiteCustomNginxUnreadable(t *testing.T) {
+	f := newSiteFixture(t)
+	site := f.createSite(map[string]any{"domain": "custom.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	customPath := "/etc/nginx/monopanel/sites/custom.example.com.d/custom.conf"
+	// A directory where the file is: it cannot be read.
+	f.hostFiles(map[string][]byte{customPath + "/x": []byte("x")})
+	sets, removed := len(f.agent.ConfigSets()), len(f.agent.Removed())
+	for _, custom := range []string{"listen 3000;", ""} {
+		var msg struct {
+			Detail string `json:"detail"`
+		}
+		f.call(http.MethodPut, "/sites/"+site.Domain+"/nginx", map[string]any{"custom": custom}, http.StatusBadGateway, &msg)
+		if !strings.HasPrefix(msg.Detail, "the directives were not changed: the panel cannot read "+customPath+", which it would put back if nginx did not take the change: ") {
+			t.Errorf("%q: answer %q", custom, msg.Detail)
+		}
+	}
+	if len(f.agent.ConfigSets()) != sets || len(f.agent.Removed()) != removed {
+		t.Errorf("written or removed: %+v %v", f.agent.ConfigSets()[sets:], f.agent.Removed()[removed:])
+	}
+}
+
 // A client that leaves while nginx is waited for — a page reloaded, a tab
 // closed, Ctrl-C in the 15 s and more a refused reload takes — leaves no
 // directives in place that the master refuses: the write and the putting
@@ -632,9 +657,9 @@ func TestSiteCustomNginxNoAnswer(t *testing.T) {
 	site := f.createSite(map[string]any{"domain": "custom.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
 	customPath := "/etc/nginx/monopanel/sites/custom.example.com.d/custom.conf"
 	kept := agent.NginxKeptConfig + ": no new worker within 15s of the reload; nginx's error log says why"
-	was := siteCustomWriteTimeout
-	siteCustomWriteTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { siteCustomWriteTimeout = was })
+	was := nginxRequestTimeout
+	nginxRequestTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { nginxRequestTimeout = was })
 	release := make(chan struct{})
 	// hold keeps the agent's call that matches until the test ends (5 s at
 	// most): far beyond the bound of the write.

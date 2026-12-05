@@ -424,7 +424,10 @@ func (s *Server) jobPMAInstall(ctx context.Context, jc *jobs.Context) error {
 			return err
 		}
 	}
-	if err := s.pmaApplyServer(ctx, jc.Logf, false); err != nil {
+	if back, err := s.pmaWriteServer(ctx, jc.Logf, false); err != nil {
+		if back {
+			return s.pmaServerBack(ctx, cur, port, err)
+		}
 		return err
 	}
 	if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
@@ -445,6 +448,28 @@ func (s *Server) jobPMAInstall(ctx context.Context, jc *jobs.Context) error {
 	}
 	jc.Progress(100, "phpMyAdmin "+version+" at "+s.pmaURL(ctx, port))
 	return nil
+}
+
+// pmaServerBack is the install's answer to a server block on port that
+// nginx did not take, with the block of before (cur) back in the file: the
+// settings follow the port nginx listens on — the status, the firewall and
+// the sweep's next write read it — and a first install, with no block of
+// before, stays not installed.
+func (s *Server) pmaServerBack(ctx context.Context, cur pmaState, port int, err error) error {
+	bg := context.WithoutCancel(ctx)
+	switch {
+	case !cur.installed():
+		if derr := s.db.DeleteSetting(bg, settingPMAVersion); derr != nil && !errors.Is(derr, store.ErrNotFound) {
+			return fmt.Errorf("%w; phpMyAdmin has no server block, though its settings say it is installed: %v", err, derr)
+		}
+		return fmt.Errorf("%w; phpMyAdmin has no server block, and stays not installed: run the install again once nginx takes it", err)
+	case cur.Port != port:
+		if serr := s.db.SetSetting(bg, settingPMAPort, strconv.Itoa(cur.Port)); serr != nil {
+			return fmt.Errorf("%w; the settings still name port %d, which phpMyAdmin is not on: %v", err, port, serr)
+		}
+		return fmt.Errorf("%w; phpMyAdmin stays on port %d, and its settings name that port again", err, cur.Port)
+	}
+	return err
 }
 
 // pmaRender is what the templates need. config.inc.php names no address:
@@ -473,30 +498,51 @@ func (s *Server) pmaServerName() string {
 // certificate as it is now; force reloads nginx even when the block did not
 // change (a renewed certificate under the same name).
 func (s *Server) pmaApplyServer(ctx context.Context, logf func(string, ...any), force bool) error {
+	_, err := s.pmaWriteServer(ctx, logf, force)
+	return err
+}
+
+// pmaWriteServer is pmaApplyServer. A block that nginx does not take on the
+// reload — a port another program holds passes nginx -t, which binds none —
+// has the previous one put back (nginxNotTaken): left in place, the master
+// would refuse every later reload, of every site, and nginx's next start
+// would fail. back says whether the previous block is in the file again.
+func (s *Server) pmaWriteServer(ctx context.Context, logf func(string, ...any), force bool) (back bool, err error) {
+	// One write at a time, from the read of the block that may go back to
+	// the end of the putting back: the install's and the sweep's.
+	s.pmaServerMu.Lock()
+	defer s.pmaServerMu.Unlock()
 	st := s.pmaState(ctx)
 	if !st.installed() {
-		return nil
+		return false, nil
 	}
 	certPath, keyPath, fp := s.pmaCert()
 	data := render.PhpMyAdmin{Port: st.Port, ServerName: s.pmaServerName(), CertPath: certPath, KeyPath: keyPath,
 		Docroot: phpmyadmin.Tree(st.Version), Socket: s.pmaSocket()}
 	body, err := s.render.Render("phpmyadmin/nginx.conf.tmpl", data)
 	if err != nil {
-		return err
+		return false, err
 	}
-	web := s.profile.Web()
-	res, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{
-		Files:    []agent.FileSpec{{Path: s.pmaNginxConf(), Content: body, Mode: 0o644}},
-		Validate: [][]string{web.NginxCheckArgv}, Reload: []string{web.NginxService}, Force: force, Origin: "phpmyadmin",
-	})
+	file := s.pmaNginxConf()
+	prev, err := s.readNginxFile(file)
 	if err != nil {
-		return err
+		return false, fmt.Errorf("phpMyAdmin's server block stays as it is: the panel cannot read %s, which it would put back if nginx did not take a new one: %w", file, err)
+	}
+	written, err := s.writeNginxFile(ctx, file, body, "phpmyadmin", force)
+	if err != nil {
+		holds, answer := s.nginxNotTaken(ctx, file, prev, body, "phpmyadmin", err, nginxWords{
+			write:    "the write of phpMyAdmin's server block (" + file + ")",
+			rejected: "nginx rejected phpMyAdmin's server block (previous version restored)",
+			written:  fmt.Sprintf("nginx did not take phpMyAdmin's server block on port %d on reload, although nginx -t passed", st.Port),
+			stays:    fmt.Sprintf("the new server block (port %d) is still in place", st.Port),
+		})
+		return holds == nginxPrevious, answer
 	}
 	s.db.SetSetting(context.WithoutCancel(ctx), settingPMACert, fp) //nolint:errcheck // compared again at the next sweep
-	if len(res.Written) > 0 || force {
+	if written || force {
 		logf("phpMyAdmin at https://%s:%d/ (the panel's certificate)", s.pmaHost(ctx), st.Port)
 	}
-	return nil
+	return false, nil
 }
 
 // pmaSELinux labels the tree, the state and the run directory and lets

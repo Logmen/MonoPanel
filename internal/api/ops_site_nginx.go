@@ -8,7 +8,6 @@ import (
 	"os"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -58,80 +57,14 @@ func (s *Server) siteNginx(ctx context.Context, site *store.Site) (*apitypes.Sit
 	return out, nil
 }
 
-// writeSiteCustom writes a site's custom directives (content; "" removes
-// the file) with nginx -t and a reload of nginx.
-func (s *Server) writeSiteCustom(ctx context.Context, file, content, origin string) error {
-	web := s.profile.Web()
-	if content == "" {
-		_, err := s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: []string{file}, Validate: [][]string{web.NginxCheckArgv}, Reload: []string{web.NginxService}})
-		return err
-	}
-	_, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{
-		Files: []agent.FileSpec{{Path: file, Content: content, Mode: 0o644}}, Validate: [][]string{web.NginxCheckArgv}, Reload: []string{web.NginxService}, Origin: origin,
-	})
-	return err
-}
-
-// siteChanged says whether a write of writeSiteCustom that failed changed
-// the file first: its reload failed after it (the master kept its previous
-// configuration: a port another program holds passes nginx -t, which binds
-// none), or nginx -t refused the configuration without a removed file.
-// nginx -t's refusal of a written file comes before anything changed: the
-// agent put the file back.
-func siteChanged(err error) bool {
-	var ae *agent.Error
-	return errors.As(err, &ae) && (strings.HasPrefix(ae.Message, "files applied but") || strings.HasPrefix(ae.Message, "paths removed but"))
-}
-
-// siteCustomWriteTimeout bounds a write of a site's custom directives with
-// the putting back of the previous version after it: the reload's wait for
-// a master that does not take it is 15 s or more (agent.NginxKeptConfig),
-// and an agent that hangs must not hold the site's lock for ever.
-var siteCustomWriteTimeout = 5 * time.Minute
-
-// agentNoAnswer says whether err is the agent client's own — the call ran
-// out of time or was cancelled, the agent could not be reached or went
-// away in the middle — rather than an answer of the agent: what the agent
-// did with the call then is not known.
-func agentNoAnswer(err error) bool {
-	var ae *agent.Error
-	return errors.As(err, &ae) && ae.Status == 0
-}
-
-// siteCustomNotTaken is the answer to a write of a site's custom directives
-// (asked; "" for their removal) that nginx did not take. One that changed
-// the file has the previous version put back, with nginx -t and a reload,
-// so that what the file holds is what nginx serves; the answer says what
-// came of that. The panel never says a version was restored that was not:
-// directives an administrator believes gone, which nginx refuses, would
-// have every later reload of nginx refused, and its next start fail. A
-// write the agent gave no answer to may have changed the file or not: the
-// answer says that, and nothing is put back blindly.
-func (s *Server) siteCustomNotTaken(ctx context.Context, cur *apitypes.SiteNginx, asked, origin string, err error) error {
-	if agentNoAnswer(err) {
-		return huma.Error502BadGateway("the agent gave no answer to the write of the directives (" + err.Error() + "): whether the file changed and nginx took it is not known; the site's nginx settings show what the file holds now")
-	}
-	if !siteChanged(err) {
-		if asked == "" {
-			return huma.Error422UnprocessableEntity(err.Error()) // nothing was removed
-		}
-		return huma.Error422UnprocessableEntity("nginx rejected the configuration (previous version restored): " + err.Error())
-	}
-	what := "nginx did not take the configuration on reload, although nginx -t passed"
-	stays := "the new directives are still in place"
-	if asked == "" {
-		what, stays = "nginx did not take the configuration without the directives", "the directives stay removed"
-	}
-	rerr := s.writeSiteCustom(ctx, cur.CustomPath, cur.Custom, origin+":restore")
-	switch {
-	case rerr == nil:
-		return huma.Error422UnprocessableEntity(what + " (previous version restored; nginx's error log says why): " + err.Error())
-	case siteChanged(rerr):
-		return huma.Error422UnprocessableEntity(what + "; the previous version is back in place, but nginx did not take that reload either (nginx's error log says why): " + err.Error() + "; " + rerr.Error())
-	case agentNoAnswer(rerr):
-		return huma.Error422UnprocessableEntity(what + ", and the agent gave no answer to putting the previous version back: which version the file holds now is not known (the site's nginx settings show it): " + err.Error() + "; " + rerr.Error())
-	}
-	return huma.Error422UnprocessableEntity(what + ", and putting the previous version back failed: " + stays + ": " + err.Error() + "; " + rerr.Error())
+// siteCustomWords name a change of a site's custom directives in the
+// answers of nginxNotTaken.
+var siteCustomWords = nginxWords{
+	write: "the write of the directives", where: "the site's nginx settings show",
+	rejected: "nginx rejected the configuration (previous version restored)",
+	written:  "nginx did not take the configuration on reload, although nginx -t passed",
+	removed:  "nginx did not take the configuration without the directives",
+	stays:    "the new directives are still in place", gone: "the directives stay removed",
 }
 
 func (s *Server) registerSiteNginx() {
@@ -183,35 +116,41 @@ func (s *Server) registerSiteNginx() {
 		if err != nil {
 			return nil, err
 		}
-		// From here on the change runs to its end whatever the client does.
-		// A reload that the master does not take is waited for 15 s and
-		// more; a client that leaves inside that wait (a page reloaded, a
-		// tab closed, Ctrl-C) would cancel the agent's call, whose wait then
-		// ends as if nginx took it, and the previous version would not go
-		// back: directives the master refuses would stay in custom.conf, and
-		// every later reload of nginx would be refused.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), siteCustomWriteTimeout)
+		// What goes back when nginx does not take the change. siteNginx
+		// shows a file it cannot read as empty: put back, that would remove
+		// the directives someone wrote there by hand (root, umask 077), and
+		// the answer would say "restored".
+		prev, err := s.readNginxFile(cur.CustomPath)
+		if err != nil {
+			return nil, huma.Error502BadGateway("the directives were not changed: the panel cannot read " + cur.CustomPath + ", which it would put back if nginx did not take the change: " + err.Error())
+		}
+		// From here on the change runs to its end whatever the client does
+		// (nginxRequestContext): directives the master refuses would stay
+		// in custom.conf, and every later reload of nginx would be refused.
+		ctx, cancel := nginxRequestContext(ctx)
 		defer cancel()
 		content := strings.ReplaceAll(in.Body.Custom, "\r\n", "\n")
 		origin := "site:" + site.Domain + ":custom"
 		if strings.TrimSpace(content) == "" {
-			if cur.Custom != "" {
-				if err := s.writeSiteCustom(ctx, cur.CustomPath, "", origin); err != nil {
-					return nil, s.siteCustomNotTaken(ctx, cur, "", origin, err)
+			if prev != "" {
+				if _, err := s.writeNginxFile(ctx, cur.CustomPath, "", origin, false); err != nil {
+					_, answer := s.nginxNotTaken(ctx, cur.CustomPath, prev, "", origin, err, siteCustomWords)
+					return nil, answer
 				}
 			}
 		} else {
 			if !strings.HasSuffix(content, "\n") {
 				content += "\n"
 			}
-			if err := s.writeSiteCustom(ctx, cur.CustomPath, content, origin); err != nil {
+			if _, err := s.writeNginxFile(ctx, cur.CustomPath, content, origin, false); err != nil {
 				// The agent's own check of the content says no before nginx
 				// ever sees it (nothing was written).
 				var ae *agent.Error
 				if errors.As(err, &ae) && ae.Status == http.StatusForbidden {
 					return nil, huma.Error422UnprocessableEntity("the panel does not take these directives (nothing was changed): " + err.Error())
 				}
-				return nil, s.siteCustomNotTaken(ctx, cur, content, origin, err)
+				_, answer := s.nginxNotTaken(ctx, cur.CustomPath, prev, content, origin, err, siteCustomWords)
+				return nil, answer
 			}
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "site.nginx", Target: site.Domain, IP: requestInfo(ctx).IP, Details: map[string]any{"bytes": len(content)}})

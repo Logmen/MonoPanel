@@ -231,8 +231,13 @@ func (s *Server) registerMail() {
 			return nil, err
 		}
 		if c.Installed {
-			if err := s.applyMail(ctx, nil); err != nil {
-				return nil, huma.Error502BadGateway(err.Error())
+			// Saved: the render and what follows run to their end whatever
+			// the client does (applyMailRequest), the audit entry included.
+			var cancel context.CancelFunc
+			ctx, cancel, err = s.applyMailRequest(ctx)
+			defer cancel()
+			if err != nil {
+				return nil, mailApplyError(err)
 			}
 			if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
 				s.applyFirewall(ctx) //nolint:errcheck // порты — не повод отказать в сохранении настроек
@@ -321,8 +326,12 @@ func (s *Server) registerMail() {
 			}
 			return nil, err
 		}
-		if err := s.applyMail(ctx, nil); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+		// Changed: the render and what follows run to their end whatever the
+		// client does (applyMailRequest), the audit entry included.
+		ctx, cancel, err := s.applyMailRequest(ctx)
+		defer cancel()
+		if err != nil {
+			return nil, mailApplyError(err)
 		}
 		d.Login = owner.Login
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.domain.create", Target: name, IP: requestInfo(ctx).IP})
@@ -347,8 +356,12 @@ func (s *Server) registerMail() {
 		} else if _, err := s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: []string{mailBase + "/" + d.Name, dkimDir + "/keys/" + d.Name}, Recursive: true}); err != nil {
 			s.log.Warn("mail: removing the domain directory", "domain", d.Name, "err", err)
 		}
-		if err := s.applyMail(ctx, nil); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+		// Changed: the render and what follows run to their end whatever the
+		// client does (applyMailRequest), the audit entry included.
+		ctx, cancel, err := s.applyMailRequest(ctx)
+		defer cancel()
+		if err != nil {
+			return nil, mailApplyError(err)
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.domain.delete", Target: d.Name, IP: requestInfo(ctx).IP})
 		return nil, nil
@@ -392,8 +405,12 @@ func (s *Server) registerMail() {
 		if err := s.db.UpdateMailDomain(ctx, d); err != nil {
 			return nil, err
 		}
-		if err := s.applyMail(ctx, nil); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+		// Changed: the render and what follows run to their end whatever the
+		// client does (applyMailRequest), the audit entry included.
+		ctx, cancel, err := s.applyMailRequest(ctx)
+		defer cancel()
+		if err != nil {
+			return nil, mailApplyError(err)
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.domain.update", Target: d.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"active": d.Active, "lenient": d.Lenient, "send_only": d.SendOnly}})
 		return &mailDomainOutput{Status: http.StatusOK, Body: d}, nil
@@ -425,8 +442,12 @@ func (s *Server) registerMail() {
 		if err := s.db.UpdateMailDomain(ctx, d); err != nil {
 			return nil, err
 		}
-		if err := s.applyMail(ctx, nil); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+		// Changed: the render and what follows run to their end whatever the
+		// client does (applyMailRequest), the audit entry included.
+		ctx, cancel, err := s.applyMailRequest(ctx)
+		defer cancel()
+		if err != nil {
+			return nil, mailApplyError(err)
 		}
 		// The old key file goes once opendkim signs with the new one: removed
 		// before, it left the KeyTable naming a file that was not there, and
@@ -517,8 +538,12 @@ func (s *Server) registerMail() {
 			}
 			return nil, err
 		}
-		if err := s.applyMail(ctx, nil); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+		// Changed: the render and what follows run to their end whatever the
+		// client does (applyMailRequest), the audit entry included.
+		ctx, cancel, err := s.applyMailRequest(ctx)
+		defer cancel()
+		if err != nil {
+			return nil, mailApplyError(err)
 		}
 		b.Domain = d.Name
 		c := s.loadMailConfig(ctx)
@@ -570,8 +595,12 @@ func (s *Server) registerMail() {
 		if err := s.db.UpdateMailbox(ctx, b); err != nil {
 			return nil, err
 		}
-		if err := s.applyMail(ctx, nil); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+		// Changed: the render and what follows run to their end whatever the
+		// client does (applyMailRequest), the audit entry included.
+		ctx, cancel, err := s.applyMailRequest(ctx)
+		defer cancel()
+		if err != nil {
+			return nil, mailApplyError(err)
 		}
 		out := &mailboxOutput{Status: http.StatusOK, Body: apitypes.MailboxResponse{Mailbox: b}}
 		if generated {
@@ -602,8 +631,12 @@ func (s *Server) registerMail() {
 				s.log.Warn("mail: removing the maildir", "address", b.Address, "err", err)
 			}
 		}
-		if err := s.applyMail(ctx, nil); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+		// Changed: the render and what follows run to their end whatever the
+		// client does (applyMailRequest), the audit entry included.
+		ctx, cancel, err := s.applyMailRequest(ctx)
+		defer cancel()
+		if err != nil {
+			return nil, mailApplyError(err)
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.mailbox.delete", Target: b.Address, IP: requestInfo(ctx).IP, Details: map[string]any{"purge": in.Purge}})
 		return nil, nil
@@ -665,8 +698,12 @@ func (s *Server) registerMail() {
 		} else if err := s.db.CreateMailAlias(ctx, a); err != nil {
 			return nil, err
 		}
-		if err := s.applyMail(ctx, nil); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+		// Changed: the render and what follows run to their end whatever the
+		// client does (applyMailRequest), the audit entry included.
+		ctx, cancel, err := s.applyMailRequest(ctx)
+		defer cancel()
+		if err != nil {
+			return nil, mailApplyError(err)
 		}
 		a.Domain, a.Address = d.Name, source+"@"+d.Name
 		if source == "@" {
@@ -695,8 +732,12 @@ func (s *Server) registerMail() {
 		if err := s.db.DeleteMailAlias(ctx, a.ID); err != nil {
 			return nil, err
 		}
-		if err := s.applyMail(ctx, nil); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+		// Changed: the render and what follows run to their end whatever the
+		// client does (applyMailRequest), the audit entry included.
+		ctx, cancel, err := s.applyMailRequest(ctx)
+		defer cancel()
+		if err != nil {
+			return nil, mailApplyError(err)
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.alias.delete", Target: a.Address, IP: requestInfo(ctx).IP})
 		return nil, nil

@@ -90,7 +90,11 @@ func (f *fakeSystemd) ReloadOrTryRestart(_ context.Context, unit string) error {
 func (f *fakeSystemd) Enable(_ context.Context, unit string) error  { return f.job("enable", unit) }
 func (f *fakeSystemd) Disable(_ context.Context, unit string) error { return f.job("disable", unit) }
 func (f *fakeSystemd) DaemonReload(context.Context) error           { return nil }
-func (f *fakeSystemd) MainPID(_ context.Context, unit string) (uint32, error) {
+func (f *fakeSystemd) MainPID(ctx context.Context, unit string) (uint32, error) {
+	// A call over D-Bus whose context ended fails, as go-systemd's does.
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.mainPID[unit], nil
