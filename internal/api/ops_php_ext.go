@@ -238,7 +238,12 @@ func (s *Server) registerPHPExtensions() {
 				return nil, huma.Error422UnprocessableEntity(strings.TrimSpace(res.Output))
 			}
 		}
-		if _, err := s.agent.Service(ctx, layout.FPMService, "reload-or-restart"); err != nil {
+		// The extension is switched: the reload — the branch's first since
+		// process_control_timeout went in waits for the requests that run
+		// (guardFPMReload) — and its audit entry go on when the client stops
+		// waiting meanwhile.
+		ctx = context.WithoutCancel(ctx)
+		if _, err := s.guardedService(ctx, s.infof, layout.FPMService, "reload-or-restart"); err != nil {
 			return nil, huma.Error502BadGateway(err.Error())
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "php.extension", Target: in.Version + ":" + in.Body.Name,

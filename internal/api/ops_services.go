@@ -68,8 +68,13 @@ func (s *Server) registerServices() {
 		}
 		actx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		res, err := s.agent.Service(actx, in.Unit, in.Body.Action)
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "service." + in.Body.Action, Target: in.Unit, IP: requestInfo(ctx).IP, Result: resultOf(err)})
+		// A reload of php-fpm that is its branch's first since the panel
+		// wrote process_control_timeout waits for the requests that run, a
+		// reload or a restart ends the branch's mark (guardFPMReload).
+		// The client may leave meanwhile, which ends the action that has
+		// not gone out yet; the audit says what came of it all the same.
+		res, err := s.guardedService(actx, s.infof, in.Unit, in.Body.Action)
+		s.db.Audit(context.WithoutCancel(ctx), store.AuditEntry{Actor: p.Login, Action: "service." + in.Body.Action, Target: in.Unit, IP: requestInfo(ctx).IP, Result: resultOf(err)})
 		if err != nil {
 			return nil, agentStatus("agent: "+err.Error(), err)
 		}

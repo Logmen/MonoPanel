@@ -261,7 +261,7 @@ func TestFPMControlPendingOutlivesARestart(t *testing.T) {
 	// The next process: the line is there, the mark stays.
 	f.agent.ReadFile[conf], _ = f.agent.File(conf)
 	f.s.refreshFPMControl(f.ctx)
-	if got := f.s.fpmReloadsPending(f.ctx, []string{"nginx.service", "php8.4-fpm.service"}); !slices.Equal(got, []string{"8.4"}) {
+	if got := f.s.fpmReloadsPending(f.ctx, []string{"nginx.service", "php8.4-fpm.service"}); !slices.Equal(got, []fpmBranch{{"8.4", "php8.4-fpm.service", conf}}) {
 		t.Fatalf("pending after a restart: %v", got)
 	}
 	f.createSite(map[string]any{"domain": "p.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})

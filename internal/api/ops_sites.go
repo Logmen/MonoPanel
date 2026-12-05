@@ -1443,7 +1443,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 			}
 		}
 		for _, unit := range staleReload {
-			if _, err := s.agent.Service(ctx, unit, "reload-or-restart"); err != nil {
+			if _, err := s.guardedService(ctx, jc.Logf, unit, "reload-or-restart"); err != nil {
 				return s.siteFail(ctx, site, err)
 			}
 			jc.Logf("%s reloaded without the pool of %s", unit, site.Domain)
@@ -1501,7 +1501,11 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	if p.reloads != nil {
 		set.Reload, set.Force = nil, false
 	}
-	apply, err := s.agent.ApplyConfigSet(ctx, set)
+	// A branch whose master runs without process_control_timeout yet —
+	// the move of the logs right after an upgrade applies every site this
+	// way — waits for the requests that run before its reload, which marks
+	// it (guardFPMReload).
+	apply, err := s.guardedApply(ctx, jc.Logf, set)
 	if err != nil {
 		return s.siteFail(ctx, site, err)
 	}
@@ -1510,9 +1514,6 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		jc.Logf("configuration: %d written, %d unchanged; %s reload once with the other sites", len(apply.Written), len(apply.Unchanged), strings.Join(reload, ", "))
 	} else {
 		jc.Logf("configuration: %d written, %d unchanged; reloaded %s", len(apply.Written), len(apply.Unchanged), strings.Join(apply.Reloaded, ", "))
-		if live && slices.Contains(apply.Reloaded, l.php.FPMService) {
-			s.fpmReloaded(ctx, l.php.Version)
-		}
 	}
 	s.syncHTTP3(ctx, jc.Logf)
 	if !apacheMode {
@@ -2127,7 +2128,7 @@ func (s *Server) removeSiteConfig(ctx context.Context, jc *jobs.Context, site *s
 		}
 	}
 	for _, unit := range fpm {
-		if _, err := s.agent.Service(ctx, unit, "reload-or-restart"); err != nil {
+		if _, err := s.guardedService(ctx, jc.Logf, unit, "reload-or-restart"); err != nil {
 			return fmt.Errorf("%s: %w", unit, err)
 		}
 		jc.Logf("%s reloaded without the pool of %s", unit, site.Domain)

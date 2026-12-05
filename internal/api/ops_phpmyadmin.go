@@ -398,7 +398,9 @@ func (s *Server) jobPMAInstall(ctx context.Context, jc *jobs.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{
+	// A branch's first reload since process_control_timeout went in waits
+	// for the requests of its sites (guardFPMReload), here and below.
+	if _, err := s.guardedApply(ctx, jc.Logf, &agent.ApplyConfigSetRequest{
 		Files:    []agent.FileSpec{{Path: path.Join(layout.PoolDir, phpmyadmin.Pool+".conf"), Content: pool, Mode: 0o644}},
 		Validate: [][]string{layout.FPMCheckArgv}, Reload: []string{layout.FPMService}, Origin: "phpmyadmin",
 	}); err != nil {
@@ -410,7 +412,7 @@ func (s *Server) jobPMAInstall(ctx context.Context, jc *jobs.Context) error {
 			if s.checkPHPInstalled(ctx, cur.PHP) == nil {
 				rm.Reload = []string{old.FPMService}
 			}
-			if _, err := s.agent.RemovePaths(ctx, rm); err != nil {
+			if _, err := s.guardedRemove(ctx, jc.Logf, rm); err != nil {
 				jc.Logf("warning: the pool of PHP %s stays: %v", cur.PHP, err)
 			}
 		}
@@ -612,7 +614,9 @@ func (s *Server) jobPMARemove(ctx context.Context, jc *jobs.Context) error {
 		if s.checkPHPInstalled(ctx, v) == nil {
 			rm.Reload = []string{l.FPMService}
 		}
-		res, err := s.agent.RemovePaths(ctx, rm)
+		// A branch's first reload since process_control_timeout went in
+		// waits for the requests of its sites (guardFPMReload).
+		res, err := s.guardedRemove(ctx, jc.Logf, rm)
 		if err != nil {
 			return err
 		}

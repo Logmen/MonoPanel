@@ -343,10 +343,17 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// Once: the pattern grants of older databases name them literally.
 	step(s.refreshLiteralGrants)
 	step(s.refreshPHPCLIInis)
-	step(s.refreshIdlePHPPools)
-	// Before the sites' re-apply below, whose reload of each branch takes
-	// it up.
+	// process_control_timeout before any reload of a branch (on EL, for a
+	// branch not idle yet, with the master's log sent to syslog in the same
+	// write: the agent writes no php-fpm.conf that logs into Remi's log
+	// directory): the idle pool's right below is the first reload after an
+	// upgrade from 0.8; after one from 0.9.0 to 0.9.13 it is the move of the
+	// logs' or the sites' re-apply further down. The branch is pending until
+	// then, so that reload, whichever it is, waits for the requests that run
+	// — its master started without the line and would cut them — and every
+	// reload after it lets them finish by itself (guardFPMReload).
 	step(s.refreshFPMControl)
+	step(s.refreshIdlePHPPools)
 	step(s.refreshSiteLogrotate)
 	// The label rule for the site log tree before anything is made in it,
 	// then the sites switch to it, before the jails list its files.

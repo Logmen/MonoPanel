@@ -465,16 +465,11 @@ func (s *Server) jobSitesRefresh(ctx context.Context, jc *jobs.Context) error {
 	}
 	if len(reloads.reload) > 0 {
 		jc.Progress(90, "reloading "+strings.Join(reloads.reload, ", "))
-		pending := s.fpmReloadsPending(ctx, reloads.reload)
-		if len(pending) > 0 {
-			s.waitPoolsIdle(ctx, jc, fpmControlWait)
-		}
-		res, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Validate: reloads.validate, Reload: reloads.reload, Force: true, Origin: "sites.refresh"})
+		// The first start of an upgrade: a branch whose master runs without
+		// process_control_timeout yet waits for the requests (guardFPMReload).
+		res, err := s.guardedApply(ctx, jc.Logf, &agent.ApplyConfigSetRequest{Validate: reloads.validate, Reload: reloads.reload, Force: true, Origin: "sites.refresh"})
 		if err != nil {
 			return fmt.Errorf("the sites' configuration is in place, but the reload failed: %w (mp site apply %s)", err, strings.Join(append(applied, failed...), " "))
-		}
-		for _, v := range pending {
-			s.markFPMControl(ctx, v)
 		}
 		jc.Logf("reloaded once for %d sites: %s", len(applied), strings.Join(res.Reloaded, ", "))
 	}
@@ -496,52 +491,37 @@ func (s *Server) jobSitesRefresh(ctx context.Context, jc *jobs.Context) error {
 	return nil
 }
 
-// fpmControlWait is how long the first reload of a branch after its
-// process_control_timeout was written waits for the requests that run: as
-// long as the reloads after it let them (fpmControlTimeout).
-const fpmControlWait = 30 * time.Second
-
-// fpmReloadsPending are the branches among the units to reload whose master
-// still runs without the panel's process_control_timeout (fpmControlPending).
-func (s *Server) fpmReloadsPending(ctx context.Context, units []string) []string {
-	versions, err := s.db.ListPHPVersions(ctx)
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, v := range versions {
-		if l := phpLayout(s, v.Version); l == nil || !slices.Contains(units, l.FPMService) {
-			continue
-		}
-		if st, _ := s.db.GetSetting(ctx, settingFPMControl(v.Version)); st == fpmControlPending {
-			out = append(out, v.Version)
-		}
-	}
-	return out
-}
-
 // waitPoolsIdle waits, for at most limit, until no pool runs a request: the
-// reload that follows is a branch's first since the panel gave it
-// process_control_timeout, and its master, which started without it, would
-// cut them — the first start of an upgrade, which re-applies every site.
-// The reloads after it wait for the requests themselves.
-func (s *Server) waitPoolsIdle(ctx context.Context, jc *jobs.Context, limit time.Duration) {
+// reload of units that follows is their first since the panel gave them
+// process_control_timeout, and their masters, which started without it,
+// would cut them (guardFPMReload). Every pool's requests are counted, the
+// other branches' too: a wait for them is no longer than limit, and never
+// one too short. Under a load that never lets up the reload cuts what runs
+// after limit, and the log says how many. The reloads after it wait for
+// the requests themselves.
+func (s *Server) waitPoolsIdle(ctx context.Context, logf func(string, ...any), units []string, limit time.Duration) {
 	dir := path.Join(s.cfg.RunDir, "php")
+	who := strings.Join(units, ", ")
 	start := time.Now()
-	n := poolRequests(dir)
+	n := s.countPoolRequests(dir)
 	if n == 0 {
+		logf("php-fpm: no request runs; the first reload of %s since process_control_timeout was written cuts nothing", who)
 		return
 	}
-	jc.Logf("php-fpm: %d requests run; the branches' first reload with process_control_timeout waits for them, %s at most", n, limit)
+	logf("php-fpm: %d requests run in the pools; the first reload of %s since process_control_timeout was written waits for them, %s at most", n, who, limit)
 	for n > 0 && time.Since(start) < limit && ctx.Err() == nil {
 		time.Sleep(200 * time.Millisecond)
-		n = poolRequests(dir)
+		n = s.countPoolRequests(dir)
 	}
-	if n > 0 {
-		jc.Logf("php-fpm: %d requests still run after %s; the reload cuts them", n, limit)
+	switch {
+	case ctx.Err() != nil:
+		// The call after it fails on the same context: nothing reloads.
 		return
+	case n > 0:
+		logf("php-fpm: %d requests still run in the pools after %s; the reload of %s cuts those its own pools run", n, time.Since(start).Round(time.Second), who)
+	default:
+		logf("php-fpm: the requests finished after %s; %s reloads", time.Since(start).Round(time.Second), who)
 	}
-	jc.Logf("php-fpm: the requests finished after %s", time.Since(start).Round(time.Second))
 }
 
 // poolRequests counts the requests the pools in dir run now: the
@@ -736,7 +716,7 @@ func (s *Server) reloadPoolHolders(ctx context.Context, jc *jobs.Context, site *
 		if slices.Contains(except, b.FPMService) {
 			continue
 		}
-		if _, err := s.agent.Service(ctx, b.FPMService, "reload-or-restart"); err != nil {
+		if _, err := s.guardedService(ctx, jc.Logf, b.FPMService, "reload-or-restart"); err != nil {
 			jc.Logf("warning: %s: %v", b.FPMService, err)
 			continue
 		}

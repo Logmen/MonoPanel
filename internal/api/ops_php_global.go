@@ -196,6 +196,11 @@ func (s *Server) registerPHPGlobal() {
 		if err := s.db.SetSetting(ctx, settingPHPGlobal, string(raw)); err != nil {
 			return nil, err
 		}
+		// Saved, the change goes to the files and the sites also when the
+		// client stops waiting: a branch's first reload since
+		// process_control_timeout went in waits for the requests that run
+		// (guardFPMReload).
+		ctx = context.WithoutCancel(ctx)
 		// PHP from the command line (and cron) reads the ini files only.
 		s.refreshPHPAllInis(ctx)
 		// Every PHP site gets the new layer in its pool now, not at its

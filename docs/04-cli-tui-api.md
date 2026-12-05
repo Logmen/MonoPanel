@@ -261,7 +261,9 @@ mp service status [unit] | start | stop | reload | restart | reload-or-restart |
                                      # /var/log/monopanel/sites не только root'а или не вычищен, php-fpm — и пока /run/monopanel/php
                                      # не только root'а (установка, обновление и удаление пакетов — тот же отказ, что у php-fpm);
                                      # monopanel-update и monopanel-pkg-* (запуски самой панели) — только status; mount-юниты ниже
-                                     # веб-корня не запускаются, не перечитываются и не включаются (управляйте ими через systemctl)
+                                     # веб-корня не запускаются, не перечитываются и не включаются (управляйте ими через systemctl);
+                                     # reload php-fpm ветки, мастер которой ещё не подхватил process_control_timeout панели,
+                                     # сначала ждёт до 30 с, пока пулы закончат запросы (03 §5)
 mp service status|stop|start monopanel-apache@<логин>   # Apache аккаунта
                                      # status <unit> печатает поля юнита (с --json — JSON); юнита, которого на сервере нет
                                      # (load state not-found), — ошибка, код выхода 1 (с --json — JSON и код 0)

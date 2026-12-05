@@ -537,13 +537,22 @@ func (a *Agent) respond(path string, body []byte) any {
 				return refusal(f.Path)
 			}
 		}
-		written := make([]string, 0, len(req.Files))
+		// Like the agent: a file it already wrote just so stays as it is,
+		// and a set that changed nothing reloads nothing unless forced.
+		written, unchanged := make([]string, 0, len(req.Files)), []string{}
 		for _, f := range req.Files {
+			if old, ok := a.files[f.Path]; ok && sameFileSpec(old, f) {
+				unchanged = append(unchanged, f.Path)
+				continue
+			}
 			a.files[f.Path] = f
 			if a.WriteThrough != nil && a.WriteThrough(f.Path) {
 				os.WriteFile(f.Path, []byte(f.Content), 0o644) //nolint:errcheck // test double
 			}
 			written = append(written, f.Path)
+		}
+		if len(written) == 0 && !req.Force {
+			return agent.ApplyConfigSetResponse{Written: written, Unchanged: unchanged, Validated: len(req.Validate), Reloaded: []string{}}
 		}
 		for _, u := range req.Reload {
 			a.units[u] = "reload"
@@ -554,8 +563,9 @@ func (a *Agent) respond(path string, body []byte) any {
 			a.startInstance(u)
 			a.restarted(u, "restart")
 		}
-		// A try-reload leaves a unit that does not run as it is.
-		reloaded := slices.Clone(req.Reload)
+		// Like the agent: the units restarted are among those it names as
+		// reloaded; a try-reload leaves a unit that does not run as it is.
+		reloaded := append(slices.Clone(req.Reload), req.Restart...)
 		for _, u := range req.TryReload {
 			if st, ok := a.ActiveState[systemd.UnitName(u)]; ok && st != "active" {
 				continue
@@ -563,7 +573,7 @@ func (a *Agent) respond(path string, body []byte) any {
 			a.units[u] = "reload"
 			reloaded = append(reloaded, u)
 		}
-		return agent.ApplyConfigSetResponse{Written: written, Validated: len(req.Validate), Reloaded: reloaded}
+		return agent.ApplyConfigSetResponse{Written: written, Unchanged: unchanged, Validated: len(req.Validate), Reloaded: reloaded}
 
 	case "/v1/units/apply":
 		// Checked with the real agent's rules, kept where the real agent
@@ -1694,4 +1704,16 @@ func readAll(r *http.Request) ([]byte, error) {
 			return buf, nil
 		}
 	}
+}
+
+// sameFileSpec tells whether writing b where a was written changes nothing:
+// the same content, mode (0 is 0644, as the agent takes it) and owner.
+func sameFileSpec(a, b agent.FileSpec) bool {
+	mode := func(m uint32) uint32 {
+		if m == 0 {
+			return 0o644
+		}
+		return m
+	}
+	return a.Content == b.Content && a.ContentBase64 == b.ContentBase64 && mode(a.Mode) == mode(b.Mode) && a.Owner == b.Owner && a.Group == b.Group
 }

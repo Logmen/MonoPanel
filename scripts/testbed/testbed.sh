@@ -535,6 +535,13 @@ upgrade_one() {
 	echo "package upgrade" >"$st"
 	[ -n "${TB_PREBUILT:-}" ] || (cd "$root" && make -s "$family" >/dev/null)
 	newpkg=$(dist_package "$family")
+	# TB_BEFORE_PACKAGE: a local command, run with the machine's ssh name
+	# right before the package goes in — to put load on the seed's sites,
+	# say, and see what the upgrade does to the requests that run.
+	if [ -n "${TB_BEFORE_PACKAGE:-}" ]; then
+		log "$vm: before the package: $TB_BEFORE_PACKAGE $vm"
+		"$TB_BEFORE_PACKAGE" "$vm"
+	fi
 	log "$vm: $newpkg with $([ "$family" = deb ] && echo apt-get || echo dnf) alone, no mp setup"
 	scp -q "$root/dist/$newpkg" "$vm:/tmp/$newpkg"
 	# What mp update apply runs (osprofile InstallArgv, its wait for the dpkg
