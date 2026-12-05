@@ -845,6 +845,71 @@ func TestMailFirewalldAdoptsNothing(t *testing.T) {
 	}
 }
 
+// A query of firewalld that fails — busy or reloading at boot, its D-Bus
+// not answering — is no closed port: nothing is recorded or marked, and the
+// next start, whose queries answer, adopts what is open. Marked after a
+// failure, the ports would stay out of the record for good, open after a
+// switch to localhost only.
+func TestMailFirewalldAdoptionWaitsOnFailedQuery(t *testing.T) {
+	f := mailListenFixture(t)
+	fw := newFakeFirewalld(true, "22/tcp", "587/tcp", "993/tcp")
+	// fail is which queries fail: "all", "permanent" (the runtime side
+	// answers) or "" (none).
+	var failing sync.Mutex
+	fail := "all"
+	f.agent.ToolHook = func(req agentReq) *agentRes {
+		failing.Lock()
+		defer failing.Unlock()
+		query := slices.ContainsFunc(req.Args, func(a string) bool { return strings.HasPrefix(a, "--query-port=") })
+		if req.Name == "firewall-cmd" && query && (fail == "all" || fail == "permanent" && slices.Contains(req.Args, "--permanent")) {
+			return &agentRes{ExitCode: 252, Output: "FirewallD is not running\n"}
+		}
+		return fw.hook(req)
+	}
+	setFail := func(v string) {
+		failing.Lock()
+		fail = v
+		failing.Unlock()
+	}
+	for _, k := range []string{settingMailFirewalld, settingMailFirewalldAdopted} {
+		if err := f.db.DeleteSetting(f.ctx, k); err != nil && !errors.Is(err, store.ErrNotFound) {
+			t.Fatal(err)
+		}
+	}
+	logs := &logBuffer{}
+	f.s.log = slog.New(slog.NewTextHandler(logs, nil))
+
+	f.s.adoptMailFirewalld(f.ctx)
+	if got := f.s.mailFirewalldPorts(f.ctx); len(got) != 0 {
+		t.Errorf("adopted on queries that failed: %v", got)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingMailFirewalldAdopted); v != "" {
+		t.Errorf("marked done on queries that failed: %q", v)
+	}
+	if !strings.Contains(logs.String(), "cannot tell whether a mail port an earlier version opened is open; the next start looks again") || !strings.Contains(logs.String(), "exit code 252: FirewallD is not running") {
+		t.Errorf("the failure is not logged:\n%s", logs.String())
+	}
+
+	// The runtime side answering is not enough: a port open for good
+	// alone would stay out of the record.
+	setFail("permanent")
+	f.s.adoptMailFirewalld(f.ctx)
+	if v, _ := f.db.GetSetting(f.ctx, settingMailFirewalldAdopted); v != "" || len(f.s.mailFirewalldPorts(f.ctx)) != 0 {
+		t.Errorf("decided with the permanent side unknown: marked %q, adopted %v", v, f.s.mailFirewalldPorts(f.ctx))
+	}
+
+	setFail("")
+	f.s.adoptMailFirewalld(f.ctx)
+	own := f.s.mailFirewalldPorts(f.ctx)
+	slices.Sort(own)
+	if !slices.Equal(own, []string{"587/tcp", "993/tcp"}) {
+		t.Errorf("the next start adopted %v", own)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingMailFirewalldAdopted); v == "" {
+		t.Error("not marked done once the queries answer")
+	}
+}
+
 // mp mail install --listen local: the ports answer on the loopback alone,
 // and the install passes; dovecot starts again on the panel's
 // configuration, firewalld opens no mail port, and the settings say local.

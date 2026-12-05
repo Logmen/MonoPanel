@@ -24,7 +24,13 @@ func withAliasesFile(t *testing.T, p string) {
 // /etc/aliases held then.
 func newaliasesPlan(t *testing.T) (run func() (int, error), ran *[]string) {
 	t.Helper()
-	s := policyServer(t, debian13)
+	return newaliasesPlanOn(t, debian13)
+}
+
+// newaliasesPlanOn is newaliasesPlan on the system of an os-release.
+func newaliasesPlanOn(t *testing.T, osRelease string) (run func() (int, error), ran *[]string) {
+	t.Helper()
+	s := policyServer(t, osRelease)
 	call := tc(modeTool, "newaliases")
 	plan, err := s.planTool(&call)
 	if err != nil {
@@ -72,6 +78,66 @@ func TestNewaliasesMakesMissingAliases(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Errorf("left behind: %v", entries)
+	}
+}
+
+// withRestorecon stands a program in for restorecon that writes what it was
+// asked to relabel, one line per run, into the file it returns.
+func withRestorecon(t *testing.T) (calls string) {
+	t.Helper()
+	dir := t.TempDir()
+	calls = filepath.Join(dir, "calls")
+	bin := filepath.Join(dir, "restorecon")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$*\" >> '"+calls+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := restoreconBin
+	restoreconBin = bin
+	t.Cleanup(func() { restoreconBin = old })
+	return calls
+}
+
+// On SELinux the /etc/aliases the agent makes gets the policy's label
+// (etc_aliases_t on EL, which newaliases and local(8) read; a file made in
+// /etc has etc_t): restorecon on it, once it is there. A file that was
+// there keeps its label — nothing relabels it —, and without SELinux
+// nothing runs.
+func TestNewaliasesRelabelsWhatItMakes(t *testing.T) {
+	calls := withRestorecon(t)
+	p := filepath.Join(t.TempDir(), "aliases")
+	withAliasesFile(t, p)
+	run, seen := newaliasesPlanOn(t, alma9)
+	if _, err := run(); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(calls)
+	if string(b) != "-F "+p+"\n" {
+		t.Errorf("restorecon over the made file: %q", b)
+	}
+	if len(*seen) != 1 || (*seen)[0] != aliasesMinimum {
+		t.Errorf("newaliases saw %q", *seen)
+	}
+
+	// There now: no relabelling.
+	if _, err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(calls); string(b) != "-F "+p+"\n" {
+		t.Errorf("restorecon over a file that was there: %q", b)
+	}
+
+	// No SELinux: nothing.
+	q := filepath.Join(t.TempDir(), "aliases")
+	withAliasesFile(t, q)
+	run, _ = newaliasesPlanOn(t, debian13)
+	if _, err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(q); err != nil {
+		t.Fatalf("not made on Debian: %v", err)
+	}
+	if b, _ := os.ReadFile(calls); string(b) != "-F "+p+"\n" {
+		t.Errorf("restorecon without SELinux: %q", b)
 	}
 }
 

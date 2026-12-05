@@ -42,20 +42,37 @@ func (f *siteFixture) hostAliases(src, db time.Time) {
 
 // The install rebuilds the aliases whatever is there. Where /etc/aliases is
 // missing — Debian's and Ubuntu's postfix made none — its log says that the
-// agent made it, and that what local mail waited goes out by itself; an
-// install again over both says nothing of them.
+// agent made it. That the local mail which waited goes out by itself it
+// says only over a postfix that was there before, which can have deferred
+// some: a fresh one, which the install has just put on the host, deferred
+// nothing. An install again over both says nothing of them.
 func TestMailInstallMakesAliases(t *testing.T) {
-	f := newMailFixture(t)
+	made := "/etc/aliases was missing (the postfix package made none): made it with postmaster: root, and its alias database /etc/aliases.db"
+	queue := "mail to local recipients deferred meanwhile (alias database unavailable) goes out at postfix's next queue run by itself"
+
+	fresh := newMailFixtureOn(t, nil, func(f *siteFixture) { f.agent.NotInstalled = map[string]bool{"postfix": true} })
+	if n := newaliasesRuns(fresh); n != 1 {
+		t.Fatalf("a fresh install ran newaliases %d times", n)
+	}
+	log := fresh.lastJobLog("mail.install")
+	if !strings.Contains(log, "installing packages: postfix") {
+		t.Fatalf("not a fresh postfix:\n%s", log)
+	}
+	if !strings.Contains(log, made) {
+		t.Errorf("a fresh install's log does not say %q:\n%s", made, log)
+	}
+	if strings.Contains(log, "queue run") {
+		t.Errorf("a fresh install talks of mail deferred meanwhile:\n%s", log)
+	}
+
+	f := newMailFixture(t) // a postfix there already
 	if n := newaliasesRuns(f); n != 1 {
 		t.Fatalf("newaliases ran %d times", n)
 	}
-	log := f.lastJobLog("mail.install")
-	for _, want := range []string{
-		"/etc/aliases was missing (the postfix package made none): made it with postmaster: root, and its alias database /etc/aliases.db",
-		"mail to local recipients deferred meanwhile (alias database unavailable) goes out at postfix's next queue run by itself",
-	} {
+	log = f.lastJobLog("mail.install")
+	for _, want := range []string{made, queue} {
 		if !strings.Contains(log, want) {
-			t.Errorf("the install's log does not say %q:\n%s", want, log)
+			t.Errorf("the install over a postfix that was there does not say %q:\n%s", want, log)
 		}
 	}
 
@@ -69,6 +86,22 @@ func TestMailInstallMakesAliases(t *testing.T) {
 	}
 	if log := f.lastJobLog("mail.install"); strings.Contains(log, "was missing") || strings.Contains(log, "queue run") {
 		t.Errorf("an install over both talks of them:\n%s", log)
+	}
+
+	// An install again of the panel's mail, whose postfix an
+	// administrator removed meanwhile (apt-get remove keeps its queue),
+	// over a missing database: mail can have waited.
+	f.hostAliases(day, time.Time{})
+	f.agent.NotInstalled = map[string]bool{"postfix": true}
+	if job := f.installMail(map[string]any{}); job.Status != store.JobDone {
+		t.Fatalf("install again: %s %s", job.Status, job.Error)
+	}
+	log = f.lastJobLog("mail.install")
+	if !strings.Contains(log, "installing packages: postfix") {
+		t.Fatalf("postfix was there:\n%s", log)
+	}
+	if !strings.Contains(log, "the alias database /etc/aliases.db was missing: newaliases made it") || !strings.Contains(log, queue) {
+		t.Errorf("an install again over a missing database:\n%s", log)
 	}
 }
 
@@ -185,8 +218,9 @@ func TestDoctorMailAliases(t *testing.T) {
 	}
 }
 
-// mp mail apply, the doctor's fix for a missing /etc/aliases, makes it; over
-// both it runs nothing of the kind.
+// mp mail apply, the doctor's fix for a missing /etc/aliases, makes it, and
+// says that the mail which waited for it goes out by itself; over both it
+// runs nothing of the kind.
 func TestMailApplyMakesMissingAliases(t *testing.T) {
 	f := newMailFixture(t)
 	apply := func() string {
@@ -200,7 +234,7 @@ func TestMailApplyMakesMissingAliases(t *testing.T) {
 		return f.lastJobLog("mail.apply")
 	}
 	n := newaliasesRuns(f)
-	if log := apply(); newaliasesRuns(f) != n+1 || !strings.Contains(log, "/etc/aliases was missing") {
+	if log := apply(); newaliasesRuns(f) != n+1 || !strings.Contains(log, "/etc/aliases was missing") || !strings.Contains(log, "goes out at postfix's next queue run by itself") {
 		t.Errorf("mail apply over a missing /etc/aliases: %d runs\n%s", newaliasesRuns(f)-n, log)
 	}
 	day := time.Now().Add(-24 * time.Hour)

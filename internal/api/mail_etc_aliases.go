@@ -33,11 +33,14 @@ func aliasDB(c mailConfig) string {
 // mailAliases runs newaliases, the agent making a missing /etc/aliases
 // first: always (the install), or only where /etc/aliases or its database is
 // missing (the start of the panel, mp mail apply). It says through logf what
-// was missing and made, and that the mail deferred meanwhile goes out at
-// postfix's next queue run — nothing is flushed or deleted. repaired says
-// that something was missing; the error is newaliases' failure, which leaves
-// the mail to local recipients waiting in the queue.
-func (s *Server) mailAliases(ctx context.Context, c mailConfig, always bool, logf func(string, ...any)) (repaired bool, err error) {
+// was missing and made, and — where a postfix ran before, so that mail can
+// have waited (queued: the start, mp mail apply, an install over a postfix
+// that was there) — that the mail deferred meanwhile goes out at postfix's
+// next queue run: nothing is flushed or deleted. A postfix the install has
+// just put on the host deferred nothing yet. repaired says that something
+// was missing; the error is newaliases' failure, which leaves the mail to
+// local recipients waiting in the queue.
+func (s *Server) mailAliases(ctx context.Context, c mailConfig, always, queued bool, logf func(string, ...any)) (repaired bool, err error) {
 	db := aliasDB(c)
 	var src, dbe agent.StatEntry
 	known := false
@@ -76,7 +79,7 @@ func (s *Server) mailAliases(ctx context.Context, c mailConfig, always bool, log
 	case known && !dbe.Exists:
 		logf("the alias database %s was missing: newaliases made it", db)
 	}
-	if repaired {
+	if repaired && queued {
 		logf("mail to local recipients deferred meanwhile (alias database unavailable) goes out at postfix's next queue run by itself")
 	}
 	return repaired, nil
@@ -93,7 +96,7 @@ func (s *Server) refreshMailAliases(ctx context.Context) {
 	if !c.Installed {
 		return
 	}
-	if _, err := s.mailAliases(ctx, c, false, s.mailLogf); err != nil {
+	if _, err := s.mailAliases(ctx, c, false, true, s.mailLogf); err != nil {
 		s.log.Warn("mail: " + err.Error() + "; the next start tries again")
 	}
 }

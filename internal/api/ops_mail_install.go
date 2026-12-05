@@ -301,7 +301,10 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 	// Ubuntu's postfix makes no /etc/aliases (the agent does, mailAliases).
 	// A failure does not stop the install — the virtual domains do not
 	// need the aliases —, but it is said: local mail waits until it works.
-	if _, err := s.mailAliases(ctx, c, true, jc.Logf); err != nil {
+	// Mail can have waited for them only where a postfix ran before: an
+	// install again, or over a postfix that was on the host (c.Installed
+	// is still the settings as they were before this install).
+	if _, err := s.mailAliases(ctx, c, true, c.Installed || !fresh, jc.Logf); err != nil {
 		jc.Logf("warning: %v", err)
 	}
 
@@ -649,7 +652,7 @@ func (s *Server) jobMailApply(ctx context.Context, jc *jobs.Context) error {
 	c := s.loadMailConfig(ctx)
 	// A missing /etc/aliases or alias database (mp doctor's "mail
 	// aliases") is made again.
-	if _, err := s.mailAliases(ctx, c, false, jc.Logf); err != nil {
+	if _, err := s.mailAliases(ctx, c, false, true, jc.Logf); err != nil {
 		jc.Logf("warning: %v", err)
 	}
 	if !c.ListenPending {
