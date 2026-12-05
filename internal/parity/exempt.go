@@ -26,6 +26,14 @@ var cliOnly = map[string]string{
 // to another panel (--server).
 var localOnly = map[string]string{
 	"update trust": "the release key vouches for packages installed as root, so the panel process must not be able to change it; the web UI shows key_pinned and key_source read-only",
+	// templates_dir is root's, and the panel only reads it: an override is
+	// root's word on what the panel writes as root, so the panel process
+	// gets no way to write one. The web UI lists the overrides and how they
+	// fit (system-templates) read-only.
+	"config templates copy": "writes an override into templates_dir, root's directory that the panel only reads",
+	"config templates rm":   "removes an override from templates_dir, root's directory that the panel only reads",
+	"config templates show": "prints the built-in template the binary carries; no API is needed",
+	"config templates diff": "compares the built-in with the override file in templates_dir, which root reads on the server",
 }
 
 // localFlags are flags that bypass the API: the recovery path when the API

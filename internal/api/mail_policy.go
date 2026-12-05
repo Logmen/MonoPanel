@@ -400,6 +400,26 @@ func (s *Server) moveMailPolicyAfterUpdate(ctx context.Context) {
 // the updater's own wait for the version to answer (90 s), and more.
 const mailPolicyUpdateWait = 5 * time.Minute
 
+// mailOverrideFailure is the override of a mail template that keeps the
+// mail configuration of this version from its place: one that does not fit
+// this version's model, or one the last try's render error names.
+func (s *Server) mailOverrideFailure(ctx context.Context, m mailPolicyMove) (name, why string) {
+	c := s.loadMailConfig(ctx)
+	dove := "mail/dovecot.conf.tmpl"
+	if dovecot24(c) {
+		dove = "mail/dovecot24.conf.tmpl"
+	}
+	names := []string{"mail/main.cf.tmpl", "mail/master.cf.tmpl", dove}
+	if c.DKIM {
+		names = append(names, "mail/opendkim.conf.tmpl")
+	}
+	if name, why := s.overrideMisfit(names...); why != "" {
+		return name, why
+	}
+	m.settle(ctx, s.db)
+	return s.renderOverrideFailure(ctx, m.Error)
+}
+
 // mailPolicyCheck is the doctor's "mail policy" line while the mail server
 // is installed: postfix asks the policy (main.cf), and the policy runs on its
 // socket and answers the milter protocol there — otherwise either an account
@@ -422,8 +442,18 @@ func (s *Server) mailPolicyCheck(ctx context.Context) *apitypes.Check {
 		return fail("fail", "it cannot be asked: "+err.Error())
 	}
 	if !res.Configured {
-		if m := s.mailPolicyMoveState(ctx); m.Done < mailPolicyGeneration {
+		// An override that does not render is no wait: every try fails on
+		// it until an administrator ports it, and the policy stays off
+		// meanwhile; mp mail apply alone would fail the same way.
+		m := s.mailPolicyMoveState(ctx)
+		name, why := s.mailOverrideFailure(ctx, m)
+		switch {
+		case m.Done < mailPolicyGeneration && why != "":
+			return fail("fail", "the mail configuration of this version is not in place, and every try fails: "+why+": until it is ported, postfix does not ask the policy, and an account can send as another account's domain; mp config templates diff "+name+", then mp mail apply")
+		case m.Done < mailPolicyGeneration:
 			return fail("warn", "the mail configuration of this version is not in place yet ("+m.describe(ctx, s.db)+"): until it is, postfix does not ask the policy, and an account can send as another account's domain; mp mail apply")
+		case why != "":
+			return fail("fail", "postfix does not ask the mail policy ("+res.ConfigError+"), and every mail.apply fails: "+why+": an account can send as another account's domain; mp config templates diff "+name+", then mp mail apply")
 		}
 		return fail("fail", "postfix does not ask the mail policy ("+res.ConfigError+"): an account can send as another account's domain; mp mail apply")
 	}

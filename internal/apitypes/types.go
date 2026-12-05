@@ -1001,11 +1001,24 @@ type UpdateStatus struct {
 	CheckedAt   *time.Time     `json:"checked_at,omitempty"`
 	LastError   string         `json:"last_error,omitempty"`
 	LastAttempt *UpdateAttempt `json:"last_attempt,omitempty"`
+	// TemplatesRefused is the newer release the check before the install
+	// refused: template overrides do not fit it.
+	TemplatesRefused *UpdateRefusal `json:"templates_refused,omitempty" doc:"A newer release the update did not install because template overrides in templates_dir do not fit it; force_templates installs it anyway"`
+}
+
+// UpdateRefusal is a release the update refused to install, and why.
+type UpdateRefusal struct {
+	Version  string    `json:"version"`
+	At       time.Time `json:"at"`
+	Problems []string  `json:"problems" doc:"The overrides that do not fit the release: the template, the line, the field and the type"`
 }
 
 // UpdateApplyRequest installs a version; empty means the latest one.
 type UpdateApplyRequest struct {
 	Version string `json:"version,omitempty" maxLength:"64" doc:"Version or tag; the latest in the channel by default"`
+	// ForceTemplates installs although a template override does not fit the
+	// new version: the check before the install refuses it otherwise.
+	ForceTemplates bool `json:"force_templates,omitempty" doc:"Install even when a template override in templates_dir does not fit the new version (the subsystem it configures then fails to apply until the override is ported); the automatic update never does"`
 }
 
 // PHPExtension is one module of a branch: it exists (a package installed it)
@@ -1399,6 +1412,13 @@ type TemplateInfo struct {
 	Name     string `json:"name" doc:"e.g. nginx/site.conf.tmpl"`
 	Override bool   `json:"override" doc:"A file with this name in templates_dir replaces the built-in template"`
 	Path     string `json:"path,omitempty" doc:"The override file, when there is one"`
+	// Fit is how an override fits this version; empty for a built-in.
+	Fit string `json:"fit,omitempty" enum:"ok,misfit,base_changed,base_unknown" doc:"For an override: misfit — it does not fit this version (problems say where), and every render of it fails; base_changed — it fits, but the built-in it was copied from has changed since (mp config templates diff); base_unknown — it fits, and no monopanel-base line says what it was copied from; ok — it fits and was copied from this version's built-in"`
+	// Problems say why an override does not fit: the file and line, the
+	// field and the type the panel renders the template with.
+	Problems []string `json:"problems,omitempty" doc:"Why the override does not fit, e.g. mail/main.cf.tmpl:89: field .Milter does not exist in render.Postfix"`
+	// BaseVersion is the version whose built-in the override was copied from.
+	BaseVersion string `json:"base_version,omitempty" doc:"The version whose built-in the override was copied from (its monopanel-base line)"`
 }
 
 // TemplateList is GET /system/templates.

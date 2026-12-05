@@ -56,6 +56,9 @@ func newFixture(t *testing.T, tweak func(*config.Config)) *siteFixture {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.RunDir = t.TempDir()
+	// Template overrides of the test's own, not the host's
+	// /etc/monopanel/templates: a test writes them into cfg.TemplatesDir.
+	cfg.TemplatesDir = t.TempDir()
 	// A real key file makes the encrypted settings (tokens) work in tests.
 	cfg.SecretKeyFile = filepath.Join(cfg.DataDir, "secret.key")
 	if err := os.WriteFile(cfg.SecretKeyFile, []byte(strings.Repeat("k", 48)), 0o600); err != nil {

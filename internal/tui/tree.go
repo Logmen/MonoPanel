@@ -34,11 +34,16 @@ func cliOnly(name string) bool {
 	return false
 }
 
-// localOnly are the commands that change this machine directly instead of
-// going through the API: they make no sense when the TUI talks to another
-// server.
+// localOnly are the commands that change or read this machine directly
+// instead of going through the API: they make no sense when the TUI talks
+// to another server. The template overrides live in templates_dir, root's
+// directory the panel only reads.
 func localOnly(path string) bool {
-	return path == "update trust" || path == "setup"
+	switch path {
+	case "update trust", "setup", "config templates copy", "config templates rm", "config templates show", "config templates diff":
+		return true
+	}
+	return false
 }
 
 // localFlag is a flag that bypasses the API (config set --local): hidden in

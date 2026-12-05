@@ -35,8 +35,9 @@ var (
 	allowedNoWeb = []string{"migrate-plan-source", "migrate-state", "migrate-files", "migrate-dump"}
 	// Installation, daemon roles and shell conveniences (exempt.go).
 	allowedCLIOnly = []string{"setup", "version", "completion", "help", "api", "agent", "helper", "fsop", "update-run", "demo"}
-	// The release trust anchor: root on the server only (exempt.go).
-	allowedLocalOnly = []string{"update trust"}
+	// The release trust anchor, and the template overrides in templates_dir
+	// (root's, read by the panel only): root on the server only (exempt.go).
+	allowedLocalOnly = []string{"update trust", "config templates copy", "config templates rm", "config templates show", "config templates diff"}
 	// Operations the handler refuses to ordinary accounts without the API
 	// marking them adminOnly (admin(…) in the manifest).
 	allowedAdmin = []string{"sites-suspend", "sites-unsuspend"}

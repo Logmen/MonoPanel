@@ -107,34 +107,7 @@ recovery when the API does not start.`),
 		}}
 	show.Flags().BoolVar(&local, "local", false, T("прочитать config.yaml напрямую, без API (на сервере; файл целиком)", "read config.yaml directly, without the API (on the server; the whole file)"))
 
-	templates := &cobra.Command{Use: "templates", Short: T("встроенные шаблоны конфигураций и их переопределения", "the built-in configuration templates and their overrides"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		cl, err := newClient()
-		if err != nil {
-			return err
-		}
-		list, err := cl.Templates(cmd.Context())
-		if err != nil {
-			return err
-		}
-		if g.json {
-			return printJSON(list)
-		}
-		rows := make([][]string, 0, len(list.Templates))
-		overridden := 0
-		for _, t := range list.Templates {
-			mark, file := "-", ""
-			if t.Override {
-				mark, file = T("да", "yes"), t.Path
-				overridden++
-			}
-			rows = append(rows, []string{t.Name, mark, file})
-		}
-		table([]string{"TEMPLATE", "OVERRIDE", "FILE"}, rows)
-		fmt.Printf(T("\nпереопределено %d из %d; свой шаблон — файл с тем же именем в %s\n", "\n%d of %d overridden; to override a template, put a file of the same name into %s\n"), overridden, len(list.Templates), list.Dir)
-		return nil
-	}}
-
-	c.AddCommand(show, templates, configSetCmd())
+	c.AddCommand(show, templatesCmd(), configSetCmd())
 	return c
 }
 

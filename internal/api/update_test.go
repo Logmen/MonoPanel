@@ -78,6 +78,9 @@ func newRelease(t *testing.T, v string, opts ...func(*release)) *release {
 	mux.HandleFunc("/repos/acme/panel/releases", func(w http.ResponseWriter, _ *http.Request) {
 		json.NewEncoder(w).Encode(rel) //nolint:errcheck // test double
 	})
+	mux.HandleFunc("/repos/acme/panel/releases/tags/v"+v, func(w http.ResponseWriter, _ *http.Request) {
+		json.NewEncoder(w).Encode(rel[0]) //nolint:errcheck // test double
+	})
 	mux.HandleFunc("/repos/acme/panel/releases/assets/", func(w http.ResponseWriter, req *http.Request) {
 		var id int64
 		fmt.Sscanf(filepath.Base(req.URL.Path), "%d", &id)

@@ -44,19 +44,6 @@ var presetIni = map[string]map[string]string{
 	presetOpenCart: {"upload_max_filesize": "64M", "post_max_size": "64M", "max_execution_time": "300"},
 }
 
-// presetTemplates lists the template files that define preset-* blocks.
-func (s *Server) presetTemplates() ([]string, error) {
-	names, err := s.render.ListDir("nginx/presets")
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(names))
-	for _, n := range names {
-		out = append(out, "nginx/presets/"+n)
-	}
-	return out, nil
-}
-
 func normalizePreset(p string) (string, error) {
 	if p == "" || p == "none" {
 		return "", nil
@@ -78,13 +65,16 @@ func presetTitle(id string) string {
 	return id
 }
 
-// renderSiteNginx renders a site server block with the preset blocks available.
+// renderSiteNginx renders a site server block with the preset blocks and
+// the blocks that pass a request on to PHP available: the files the
+// renderer's registry lists for it, the same that the check of an override
+// reads.
 func (s *Server) renderSiteNginx(tmpl string, rs render.Site) (string, error) {
-	extra, err := s.presetTemplates()
+	extra, err := s.render.Set(tmpl)
 	if err != nil {
 		return "", err
 	}
-	return s.render.RenderSet(tmpl, rs, append(extra, render.SiteUpstreamTemplate)...)
+	return s.render.RenderSet(tmpl, rs, extra...)
 }
 
 type presetsOutput struct {

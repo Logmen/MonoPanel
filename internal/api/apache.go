@@ -568,7 +568,13 @@ func (s *Server) apacheDoctor(ctx context.Context, wait apacheMoveWait) []apityp
 			logins := slices.Sorted(maps.Keys(wait.accounts))
 			detail += "; the Apache of " + strings.Join(shortList(logins, 10), ", ") + " starts with the first of its account's sites that moves, and is checked from then on"
 		}
-		out = append(out, check("apache move", "warn", detail))
+		status := "warn"
+		// The move is the sites' applies: an override of their templates
+		// that does not fit this version fails each, and it waits for ever.
+		if name, why := s.overrideMisfit(siteTemplates...); why != "" {
+			status, detail = "fail", siteOverrideMisfit(name, why)+"; "+detail
+		}
+		out = append(out, check("apache move", status, detail))
 	}
 	if err := s.apachePortHeld(); err != nil {
 		out = append(out, check("apache port", "warn", err.Error()))

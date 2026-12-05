@@ -1071,9 +1071,9 @@ func (c *Client) CheckUpdate(ctx context.Context) (*apitypes.UpdateStatus, error
 }
 
 // ApplyUpdate installs a version; an empty version means the latest one.
-func (c *Client) ApplyUpdate(ctx context.Context, version string) (*apitypes.JobRef, error) {
+func (c *Client) ApplyUpdate(ctx context.Context, req apitypes.UpdateApplyRequest) (*apitypes.JobRef, error) {
 	var out apitypes.JobRef
-	return &out, c.do(ctx, http.MethodPost, "/system/update/apply", apitypes.UpdateApplyRequest{Version: version}, &out)
+	return &out, c.do(ctx, http.MethodPost, "/system/update/apply", req, &out)
 }
 
 // PHPExtensions lists the extensions of a branch.
