@@ -334,6 +334,11 @@ func (s *Server) startupRefresh(ctx context.Context) {
 		}
 		f(ctx)
 	}
+	// The sites' server blocks and the mail server for a host whose IPv6
+	// went off or came back since the last start, before anything checks
+	// nginx's configuration: where the kernel has no IPv6, every check fails
+	// while one block still listens on an IPv6 address.
+	step(s.followIPv6)
 	step(s.refreshDefaultServers)
 	// The key exchange of nginx, sshd and the mail services (mp ssl
 	// policy): after the default servers, whose nginx -t it shares the
@@ -400,6 +405,9 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	step(s.refreshPHPMyAdmin)
 	// Last: it may wait on packages.sury.org and two index updates.
 	step(s.switchPHPRepoToSury)
+	// After it, once IPv6 came back at this start: opendkim's trusted hosts
+	// wait for the host's IPv6 addresses from router advertisements.
+	step(s.followIPv6Addrs)
 	switch {
 	case skipped:
 		s.log.Info("start-up refresh stopped with the API; the steps it did not reach run at the next start")

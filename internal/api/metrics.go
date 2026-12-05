@@ -725,6 +725,10 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	if off := s.sitesOffHost(actx); len(off) > 0 {
 		add(check("site addresses", "fail", s.offHostHint(off)))
 	}
+	// A host without IPv6, or rendered for another state than it has now.
+	if c := s.ipv6Check(actx); c != nil {
+		add(*c)
+	}
 	// The sites' generated files against what the panel renders now.
 	if c := s.driftCheck(actx); c != nil {
 		add(*c)

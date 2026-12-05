@@ -80,6 +80,7 @@ func newFixture(t *testing.T, tweak func(*config.Config)) *siteFixture {
 	s := New(cfg, db, fake.Client(), runner, profile, quiet)
 	s.SetReadinessWaits(0, 0)                      // no php-fpm socket and no nginx behind the fake agent
 	s.SetHostIPv6s(func() []string { return nil }) // the developer's machine may have one; tests set their own
+	s.SetIPv6(func() bool { return true })         // nor may it have IPv6 at all
 	// Whatever the developer's machine allows, accounts bind no port below 1024.
 	s.SetUnprivilegedPortStart(func() int { return 1024 })
 	// Nor do its name servers reach nginx's resolver: no resolv.conf here.

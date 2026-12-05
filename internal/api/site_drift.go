@@ -61,35 +61,12 @@ func (d driftReport) any() bool { return len(d.missing)+len(d.differ) > 0 || d.s
 // the pool a suspended or proxy site has left running. A site the panel
 // cannot render (no unix account yet, no PHP layout) has none to compare.
 func (s *Server) siteDrift(ctx context.Context, site *store.Site, user *store.User) (d driftReport, err error) {
-	if user.UnixUID == nil {
-		return d, nil
-	}
-	site = site.Clone()
-	l := s.layoutFor(site, user)
-	proxy := site.Mode == store.ModeProxy
-	suspended := site.Status == store.SiteSuspended
-	if !proxy && l.php == nil {
-		return d, nil
-	}
-	if site.IP == "" {
-		if ips := s.hostIPs(); len(ips) > 0 {
-			site.IP = ips[0]
-		}
-	}
-	var cert *store.Certificate
-	if site.SSL == "auto" {
-		cert = s.certForSite(ctx, site)
-	}
-	var apache *apacheInstance
-	if site.Mode == store.ModeApache && !suspended {
-		if apache, err = s.apacheInstanceFor(user); err != nil {
-			return d, err
-		}
-	}
-	conf, err := s.renderSiteConfig(ctx, site, l, user, cert, apache)
-	if err != nil {
+	l, conf, ok, err := s.renderSite(ctx, site, user)
+	if err != nil || !ok {
 		return d, err
 	}
+	proxy := site.Mode == store.ModeProxy
+	suspended := site.Status == store.SiteSuspended
 	want := map[string]string{l.nginxConf: conf.nginx}
 	if !proxy && !suspended {
 		want[l.poolConf] = conf.pool
@@ -117,6 +94,41 @@ func (s *Server) siteDrift(ctx context.Context, site *store.Site, user *store.Us
 		d.stalePool = l.socket
 	}
 	return d, nil
+}
+
+// renderSite renders a site's configuration as its apply would now, with
+// its layout; ok is false for a site the panel cannot render (no unix
+// account yet, no PHP layout).
+func (s *Server) renderSite(ctx context.Context, site *store.Site, user *store.User) (*siteLayout, *siteConfig, bool, error) {
+	if user.UnixUID == nil {
+		return nil, nil, false, nil
+	}
+	site = site.Clone()
+	l := s.layoutFor(site, user)
+	if site.Mode != store.ModeProxy && l.php == nil {
+		return nil, nil, false, nil
+	}
+	if site.IP == "" {
+		if ips := s.hostIPs(); len(ips) > 0 {
+			site.IP = ips[0]
+		}
+	}
+	var cert *store.Certificate
+	if site.SSL == "auto" {
+		cert = s.certForSite(ctx, site)
+	}
+	var apache *apacheInstance
+	if site.Mode == store.ModeApache && site.Status != store.SiteSuspended {
+		var err error
+		if apache, err = s.apacheInstanceFor(user); err != nil {
+			return nil, nil, false, err
+		}
+	}
+	conf, err := s.renderSiteConfig(ctx, site, l, user, cert, apache)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return l, conf, true, nil
 }
 
 // driftCheck is the doctor's "drift" line: the generated files of the live
@@ -206,6 +218,14 @@ func siteConfFiles(site *store.Site) int {
 // have every start compare all the sites again and apply over what was
 // edited by hand since.
 func (s *Server) refreshSiteConfigs(ctx context.Context) {
+	// Blocks rendered for another IPv6 state than the host's are no change
+	// of a template, and their applies, each checking nginx with the other
+	// blocks as they are, would fail one after another where the kernel has
+	// no IPv6: they wait until the change is followed (followIPv6).
+	if !s.ipv6Followed(ctx) {
+		s.log.Warn("sites against the templates: not compared while the sites' nginx files are rendered for another IPv6 state than the host has; the next start compares them")
+		return
+	}
 	version := buildinfo.Version
 	var retry *uncomparedSites
 	if v, _ := s.db.GetSetting(ctx, settingSitesRendered); v == version {

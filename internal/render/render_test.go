@@ -150,6 +150,13 @@ func TestGolden(t *testing.T) {
 		{"mail-dovecot-local.conf", "mail/dovecot.conf.tmpl", func() Dovecot { d := exampleDovecot(); d.Listen = "127.0.0.1, ::1"; return d }(), []string{"\nlisten = 127.0.0.1, ::1\n"}},
 		{"mail-dovecot-local-noipv6.conf", "mail/dovecot.conf.tmpl", func() Dovecot { d := exampleDovecot(); d.Listen = "127.0.0.1"; return d }(), []string{"\nlisten = 127.0.0.1\n"}},
 		{"mail-dovecot24-local.conf", "mail/dovecot24.conf.tmpl", func() Dovecot { d := exampleDovecot(); d.Listen = "127.0.0.1, ::1"; return d }(), []string{"\nlisten = 127.0.0.1, ::1\n"}},
+		// A host without IPv6 at all (ipv6.disable=1, or disable_ipv6 on
+		// every interface): dovecot on every IPv4 address — it does not
+		// start on "::" there —, postfix on IPv4 alone. Everything else is
+		// the public files'.
+		{"mail-main-noipv6.cf", "mail/main.cf.tmpl", func() Postfix { p := examplePostfix(); p.IPv4Only = true; return p }(), []string{"inet_interfaces = all\ninet_protocols = ipv4\n"}},
+		{"mail-dovecot-noipv6.conf", "mail/dovecot.conf.tmpl", func() Dovecot { d := exampleDovecot(); d.Listen = "*"; return d }(), []string{"\nlisten = *\n"}},
+		{"mail-dovecot24-noipv6.conf", "mail/dovecot24.conf.tmpl", func() Dovecot { d := exampleDovecot(); d.Listen = "*"; return d }(), []string{"\nlisten = *\n"}},
 	}
 	presets := []string{"nginx/presets/wordpress.conf.tmpl", "nginx/presets/joomla.conf.tmpl", "nginx/presets/bitrix.conf.tmpl", "nginx/presets/opencart.conf.tmpl", SiteUpstreamTemplate}
 	// 1C-Bitrix's 600 s of max_execution_time: nginx waits the pool's 630 s

@@ -138,15 +138,20 @@ const mailLocalRefusal = "mail listens on localhost only: mp mail settings --lis
 const mailListenUnfinished = "the switch of mp mail settings --listen did not finish: postfix and dovecot may still listen as before, or firewalld not follow; mp mail apply finishes it"
 
 // dovecotListen is dovecot's listen for the settings: "" (the template's
-// every address) when public, the loopback addresses the host has when
-// local — ::1 only where the host can bind it: dovecot does not start on an
-// address it cannot bind, while postfix takes what the loopback interface
-// carries by itself (inet_interfaces = loopback-only).
+// every address, "*, ::") when public, the loopback addresses the host has
+// when local — IPv6 ones only where the host has IPv6 at all (ipv6On), and
+// ::1 only where it can bind it: dovecot does not start on an address it
+// cannot bind, while postfix takes what the loopback interface carries by
+// itself (inet_interfaces = loopback-only).
 func (s *Server) dovecotListen(c mailConfig) string {
+	v6 := s.ipv6On()
 	if !c.local() {
-		return ""
+		if v6 {
+			return ""
+		}
+		return "*"
 	}
-	if s.loopback6 != nil && s.loopback6() {
+	if v6 && s.loopback6 != nil && s.loopback6() {
 		return "127.0.0.1, ::1"
 	}
 	return "127.0.0.1"
@@ -705,7 +710,7 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 		MessageSizeBytes: int64(c.MaxSizeMB) * 1024 * 1024, VmailUID: c.VmailUID, VmailGID: c.VmailGID,
 		TLS: tls, CertPath: certPath, KeyPath: keyPath, RBL: c.RBL, Milters: s.mailMilters(c),
 		CompatLevel: compat, MapType: c.mapType(), CacheType: cacheType, CA: ca, TLSProtocols: tlsProtocols, TLSGroups: pfGroups,
-		LoopbackOnly: c.local(),
+		LoopbackOnly: c.local(), IPv4Only: !s.ipv6On(),
 	})
 	if err != nil {
 		return err

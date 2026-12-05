@@ -390,6 +390,11 @@ type Postfix struct {
 	// the mail setting listen=local. Sendmail and pickup do not listen at
 	// all and keep working; false is every address, as before the setting.
 	LoopbackOnly bool
+	// IPv4Only is inet_protocols = ipv4, for a host without IPv6 at all
+	// (ipv6.disable=1, or disable_ipv6 on every interface): with all, every
+	// postfix command there warns "disabling IPv6 name/address support".
+	// False is all, as before.
+	IPv4Only bool
 }
 
 // PostfixGroups are Postfix's key exchange groups. Both parameters are
@@ -430,10 +435,10 @@ type Dovecot struct {
 	// none and dovecot takes the library's defaults.
 	CurveList string
 	// Listen is dovecot's listen: "" is every address ("*, ::", as before
-	// the mail setting listen), the setting listen=local names the
-	// loopback addresses the host has ("127.0.0.1, ::1", or "127.0.0.1"
-	// where it has no IPv6 — dovecot fails to start on an address it
-	// cannot bind).
+	// the mail setting listen), "*" every IPv4 one, for a host without IPv6
+	// at all; the setting listen=local names the loopback addresses the
+	// host has ("127.0.0.1, ::1", or "127.0.0.1" where it has no IPv6 —
+	// dovecot fails to start on an address it cannot bind).
 	Listen string
 }
 
