@@ -114,8 +114,17 @@ func TestTemplatesDoctor(t *testing.T) {
 		if err := os.Chmod(q, 0); err != nil {
 			t.Fatal(err)
 		}
-		if got := f.doctorCheck("template nginx/site.conf.tmpl"); !strings.HasPrefix(got, "warn: the override "+q+" cannot be read by the panel (") || !strings.Contains(got, "so the built-in template is used") {
+		if got := f.doctorCheck("template nginx/site.conf.tmpl"); !strings.HasPrefix(got, "warn: the override "+q+" cannot be read by the panel (") || !strings.Contains(got, "so the built-in template is used: make it readable to the panel as mp config templates copy writes it (chown root:monopanel, chmod 0640)") {
 			t.Fatalf("unreadable: %q", got)
+		}
+		// A directory the panel cannot read: no "no overrides".
+		os.Remove(q)
+		if err := os.Chmod(f.s.cfg.TemplatesDir, 0o300); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(f.s.cfg.TemplatesDir, 0o755) //nolint:errcheck // cleanup
+		if got := f.doctorCheck("templates"); !strings.HasPrefix(got, "warn: the overrides in "+f.s.cfg.TemplatesDir+" cannot be read: ") {
+			t.Fatalf("directory unreadable: %q", got)
 		}
 	}
 }
@@ -237,7 +246,7 @@ func TestSiteLogsNameTheOverride(t *testing.T) {
 	f.settle()
 	f.s.moveSiteLogs(f.ctx)
 	c := f.s.siteLogsCheck(f.ctx)
-	if c == nil || c.Status != "fail" || !strings.HasPrefix(c.Detail, "every site.apply fails: the override "+p+" does not fit this version (nginx/site.conf.tmpl:") ||
+	if c == nil || c.Status != "fail" || !strings.HasPrefix(c.Detail, "the site.apply of every site rendered with it fails: the override "+p+" does not fit this version (nginx/site.conf.tmpl:") ||
 		!strings.Contains(c.Detail, "field .Domian does not exist in render.Site); port it (mp config templates diff nginx/site.conf.tmpl), then mp site apply <domain>. still logging") ||
 		!strings.Contains(c.Detail, "example.com (failed 1 time(s)") {
 		t.Fatalf("doctor: %+v", c)
@@ -245,6 +254,20 @@ func TestSiteLogsNameTheOverride(t *testing.T) {
 	os.Remove(p)
 	if c := f.s.siteLogsCheck(f.ctx); c == nil || c.Status != "warn" {
 		t.Fatalf("without it: %+v", c)
+	}
+	// A preset's override that no longer defines the block the built-in
+	// server block calls: the problem is found in the built-in's file, the
+	// preset's override is named — not a server block nobody overrode.
+	wp := f.override("nginx/presets/wordpress.conf.tmpl", "{{- define \"preset-wp\" }}{{ end }}\n")
+	c = f.s.siteLogsCheck(f.ctx)
+	if c == nil || c.Status != "fail" || !strings.HasPrefix(c.Detail, "the site.apply of every site rendered with it fails: the override "+wp+" does not fit this version (nginx/site.conf.tmpl:") ||
+		!strings.Contains(c.Detail, `template "preset-wordpress" is not defined); port it (mp config templates diff nginx/presets/wordpress.conf.tmpl)`) {
+		t.Fatalf("a preset: %+v", c)
+	}
+	// With the server block overridden too, either may be to blame.
+	sp := f.override("nginx/site.conf.tmpl", builtin(t, f.s.render, "nginx/site.conf.tmpl"))
+	if c := f.s.siteLogsCheck(f.ctx); c == nil || c.Status != "fail" || !strings.HasPrefix(c.Detail, "the site.apply of every site rendered with it fails: one of the overrides "+sp+", "+wp+" does not fit this version (nginx/site.conf.tmpl:") {
+		t.Fatalf("two overrides: %+v", c)
 	}
 }
 

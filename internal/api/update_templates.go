@@ -52,6 +52,11 @@ type updateRefusal struct {
 	Version  string    `json:"version"`
 	At       time.Time `json:"at"`
 	Problems []string  `json:"problems"`
+	// Overrides is the fingerprint of the overrides the check read
+	// (render.OverridesSum). Once they change — ported, removed, another
+	// added — the refusal says nothing about them any more: the next check
+	// tells (standingRefusal).
+	Overrides string `json:"overrides,omitempty"`
 }
 
 // checkTemplatesFor runs the check for the package of rel at pkg and
@@ -63,6 +68,8 @@ func (s *Server) checkTemplatesFor(ctx context.Context, jc *jobs.Context, c upda
 		return nil
 	}
 	if len(list) == 0 {
+		// Nothing to refuse for: a refusal of before is history.
+		s.recordRefusal(ctx, nil)
 		return nil
 	}
 	if p.ForceTemplates {
@@ -70,15 +77,35 @@ func (s *Server) checkTemplatesFor(ctx context.Context, jc *jobs.Context, c upda
 		s.recordRefusal(ctx, nil)
 		return nil
 	}
+	sum := s.render.OverridesSum()
 	jc.Progress(60, "checking the template overrides")
 	report, why := s.verifyTemplatesWith(ctx, pkg)
 	if why != "" {
 		jc.Logf("template overrides: not checked against %s (%s); installing", rel.Version, why)
 		return nil
 	}
-	misfits := report.Misfits()
+	// An override that does not fit this version either fails every render
+	// of it already: the release breaks nothing more there, and keeping it
+	// (and what it fixes) from the host would protect nothing. The log and
+	// mp doctor name it; it is no reason to refuse.
+	already := map[string]bool{}
+	for _, o := range list {
+		if len(o.Problems) > 0 {
+			already[o.Name] = true
+		}
+	}
+	var misfits []render.Override
+	for _, o := range report.Misfits() {
+		if already[o.Name] {
+			jc.Logf("%s (override %s) does not fit %s, nor %s, the version that runs (%s): it fails to render already, which the install does not change; mp doctor names it", o.Name, o.Path, rel.Version, buildinfo.Version, strings.Join(o.Problems, "; "))
+			continue
+		}
+		misfits = append(misfits, o)
+	}
 	if len(misfits) == 0 {
-		jc.Logf("template overrides: the %d in %s fit %s", len(report.Overrides), s.cfg.TemplatesDir, rel.Version)
+		if len(report.Misfits()) == 0 {
+			jc.Logf("template overrides: the %d in %s fit %s", len(report.Overrides), s.cfg.TemplatesDir, rel.Version)
+		}
 		s.recordRefusal(ctx, nil)
 		return nil
 	}
@@ -97,7 +124,7 @@ func (s *Server) checkTemplatesFor(ctx context.Context, jc *jobs.Context, c upda
 			jc.Logf("the built-in %s of %s: https://github.com/%s/blob/%s/templates/%s", o.Name, rel.Version, c.repo(), rel.Tag, o.Name)
 		}
 	}
-	s.recordRefusal(ctx, &updateRefusal{Version: rel.Version, At: time.Now().UTC(), Problems: problems})
+	s.recordRefusal(ctx, &updateRefusal{Version: rel.Version, At: time.Now().UTC(), Problems: problems, Overrides: sum})
 	force := "mp update apply --force-templates"
 	if p.Version != "" {
 		force = "mp update apply --version " + p.Version + " --force-templates"
@@ -132,13 +159,25 @@ func (s *Server) recordRefusal(ctx context.Context, r *updateRefusal) {
 	}
 }
 
-// refusedRelease is the refusal that still stands: one for a release newer
-// than the running version.
+// refusedRelease is a refusal for a release newer than the running
+// version.
 func refusedRelease(c updateConfig) *updateRefusal {
 	if c.Refused == nil || !updater.Newer(buildinfo.Version, c.Refused.Version) {
 		return nil
 	}
 	return c.Refused
+}
+
+// standingRefusal is the refusal that still stands: for a release newer
+// than the running version, while the overrides are what the check read.
+// The status, the doctor and the web UI's "install anyway" show it; the
+// automatic update leaves its release alone (updateTick).
+func (s *Server) standingRefusal(c updateConfig) *updateRefusal {
+	r := refusedRelease(c)
+	if r == nil || r.Overrides == "" || r.Overrides != s.render.OverridesSum() {
+		return nil
+	}
+	return r
 }
 
 // verifyTemplatesWith runs the check with the binary of the package at pkg.

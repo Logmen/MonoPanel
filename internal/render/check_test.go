@@ -5,8 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"strings"
 	"testing"
+	"text/template"
 )
 
 // override writes an override file under dir.
@@ -132,6 +134,12 @@ func TestCheckFollowsDot(t *testing.T) {
 		{"mysql/monopanel.cnf.tmpl", "{{ range .Settings }}{{ $.RAMMB }}{{ $.Key }}{{ end }}", []string{"mysql/monopanel.cnf.tmpl:1: field .Key does not exist in render.MySQLConf ($.Key)"}},
 		{"mysql/monopanel.cnf.tmpl", "{{ range $i, $s := .Settings }}{{ $s.Key }}{{ $s.Nope }}{{ $i }}{{ end }}", []string{"mysql/monopanel.cnf.tmpl:1: field .Nope does not exist in render.MySQLSetting ($s.Nope)"}},
 		{"mail/main.cf.tmpl", "{{ with .TLSGroups }}{{ .EECDH }}{{ .Hostname }}{{ else }}{{ .Hostname }}{{ end }}", []string{"mail/main.cf.tmpl:1: field .Hostname does not exist in *render.PostfixGroups"}},
+		// The else branch of with has the dot of before.
+		{"mail/main.cf.tmpl", "{{ with .TLSGroups }}\n{{ .EECDH }}\n{{ else }}\n{{ .Hostname }}\n{{ .EECDH }}\n{{ end }}", []string{"mail/main.cf.tmpl:5: field .EECDH does not exist in render.Postfix"}},
+		// len gives an int, which has no fields.
+		{"logrotate/sites.tmpl", "{{ (len .Accounts).X }}", []string{"logrotate/sites.tmpl:1: field .X does not exist in int"}},
+		// $ inside a block is what the block was handed.
+		{"logrotate/sites.tmpl", "{{ define \"b\" }}\n{{ $.Login }}\n{{ $.Nope }}\n{{ end }}{{ range .Accounts }}{{ template \"b\" . }}{{ end }}", []string{"logrotate/sites.tmpl:3: field .Nope does not exist in render.LogrotateAccount ($.Nope)"}},
 		{"mail/dovecot.conf.tmpl", "{{- with .CurveList }}{{ .Foo }}{{ end }}", []string{"mail/dovecot.conf.tmpl:1: field .Foo does not exist in string"}},
 		{"nginx/site.conf.tmpl", "{{ $p := .Plain }}{{ $p.Domain }}{{ $p.Domian }}", []string{"nginx/site.conf.tmpl:1: field .Domian does not exist in render.Site ($p.Domian)"}},
 		{"nginx/site.conf.tmpl", "{{ .ServerNames }} {{ .UpstreamTimeout }} {{ .Plain.TLS }} {{ join .Aliases \" \" }} {{ (join .Aliases \",\").X }}", []string{"nginx/site.conf.tmpl:1: field .X does not exist in string"}},
@@ -191,6 +199,25 @@ func TestCheckSetFiles(t *testing.T) {
 	if len(list) != 1 || len(list[0].Problems) != 1 || !strings.Contains(list[0].Problems[0], `template "preset-wordpress" is not defined`) || !strings.HasPrefix(list[0].Problems[0], "nginx/site.conf.tmpl:") {
 		t.Fatalf("missing block: %+v", list)
 	}
+	// With the server block overridden too, the call fails in its file, but
+	// either may be the one to blame: both are named, as a render's error
+	// names both.
+	site, _ := r.Builtin("nginx/site.conf.tmpl")
+	override(t, dir, "nginx/site.conf.tmpl", string(site))
+	list, _, _ = r.Overrides()
+	if len(list) != 2 || len(list[0].Problems) != 1 || len(list[1].Problems) != 1 || list[0].Problems[0] != list[1].Problems[0] {
+		t.Fatalf("missing block, two overrides: %+v", list)
+	}
+	// A field the server block's override lacks is its own alone.
+	override(t, dir, "nginx/presets/wordpress.conf.tmpl", "{{- define \"preset-wordpress\" }}{{ end }}\n")
+	override(t, dir, "nginx/site.conf.tmpl", string(site)+"{{ .Domian }}")
+	list, _, _ = r.Overrides()
+	for _, o := range list {
+		if want := o.Name == "nginx/site.conf.tmpl"; (len(o.Problems) > 0) != want {
+			t.Fatalf("a field of one override: %+v", list)
+		}
+	}
+	os.Remove(filepath.Join(dir, "nginx", "site.conf.tmpl"))
 	// Static files have nothing to check.
 	override(t, dir, "nginx/snippets/ssl.conf", "{{ .Whatever }}")
 	if ps, err := r.Check("nginx/snippets/ssl.conf"); err != nil || len(ps) != 0 {
@@ -395,6 +422,21 @@ func TestOverridesUnreadable(t *testing.T) {
 	if list, unused, err := New(filepath.Join(dir, "none")).Overrides(); err != nil || len(list)+len(unused) != 0 {
 		t.Fatalf("no directory: %v %v %v", list, unused, err)
 	}
+	// A directory the panel cannot read is no "no overrides" (copy made one
+	// root's alone when templates_dir was not there).
+	locked := t.TempDir()
+	override(t, locked, "mail/main.cf.tmpl", "x")
+	if err := os.Chmod(locked, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) }) //nolint:errcheck // cleanup
+	if _, _, err := New(locked).Overrides(); err == nil || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("a directory that cannot be read: %v", err)
+	}
+	// templates_dir that is a file.
+	if _, _, err := New(override(t, t.TempDir(), "file", "x")).Overrides(); err == nil {
+		t.Fatal("templates_dir that is no directory")
+	}
 	if _, err := New(dir).Builtin("../embed.go"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("outside the templates: %v", err)
 	}
@@ -495,5 +537,240 @@ func TestOverrideIn(t *testing.T) {
 		if got := OverrideIn(msg); got != want {
 			t.Errorf("%q: %q, want %q", msg, got, want)
 		}
+	}
+}
+
+// checkSrc checks a template's source against data's type, outside the
+// registry: for the rules a model of the panel has no example of.
+func checkSrc(t *testing.T, data any, src string) []string {
+	t.Helper()
+	r := New("")
+	tm, err := template.New("t").Funcs(r.funcs).Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range newChecker(tm, r.funcs).run(reflect.TypeOf(data)) {
+		got = append(got, p.String())
+	}
+	return got
+}
+
+// A variable assigned inside if, range or with is the same variable after
+// the block, which may or may not have run: the check follows it as
+// text/template does and never fails a template that renders — the
+// reviewer's "find the account" pattern went DOES NOT FIT, and the update
+// would have been refused for it. Each passing case renders too.
+func TestCheckFollowsVariables(t *testing.T) {
+	dir := t.TempDir()
+	r := New(dir)
+	data := []SiteLogrotate{{}, {Accounts: []LogrotateAccount{{Login: "bob", LogDir: "/b"}}}, {Accounts: []LogrotateAccount{{Login: "bob"}, {Login: "alex", LogDir: "/a"}}}}
+	cases := []struct {
+		body string
+		want []string
+	}{
+		// Found in a loop, used after it.
+		{`{{ $alex := "" }}{{ range .Accounts }}{{ if eq .Login "alex" }}{{ $alex = . }}{{ end }}{{ end }}{{ with $alex }}{{ .LogDir }}{{ end }}`, nil},
+		// The previous element: the body's first lines see what its last
+		// line gave on the iteration before.
+		{`{{ $prev := "" }}{{ range .Accounts }}{{ if $prev }}{{ $prev.Login }}{{ end }}{{ $prev = . }}{{ end }}`, nil},
+		// Settled through another variable, one iteration later.
+		{`{{ $a := "" }}{{ $b := "" }}{{ range .Accounts }}{{ if $b }}{{ $b.Login }}{{ end }}{{ $b = $a }}{{ $a = . }}{{ end }}`, nil},
+		// A variable the condition declares is seen by the else branch too.
+		{"{{ $x := .NginxPID }}{{ with $x := .Accounts }}{{ else }}{{ range $x }}\n{{ .Nope }}{{ end }}{{ end }}", []string{"logrotate/sites.tmpl:2: field .Nope does not exist in render.LogrotateAccount"}},
+		// The else branch of range sees its variables hold what was ranged
+		// over.
+		{"{{ $x := .NginxPID }}{{ range $x := .Accounts }}{{ else }}{{ range $x }}\n{{ .Nope }}{{ end }}{{ end }}", []string{"logrotate/sites.tmpl:2: field .Nope does not exist in render.LogrotateAccount"}},
+		// Assigned by range, it holds an element after it.
+		{`{{ $e := .Accounts }}{{ range $e = .Accounts }}{{ end }}{{ with .Accounts }}{{ $e.Login }}{{ end }}`, nil},
+		// A block called from a loop that assigns is still checked.
+		{"{{ define \"b\" }}\n{{ .Nope }}{{ end }}{{ $p := \"\" }}{{ range .Accounts }}{{ template \"b\" . }}{{ $p = . }}{{ end }}", []string{"logrotate/sites.tmpl:2: field .Nope does not exist in render.LogrotateAccount"}},
+		// Assigned the type it has, it is still followed.
+		{"{{ $a := .NginxPID }}{{ range .Accounts }}{{ $a = .Login }}{{ end }}{{ $a.X }}", []string{"logrotate/sites.tmpl:1: field .X does not exist in string ($a.X)"}},
+		// A declaration inside a block is a variable of its own: the outer
+		// one keeps its type.
+		{"{{ $x := .Accounts }}{{ range .Accounts }}{{ $x := .Login }}{{ $x }}{{ end }}{{ range $x }}{{ .LogDir }}\n{{ .Nope }}{{ end }}", []string{"logrotate/sites.tmpl:2: field .Nope does not exist in render.LogrotateAccount"}},
+		// So is the range variable of every iteration: assigned in the body,
+		// it is the element again on the next.
+		{"{{ range $a := .Accounts }}{{ $a.Login }}{{ $a = $.NginxPID }}{{ end }}{{ range $a := .Accounts }}\n{{ $a.Nope }}{{ end }}", []string{"logrotate/sites.tmpl:2: field .Nope does not exist in render.LogrotateAccount ($a.Nope)"}},
+	}
+	for _, c := range cases {
+		override(t, dir, "logrotate/sites.tmpl", c.body)
+		ps, err := r.Check("logrotate/sites.tmpl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, p := range ps {
+			got = append(got, p.String())
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%q:\n got  %q\n want %q", c.body, got, c.want)
+		}
+		if c.want != nil {
+			continue
+		}
+		for _, d := range data {
+			if _, err := r.Render("logrotate/sites.tmpl", d); err != nil {
+				t.Errorf("%q does not render: %v", c.body, err)
+			}
+		}
+	}
+	// The variable the condition declares, in the else branch: not the
+	// string of the same name outside.
+	override(t, dir, "mail/main.cf.tmpl", "{{ $x := .Hostname }}{{ if $x := .TLSGroups }}{{ else }}{{ with $x }}{{ .EECDH }}{{ end }}{{ end }}")
+	if ps, err := r.Check("mail/main.cf.tmpl"); err != nil || len(ps) != 0 {
+		t.Fatalf("shadowed in the condition: %v %v", ps, err)
+	}
+	if _, err := r.Render("mail/main.cf.tmpl", Postfix{}); err != nil {
+		t.Fatalf("it renders: %v", err)
+	}
+	// Assigned in a branch that may not have run, it may hold either type:
+	// not followed (the conditions go together, which the check cannot see).
+	override(t, dir, "mail/main.cf.tmpl", "{{ $g := .TLSGroups }}{{ if not .TLSGroups }}{{ $g = .Hostname }}{{ end }}{{ if .TLSGroups }}{{ $g.EECDH }}{{ end }}")
+	if ps, err := r.Check("mail/main.cf.tmpl"); err != nil || len(ps) != 0 {
+		t.Fatalf("assigned in a branch: %v %v", ps, err)
+	}
+	for _, d := range []Postfix{{}, {TLSGroups: &PostfixGroups{}}} {
+		if _, err := r.Render("mail/main.cf.tmpl", d); err != nil {
+			t.Fatalf("it renders: %v", err)
+		}
+	}
+}
+
+// range over a map gives the key and the element; a block that calls
+// itself is walked once per type it is handed.
+func TestCheckMapsAndRecursion(t *testing.T) {
+	type data struct {
+		ByName map[string]LogrotateAccount
+		Self   *data
+		Name   string
+	}
+	got := checkSrc(t, data{}, "{{ range $k, $v := .ByName }}{{ $v.Login }}{{ $k.X }}{{ end }}\n{{ range .ByName }}{{ .LogDir }}{{ .Nope }}{{ end }}")
+	want := []string{"t:1: field .X does not exist in string ($k.X)", "t:2: field .Nope does not exist in render.LogrotateAccount"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("map:\n got  %q\n want %q", got, want)
+	}
+	// Without the guard the walk would never end: a small stack makes that
+	// a quick crash rather than a gigabyte of one.
+	defer debug.SetMaxStack(debug.SetMaxStack(64 << 20))
+	got = checkSrc(t, data{}, "{{ define \"r\" }}{{ .Name }}{{ with .Self }}{{ template \"r\" . }}{{ end }}{{ template \"r\" . }}{{ .Nope }}{{ end }}{{ template \"r\" . }}")
+	if want := []string{"t:1: field .Nope does not exist in *render.data", "t:1: field .Nope does not exist in render.data"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("recursion:\n got  %q\n want %q", got, want)
+	}
+}
+
+// A static file is written as it is: its copy starts with a comment of its
+// own format, never a template comment, which would reach nginx or
+// fail2ban word for word (nginx -t: unknown directive "{{/*"); the copy is
+// the built-in otherwise, and fits with this version's base. One that
+// starts with a template's base line does not fit.
+func TestCopyOfAStaticFile(t *testing.T) {
+	dir := t.TempDir()
+	r := New(dir)
+	for _, name := range []string{"nginx/snippets/ssl.conf", "fail2ban/filter-monopanel.conf", "systemd/monopanel-php-fpm@.service"} {
+		cp, err := r.CopyOf(name, "0.9.16")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum, _ := r.BuiltinSum(name)
+		if line := strings.SplitN(string(cp), "\n", 2)[0]; line != "# monopanel-base: "+name+" 0.9.16 sha256:"+sum {
+			t.Fatalf("%s: line %q", name, line)
+		}
+		builtin, _ := r.Builtin(name)
+		if string(StripBase(cp)) != string(builtin) || strings.Contains(string(cp), "{{") {
+			t.Fatalf("%s: the copy is not the built-in", name)
+		}
+		if b := ParseBase(cp); b == nil || b.Name != name || b.Version != "0.9.16" || b.SHA256 != sum {
+			t.Fatalf("%s: base %+v", name, b)
+		}
+		override(t, dir, name, string(cp))
+	}
+	snippets, err := r.Snippets("nginx/snippets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(snippets["ssl.conf"], "# monopanel-base: nginx/snippets/ssl.conf ") {
+		t.Fatalf("the snippet as the panel writes it: %q", snippets["ssl.conf"][:60])
+	}
+	list, _, err := r.Overrides()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 3 {
+		t.Fatalf("overrides: %+v", list)
+	}
+	for _, o := range list {
+		if len(o.Problems) > 0 || o.Base == nil || o.BaseChanged {
+			t.Errorf("%s: %+v", o.Name, o)
+		}
+	}
+	// A template's base line in a static file.
+	builtin, _ := r.Builtin("nginx/snippets/ssl.conf")
+	sum, _ := r.BuiltinSum("nginx/snippets/ssl.conf")
+	override(t, dir, "nginx/snippets/ssl.conf", Base{Name: "nginx/snippets/ssl.conf", Version: "0.9.16", SHA256: sum}.Line()+string(builtin))
+	ps, err := r.Check("nginx/snippets/ssl.conf")
+	if err != nil || len(ps) != 1 || !strings.HasPrefix(ps[0].String(), "nginx/snippets/ssl.conf:1: starts with a template comment") {
+		t.Fatalf("check: %v %v", ps, err)
+	}
+	list, _, _ = r.Overrides()
+	for _, o := range list {
+		if o.Name == "nginx/snippets/ssl.conf" && (len(o.Problems) != 1 || !strings.Contains(o.Problems[0], "mp config templates copy nginx/snippets/ssl.conf --force")) {
+			t.Fatalf("overrides: %+v", o)
+		}
+	}
+	// A template gets the template's line, whatever it is.
+	if cp, _ := r.CopyOf("mail/main.cf.tmpl", "0.9.16"); !strings.HasPrefix(string(cp), "{{/* monopanel-base: ") {
+		t.Fatalf("template: %q", strings.SplitN(string(cp), "\n", 2)[0])
+	}
+}
+
+// Every static file is in a format where a line that starts with # is a
+// comment, which its base line is: a new kind of static file has to be
+// looked at before it joins.
+func TestStaticFilesTakeAHashComment(t *testing.T) {
+	r := New("")
+	names, err := r.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if !isStatic(name) {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(name, "nginx/") && strings.HasSuffix(name, ".conf"): // nginx
+		case strings.HasPrefix(name, "fail2ban/filter-") && strings.HasSuffix(name, ".conf"): // configparser
+		case strings.HasPrefix(name, "systemd/") && strings.HasSuffix(name, ".service"): // a unit
+		default:
+			t.Errorf("%s: is # a comment in it? (staticComment, registry.go)", name)
+		}
+	}
+}
+
+// The fingerprint of the overrides changes with what they hold and which
+// there are, and is empty without any.
+func TestOverridesSum(t *testing.T) {
+	dir := t.TempDir()
+	r := New(dir)
+	if r.OverridesSum() != "" || New("").OverridesSum() != "" {
+		t.Fatal("no overrides, no fingerprint")
+	}
+	override(t, dir, "nosuch/x.tmpl", "x")
+	if r.OverridesSum() != "" {
+		t.Fatal("a file no template has the name of is no override")
+	}
+	override(t, dir, "mail/main.cf.tmpl", "a")
+	one := r.OverridesSum()
+	override(t, dir, "mail/main.cf.tmpl", "b")
+	two := r.OverridesSum()
+	override(t, dir, "mail/master.cf.tmpl", "b")
+	three := r.OverridesSum()
+	if one == "" || one == two || two == three {
+		t.Fatalf("fingerprints: %q %q %q", one, two, three)
+	}
+	os.Remove(filepath.Join(dir, "mail", "master.cf.tmpl"))
+	if r.OverridesSum() != two {
+		t.Fatal("the same overrides, the same fingerprint")
 	}
 }

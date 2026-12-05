@@ -5,10 +5,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -23,6 +25,13 @@ import (
 //
 //	{{/* monopanel-base: mail/main.cf.tmpl 0.9.16 sha256:<hex> */ -}}
 //
+// A static file (registry.go: a snippet, the fail2ban filter) is written as
+// it is, never rendered, and a template comment would reach nginx or
+// fail2ban word for word: its line is a comment of the file's own, which
+// every static file's format takes (staticComment):
+//
+//	# monopanel-base: nginx/snippets/ssl.conf 0.9.16 sha256:<hex>
+//
 // The sha256 is the built-in's, so the panel can tell when the built-in has
 // changed since (mp config templates diff shows how).
 
@@ -33,18 +42,31 @@ type Base struct {
 	SHA256  string `json:"sha256"`
 }
 
-// Line is the base line as copy writes it, with its line break: the
-// comment's -}} takes the break out of the rendered file too.
+// Line is the base line as copy writes it into an override of a template,
+// with its line break: the comment's -}} takes the break out of the
+// rendered file too.
 func (b Base) Line() string {
 	return fmt.Sprintf("{{/* monopanel-base: %s %s sha256:%s */ -}}\n", b.Name, b.Version, b.SHA256)
 }
 
-var baseLine = regexp.MustCompile(`^\{\{-?\s*/\*\s*monopanel-base:\s+(\S+)\s+(\S+)\s+sha256:([0-9a-f]{64})\s*\*/\s*-?\}\}[ \t]*\r?\n?`)
+// StaticLine is the base line of an override of a static file: a comment
+// of the file's own format, which the file keeps.
+func (b Base) StaticLine() string {
+	return fmt.Sprintf("%s monopanel-base: %s %s sha256:%s\n", staticComment, b.Name, b.Version, b.SHA256)
+}
 
-// ParseBase reads the base line at the start of an override; nil when it
-// has none.
+var (
+	baseLine       = regexp.MustCompile(`^\{\{-?\s*/\*\s*monopanel-base:\s+(\S+)\s+(\S+)\s+sha256:([0-9a-f]{64})\s*\*/\s*-?\}\}[ \t]*\r?\n?`)
+	staticBaseLine = regexp.MustCompile(`^` + staticComment + `[ \t]*monopanel-base:[ \t]+(\S+)[ \t]+(\S+)[ \t]+sha256:([0-9a-f]{64})[ \t]*\r?\n?`)
+)
+
+// ParseBase reads the base line at the start of an override, in either
+// form; nil when it has none.
 func ParseBase(src []byte) *Base {
 	m := baseLine.FindSubmatch(src)
+	if m == nil {
+		m = staticBaseLine.FindSubmatch(src)
+	}
 	if m == nil {
 		return nil
 	}
@@ -53,8 +75,10 @@ func ParseBase(src []byte) *Base {
 
 // StripBase is src without its base line.
 func StripBase(src []byte) []byte {
-	if loc := baseLine.FindIndex(src); loc != nil {
-		return src[loc[1]:]
+	for _, re := range []*regexp.Regexp{baseLine, staticBaseLine} {
+		if loc := re.FindIndex(src); loc != nil {
+			return src[loc[1]:]
+		}
 	}
 	return src
 }
@@ -83,16 +107,31 @@ func (r *Renderer) BuiltinSum(name string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// CopyOf is a new override of name: its base line for version, then this
-// version's built-in.
+// CopyOf is a new override of name: its base line for version (a comment
+// of the file's own format for a static file), then this version's
+// built-in.
 func (r *Renderer) CopyOf(name, version string) ([]byte, error) {
 	b, err := r.builtin(name)
 	if err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256(b)
-	line := Base{Name: name, Version: version, SHA256: hex.EncodeToString(sum[:])}.Line()
+	base := Base{Name: name, Version: version, SHA256: hex.EncodeToString(sum[:])}
+	line := base.Line()
+	if isStatic(name) {
+		line = base.StaticLine()
+	}
 	return append([]byte(line), b...), nil
+}
+
+// staticProblems are what keeps an override of a static file from working:
+// a template's base line, which reaches the file as it is (an override
+// copied by a build that wrote one, or by hand).
+func staticProblems(name string, src []byte) []Problem {
+	if baseLine.Match(src) {
+		return []Problem{{File: name, Line: 1, Msg: "starts with a template comment ({{/* monopanel-base … */}}), which reaches the file as it is: the panel writes " + name + " without rendering it; a fresh copy (mp config templates copy " + name + " --force) starts with a " + staticComment + " line instead"}}
+	}
+	return nil
 }
 
 // Override is a file in the override directory that replaces a built-in
@@ -120,6 +159,20 @@ func (r *Renderer) Overrides() (list []Override, unused []string, err error) {
 	if r.overrideDir == "" {
 		return nil, nil, nil
 	}
+	// A directory the panel cannot read is no "no overrides": Source falls
+	// back to the built-ins without a word, whatever the files in it say.
+	dir, err := os.Open(r.overrideDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	_, err = dir.Readdirnames(1)
+	dir.Close()
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, nil, fmt.Errorf("%s: %w", r.overrideDir, err)
+	}
 	names, err := r.List()
 	if err != nil {
 		return nil, nil, err
@@ -144,6 +197,11 @@ func (r *Renderer) Overrides() (list []Override, unused []string, err error) {
 			sum, _ := r.BuiltinSum(name)
 			o.BaseChanged = o.Base.SHA256 != sum
 		}
+		if isStatic(name) {
+			for _, pr := range staticProblems(name, src) {
+				o.Problems = append(o.Problems, pr.String())
+			}
+		}
 		for _, root := range rootsOf(name) {
 			ps, ok := checked[root]
 			if !ok {
@@ -153,10 +211,9 @@ func (r *Renderer) Overrides() (list []Override, unused []string, err error) {
 				checked[root] = ps
 			}
 			for _, pr := range ps {
-				// A problem in the override's own file is its own; one in a
-				// built-in file of the set (a block it no longer defines,
-				// called from there) is down to the overrides of the set.
-				if pr.File == name || !r.overridden(pr.File) {
+				// A problem in the override's own file is its own; a block
+				// nothing defines is down to every override of the set.
+				if slices.Contains(r.Culprits(root, pr), name) {
 					o.Problems = append(o.Problems, pr.String())
 				}
 			}
@@ -184,10 +241,62 @@ func (r *Renderer) Overrides() (list []Override, unused []string, err error) {
 	return list, unused, err
 }
 
+// OverridesSum is a fingerprint of the override files in place — which
+// templates they replace and what they hold — "" when there are none. A
+// verdict on the overrides (the update's check) stands while it is the same.
+func (r *Renderer) OverridesSum() string {
+	if r.overrideDir == "" {
+		return ""
+	}
+	names, err := r.List()
+	if err != nil {
+		return ""
+	}
+	h := sha256.New()
+	n := 0
+	for _, name := range names {
+		p := r.overridePath(name)
+		st, err := os.Stat(p)
+		if err != nil || !st.Mode().IsRegular() {
+			continue
+		}
+		n++
+		src, err := os.ReadFile(p)
+		if err != nil {
+			fmt.Fprintf(h, "%s unreadable\n", name)
+			continue
+		}
+		sum := sha256.Sum256(src)
+		fmt.Fprintf(h, "%s %x\n", name, sum)
+	}
+	if n == 0 {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // overridden tells whether name is read from the override directory.
 func (r *Renderer) overridden(name string) bool {
 	_, ok, _ := r.Source(name)
 	return ok
+}
+
+// Culprits are the overrides a problem Check found for the template root
+// is down to: the override of the file it is in; for a block called that
+// nothing defines, or one in a built-in file of root's set, every override
+// of the set — any of them may be the one that no longer defines the block.
+func (r *Renderer) Culprits(root string, p Problem) []string {
+	if !p.Undefined && r.overridden(p.File) {
+		return []string{p.File}
+	}
+	set, _ := r.Set(root)
+	var out []string
+	for _, f := range append([]string{root}, set...) {
+		if r.overridden(f) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func uniq(in []string) []string {

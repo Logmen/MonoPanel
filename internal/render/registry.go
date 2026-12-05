@@ -68,8 +68,14 @@ var models = map[string]model{
 
 // static are the files the panel writes as they are (Snippets, Source):
 // an override replaces them whole, and nothing in them refers to a model.
-// An entry ending in "/" stands for every file of that directory.
+// An entry ending in "/" stands for every file of that directory. Each is
+// in a format where a line that starts with staticComment is a comment —
+// nginx's, fail2ban's filters (configparser), systemd's units — which an
+// override's base line is (a test holds new ones to that).
 var static = []string{"fail2ban/filter-monopanel.conf", "nginx/snippets/", "systemd/monopanel-php-fpm@.service"}
+
+// staticComment starts a comment line in every static file.
+const staticComment = "#"
 
 // DataType is the name of the type the panel renders a template with, e.g.
 // render.Postfix; "" for a file that is no template of its own.

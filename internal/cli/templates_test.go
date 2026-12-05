@@ -56,6 +56,10 @@ func TestTemplatesCopyDiffRm(t *testing.T) {
 	cfg, dir := templatesHost(t)
 	const name = "mail/main.cf.tmpl"
 	p := filepath.Join(dir, "mail", "main.cf.tmpl")
+	var chowned []string
+	was := chownDir
+	chownDir = func(d string, uid, gid int) error { chowned = append(chowned, d); return was(d, uid, gid) }
+	t.Cleanup(func() { chownDir = was })
 	out, err := mp(t, "", "--config", cfg, "config", "templates", "copy", name)
 	if err != nil || !strings.HasPrefix(out, p+": a copy of the built-in "+name+" ("+buildinfo.Version+")") {
 		t.Fatalf("copy: %v\n%s", err, out)
@@ -76,6 +80,12 @@ func TestTemplatesCopyDiffRm(t *testing.T) {
 		if st, _ := os.Stat(d); st == nil || st.Mode().Perm() != 0o750 {
 			t.Fatalf("%s: %v", d, st)
 		}
+	}
+	// templates_dir was not there: copy made it, and it is the service
+	// group's to read like the directories in it — the panel could not read
+	// a root:root one.
+	if strings.Join(chowned, " ") != filepath.Dir(p)+" "+dir {
+		t.Fatalf("chowned: %v", chowned)
 	}
 	if st, _ := os.Stat(p); st.Mode().Perm() != 0o640 {
 		t.Fatalf("mode %v", st.Mode())
@@ -160,6 +170,29 @@ func TestTemplatesCopyDiffRm(t *testing.T) {
 	}
 	if _, err := os.Stat(p); !os.IsNotExist(err) {
 		t.Fatal("copy as a user wrote the file")
+	}
+}
+
+// A static file's copy starts with a # line, which the file keeps (the
+// panel writes it without rendering it); diff of it says it is this
+// version's built-in.
+func TestTemplatesCopyStatic(t *testing.T) {
+	cfg, dir := templatesHost(t)
+	const name = "nginx/snippets/ssl.conf"
+	if out, err := mp(t, "", "--config", cfg, "config", "templates", "copy", name); err != nil {
+		t.Fatalf("copy: %v\n%s", err, out)
+	}
+	body, err := os.ReadFile(filepath.Join(dir, "nginx", "snippets", "ssl.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum, _ := render.New("").BuiltinSum(name)
+	if !strings.HasPrefix(string(body), "# monopanel-base: "+name+" "+buildinfo.Version+" sha256:"+sum+"\n") || strings.Contains(string(body), "{{") {
+		t.Fatalf("the copy: %q", strings.SplitN(string(body), "\n", 2)[0])
+	}
+	out, err := mp(t, "", "--config", cfg, "config", "templates", "diff", name)
+	if err != nil || !strings.HasPrefix(out, "# copied from this version's built-in") || !strings.Contains(out, "# the same as the built-in") {
+		t.Fatalf("diff: %v\n%s", err, out)
 	}
 }
 

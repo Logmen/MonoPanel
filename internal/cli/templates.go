@@ -163,14 +163,18 @@ func templateCopyCmd() *cobra.Command {
 	var force bool
 	c := &cobra.Command{Use: "copy <template>", Short: T("сделать переопределение из встроенного шаблона", "make an override from the built-in template"),
 		Long: T(`Копирует встроенный шаблон этой версии в templates_dir — с этого момента панель рендерит копию. Первая строка копии
-— комментарий шаблона, которого нет в готовом файле: {{/* monopanel-base: <шаблон> <версия> sha256:… */ -}}. По нему
-mp doctor и mp config templates видят, что встроенный шаблон с тех пор изменился, а mp config templates diff
-показывает как. Существующее переопределение не заменяется без --force. Только root на сервере, без API.
+— комментарий шаблона, которого нет в готовом файле: {{/* monopanel-base: <шаблон> <версия> sha256:… */ -}}; у файлов,
+которые панель пишет как есть, без рендера (nginx/snippets/*, fail2ban/filter-monopanel.conf), — комментарий самого
+файла: # monopanel-base: …. По ней mp doctor и mp config templates видят, что встроенный шаблон с тех пор изменился,
+а mp config templates diff показывает как. Существующее переопределение не заменяется без --force. Только root
+на сервере, без API.
 
 Правка вступает в силу при следующем применении того, что шаблон настраивает (mp mail apply, mp site apply …).`, `Copies this version's built-in template into templates_dir — from then on the panel renders the copy. Its first line is
-a template comment that never reaches the rendered file: {{/* monopanel-base: <template> <version> sha256:… */ -}}. By
-it mp doctor and mp config templates see that the built-in has changed since, and mp config templates diff shows how.
-An existing override is not replaced without --force. Root on the server only, without the API.
+a template comment that never reaches the rendered file: {{/* monopanel-base: <template> <version> sha256:… */ -}}; for
+a file the panel writes as it is, without rendering it (nginx/snippets/*, fail2ban/filter-monopanel.conf), a comment of
+the file's own: # monopanel-base: …. By it mp doctor and mp config templates see that the built-in has changed since,
+and mp config templates diff shows how. An existing override is not replaced without --force. Root on the server only,
+without the API.
 
 A change takes effect at the next apply of what the template configures (mp mail apply, mp site apply …).`),
 		Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -207,15 +211,20 @@ A change takes effect at the next apply of what the template configures (mp mail
 // overrideUID owns what copy writes: root (tests run as themselves).
 var overrideUID = func() int { return 0 }
 
+// chownDir gives a directory copy made its owner; tests see it.
+var chownDir = os.Chown
+
 // writeOverride writes an override as copy makes it: the directories on
-// the way 0750 root:<service group>, the file 0640 root:<service group> —
-// the panel reads it, nobody else needs to — through a temporary file and a
-// rename, with the SELinux label of its place.
+// the way — templates_dir itself too, when it is not there yet (a
+// templates_dir of config.yaml's own) — 0750 root:<service group>, the file
+// 0640 root:<service group> — the panel reads it, nobody else needs to —
+// through a temporary file and a rename, with the SELinux label of its
+// place.
 func writeOverride(cmd *cobra.Command, cfg config.Config, dst string, body []byte) error {
 	uid, gid := overrideUID(), serviceGID(cfg)
 	root := filepath.Clean(cfg.TemplatesDir)
 	var made []string
-	for d := filepath.Dir(dst); d != root && strings.HasPrefix(d, root+string(filepath.Separator)); d = filepath.Dir(d) {
+	for d := filepath.Dir(dst); d == root || strings.HasPrefix(d, root+string(filepath.Separator)); d = filepath.Dir(d) {
 		if _, err := os.Lstat(d); err == nil {
 			break
 		}
@@ -225,7 +234,7 @@ func writeOverride(cmd *cobra.Command, cfg config.Config, dst string, body []byt
 		return err
 	}
 	for _, d := range made {
-		if err := os.Chown(d, uid, gid); err != nil {
+		if err := chownDir(d, uid, gid); err != nil {
 			return err
 		}
 		restoreconFile(cmd.Context(), d)

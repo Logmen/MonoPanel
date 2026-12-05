@@ -151,7 +151,7 @@ func (s *Server) updateStatus(ctx context.Context, c updateConfig) apitypes.Upda
 		}
 		out.LastAttempt = a
 	}
-	if r := refusedRelease(c); r != nil {
+	if r := s.standingRefusal(c); r != nil {
 		out.TemplatesRefused = &apitypes.UpdateRefusal{Version: r.Version, At: r.At, Problems: r.Problems}
 	}
 	_ = ctx
@@ -533,6 +533,14 @@ func (s *Server) updateTick(ctx context.Context) {
 	}
 	if st, err := updater.ReadState(s.cfg.UpdatesDir()); err == nil && retryReinstalls(st) && updater.Version(st.To) == updater.Version(rel.Version) {
 		s.log.Warn("the automatic update leaves this version alone: its last install rolled back (mp update apply installs it again)", "version", rel.Version, "err", st.Error)
+		return
+	}
+	// Refused for overrides that do not fit it, the release stays refused
+	// until they change: another try would download it, run the same check
+	// and fail the same way, every day. An administrator's mp update apply
+	// checks again, or installs anyway with --force-templates.
+	if r := s.standingRefusal(c); r != nil && updater.Version(r.Version) == updater.Version(rel.Version) {
+		s.log.Warn("the automatic update leaves this version alone: template overrides do not fit it (mp update apply --force-templates installs it anyway); it tries again once they change", "version", rel.Version, "problems", strings.Join(r.Problems, "; "))
 		return
 	}
 	if _, err := s.jobs.Enqueue(ctx, "panel.update", panelUpdatePayload{},

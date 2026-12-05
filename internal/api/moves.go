@@ -304,6 +304,15 @@ func (s *Server) siteLogsLabelled(ctx context.Context) bool {
 // siteTemplates are the templates a site's apply renders.
 var siteTemplates = []string{"nginx/site.conf.tmpl", "nginx/site-suspended.conf.tmpl", "php-fpm/pool.conf.tmpl", "apache/site.conf.tmpl", "apache/account.conf.tmpl"}
 
+// siteOverrideMisfit says what an override of a site's templates that does
+// not fit this version does to the sites (overrideMisfit's name and why):
+// the apply of each site that renders it fails — every site for a server
+// block, those with the preset for a preset, those in Apache mode for
+// Apache's templates.
+func siteOverrideMisfit(name, why string) string {
+	return "the site.apply of every site rendered with it fails: " + why + "; port it (mp config templates diff " + name + "), then mp site apply <domain>"
+}
+
 // siteLogsCheck is the doctor's word on the move of the site logs: the sites
 // that still log into their accounts' data/logs, and why. The rotation and
 // fail2ban do not cover those logs, and the agent would not let them: root
@@ -364,7 +373,7 @@ func (s *Server) siteLogsCheck(ctx context.Context) *apitypes.Check {
 	// fails every try: no wait, a failure, and the override named.
 	if name, why := s.overrideMisfit(siteTemplates...); why != "" {
 		c.Status = "fail"
-		c.Detail = "every site.apply fails: " + why + "; port it (mp config templates diff " + name + "), then mp site apply <domain>. " + c.Detail
+		c.Detail = siteOverrideMisfit(name, why) + ". " + c.Detail
 	}
 	return &c
 }

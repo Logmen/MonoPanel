@@ -911,6 +911,14 @@ func TestDoctorDuringTheApacheMove(t *testing.T) {
 	if c := got["service apache2.service"]; c.Status != "warn" || !strings.Contains(c.Detail, "the move of the upgrade: not tried yet") {
 		t.Errorf("the shared Apache running: %+v", c)
 	}
+	// An override of a site's template that does not fit this version fails
+	// every try of the move: a failure, the override named.
+	p := f.override("apache/site.conf.tmpl", builtin(t, f.s.render, "apache/site.conf.tmpl")+"# {{ .Domian }}\n")
+	if c := checks()["apache move"]; c.Status != "fail" || !strings.HasPrefix(c.Detail, "the site.apply of every site rendered with it fails: the override "+p+" does not fit this version (apache/site.conf.tmpl:") ||
+		!strings.Contains(c.Detail, "field .Domian does not exist in render.Site); port it (mp config templates diff apache/site.conf.tmpl), then mp site apply <domain>; waits for the move: the shared apache2.service still serves c.example.com") {
+		t.Errorf("an override that does not fit: %+v", c)
+	}
+	os.Remove(p)
 	for _, state := range []string{"enabled", "disabled"} {
 		f.agent.ActiveState = map[string]string{"apache2.service": "failed"}
 		f.agent.UnitFileState = map[string]string{"apache2.service": state}

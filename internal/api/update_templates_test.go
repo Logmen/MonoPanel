@@ -134,6 +134,23 @@ func TestUpdateRefusesAnOverrideThatDoesNotFit(t *testing.T) {
 	if got := f.doctorCheck("update"); !strings.HasPrefix(got, "warn: version 9.9.9 is not installed: template overrides do not fit it (mail/main.cf.tmpl:1: field .Milters") || !strings.Contains(got, "mp update apply --force-templates") {
 		t.Fatalf("doctor: %q", got)
 	}
+	// Changed since (ported, say), the overrides are not what was refused:
+	// the next check tells; as they were, the refusal is back.
+	f.override("mail/main.cf.tmpl", "smtpd_milters = {{ .Milters }}\n# ported\n")
+	st = apitypes.UpdateStatus{}
+	f.call(http.MethodGet, "/system/update", nil, http.StatusOK, &st)
+	if st.TemplatesRefused != nil {
+		t.Fatalf("a refusal of other overrides: %+v", st.TemplatesRefused)
+	}
+	if got := f.doctorCheck("update"); strings.Contains(got, "not installed") {
+		t.Fatalf("doctor, the overrides changed: %q", got)
+	}
+	f.override("mail/main.cf.tmpl", "smtpd_milters = {{ .Milters }}\n")
+	st = apitypes.UpdateStatus{}
+	f.call(http.MethodGet, "/system/update", nil, http.StatusOK, &st)
+	if st.TemplatesRefused == nil {
+		t.Fatal("the same overrides, the same refusal")
+	}
 	// A version named on the command line is named in the advice too.
 	if job := f.applyUpdate(map[string]any{"version": "9.9.9"}); !strings.HasSuffix(job.Error, "install anyway: mp update apply --version 9.9.9 --force-templates") {
 		t.Fatalf("with --version: %s", job.Error)
@@ -153,6 +170,9 @@ func TestUpdateRefusesAnOverrideThatDoesNotFit(t *testing.T) {
 	f.call(http.MethodGet, "/system/update", nil, http.StatusOK, &st)
 	if st.TemplatesRefused != nil {
 		t.Fatalf("the refusal outlived the forced install: %+v", st.TemplatesRefused)
+	}
+	if r := f.s.loadUpdateConfig(f.ctx).Refused; r != nil {
+		t.Fatalf("the forced install leaves the refusal stored: %+v", r)
 	}
 	entries, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Action: "update.apply", Limit: 1})
 	if len(entries) != 1 || !strings.Contains(fmt.Sprint(entries[0].Details), "force_templates") {
@@ -218,28 +238,94 @@ func TestUpdateWithoutOverridesRunsNoCheck(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() { extractPanelBinary = was })
+	// A refusal of before is history once no override is left.
+	f.s.recordRefusal(f.ctx, &updateRefusal{Version: "9.9.9", Problems: []string{"mail/main.cf.tmpl:1: x"}, Overrides: "gone"})
 	if job := f.applyUpdate(map[string]any{}); job.Status != store.JobDone {
 		t.Fatalf("update failed: %s", job.Error)
+	}
+	if r := f.s.loadUpdateConfig(f.ctx).Refused; r != nil {
+		t.Fatalf("the refusal outlived the overrides: %+v", r)
+	}
+}
+
+// An override that does not fit the version that runs either fails every
+// render of it already: the release cannot break it more, and is no reason
+// to refuse it (it may fix something else); the log names it. One that
+// fits now and not the release still refuses it, alone named.
+func TestUpdateIgnoresAMisfitTheRunningVersionHasToo(t *testing.T) {
+	f, _ := updateWithOverride(t)
+	broken := f.override("mail/main.cf.tmpl", milterOverride(t, f.s.render))
+	fakeTarget(t, reportOf(t, "9.9.9", render.Override{Name: "mail/main.cf.tmpl", Path: broken, Problems: []string{"mail/main.cf.tmpl:101: field .Milter does not exist in render.Postfix"}}))
+	if job := f.applyUpdate(map[string]any{}); job.Status != store.JobDone {
+		t.Fatalf("a misfit the running version has too stopped the update: %s", job.Error)
+	}
+	if _, ok := f.agent.LastCall("/v1/panel/install"); !ok {
+		t.Fatal("the package was not installed")
+	}
+	if log := f.lastJobLog("panel.update"); !strings.Contains(log, "mail/main.cf.tmpl (override "+broken+") does not fit 9.9.9, nor "+buildinfo.Version+", the version that runs (mail/main.cf.tmpl:101: field .Milter does not exist in render.Postfix): it fails to render already") ||
+		strings.Contains(log, "template overrides: the 1 in") {
+		t.Fatalf("log: %s", log)
+	}
+
+	pool := f.override("php-fpm/pool.conf.tmpl", builtin(t, f.s.render, "php-fpm/pool.conf.tmpl"))
+	fakeTarget(t, reportOf(t, "9.9.9",
+		render.Override{Name: "mail/main.cf.tmpl", Path: broken, Problems: []string{"mail/main.cf.tmpl:101: field .Milter does not exist in render.Postfix"}},
+		render.Override{Name: "php-fpm/pool.conf.tmpl", Path: pool, Problems: []string{"php-fpm/pool.conf.tmpl:3: field .Name does not exist in render.Pool"}}))
+	job := f.applyUpdate(map[string]any{})
+	if job.Status != store.JobFailed || !strings.HasPrefix(job.Error, "9.9.9 is not installed: the template override "+pool+" does not fit it (php-fpm/pool.conf.tmpl:3: field .Name does not exist in render.Pool); port") {
+		t.Fatalf("a new misfit: %s %s", job.Status, job.Error)
+	}
+	var st apitypes.UpdateStatus
+	f.call(http.MethodGet, "/system/update", nil, http.StatusOK, &st)
+	if r := st.TemplatesRefused; r == nil || strings.Join(r.Problems, "|") != "php-fpm/pool.conf.tmpl:3: field .Name does not exist in render.Pool" {
+		t.Fatalf("status: %+v", st.TemplatesRefused)
 	}
 }
 
 // The automatic update never forces: its job carries no force_templates.
+// Refused, the release is left alone while the overrides stay as they
+// were — another try would download it and fail the same way every day —
+// and tried again once they change.
 func TestScheduledUpdateNeverForces(t *testing.T) {
 	f, _ := updateWithOverride(t)
 	fakeTarget(t, reportOf(t, "9.9.9", render.Override{Name: "mail/main.cf.tmpl", Path: "x", Problems: []string{"x:1: field .Milters does not exist in render.Postfix"}}))
-	c := f.s.loadUpdateConfig(f.ctx)
-	c.AutoApply = true
-	c.CheckedAt = nil
-	if err := f.s.saveUpdateConfig(f.ctx, c); err != nil {
-		t.Fatal(err)
+	tick := func() {
+		t.Helper()
+		c := f.s.loadUpdateConfig(f.ctx)
+		c.AutoApply = true
+		c.CheckedAt = nil
+		if err := f.s.saveUpdateConfig(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		f.s.updateTick(f.ctx)
 	}
-	f.s.updateTick(f.ctx)
+	updates := func() int {
+		t.Helper()
+		list, err := f.db.ListJobsFiltered(f.ctx, store.JobFilter{Type: "panel.update", Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(list)
+	}
+	// A refusal of another release holds nothing back.
+	f.s.recordRefusal(f.ctx, &updateRefusal{Version: "9.9.8", Problems: []string{"x"}, Overrides: f.s.render.OverridesSum()})
+	tick()
 	job := f.waitJobOfType("panel.update")
 	if job.Status != store.JobFailed || !strings.Contains(job.Error, "is not installed: the template override x does not fit it") {
 		t.Fatalf("the automatic update: %s %s", job.Status, job.Error)
 	}
 	if strings.Contains(string(job.Payload), "force") {
 		t.Fatalf("the scheduler forced: %s", job.Payload)
+	}
+	tick()
+	if n := updates(); n != 1 {
+		t.Fatalf("the refused release was tried again with the same overrides: %d jobs", n)
+	}
+	// Ported: the next check tries again.
+	f.override("mail/main.cf.tmpl", "smtpd_milters = {{ .Milters }}\n# ported\n")
+	tick()
+	if n := updates(); n != 2 {
+		t.Fatalf("the overrides changed, yet no new try: %d jobs", n)
 	}
 }
 
@@ -378,8 +464,19 @@ func TestDoctorNamesTheRefusalWithTheBuiltInRepository(t *testing.T) {
 	if got := f.doctorCheck("update"); got != "" {
 		t.Fatalf("no repository, nothing refused: %q", got)
 	}
-	f.s.recordRefusal(f.ctx, &updateRefusal{Version: "999.0.0", Problems: []string{"mail/main.cf.tmpl:101: field .Milter does not exist in render.Postfix"}})
+	f.override("mail/main.cf.tmpl", milterOverride(t, f.s.render))
+	f.s.recordRefusal(f.ctx, &updateRefusal{Version: "999.0.0", Problems: []string{"mail/main.cf.tmpl:101: field .Milter does not exist in render.Postfix"}, Overrides: f.s.render.OverridesSum()})
 	if got := f.doctorCheck("update"); got != "warn: version 999.0.0 is not installed: template overrides do not fit it (mail/main.cf.tmpl:101: field .Milter does not exist in render.Postfix); port them (mp config templates diff <name>) or install anyway: mp update apply --force-templates" {
 		t.Fatalf("refused: %q", got)
+	}
+	// Removed (mp config templates rm): nothing is refused any more.
+	os.Remove(filepath.Join(f.s.cfg.TemplatesDir, "mail", "main.cf.tmpl"))
+	if got := f.doctorCheck("update"); got != "" {
+		t.Fatalf("the override removed: %q", got)
+	}
+	// A refusal that does not say what it read stands for nothing.
+	f.s.recordRefusal(f.ctx, &updateRefusal{Version: "999.0.0", Problems: []string{"x"}})
+	if got := f.doctorCheck("update"); got != "" {
+		t.Fatalf("a refusal of no overrides: %q", got)
 	}
 }

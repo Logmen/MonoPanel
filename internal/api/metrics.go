@@ -594,7 +594,7 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	// A release the check before the install refused is named whatever the
 	// repository (the built-in one too, which the other lines leave out).
 	uc := s.loadUpdateConfig(actx)
-	switch r := refusedRelease(uc); {
+	switch r := s.standingRefusal(uc); {
 	case r != nil:
 		add(check("update", "warn", fmt.Sprintf("version %s is not installed: template overrides do not fit it (%s); port them (mp config templates diff <name>) or install anyway: mp update apply --force-templates", r.Version, strings.Join(shortList(r.Problems, 3), "; "))))
 	case uc.Repo == "":

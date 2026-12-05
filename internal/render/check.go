@@ -19,6 +19,9 @@ type Problem struct {
 	File string // the template file, e.g. mail/main.cf.tmpl
 	Line int    // 0 when the parser gives none
 	Msg  string
+	// Undefined: a block called that nothing defines — found where it is
+	// called, down to whichever file of the set no longer defines it.
+	Undefined bool
 }
 
 func (p Problem) String() string {
@@ -42,6 +45,11 @@ func (r *Renderer) Check(name string) ([]Problem, error) {
 		return nil, err
 	}
 	var out []Problem
+	if isStatic(name) {
+		if src, override, err := r.Source(name); err == nil && override {
+			out = append(out, staticProblems(name, src)...)
+		}
+	}
 	for _, root := range rootsOf(name) {
 		ps, err := r.checkRoot(root)
 		if err != nil {
@@ -59,7 +67,7 @@ func (r *Renderer) checkRoot(root string) ([]Problem, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &checker{funcs: r.funcs, files: map[string]string{}, seen: map[string]bool{}}
+	c := newChecker(nil, r.funcs)
 	var t *template.Template
 	for i, name := range append([]string{root}, set...) {
 		src, _, err := r.Source(name)
@@ -82,8 +90,7 @@ func (r *Renderer) checkRoot(root string) ([]Problem, error) {
 	if c.set == nil || c.set.Tree == nil {
 		return []Problem{{File: root, Msg: "defines nothing to render"}}, nil
 	}
-	c.walk(c.set.Tree, c.set.Root, m.data, vars{"$": m.data})
-	return c.out, nil
+	return c.run(m.data), nil
 }
 
 var parseLine = regexp.MustCompile(`^template: [^:]*:(\d+):\s*(.*)$`)
@@ -110,13 +117,40 @@ func dedupe(in []Problem) []Problem {
 	return out
 }
 
-// vars are the template variables in scope and their types (nil: unknown).
-type vars map[string]reflect.Type
+// vars are the template variables in scope, each a cell that holds the
+// type the walk knows it by (nil: unknown). A nested scope (copy) shares
+// the cells of its enclosing one: an assignment ($x = …) inside if, with or
+// range changes the variable of the scope that declared it, as
+// text/template does, while a declaration ($x := …) makes a new one that
+// lives to the end of its block.
+type vars map[string]*cell
+
+type cell struct{ t reflect.Type }
 
 func (v vars) copy() vars {
 	out := make(vars, len(v))
-	for k, t := range v {
-		out[k] = t
+	for k, c := range v {
+		out[k] = c
+	}
+	return out
+}
+
+func (v vars) declare(name string, t reflect.Type) { v[name] = &cell{t} }
+
+// assign gives a variable another value of type t. The block it happens in
+// may not run, or run again: from here on the variable may hold either
+// type, and two types make it unknown.
+func (v vars) assign(name string, t reflect.Type) {
+	if c, ok := v[name]; ok && c.t != t {
+		c.t = nil
+	}
+}
+
+// cells are the variables of a scope, for loop to see them change.
+func (v vars) cells() []*cell {
+	out := make([]*cell, 0, len(v))
+	for _, c := range v {
+		out = append(out, c)
 	}
 	return out
 }
@@ -126,13 +160,27 @@ type checker struct {
 	funcs template.FuncMap
 	files map[string]string // a file's base name (the parse name) → its template name
 	seen  map[string]bool   // block + type already walked: a recursive block ends
+	quiet int               // > 0: a walk that only settles the variables (loop) and reports nothing
 	out   []Problem
+}
+
+func newChecker(set *template.Template, funcs template.FuncMap) *checker {
+	return &checker{set: set, funcs: funcs, files: map[string]string{}, seen: map[string]bool{}}
+}
+
+// run checks the template the checker was made with against data.
+func (c *checker) run(data reflect.Type) []Problem {
+	c.walk(c.set.Tree, c.set.Root, data, vars{"$": &cell{data}})
+	return c.out
 }
 
 var stringType = reflect.TypeFor[string]()
 
 // report adds a problem at node n of tree.
 func (c *checker) report(tree *parse.Tree, n parse.Node, msg string) {
+	if c.quiet > 0 {
+		return
+	}
 	p := Problem{File: tree.ParseName, Msg: msg}
 	if loc, _ := tree.ErrorContext(n); loc != "" {
 		// name:line:col
@@ -159,39 +207,58 @@ func (c *checker) walk(tree *parse.Tree, node parse.Node, dot reflect.Type, vs v
 			c.walk(tree, x, dot, vs)
 		}
 	case *parse.ActionNode:
-		t := c.pipe(tree, n.Pipe, dot, vs)
-		declare(n.Pipe, t, vs)
+		// What it declares lives to the end of the enclosing block.
+		c.pipe(tree, n.Pipe, dot, vs)
 	case *parse.IfNode:
+		// The variables the condition declares are seen by both branches.
 		in := vs.copy()
-		t := c.pipe(tree, n.Pipe, dot, in)
-		declare(n.Pipe, t, in)
-		c.walk(tree, n.List, dot, in)
-		c.walk(tree, n.ElseList, dot, vs.copy())
+		c.pipe(tree, n.Pipe, dot, in)
+		c.walk(tree, n.List, dot, in.copy())
+		c.walk(tree, n.ElseList, dot, in.copy())
 	case *parse.WithNode:
 		in := vs.copy()
 		t := c.pipe(tree, n.Pipe, dot, in)
-		declare(n.Pipe, t, in)
-		c.walk(tree, n.List, t, in)
-		c.walk(tree, n.ElseList, dot, vs.copy())
+		c.walk(tree, n.List, t, in.copy())
+		c.walk(tree, n.ElseList, dot, in.copy())
 	case *parse.RangeNode:
+		// The variables the pipeline declares hold the value ranged over
+		// (what the else branch sees: nothing to range over); in the body,
+		// each iteration's index and element.
 		in := vs.copy()
 		key, elem := rangeTypes(c.pipe(tree, n.Pipe, dot, in))
-		switch len(n.Pipe.Decl) {
-		case 1:
-			in[n.Pipe.Decl[0].Ident[0]] = elem
-		case 2:
-			in[n.Pipe.Decl[0].Ident[0]], in[n.Pipe.Decl[1].Ident[0]] = key, elem
+		vals := []reflect.Type{elem}
+		if len(n.Pipe.Decl) == 2 {
+			vals = []reflect.Type{key, elem}
 		}
-		c.walk(tree, n.List, elem, in)
-		c.walk(tree, n.ElseList, dot, vs.copy())
+		body := func() vars {
+			b := in.copy()
+			for i, d := range n.Pipe.Decl {
+				if n.Pipe.IsAssign {
+					b.assign(d.Ident[0], vals[i])
+				} else {
+					b.declare(d.Ident[0], vals[i])
+				}
+			}
+			return b
+		}
+		c.loop(tree, n.List, elem, in, body)
+		c.walk(tree, n.ElseList, dot, in.copy())
 	case *parse.TemplateNode:
 		var t reflect.Type
 		if n.Pipe != nil {
-			t = c.pipe(tree, n.Pipe, dot, vs.copy())
+			t = c.pipe(tree, n.Pipe, dot, vs)
 		}
 		block := c.set.Lookup(n.Name)
 		if block == nil || block.Tree == nil {
 			c.report(tree, n, fmt.Sprintf("template %q is not defined", n.Name))
+			if c.quiet == 0 {
+				c.out[len(c.out)-1].Undefined = true
+			}
+			return
+		}
+		// A block has variables of its own: a quiet walk, which only
+		// settles the caller's, has no reason to go in.
+		if c.quiet > 0 {
 			return
 		}
 		key := n.Name + "\x00" + typeKey(t)
@@ -199,24 +266,83 @@ func (c *checker) walk(tree *parse.Tree, node parse.Node, dot reflect.Type, vs v
 			return
 		}
 		c.seen[key] = true
-		c.walk(block.Tree, block.Root, t, vars{"$": t})
+		c.walk(block.Tree, block.Root, t, vars{"$": &cell{t}})
 	}
 }
 
-// declare gives the variables a pipeline declares (or assigns) its type.
-func declare(p *parse.PipeNode, t reflect.Type, vs vars) {
-	if p == nil {
+// loop walks the body of a range. A variable of an enclosing scope that the
+// body assigns holds, from the second iteration on, what the previous one
+// gave it — the element of the last iteration seen by the first lines of the
+// next: the body is walked quietly until the enclosing variables settle, and
+// then once to report. They only ever go from a type to unknown, so that
+// ends.
+func (c *checker) loop(tree *parse.Tree, list *parse.ListNode, elem reflect.Type, outer vars, body func() vars) {
+	if list == nil {
 		return
 	}
-	for _, d := range p.Decl {
-		name := d.Ident[0]
-		if p.IsAssign {
-			if was, ok := vs[name]; ok && was != t {
-				t = nil // assigned another type: no longer followed
+	if assigns(list) {
+		cells := outer.cells()
+		for {
+			before := make([]reflect.Type, len(cells))
+			for i, cl := range cells {
+				before[i] = cl.t
+			}
+			c.quiet++
+			c.walk(tree, list, elem, body())
+			c.quiet--
+			changed := false
+			for i, cl := range cells {
+				changed = changed || cl.t != before[i]
+			}
+			if !changed {
+				break
 			}
 		}
-		vs[name] = t
 	}
+	c.walk(tree, list, elem, body())
+}
+
+// assigns tells whether a list assigns a variable anywhere in it (not in
+// the blocks it calls: they have variables of their own).
+func assigns(n parse.Node) bool {
+	switch n := n.(type) {
+	case *parse.ListNode:
+		if n == nil {
+			return false
+		}
+		for _, x := range n.Nodes {
+			if assigns(x) {
+				return true
+			}
+		}
+	case *parse.ActionNode:
+		return assigns(n.Pipe)
+	case *parse.IfNode:
+		return assigns(n.Pipe) || assigns(n.List) || assigns(n.ElseList)
+	case *parse.WithNode:
+		return assigns(n.Pipe) || assigns(n.List) || assigns(n.ElseList)
+	case *parse.RangeNode:
+		return assigns(n.Pipe) || assigns(n.List) || assigns(n.ElseList)
+	case *parse.TemplateNode:
+		return assigns(n.Pipe)
+	case *parse.PipeNode:
+		if n == nil {
+			return false
+		}
+		if n.IsAssign {
+			return true
+		}
+		for _, cmd := range n.Cmds {
+			for _, a := range cmd.Args {
+				if assigns(a) {
+					return true
+				}
+			}
+		}
+	case *parse.ChainNode:
+		return assigns(n.Node)
+	}
+	return false
 }
 
 func typeKey(t reflect.Type) string {
@@ -249,7 +375,8 @@ func rangeTypes(t reflect.Type) (key, elem reflect.Type) {
 	return nil, nil
 }
 
-// pipe is the type of a pipeline's value: its last command's.
+// pipe is the type of a pipeline's value: its last command's. The
+// variables it declares go into vs, those it assigns change there.
 func (c *checker) pipe(tree *parse.Tree, p *parse.PipeNode, dot reflect.Type, vs vars) reflect.Type {
 	if p == nil {
 		return nil
@@ -257,6 +384,13 @@ func (c *checker) pipe(tree *parse.Tree, p *parse.PipeNode, dot reflect.Type, vs
 	var t reflect.Type
 	for _, cmd := range p.Cmds {
 		t = c.command(tree, cmd, dot, vs)
+	}
+	for _, d := range p.Decl {
+		if p.IsAssign {
+			vs.assign(d.Ident[0], t)
+		} else {
+			vs.declare(d.Ident[0], t)
+		}
 	}
 	return t
 }
@@ -283,15 +417,17 @@ func (c *checker) node(tree *parse.Tree, n parse.Node, dot reflect.Type, vs vars
 	case *parse.FieldNode:
 		return c.chain(tree, n, dot, n.Ident, "")
 	case *parse.VariableNode:
-		t, ok := vs[n.Ident[0]]
+		v, ok := vs[n.Ident[0]]
 		if !ok {
 			return nil
 		}
-		return c.chain(tree, n, t, n.Ident[1:], n.Ident[0])
+		return c.chain(tree, n, v.t, n.Ident[1:], n.Ident[0])
 	case *parse.ChainNode:
 		return c.chain(tree, n, c.node(tree, n.Node, dot, vs), n.Field, "")
 	case *parse.PipeNode:
-		return c.pipe(tree, n, dot, vs.copy())
+		// A parenthesized pipeline's variables are the action's, as
+		// text/template keeps them.
+		return c.pipe(tree, n, dot, vs)
 	case *parse.IdentifierNode:
 		return c.funcResult(n.Ident)
 	case *parse.StringNode:

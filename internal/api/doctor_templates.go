@@ -48,7 +48,7 @@ func (s *Server) templateChecks() []apitypes.Check {
 	for _, o := range list {
 		switch {
 		case o.Unreadable != "":
-			out = append(out, check("template "+o.Name, "warn", fmt.Sprintf("the override %s cannot be read by the panel (%s), so the built-in template is used: make it readable (chmod 0644) or remove it", o.Path, o.Unreadable)))
+			out = append(out, check("template "+o.Name, "warn", fmt.Sprintf("the override %s cannot be read by the panel (%s), so the built-in template is used: make it readable to the panel as mp config templates copy writes it (chown root:%s, chmod 0640) or remove it", o.Path, o.Unreadable, s.cfg.ServiceGroup)))
 		case len(o.Problems) > 0:
 			out = append(out, check("template "+o.Name, "fail", fmt.Sprintf("the override %s does not fit this version: %s — every render of it fails, and what it configures keeps the configuration it had; port it to this version's built-in (mp config templates diff %s) or remove it (mp config templates rm %s)",
 				o.Path, strings.Join(o.Problems, "; "), o.Name, o.Name)))
@@ -83,17 +83,33 @@ func (s *Server) templateChecks() []apitypes.Check {
 	return []apitypes.Check{check("templates", "ok", detail)}
 }
 
-// overrideMisfit is the first of these templates whose override does not
-// fit this version: its name, and "the override <path> does not fit this
-// version (<problem>)"; "" when each fits or is the built-in.
+// overrideMisfit is the first of these templates (each one the panel
+// renders) that an override keeps from rendering: the override's name, and
+// "the override <path> does not fit this version (<problem>)"; "" when
+// each fits or is the built-in. A problem in a built-in file of the
+// template's set (a block a preset's override no longer defines, called
+// from the built-in server block) is down to the overrides of the set,
+// which it names — not the built-in file it was found in.
 func (s *Server) overrideMisfit(names ...string) (name, why string) {
 	for _, n := range names {
 		ps, err := s.render.Check(n)
-		if err != nil || len(ps) == 0 {
+		if err != nil {
 			continue
 		}
-		file := ps[0].File
-		return file, fmt.Sprintf("the override %s does not fit this version (%s)", filepath.Join(s.cfg.TemplatesDir, filepath.FromSlash(file)), ps[0])
+		for _, pr := range ps {
+			culprits := s.render.Culprits(n, pr)
+			if len(culprits) == 0 {
+				continue
+			}
+			paths := make([]string, len(culprits))
+			for i, c := range culprits {
+				paths[i] = filepath.Join(s.cfg.TemplatesDir, filepath.FromSlash(c))
+			}
+			if len(paths) == 1 {
+				return culprits[0], fmt.Sprintf("the override %s does not fit this version (%s)", paths[0], pr)
+			}
+			return culprits[0], fmt.Sprintf("one of the overrides %s does not fit this version (%s)", strings.Join(paths, ", "), pr)
+		}
 	}
 	return "", ""
 }
