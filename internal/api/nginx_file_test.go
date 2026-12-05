@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -426,41 +428,120 @@ func TestWebmailPortClientGone(t *testing.T) {
 }
 
 // A mail change of a request runs to its end once the client left — the
-// render, and the audit entry — and its render gets its time once its turn
-// comes: a render it waited for does not eat it.
+// render, the audit entry — in every mail handler that renders, and what
+// follows the render gets its time from the render's end: a render the
+// request waited for its turn behind does not eat it, nor the render's own.
 func TestMailRequestRunsToItsEnd(t *testing.T) {
 	f := newMailFixture(t)
 	f.settle()
-	f.sendAndLeave(http.MethodPost, "/mail/domains", map[string]any{"name": "gone.example.com", "user": "alex"}, nil, func(p string, body []byte) bool {
-		return p == "/v1/config/apply" && strings.Contains(string(body), `"origin":"mail:data"`)
-	})
-	f.eventually("the mail change of a client that left was not rendered and audited", func() bool {
-		domains, _ := f.agent.File("/etc/postfix/monopanel/domains")
-		list, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Action: "mail.domain.create"})
-		return strings.Contains(domains, "gone.example.com") && len(list) == 1
-	})
-
-	f.sendAndLeave(http.MethodPut, "/mail/settings", map[string]any{"max_size_mb": 61}, nil, func(p string, body []byte) bool {
-		return p == "/v1/config/apply" && strings.Contains(string(body), `"origin":"mail:data"`)
-	})
-	f.eventually("the mail settings of a client that left were not rendered and audited", func() bool {
-		list, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Action: "mail.settings"})
-		return f.messageSizeLine() == "message_size_limit = 63963136" && len(list) == 1
-	})
-
-	f.agent.SetBefore(nil)
 	was := nginxRequestTimeout
 	nginxRequestTimeout = time.Second
-	t.Cleanup(func() { nginxRequestTimeout = was })
-	f.s.mailRenderMu.Lock()
-	go func() {
-		time.Sleep(1500 * time.Millisecond)
-		f.s.mailRenderMu.Unlock()
-	}()
-	f.call(http.MethodPost, "/mail/domains", map[string]any{"name": "late.example.com", "user": "alex"}, http.StatusCreated, nil)
-	if domains, _ := f.agent.File("/etc/postfix/monopanel/domains"); !strings.Contains(domains, "late.example.com") {
-		t.Errorf("not rendered:\n%s", domains)
+	t.Cleanup(func() {
+		nginxRequestTimeout = was
+		f.s.beforeMailRender = nil
+	})
+	audited := func(action string) int {
+		list, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Action: action})
+		n := 0
+		for _, e := range list {
+			if e.Action == action {
+				n++
+			}
+		}
+		return n
 	}
+	// hold has another render hold the turn for longer than the bound once
+	// the request waits for it; leave makes the request's client leave
+	// there (a page reloaded, a tab closed, Ctrl-C).
+	hold := func(leave context.CancelFunc) (waited chan struct{}) {
+		waited = make(chan struct{})
+		var once sync.Once
+		f.s.mailRenderMu.Lock()
+		f.s.beforeMailRender = func() {
+			once.Do(func() {
+				if leave != nil {
+					leave()
+				}
+				close(waited)
+			})
+		}
+		return waited
+	}
+	release := func(waited chan struct{}) {
+		select {
+		case <-waited:
+			time.Sleep(nginxRequestTimeout + 300*time.Millisecond)
+		case <-time.After(10 * time.Second):
+			t.Error("the request did not reach the render")
+		}
+		f.s.mailRenderMu.Unlock()
+	}
+	for _, step := range []struct {
+		method, path string
+		body         any
+		action       string
+	}{
+		{http.MethodPost, "/mail/domains", map[string]any{"name": "gone.example.com", "user": "alex"}, "mail.domain.create"},
+		{http.MethodPatch, "/mail/domains/gone.example.com", map[string]any{"lenient": true}, "mail.domain.update"},
+		{http.MethodPost, "/mail/domains/gone.example.com/dkim", nil, "mail.domain.dkim"},
+		{http.MethodPost, "/mail/mailboxes", map[string]any{"address": "box@gone.example.com"}, "mail.mailbox.create"},
+		{http.MethodPatch, "/mail/mailboxes/box@gone.example.com", map[string]any{"quota_mb": 10}, "mail.mailbox.update"},
+		{http.MethodPost, "/mail/aliases", map[string]any{"address": "info@gone.example.com", "destinations": []string{"box@gone.example.com"}}, "mail.alias.create"},
+		{http.MethodDelete, "/mail/aliases/info@gone.example.com", nil, "mail.alias.delete"},
+		{http.MethodDelete, "/mail/mailboxes/box@gone.example.com", nil, "mail.mailbox.delete"},
+		{http.MethodDelete, "/mail/domains/gone.example.com", nil, "mail.domain.delete"},
+		{http.MethodPut, "/mail/settings", map[string]any{"max_size_mb": 61}, "mail.settings"},
+	} {
+		ctx, cancel := context.WithCancel(f.ctx)
+		waited := hold(cancel)
+		go release(waited)
+		// No body where the request takes none: the server notices a
+		// client that left only once it has read the body to its end.
+		var body io.Reader = http.NoBody
+		if step.body != nil {
+			raw, err := json.Marshal(step.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = bytes.NewReader(raw)
+		}
+		req, err := http.NewRequestWithContext(ctx, step.method, f.ts.URL+"/api/v1"+step.path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(f.cookie)
+		if res, err := http.DefaultClient.Do(req); err == nil {
+			res.Body.Close()
+			t.Errorf("%s %s: answered %d to a client that left", step.method, step.path, res.StatusCode)
+		}
+		cancel()
+		f.eventually(step.action+": the change of a client that left was not audited", func() bool { return audited(step.action) == 1 })
+		// The turn is free again before the next step holds it.
+		f.s.mailRenderMu.Lock()
+		f.s.mailRenderMu.Unlock() //nolint:staticcheck // waits for release
+	}
+	if domains, _ := f.agent.File("/etc/postfix/monopanel/domains"); strings.Contains(domains, "gone.example.com") {
+		t.Errorf("the removed domain is still rendered:\n%s", domains)
+	}
+	if line := f.messageSizeLine(); line != "message_size_limit = 63963136" {
+		t.Errorf("main.cf: %q", line)
+	}
+
+	// A client that stays gets the answer of a change whose turn came late.
+	f.call(http.MethodPost, "/mail/domains", map[string]any{"name": "late.example.com", "user": "alex"}, http.StatusCreated, nil)
+	waited := hold(nil)
+	go release(waited)
+	var box apitypes.MailboxResponse
+	f.call(http.MethodPost, "/mail/mailboxes", map[string]any{"address": "late@late.example.com"}, http.StatusCreated, &box)
+	if box.IMAP != "mail.example.com:993 (SSL/TLS), username late@late.example.com" || audited("mail.mailbox.create") != 2 {
+		t.Errorf("answer %+v, %d audit entries", box, audited("mail.mailbox.create"))
+	}
+	if boxes, _ := f.agent.File("/etc/postfix/monopanel/mailboxes"); !strings.Contains(boxes, "late@late.example.com") {
+		t.Errorf("not rendered:\n%s", boxes)
+	}
+	f.s.mailRenderMu.Lock()
+	f.s.mailRenderMu.Unlock() //nolint:staticcheck // waits for release
 }
 
 // phpMyAdmin's block on a port the master does not take on the reload goes
@@ -533,20 +614,149 @@ func TestWebmailJobPortRefused(t *testing.T) {
 }
 
 // A webmail block the panel cannot read — what it would put back — stays
-// as it is, and the rest of the mail change goes through.
+// as it is, and the rest of the mail change goes through; a move of the
+// webmail's port, which the block cannot follow then, is taken back (502):
+// the settings name the port of the block on disk, and the panel's
+// firewall opens that one, not the one the block is not on.
 func TestWebmailBlockUnreadableStays(t *testing.T) {
 	f, _, home := newWebmailFixture(t)
 	installedWebmail(t, f, home, map[string]any{"port": 2096})
+	if code, detail := fwCall(f, http.MethodPost, "/firewall/enable", nil); code != 200 {
+		t.Fatalf("enable: %d %q", code, detail)
+	}
+	open := func(port string) bool {
+		text, _ := f.agent.File(nftRulesPath)
+		return strings.Contains(text, " "+port+",") || strings.Contains(text, " "+port+" }")
+	}
 	block := f.s.webmailConfPath()
 	old, _ := f.agent.File(block)
+	port := func() int { return f.s.loadMailConfig(f.ctx).WebmailPort }
 	// A directory where the file is: it cannot be read.
 	f.hostFiles(map[string][]byte{block + "/x": []byte("x")})
-	f.call(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 2098, "max_size_mb": 70}, http.StatusOK, nil)
+	f.call(http.MethodPut, "/mail/settings", map[string]any{"max_size_mb": 70}, http.StatusOK, nil)
 	if got, _ := f.agent.File(block); got != old {
 		t.Errorf("the block changed:\n%s", got)
 	}
 	if line := f.messageSizeLine(); line != "message_size_limit = 73400320" {
 		t.Errorf("main.cf: %q", line)
+	}
+
+	got := f.detail(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 2098, "max_size_mb": 71}, http.StatusBadGateway)
+	if !strings.HasPrefix(got, "the webmail's server block was not changed: the panel cannot read "+block+", which it would put back if nginx did not take the change: ") ||
+		!strings.HasSuffix(got, "; the mail settings name port 2096 again, the port the block was written for") {
+		t.Errorf("answer: %q", got)
+	}
+	if got, _ := f.agent.File(block); got != old || port() != 2096 {
+		t.Errorf("after the move: port %d, block\n%s", port(), got)
+	}
+	if line := f.messageSizeLine(); line != "message_size_limit = 74448896" {
+		t.Errorf("main.cf: %q", line)
+	}
+
+	// A move saved while this render ran is the next render's.
+	f.agent.SetBefore(func(p string, body []byte) {
+		if p != "/v1/config/apply" || !strings.Contains(string(body), `"origin":"mail"`) {
+			return
+		}
+		c := f.s.loadMailConfig(f.ctx)
+		c.WebmailPort = 2097
+		if err := f.s.saveMailConfig(f.ctx, c); err != nil {
+			t.Error(err)
+		}
+	})
+	f.call(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 2098, "max_size_mb": 72}, http.StatusOK, nil)
+	f.agent.SetBefore(nil)
+	if port() != 2097 {
+		t.Errorf("a move saved meanwhile: port %d", port())
+	}
+	f.call(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 2096}, http.StatusOK, nil)
+
+	// No port the host was prepared for (a panel that never wrote the
+	// block): nothing says which port the block is on, nor puts one back.
+	if err := f.db.DeleteSetting(f.ctx, settingWebmailPortReady); err != nil {
+		t.Fatal(err)
+	}
+	f.call(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 2098}, http.StatusOK, nil)
+	if port() != 2098 {
+		t.Errorf("nothing known: port %d", port())
+	}
+	if err := f.db.SetSetting(f.ctx, settingWebmailPortReady, "2096"); err != nil {
+		t.Fatal(err)
+	}
+	f.call(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 2096}, http.StatusOK, nil)
+
+	// The webmail job's port, which it opened in the panel's firewall: the
+	// render of the site's apply takes it back, and the firewall follows.
+	if job := f.webmailJob(map[string]any{"domain": "webmail.example.com", "user": "alex", "port": 2099}); job.Status != store.JobDone {
+		t.Fatalf("webmail job: %s %s", job.Status, job.Error)
+	}
+	f.settle()
+	if port() != 2096 || open("2099") || !open("2096") {
+		text, _ := f.agent.File(nftRulesPath)
+		t.Errorf("after the job: port %d, firewall\n%s", port(), text)
+	}
+}
+
+// A port the host served the webmail on stays the administrator's choice
+// when its block was not there for another reason — a move of the webmail's
+// site to another address took it, a hand removed it — and the master does
+// not take it back on (a port another program holds on the new address):
+// the answer says that nothing serves it, and a later change serves it
+// again. A port given a first time — or again once it was switched off —
+// that the master does not take goes, as often as it is tried.
+func TestWebmailPortKeptWhenBlockWentElsewhere(t *testing.T) {
+	f, _, home := newWebmailFixture(t)
+	installedWebmail(t, f, home, map[string]any{"port": 2096})
+	block := f.s.webmailConfPath()
+	old, _ := f.agent.File(block)
+	port := func() int { return f.s.loadMailConfig(f.ctx).WebmailPort }
+	if _, err := f.s.agent.RemovePaths(f.ctx, &agent.RemovePathsRequest{Paths: []string{block}}); err != nil {
+		t.Fatal(err)
+	}
+	f.hostFiles(map[string][]byte{})
+	f.refuseNginx(applying(":2096 ssl"))
+	got := f.detail(http.MethodPut, "/mail/settings", map[string]any{"max_size_mb": 70}, http.StatusUnprocessableEntity)
+	if !strings.HasPrefix(got, "nginx did not take the webmail's server block on port 2096 on reload, although nginx -t passed (previous version restored") ||
+		!strings.HasSuffix(got, "; the mail settings still name port 2096, which nothing serves until nginx takes the webmail's server block on it (mp mail apply writes it again)") {
+		t.Errorf("answer: %q", got)
+	}
+	if _, ok := f.agent.File(block); ok || port() != 2096 {
+		t.Errorf("after the refusal: port %d", port())
+	}
+	f.agent.SetBefore(nil)
+	f.call(http.MethodPut, "/mail/settings", map[string]any{"max_size_mb": 71}, http.StatusOK, nil)
+	if got, _ := f.agent.File(block); got != old || port() != 2096 {
+		t.Errorf("once nginx takes it: port %d, block\n%s", port(), got)
+	}
+
+	// Switched off, then on again on the same port: the port is the
+	// request's, and goes.
+	f.hostFiles(map[string][]byte{block: []byte(old)})
+	f.call(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 0}, http.StatusOK, nil)
+	f.hostFiles(map[string][]byte{})
+	for _, p := range []int{2096, 2097, 2097} {
+		f.refuseNginx(applying(fmt.Sprintf(":%d ssl", p)))
+		got = f.detail(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": p}, http.StatusUnprocessableEntity)
+		if !strings.HasSuffix(got, "; the mail settings name no webmail port again: the webmail is on none") {
+			t.Errorf("%d: answer %q", p, got)
+		}
+		if _, ok := f.agent.File(block); ok || port() != 0 {
+			t.Errorf("%d: after the refusal: port %d", p, port())
+		}
+	}
+
+	// No block to take away, and the removal refused before anything
+	// went: nothing changed, and the port stays chosen for a webmail
+	// installed again (forgetWebmail).
+	f.agent.SetBefore(nil)
+	if _, err := f.s.changeMailConfig(f.ctx, func(c *mailConfig) { c.Webmail, c.WebmailPort = "", 2096 }); err != nil {
+		t.Fatal(err)
+	}
+	f.agent.Fail["/v1/paths/remove"] = "validation failed after removal: nginx -t"
+	got = f.detail(http.MethodPut, "/mail/settings", map[string]any{"max_size_mb": 72}, http.StatusUnprocessableEntity)
+	delete(f.agent.Fail, "/v1/paths/remove")
+	if strings.Contains(got, "again") || strings.Contains(got, "still name") || port() != 2096 {
+		t.Errorf("port %d, answer %q", port(), got)
 	}
 }
 
@@ -570,5 +780,69 @@ func TestPMACertReloadRefused(t *testing.T) {
 	}
 	if got, _ := f.agent.File(file); got != old {
 		t.Errorf("the block:\n%s", got)
+	}
+}
+
+// The mail render that follows a certificate — of a request (mp ssl import,
+// mp ssl rm, the panel's certificate) or of the job that issued it — runs
+// to its end whatever its client does, and within its bound: an agent that
+// hangs does not hold the render's turn, and every mail change behind it,
+// for ever.
+func TestMailFollowsCertBounded(t *testing.T) {
+	f := newMailFixture(t)
+	f.settle()
+	cert, err := f.db.GetCertificateByName(f.ctx, "mail.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	renders := func() int {
+		n := 0
+		for _, set := range f.agent.ConfigSets() {
+			if set.Origin == "mail" {
+				n++
+			}
+		}
+		return n
+	}
+	// The request's client left before the render.
+	gone, cancel := context.WithCancel(f.ctx)
+	cancel()
+	before := renders()
+	f.s.mailFollowsCert(gone, cert)
+	if renders() != before+1 {
+		t.Errorf("the render of a client that left did not run: %d renders", renders()-before)
+	}
+
+	was := nginxRequestTimeout
+	nginxRequestTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { nginxRequestTimeout = was })
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	f.agent.SetBefore(func(p string, body []byte) {
+		if p == "/v1/config/apply" && strings.Contains(string(body), `"origin":"mail"`) {
+			select {
+			case <-release:
+			case <-time.After(5 * time.Second):
+			}
+		}
+	})
+	t.Cleanup(func() { f.agent.SetBefore(nil) })
+	start := time.Now()
+	f.s.mailFollowsCert(f.ctx, cert)
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("the render of a request held on for %s", d)
+	}
+
+	// The job that issued it.
+	f.fakeOrders()
+	var ref apitypes.JobRef
+	start = time.Now()
+	f.call(http.MethodPost, fmt.Sprintf("/certificates/%d/renew", cert.ID), nil, http.StatusAccepted, &ref)
+	job := f.waitJob(ref.JobID)
+	if job.Status != store.JobDone || !strings.Contains(job.Log, "warning: the mail services did not pick up the certificate: ") {
+		t.Errorf("%s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if d := time.Since(start); d > 4*time.Second {
+		t.Errorf("the render of the job held on for %s", d)
 	}
 }

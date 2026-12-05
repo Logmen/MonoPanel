@@ -41,7 +41,9 @@ import (
 // for hand edits.
 const (
 	settingMail = "mail"
-	// settingWebmailPortReady is the webmail port the host was last prepared for.
+	// settingWebmailPortReady is the webmail port the host was last prepared
+	// for: set back when nginx did not take the block on a new one, and
+	// cleared once the port is switched off (webmailNotTaken says why).
 	settingWebmailPortReady = "mail.webmail_port_ready"
 	mailBase                = "/var/mail/monopanel"
 	postfixDir              = "/etc/postfix"
@@ -441,8 +443,18 @@ func (s *Server) applyMail(ctx context.Context, logf func(string, ...any)) error
 // A client that left in the middle — the webmail's block on its port has
 // nginx waited for 15 s and more when the master does not take it — would
 // leave the change half applied, and a block the master refused in place.
-func (s *Server) applyMailRequest(ctx context.Context) error {
-	return s.renderMail(ctx, nil, false, true)
+// It answers the context the rest of the request runs on — the panel's
+// firewall, the answer, the audit entry: its own as well, bounded from the
+// render's end. Bounded from before the wait for the render's turn, it
+// could have run out by then (a render the request waited for may take
+// minutes), and the rest of a change that went in would fail.
+func (s *Server) applyMailRequest(ctx context.Context) (context.Context, context.CancelFunc, error) {
+	if s.beforeMailRender != nil {
+		s.beforeMailRender()
+	}
+	err := s.renderMail(ctx, nil, false, true)
+	rest, cancel := nginxRequestContext(ctx)
+	return rest, cancel, err
 }
 
 // mailApplyError is a request's answer to an applyMailRequest that failed.
@@ -466,10 +478,13 @@ func (s *Server) applyMailConfig(ctx context.Context, logf func(string, ...any),
 	return s.renderMail(ctx, logf, force, false)
 }
 
-// renderMail is applyMailConfig; request runs it on a context of its own
-// once its turn comes (applyMailRequest). A job's render keeps the job's:
-// a stop of the API ends it.
-func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), force, request bool) error {
+// renderMail is applyMailConfig; detach runs it on a context of its own
+// once its turn comes, bounded by nginxRequestTimeout: a request's
+// (applyMailRequest), and a follow-up of a certificate that must not end
+// with its request or job (mailFollowsCert), nor hold the render's lock and
+// webmailMu for ever on an agent that hangs. The rest keep their job's
+// context: a stop of the API ends them.
+func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), force, detach bool) error {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
@@ -477,7 +492,7 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	// turn comes (mailRenderMu says why).
 	s.mailRenderMu.Lock()
 	defer s.mailRenderMu.Unlock()
-	if request {
+	if detach {
 		var cancel context.CancelFunc
 		ctx, cancel = nginxRequestContext(ctx)
 		defer cancel()
@@ -712,22 +727,29 @@ func (s *Server) applyWebmailPort(ctx context.Context, logf func(string, ...any)
 	// that read the settings before it must not write the block back after.
 	s.webmailMu.Lock()
 	defer s.webmailMu.Unlock()
+	// The port the host was prepared for before this render: the port of
+	// the block on disk; one the settings name and it does not is new to
+	// this render (webmailNotTaken, webmailBlockUnreadable).
+	ready, _ := s.db.GetSetting(ctx, settingWebmailPortReady)
 	// What the block is now goes back when nginx does not take the change
 	// (webmailNotTaken). One the panel cannot read stays as it is, as the
 	// rest of the mail change goes through: every mail change passes here.
 	prev, err := s.readNginxFile(conf)
 	if err != nil {
-		s.log.Warn("mail: the webmail's server block on its port stays as it is: the panel cannot read it, and could not put it back if nginx did not take a new one", "file", conf, "err", err)
-		logf("warning: the webmail's server block on its port stays as it is: the panel cannot read %s (%v), and could not put it back if nginx did not take a new one", conf, err)
-		return nil
+		return s.webmailBlockUnreadable(ctx, logf, c, ready, err)
 	}
 	drop := func() error {
 		removed, err := s.writeNginxFile(ctx, conf, "", "mail:webmail", false)
 		if err != nil {
-			return s.webmailNotTaken(ctx, logf, c, prev, "", err)
+			return s.webmailNotTaken(ctx, logf, c, prev, "", ready, err)
 		}
 		if removed {
 			logf("webmail port disabled")
+			if c.WebmailPort == 0 {
+				// Switched off: a port given again is new to its render
+				// (webmailNotTaken), as a first one is.
+				s.setWebmailReady(ctx, "")
+			}
 		}
 		// No server block of an older panel logs into data/logs any more.
 		s.webmailMoved(ctx)
@@ -811,7 +833,7 @@ func (s *Server) applyWebmailPort(ctx context.Context, logf func(string, ...any)
 	}
 	written, err := s.writeNginxFile(ctx, conf, body, "mail:webmail", false)
 	if err != nil {
-		return s.webmailNotTaken(ctx, logf, c, prev, body, err)
+		return s.webmailNotTaken(ctx, logf, c, prev, body, ready, err)
 	}
 	// Its logs are in the tree now, an older panel's went into data/logs:
 	// the jails read them from here on. Logs made only now (a port just
@@ -828,14 +850,21 @@ func (s *Server) applyWebmailPort(ctx context.Context, logf func(string, ...any)
 
 // webmailNotTaken is the answer to a write of the webmail's server block on
 // its port — asked, "" for its removal — that nginx did not take; prev is
-// the block before. The previous block goes back (nginxNotTaken), and the
-// mail settings follow what the file holds then: a port whose block went
-// back is not the webmail's port, and the status, the doctor and the
-// panel's firewall would name it. They name the port of the block that is
-// back again — none, when there was no block — unless a change saved since
-// this render read them names another (its own render follows). The caller
-// holds webmailMu.
-func (s *Server) webmailNotTaken(ctx context.Context, logf func(string, ...any), c mailConfig, prev, asked string, err error) error {
+// the block before, ready the port the host was prepared for before this
+// render (settingWebmailPortReady). The previous block goes back
+// (nginxNotTaken), and the mail settings follow what the file holds then: a
+// port whose block went back is not the webmail's port, and the status, the
+// doctor and the panel's firewall would name it. They name the port of the
+// block that is back again — none, when there was no block and the port was
+// new to this render (a first --port) — unless a change saved since this
+// render read them names another (its own render follows). A port the host
+// was prepared for before, whose block was not there for another reason —
+// a move of the webmail's site to another address took it, a hand removed
+// it — stays the administrator's choice: a conflict of the moment (a port
+// another program holds on the new address) does not take it away, and the
+// answer and the doctor say that nothing serves it. The caller holds
+// webmailMu.
+func (s *Server) webmailNotTaken(ctx context.Context, logf func(string, ...any), c mailConfig, prev, asked, ready string, err error) error {
 	conf := s.webmailConfPath()
 	holds, answer := s.nginxNotTaken(ctx, conf, prev, asked, "mail:webmail", err, nginxWords{
 		write:    "the write of the webmail's server block (" + conf + ")",
@@ -845,15 +874,11 @@ func (s *Server) webmailNotTaken(ctx context.Context, logf func(string, ...any),
 		stays:    fmt.Sprintf("the new server block (port %d) is still in place", c.WebmailPort),
 		gone:     "the webmail's server block stays removed",
 	})
-	if holds != nginxPrevious {
+	if holds != nginxPrevious || prev == asked {
 		return answer
 	}
 	port, ok := webmailBlockPort(prev)
 	if !ok || port == c.WebmailPort {
-		return answer
-	}
-	cur := s.loadMailConfig(ctx)
-	if cur.WebmailPort != c.WebmailPort {
 		return answer
 	}
 	status := http.StatusUnprocessableEntity
@@ -861,10 +886,22 @@ func (s *Server) webmailNotTaken(ctx context.Context, logf func(string, ...any),
 	if errors.As(answer, &se) {
 		status = se.GetStatus()
 	}
+	if prev == "" && ready == strconv.Itoa(c.WebmailPort) {
+		logf("warning: nginx did not take the webmail's server block on port %d: nothing serves the webmail on it until nginx takes the block", c.WebmailPort)
+		return huma.NewError(status, fmt.Sprintf("%s; the mail settings still name port %d, which nothing serves until nginx takes the webmail's server block on it (mp mail apply writes it again)", answer.Error(), c.WebmailPort))
+	}
+	cur := s.loadMailConfig(ctx)
+	if cur.WebmailPort != c.WebmailPort {
+		return answer
+	}
 	cur.WebmailPort = port
-	if serr := s.saveMailConfig(context.WithoutCancel(ctx), cur); serr != nil {
+	bg := context.WithoutCancel(ctx)
+	if serr := s.saveMailConfig(bg, cur); serr != nil {
 		return huma.NewError(status, fmt.Sprintf("%s; the mail settings still name port %d, which the webmail is not on: %v", answer.Error(), c.WebmailPort, serr))
 	}
+	// The host is prepared for the port of the block that is back, as it
+	// was: a port tried again is new to that render as well.
+	s.setWebmailReady(bg, ready)
 	now := fmt.Sprintf("port %d again, the port the webmail is on", port)
 	if port == 0 {
 		now = "no webmail port again: the webmail is on none"
@@ -873,6 +910,61 @@ func (s *Server) webmailNotTaken(ctx context.Context, logf func(string, ...any),
 	// The panel's firewall opens the port the settings name, and no other.
 	s.firewallFollowsMail(ctx, logf)
 	return huma.NewError(status, answer.Error()+"; the mail settings name "+now)
+}
+
+// setWebmailReady sets settingWebmailPortReady to ready ("" none): back to
+// what it was before a render prepared the host for a port whose block went
+// back, or to none once the port is switched off.
+func (s *Server) setWebmailReady(ctx context.Context, ready string) {
+	var err error
+	if ready == "" {
+		err = s.db.DeleteSetting(ctx, settingWebmailPortReady)
+		if errors.Is(err, store.ErrNotFound) {
+			err = nil
+		}
+	} else {
+		err = s.db.SetSetting(ctx, settingWebmailPortReady, ready)
+	}
+	if err != nil {
+		s.log.Warn("mail: the webmail port the host was prepared for", "err", err)
+	}
+}
+
+// webmailBlockUnreadable is the answer of a render to a webmail's server
+// block the panel cannot read: it could not put it back if nginx did not
+// take a new one, so the block stays as it is. The rest of the mail change
+// goes through — every mail change passes here — unless it moves the
+// webmail's port: the settings would name a port the block is not on, and
+// the panel's firewall would open that one and close the webmail's. The
+// port then goes back to the one the host was prepared for (ready), the
+// port of the block on disk, and the answer says so (502).
+func (s *Server) webmailBlockUnreadable(ctx context.Context, logf func(string, ...any), c mailConfig, ready string, err error) error {
+	conf := s.webmailConfPath()
+	s.log.Warn("mail: the webmail's server block on its port stays as it is: the panel cannot read it, and could not put it back if nginx did not take a new one", "file", conf, "err", err)
+	logf("warning: the webmail's server block on its port stays as it is: the panel cannot read %s (%v), and could not put it back if nginx did not take a new one", conf, err)
+	// No port prepared yet (a panel that never wrote the block): nothing
+	// says what the block on disk is on.
+	port, known := readyPort(ready)
+	if !known || port == c.WebmailPort {
+		return nil
+	}
+	cur := s.loadMailConfig(ctx)
+	if cur.WebmailPort != c.WebmailPort {
+		return nil // a change saved since this render read them: its own render follows
+	}
+	msg := fmt.Sprintf("the webmail's server block was not changed: the panel cannot read %s, which it would put back if nginx did not take the change: %v", conf, err)
+	cur.WebmailPort = port
+	if serr := s.saveMailConfig(context.WithoutCancel(ctx), cur); serr != nil {
+		return huma.Error502BadGateway(fmt.Sprintf("%s; the mail settings still name port %d, which the webmail is not on: %v", msg, c.WebmailPort, serr))
+	}
+	s.firewallFollowsMail(ctx, logf)
+	return huma.Error502BadGateway(fmt.Sprintf("%s; the mail settings name port %d again, the port the block was written for", msg, port))
+}
+
+// readyPort is the port settingWebmailPortReady names; not known for none.
+func readyPort(ready string) (int, bool) {
+	port, err := strconv.Atoi(ready)
+	return port, err == nil
 }
 
 // webmailListenRe finds the port of the first listen of a webmail block.

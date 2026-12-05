@@ -116,6 +116,14 @@ func (s *Server) registerSiteNginx() {
 		if err != nil {
 			return nil, err
 		}
+		// What goes back when nginx does not take the change. siteNginx
+		// shows a file it cannot read as empty: put back, that would remove
+		// the directives someone wrote there by hand (root, umask 077), and
+		// the answer would say "restored".
+		prev, err := s.readNginxFile(cur.CustomPath)
+		if err != nil {
+			return nil, huma.Error502BadGateway("the directives were not changed: the panel cannot read " + cur.CustomPath + ", which it would put back if nginx did not take the change: " + err.Error())
+		}
 		// From here on the change runs to its end whatever the client does
 		// (nginxRequestContext): directives the master refuses would stay
 		// in custom.conf, and every later reload of nginx would be refused.
@@ -124,9 +132,9 @@ func (s *Server) registerSiteNginx() {
 		content := strings.ReplaceAll(in.Body.Custom, "\r\n", "\n")
 		origin := "site:" + site.Domain + ":custom"
 		if strings.TrimSpace(content) == "" {
-			if cur.Custom != "" {
+			if prev != "" {
 				if _, err := s.writeNginxFile(ctx, cur.CustomPath, "", origin, false); err != nil {
-					_, answer := s.nginxNotTaken(ctx, cur.CustomPath, cur.Custom, "", origin, err, siteCustomWords)
+					_, answer := s.nginxNotTaken(ctx, cur.CustomPath, prev, "", origin, err, siteCustomWords)
 					return nil, answer
 				}
 			}
@@ -141,7 +149,7 @@ func (s *Server) registerSiteNginx() {
 				if errors.As(err, &ae) && ae.Status == http.StatusForbidden {
 					return nil, huma.Error422UnprocessableEntity("the panel does not take these directives (nothing was changed): " + err.Error())
 				}
-				_, answer := s.nginxNotTaken(ctx, cur.CustomPath, cur.Custom, content, origin, err, siteCustomWords)
+				_, answer := s.nginxNotTaken(ctx, cur.CustomPath, prev, content, origin, err, siteCustomWords)
 				return nil, answer
 			}
 		}

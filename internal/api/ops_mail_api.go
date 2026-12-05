@@ -230,12 +230,13 @@ func (s *Server) registerMail() {
 		if err != nil {
 			return nil, err
 		}
-		// Saved: the render and what follows run to their end whatever the
-		// client does (applyMailRequest), the audit entry included.
-		ctx, cancel := nginxRequestContext(ctx)
-		defer cancel()
 		if c.Installed {
-			if err := s.applyMailRequest(ctx); err != nil {
+			// Saved: the render and what follows run to their end whatever
+			// the client does (applyMailRequest), the audit entry included.
+			var cancel context.CancelFunc
+			ctx, cancel, err = s.applyMailRequest(ctx)
+			defer cancel()
+			if err != nil {
 				return nil, mailApplyError(err)
 			}
 			if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
@@ -327,9 +328,9 @@ func (s *Server) registerMail() {
 		}
 		// Changed: the render and what follows run to their end whatever the
 		// client does (applyMailRequest), the audit entry included.
-		ctx, cancel := nginxRequestContext(ctx)
+		ctx, cancel, err := s.applyMailRequest(ctx)
 		defer cancel()
-		if err := s.applyMailRequest(ctx); err != nil {
+		if err != nil {
 			return nil, mailApplyError(err)
 		}
 		d.Login = owner.Login
@@ -357,9 +358,9 @@ func (s *Server) registerMail() {
 		}
 		// Changed: the render and what follows run to their end whatever the
 		// client does (applyMailRequest), the audit entry included.
-		ctx, cancel := nginxRequestContext(ctx)
+		ctx, cancel, err := s.applyMailRequest(ctx)
 		defer cancel()
-		if err := s.applyMailRequest(ctx); err != nil {
+		if err != nil {
 			return nil, mailApplyError(err)
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.domain.delete", Target: d.Name, IP: requestInfo(ctx).IP})
@@ -406,9 +407,9 @@ func (s *Server) registerMail() {
 		}
 		// Changed: the render and what follows run to their end whatever the
 		// client does (applyMailRequest), the audit entry included.
-		ctx, cancel := nginxRequestContext(ctx)
+		ctx, cancel, err := s.applyMailRequest(ctx)
 		defer cancel()
-		if err := s.applyMailRequest(ctx); err != nil {
+		if err != nil {
 			return nil, mailApplyError(err)
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.domain.update", Target: d.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"active": d.Active, "lenient": d.Lenient, "send_only": d.SendOnly}})
@@ -443,9 +444,9 @@ func (s *Server) registerMail() {
 		}
 		// Changed: the render and what follows run to their end whatever the
 		// client does (applyMailRequest), the audit entry included.
-		ctx, cancel := nginxRequestContext(ctx)
+		ctx, cancel, err := s.applyMailRequest(ctx)
 		defer cancel()
-		if err := s.applyMailRequest(ctx); err != nil {
+		if err != nil {
 			return nil, mailApplyError(err)
 		}
 		// The old key file goes once opendkim signs with the new one: removed
@@ -539,9 +540,9 @@ func (s *Server) registerMail() {
 		}
 		// Changed: the render and what follows run to their end whatever the
 		// client does (applyMailRequest), the audit entry included.
-		ctx, cancel := nginxRequestContext(ctx)
+		ctx, cancel, err := s.applyMailRequest(ctx)
 		defer cancel()
-		if err := s.applyMailRequest(ctx); err != nil {
+		if err != nil {
 			return nil, mailApplyError(err)
 		}
 		b.Domain = d.Name
@@ -596,9 +597,9 @@ func (s *Server) registerMail() {
 		}
 		// Changed: the render and what follows run to their end whatever the
 		// client does (applyMailRequest), the audit entry included.
-		ctx, cancel := nginxRequestContext(ctx)
+		ctx, cancel, err := s.applyMailRequest(ctx)
 		defer cancel()
-		if err := s.applyMailRequest(ctx); err != nil {
+		if err != nil {
 			return nil, mailApplyError(err)
 		}
 		out := &mailboxOutput{Status: http.StatusOK, Body: apitypes.MailboxResponse{Mailbox: b}}
@@ -632,9 +633,9 @@ func (s *Server) registerMail() {
 		}
 		// Changed: the render and what follows run to their end whatever the
 		// client does (applyMailRequest), the audit entry included.
-		ctx, cancel := nginxRequestContext(ctx)
+		ctx, cancel, err := s.applyMailRequest(ctx)
 		defer cancel()
-		if err := s.applyMailRequest(ctx); err != nil {
+		if err != nil {
 			return nil, mailApplyError(err)
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.mailbox.delete", Target: b.Address, IP: requestInfo(ctx).IP, Details: map[string]any{"purge": in.Purge}})
@@ -699,9 +700,9 @@ func (s *Server) registerMail() {
 		}
 		// Changed: the render and what follows run to their end whatever the
 		// client does (applyMailRequest), the audit entry included.
-		ctx, cancel := nginxRequestContext(ctx)
+		ctx, cancel, err := s.applyMailRequest(ctx)
 		defer cancel()
-		if err := s.applyMailRequest(ctx); err != nil {
+		if err != nil {
 			return nil, mailApplyError(err)
 		}
 		a.Domain, a.Address = d.Name, source+"@"+d.Name
@@ -733,9 +734,9 @@ func (s *Server) registerMail() {
 		}
 		// Changed: the render and what follows run to their end whatever the
 		// client does (applyMailRequest), the audit entry included.
-		ctx, cancel := nginxRequestContext(ctx)
+		ctx, cancel, err := s.applyMailRequest(ctx)
 		defer cancel()
-		if err := s.applyMailRequest(ctx); err != nil {
+		if err != nil {
 			return nil, mailApplyError(err)
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.alias.delete", Target: a.Address, IP: requestInfo(ctx).IP})

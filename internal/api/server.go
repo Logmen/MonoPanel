@@ -252,6 +252,10 @@ type Server struct {
 	// (writeSiteChange, PATCH /users, PUT /sites/{domain}/nginx): the test
 	// asks for a removal meanwhile.
 	beforeChangeWrite func()
+	// beforeMailRender, set by a test, runs in a request that changed the
+	// mail data or settings before it waits for its turn to render them
+	// (applyMailRequest): the test's client leaves there.
+	beforeMailRender func()
 	// restartDelay is how long a restart of monopanel-api that a request
 	// asked for waits after the answer; tests need no wait.
 	restartDelay time.Duration
