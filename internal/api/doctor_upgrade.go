@@ -22,25 +22,29 @@ import (
 
 // replacedBinaryCheck is the doctor's line on a running service whose binary
 // an upgrade (the panel's or the distribution's) replaced: the old code, the
-// vulnerable one when the upgrade was a fix, runs until a restart. mp stack
-// upgrade restarts nginx, php-fpm and the accounts' Apaches after checking
-// their configuration (so does its daily run), the database server only as
-// db; it restarts nothing else — fail2ban on a Python the distribution
-// upgraded is restarted by hand.
+// vulnerable one when the upgrade was a fix, runs until a restart — for
+// php-fpm until a reload as well, on which its master executes the new
+// binary. mp stack upgrade restarts nginx and the accounts' Apaches and
+// reloads php-fpm after checking their configuration (so does its daily
+// run), restarts the database server only as db; it restarts nothing else
+// — fail2ban on a Python the distribution upgraded is restarted by hand.
 func (s *Server) replacedBinaryCheck(ctx context.Context, unit string, st systemd.Status) apitypes.Check {
 	comp := s.upgradeComponentOfUnit(ctx, unit)
-	how := "systemctl restart " + unit
+	how, after := "systemctl restart "+unit, "a restart"
 	switch comp {
 	case "":
 	case osprofile.UpgradeDB:
 		how = "mp stack upgrade db restarts it after mysqld --validate-config (the sites lose their databases meanwhile)"
 	default:
 		how = "mp stack upgrade " + comp + " restarts it after checking the configuration"
+		if comp == osprofile.UpgradePHP {
+			how, after = "mp stack upgrade php reloads it after php-fpm -t", "a reload (its master executes the new binary, once the requests that run finished) or a restart"
+		}
 		if auto := s.loadAutoUpgrade(ctx); !auto.Off {
 			how += fmt.Sprintf(", as does the daily upgrade at %02d:00", auto.hour())
 		}
 	}
-	c := check("service "+unit, "warn", st.SubState+", but on the binary an upgrade replaced: the new version runs only after a restart; "+how)
+	c := check("service "+unit, "warn", st.SubState+", but on the binary an upgrade replaced: the new version runs only after "+after+"; "+how)
 	if comp != "" {
 		c.Action, c.Target = "stack.upgrade", comp
 	}

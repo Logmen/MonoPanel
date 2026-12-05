@@ -98,7 +98,8 @@ mp php ini [set key=value … | unset key …]   # PHP settings for all sites
 
 mp stack list                        # apache shows "N of M running": an Apache per account with sites in that mode; UPDATE —
                                      # what the repository offers; STATE "on a replaced binary" — the service runs the old code
-                                     # until a restart (mp stack upgrade restarts it after the check even with nothing to install);
+                                     # until a restart (mp stack upgrade restarts it after the check even with nothing to install;
+                                     # php-fpm it reloads: its master executes the new binary on a reload);
                                      # a row on a replaced binary gets its restart: mp stack upgrade <component> for nginx, PHP,
                                      # Apache and the database server, systemctl restart <unit> for the rest; with the daily
                                      # upgrade off — "mp stack auto-upgrade --on"; while the move onto the accounts' Apaches has
@@ -114,9 +115,11 @@ mp stack upgrade [nginx|php|apache|db|all]   # upgrade the panel's packages from
                                      # server is checked with the running version first — one that already fails keeps its
                                      # component from the upgrade (its package would restart the service and take it down); after
                                      # the upgrade with the new one (nginx -t, php-fpm -t, apache2 -t, mysqld --validate-config),
-                                     # then the services reload or restart; a failed check leaves the service as it was (unless
-                                     # its package's restart already took it down: it stays down, the job says so), nothing is
-                                     # rolled back; a restart after which the service did not come up the job names as such:
+                                     # then the services reload or restart — a php-fpm its package restarted during the upgrade is
+                                     # not restarted a second time, the others reload (the master takes up the new binary once the
+                                     # requests that run finished) and restart only when the reload did not get them there; a
+                                     # failed check leaves the service as it was (unless its package's restart already took it
+                                     # down: it stays down, the job says so), nothing is rolled back; a restart after which the service did not come up the job names as such:
                                      # "<unit> was restarted but did not come up"; while the move to the accounts' Apaches has not
                                      # finished, also apache2ctl -t of the shared apache2.service before the upgrade (Apache is not
                                      # upgraded when that fails) and its restart after it (graceful when its binary is unchanged);

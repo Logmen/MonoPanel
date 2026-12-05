@@ -167,8 +167,12 @@ type Agent struct {
 	// "candidates" reports their updates apart, "upgrade" leaves them.
 	HeldPackages map[string]bool
 	// BinaryReplaced marks the units whose running binary an upgrade
-	// replaced (status says so) until they restart.
-	BinaryReplaced map[string]bool
+	// replaced (status says so) until they restart — or, for php-fpm, are
+	// reloaded: its master executes its binary anew on SIGUSR2, the new
+	// file, unless ReloadKeepsBinary names the unit (a reload that does
+	// not, which the panel has to restart instead).
+	BinaryReplaced    map[string]bool
+	ReloadKeepsBinary map[string]bool
 	// CheckFails makes a config/apply whose checks include the validator
 	// (argv[0]) fail with the output, as a refused configuration does (422);
 	// NewBinaryRefuses the same once "upgrade" upgraded the refusal's
@@ -563,6 +567,7 @@ func (a *Agent) respond(path string, body []byte) any {
 		for _, u := range req.Reload {
 			a.units[u] = "reload"
 			a.startInstance(u)
+			a.restarted(u, "reload")
 		}
 		for _, u := range req.Restart {
 			a.units[u] = "restart"

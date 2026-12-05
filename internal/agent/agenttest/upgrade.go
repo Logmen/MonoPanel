@@ -7,6 +7,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"monopanel/internal/agent"
 	"monopanel/internal/osprofile"
@@ -418,13 +419,25 @@ func (a *Agent) upgrade(pkgs []string) any {
 }
 
 // restarted forgets that a unit runs a replaced binary once a restart (or a
-// stop) ended its process; a reload keeps the old binary. The caller holds mu.
+// stop) ended its process; a reload keeps the old binary, but for php-fpm's
+// (fpmUnit), whose master executes its binary anew on the reload's SIGUSR2
+// — unless ReloadKeepsBinary says this one does not. The caller holds mu.
 func (a *Agent) restarted(unit, action string) {
 	unit = systemd.UnitName(unit)
 	switch action {
 	case "restart", "stop":
 		delete(a.BinaryReplaced, unit)
+	case "reload", "reload-or-restart", "try-reload-or-restart":
+		if fpmUnit(unit) && !a.ReloadKeepsBinary[unit] {
+			delete(a.BinaryReplaced, unit)
+		}
 	}
+}
+
+// fpmUnit tells a PHP branch's php-fpm by its unit's name: Sury's
+// php8.4-fpm.service, Remi's php84-php-fpm.service.
+func fpmUnit(unit string) bool {
+	return strings.HasPrefix(unit, "php") && strings.HasSuffix(unit, "-fpm.service")
 }
 
 // Upgraded returns the package lists "upgrade" was called with, in order.
@@ -449,6 +462,18 @@ func (a *Agent) SetUpgrades(up map[string]osprofile.Candidate) {
 	a.Upgrades = up
 }
 
+// SetActiveSince has status report the unit active since t: what a
+// package's own restart of it in the middle of a job leaves (set from a
+// SetBefore hook).
+func (a *Agent) SetActiveSince(unit string, t time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ActiveSince == nil {
+		a.ActiveSince = map[string]time.Time{}
+	}
+	a.ActiveSince[unit] = t
+}
+
 // SetBinaryReplaced marks the units as running a binary an upgrade replaced.
 func (a *Agent) SetBinaryReplaced(units ...string) {
 	a.mu.Lock()
@@ -459,6 +484,32 @@ func (a *Agent) SetBinaryReplaced(units ...string) {
 	for _, u := range units {
 		a.BinaryReplaced[u] = true
 	}
+}
+
+// ClearBinaryReplaced has the units run the binary in place again: a
+// php-fpm master that executed its new binary some time after the reload
+// (once its workers finished their requests).
+func (a *Agent) ClearBinaryReplaced(units ...string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, u := range units {
+		delete(a.BinaryReplaced, u)
+	}
+}
+
+// SetServiceFails has the service calls of the key ("<unit> <action>", as
+// ServiceFails) fail with the output from now on; "" forgets it.
+func (a *Agent) SetServiceFails(key, output string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if output == "" {
+		delete(a.ServiceFails, key)
+		return
+	}
+	if a.ServiceFails == nil {
+		a.ServiceFails = map[string]string{}
+	}
+	a.ServiceFails[key] = output
 }
 
 // RunsReplacedBinary tells whether the fake still has the unit on its old binary.
