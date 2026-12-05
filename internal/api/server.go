@@ -244,6 +244,10 @@ type Server struct {
 	// listens there too when mail listens on localhost only. Tests answer
 	// themselves.
 	loopback6 func() bool
+	// ipv6 says whether the host can use IPv6 at all (hostIPv6): the sites,
+	// dovecot and postfix are rendered without it where it is off
+	// (host_ipv6.go). Tests and the demo answer themselves.
+	ipv6 func() bool
 	// lookup resolves a name in public DNS; tests answer themselves.
 	lookup func(ctx context.Context, name string) ([]string, error)
 	// acmeProbe and acmeIssue are the ACME client's HTTP-01 check and
@@ -341,6 +345,10 @@ func (s *Server) KeepPortUntilExit() { s.keepPort.Store(true) }
 // SetHostIPv6s replaces the host's IPv6 address list (tests, the demo).
 func (s *Server) SetHostIPv6s(fn func() []string) { s.hostIPv6s = fn }
 
+// SetIPv6 replaces whether the host can use IPv6 at all (tests, the demo,
+// whose pretend server has it whatever the container has).
+func (s *Server) SetIPv6(fn func() bool) { s.ipv6 = fn }
+
 // SetLookup overrides the public DNS lookup. Intended for tests.
 func (s *Server) SetLookup(fn func(ctx context.Context, name string) ([]string, error)) {
 	s.lookup = fn
@@ -426,6 +434,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	s.hostIPs = localIPv4s
 	s.hostIPv6s = localIPv6s
 	s.loopback6 = hasLoopback6
+	s.ipv6 = hostIPv6
 	s.lookup = publicLookup
 	s.recordLookup = publicRecords
 	s.localLookup = net.DefaultResolver.LookupHost

@@ -51,8 +51,10 @@ func (s *Server) pruneDefaultServers(ctx context.Context) []string {
 		ip := strings.TrimSuffix(strings.TrimPrefix(e.Name, "ip-"), ".conf")
 		if e.Name == "ip-"+ip+".conf" && net.ParseIP(ip) != nil && !local[ip] {
 			// Right after boot an IPv6 address from router advertisements may
-			// simply not be there yet; its default server is not stale.
-			if strings.Contains(ip, ":") && justBooted(5*time.Minute) {
+			// simply not be there yet; its default server is not stale. Not
+			// where the host has no IPv6 at all: none comes, and nginx does
+			// not even start on one (host_ipv6.go).
+			if strings.Contains(ip, ":") && s.ipv6On() && justBooted(5*time.Minute) {
 				continue
 			}
 			stale = append(stale, path.Join(dir, e.Name))
@@ -70,7 +72,9 @@ func (s *Server) pruneDefaultServers(ctx context.Context) []string {
 }
 
 // sitesOffHost groups the sites that listen on an address this host does
-// not have, by that address.
+// not have, by that address. Where the host has no IPv6 at all the sites'
+// IPv6 addresses are no such: their listens are left out (siteIPv6), and the
+// doctor's ipv6 line names them.
 func (s *Server) sitesOffHost(ctx context.Context) map[string][]string {
 	local := map[string]bool{}
 	for _, ip := range s.hostIPs() {
@@ -88,11 +92,12 @@ func (s *Server) sitesOffHost(ctx context.Context) map[string][]string {
 	for _, ip := range s.hostIPv6s() {
 		local6[ip] = true
 	}
+	v6 := s.ipv6On()
 	for _, site := range sites {
 		if site.IP != "" && !local[site.IP] {
 			out[site.IP] = append(out[site.IP], site.Domain)
 		}
-		if site.IPv6 != "" && !local6[site.IPv6] {
+		if v6 && site.IPv6 != "" && !local6[site.IPv6] {
 			out[site.IPv6] = append(out[site.IPv6], site.Domain)
 		}
 	}

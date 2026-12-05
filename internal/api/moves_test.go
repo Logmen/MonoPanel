@@ -156,6 +156,7 @@ func heldPanel(t *testing.T, wait time.Duration) (db *store.DB, runner *jobs.Run
 	sock, listen := absentAgent(t, fake)
 	runner = jobs.NewRunner(db, 2, log)
 	s := New(cfg, db, agent.NewClient(sock), runner, profile, log)
+	s.SetIPv6(func() bool { return true })
 	s.agentWaitStep, s.jobsAgentWait = 10*time.Millisecond, wait
 	runner.Register("test.agent", func(ctx context.Context, _ *jobs.Context) error {
 		_, err := s.agent.Ping(ctx)

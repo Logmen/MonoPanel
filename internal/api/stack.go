@@ -794,9 +794,14 @@ func (s *Server) defaultInputs(ctx context.Context) *defaultInputs {
 // reuseport (nginx takes it once per address and port, and a site's own
 // listen cannot); without, no UDP port is taken for nothing.
 func (s *Server) defaultServerFiles(in *defaultInputs) ([]agent.FileSpec, error) {
+	return s.defaultServerFilesFor(in, append(s.hostIPs(), s.hostIPv6s()...))
+}
+
+// defaultServerFilesFor are the default servers of the addresses ips.
+func (s *Server) defaultServerFilesFor(in *defaultInputs, ips []string) ([]agent.FileSpec, error) {
 	confDir := s.profile.Web().NginxConfDir
 	var files []agent.FileSpec
-	for _, ip := range append(s.hostIPs(), s.hostIPv6s()...) {
+	for _, ip := range ips {
 		d := render.IPDefault{IP: bracket(ip), TLS: true, HTTP3: in.quic, PanelHost: s.cfg.Web.Hostname, PanelPort: s.panelPort()}
 		if n, ok := in.noSNI[ip]; ok {
 			d.NoSNISite, d.CertPath, d.KeyPath = n.domain, n.cert, n.key

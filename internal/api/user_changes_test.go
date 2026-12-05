@@ -132,6 +132,7 @@ func (h *panelHost) start(t *testing.T) (f *siteFixture, stop func()) {
 	s := New(h.cfg, h.db, h.agent.Client(), runner, profile, quiet)
 	s.SetReadinessWaits(0, 0)
 	s.SetHostIPv6s(func() []string { return nil })
+	s.SetIPv6(func() bool { return true })
 	s.SetUnprivilegedPortStart(func() int { return 1024 })
 	rctx, cancel := context.WithCancel(context.Background())
 	runner.Start(rctx)

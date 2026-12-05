@@ -875,7 +875,7 @@ func (s *Server) layoutFor(site *store.Site, user *store.User) *siteLayout {
 		l.docroot = path.Join(l.siteRoot, site.Docroot)
 	}
 	l.socket = path.Join(s.cfg.RunDir, "php", site.Domain+".sock")
-	l.nginxConf = path.Join(web.NginxConfDir, "monopanel", "sites", site.Domain+".conf")
+	l.nginxConf = s.siteNginxConf(site.Domain)
 	l.nginxDir = path.Join(web.NginxConfDir, "monopanel", "sites", site.Domain+".d")
 	l.apacheConf = path.Join(web.ApacheConfDir, "monopanel", "sites", site.Domain+".conf")
 	if site.PHPVersion != "" {
@@ -1752,7 +1752,7 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 		RedirectHTTPS: site.RedirectHTTPS, RedirectWWW: site.RedirectWWW, Docroot: l.docroot, LogDir: s.siteLogDir(login),
 		IncludeDir: "monopanel/sites/" + site.Domain + ".d", ClientMaxBodySize: strings.ToLower(site.ClientMaxBody), StaticByNginx: site.StaticByNginx,
 		FPMSocket: l.socket, ProxyTimeout: out.timeout + upstreamMargin, RequestTimeout: out.timeout + 2*upstreamMargin, Backend: site.Backend, AllowFrom: site.AllowFrom,
-		HSTS: tls && site.RedirectHTTPS, Preset: site.Preset, IPv6: site.IPv6, SecurityHeaders: site.SecurityHeaders, RateLimit: site.RateLimit,
+		HSTS: tls && site.RedirectHTTPS, Preset: site.Preset, IPv6: s.siteIPv6(site), SecurityHeaders: site.SecurityHeaders, RateLimit: site.RateLimit,
 		NoPHPPaths: s.siteNoPHPPaths(ctx, site.ID),
 	}
 	if apache != nil {

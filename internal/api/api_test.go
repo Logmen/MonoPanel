@@ -31,6 +31,7 @@ func testServer(t *testing.T) (*Server, *httptest.Server) {
 	profile, _ := osprofile.FromRelease(rel)
 	runner := jobs.NewRunner(db, 1, nil)
 	s := New(cfg, db, agent.NewClient(filepath.Join(t.TempDir(), "none.sock")), runner, profile, nil)
+	s.SetIPv6(func() bool { return true })
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
 	h, _ := auth.HashPassword("secret-password")
