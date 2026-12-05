@@ -123,7 +123,19 @@ func (c *Client) Service(ctx context.Context, unit, action string) (*ServiceResp
 // call's naming: should the agent go away in the middle, the run goes on to
 // its end, and the error says where to look.
 func (c *Client) Pkg(ctx context.Context, action string, packages ...string) (*PkgResponse, error) {
-	req := &PkgRequest{Action: action, Packages: packages}
+	return c.pkg(ctx, &PkgRequest{Action: action, Packages: packages})
+}
+
+// PkgKeepingFPM is Pkg (an install or an upgrade) that keeps the package's
+// scripts from stopping, restarting or reloading the running php-fpm of the
+// branches keepFPM names (PkgRequest.KeepFPM): the caller reloads them
+// itself once the run is over.
+func (c *Client) PkgKeepingFPM(ctx context.Context, action string, keepFPM []string, packages ...string) (*PkgResponse, error) {
+	return c.pkg(ctx, &PkgRequest{Action: action, Packages: packages, KeepFPM: keepFPM})
+}
+
+func (c *Client) pkg(ctx context.Context, req *PkgRequest) (*PkgResponse, error) {
+	action, packages := req.Action, req.Packages
 	if pkgChanges(action) {
 		req.Run = newRunID()
 	}

@@ -565,7 +565,9 @@ func tailAt(dfd int, name string, max int64) string {
 // stays until that run is over: the agent's next run of the package
 // manager, which waits for it, or its next start removes it; the release
 // packages stay until a start finds no run going (the agent's own runs
-// remove theirs, pkgArgs).
+// remove theirs, pkgArgs). So does the panel's policy-rc.d an agent stopped
+// in the middle of a run left in place (policyrcd.go): a run still going
+// may be asking it.
 func (s *Server) reapPkgRuns(ctx context.Context) {
 	dfd, err := s.openPkgDir()
 	if err != nil {
@@ -585,6 +587,8 @@ func (s *Server) reapPkgRuns(ctx context.Context) {
 		}
 	}
 	if !outputs && len(releases) == 0 {
+		// every run leaves its output until a start or a run reaps it
+		s.restoreLeftPolicyRCD()
 		return
 	}
 	units, err := connectPkgUnits(ctx)
@@ -606,6 +610,7 @@ func (s *Server) reapPkgRuns(ctx context.Context) {
 		}
 	}
 	if len(names) == 0 {
+		s.restoreLeftPolicyRCD()
 		for _, name := range releases {
 			// root's directory in root's 0700 one: os.RemoveAll follows no
 			// link it meets
@@ -615,6 +620,18 @@ func (s *Server) reapPkgRuns(ctx context.Context) {
 		}
 	}
 	s.reapPkgOutputs(running)
+}
+
+// restoreLeftPolicyRCD puts back, at the agent's start once no run of the
+// package manager is going, what the panel's policy-rc.d of a run an agent
+// stopped in the middle of left.
+func (s *Server) restoreLeftPolicyRCD() {
+	if s.profile.Family() != osprofile.FamilyDebian {
+		return
+	}
+	if err := s.restorePolicyRCD(); err != nil {
+		s.log.Warn("the panel's policy-rc.d an earlier agent left", "err", err)
+	}
 }
 
 // runPkgTool runs a tool that is the package manager (planDnf's install)

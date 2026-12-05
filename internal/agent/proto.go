@@ -210,6 +210,12 @@ type PkgRequest struct {
 	// it so as to know where to look should the agent go away meanwhile;
 	// the agent picks one when it is empty.
 	Run string `json:"run,omitempty"`
+	// KeepFPM are PHP branches ("8.4") whose php-fpm, while it runs, the
+	// package's scripts are not to stop, restart or reload during this
+	// install or upgrade: the caller reloads each one itself once the run
+	// is over, which lets the requests that run finish. Debian and Ubuntu
+	// only (policyrcd.go).
+	KeepFPM []string `json:"keep_fpm,omitempty"`
 }
 
 // PkgResponse returns output and installed versions; for "available" the

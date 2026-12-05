@@ -170,6 +170,10 @@ func (s *Server) pkg(ctx context.Context, req *PkgRequest) (*PkgResponse, error)
 	case !runIDRe.MatchString(run):
 		return nil, &Error{Status: http.StatusBadRequest, Message: "invalid run id " + strconv.Quote(run)}
 	}
+	keep, err := s.keepFPMUnits(req)
+	if err != nil {
+		return nil, err
+	}
 	pkgs, cleanup, err := s.pkgArgs(ctx, req.Action, req.Packages)
 	if err != nil {
 		return nil, err
@@ -254,7 +258,16 @@ func (s *Server) pkg(ctx context.Context, req *PkgRequest) (*PkgResponse, error)
 			return nil, err
 		}
 	}
-	s.log.Info("package manager", "action", req.Action, "packages", req.Packages, "unit", pkgUnit(run))
+	// Under the lock, right before the run, after every other run: the
+	// policy is read by the run's scripts as they go, and put back after it.
+	keepEnv, kept := s.keepFPMRun(keep)
+	defer kept()
+	env := append(pm.Env(), keepEnv...)
+	attrs := []any{"action", req.Action, "packages", req.Packages, "unit", pkgUnit(run)}
+	if len(keep) > 0 {
+		attrs = append(attrs, "keep_fpm", keep)
+	}
+	s.log.Info("package manager", attrs...)
 	// The run outlives the request. The request ends whenever the API does
 	// — monopanel-api restarted during the nightly upgrade, a job's time
 	// limit — and a package manager killed halfway leaves dpkg or rpm with
@@ -266,7 +279,7 @@ func (s *Server) pkg(ctx context.Context, req *PkgRequest) (*PkgResponse, error)
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pkgRunLimit)
 	defer cancel()
 	change := func() (string, error) {
-		out, err := runPackageManager(s, rctx, run, pm.Env(), argv...)
+		out, err := runPackageManager(s, rctx, run, env, argv...)
 		if req.Action == "update-index" {
 			out, err = s.waitIndexLock(ctx, rctx, pm, run, argv, out, err)
 		}

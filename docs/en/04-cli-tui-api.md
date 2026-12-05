@@ -93,7 +93,9 @@ mp php list [--available]            # PACKAGE is the FPM package as installed n
 mp php install <version> | remove <version>
 mp php ext list <version> | enable <version> <extension> | disable <version> <extension>   # built into PHP — opcache from 8.5,
                                      # sodium from 7.3 on Debian and Ubuntu (there is no phpX.Y-sodium package there), sockets
-                                     # from 8.5 on EL — always on, not switched
+                                     # from 8.5 on EL — always on, not switched; enable of one not installed installs its package —
+                                     # on Debian and Ubuntu the package does not restart the branch's running php-fpm —, then the
+                                     # branch's php-fpm reloads
 mp php ini [set key=value … | unset key …]   # PHP settings for all sites
 
 mp stack list                        # apache shows "N of M running": an Apache per account with sites in that mode; UPDATE —
@@ -115,15 +117,20 @@ mp stack upgrade [nginx|php|apache|db|all]   # upgrade the panel's packages from
                                      # server is checked with the running version first — one that already fails keeps its
                                      # component from the upgrade (its package would restart the service and take it down); after
                                      # the upgrade with the new one (nginx -t, php-fpm -t, apache2 -t, mysqld --validate-config),
-                                     # then the services reload or restart — a php-fpm its package restarted during the upgrade is
-                                     # not restarted a second time, the others reload (the master takes up the new binary once the
-                                     # requests that run finished, for up to the branch's process_control_timeout) and restart only
-                                     # when the reload took them down or did not get them there within process_control_timeout and
-                                     # 10 s more; where that wait is over 2 min such a master is not restarted (it may be letting a
-                                     # long request finish), and the job warns; a
+                                     # then the services reload or restart — on Debian and Ubuntu the packages of the branches being
+                                     # upgraded do not stop or restart a php-fpm that runs (for its run of apt the agent puts its
+                                     # /usr/sbin/policy-rc.d in place, an administrator's back after it), and the panel reloads every
+                                     # such branch, an extension's upgrade alone included; a php-fpm its package restarted during the
+                                     # upgrade (Remi's on EL) is not restarted a second time, the others reload (the master takes up
+                                     # the new binary once the requests that run finished, for up to the branch's
+                                     # process_control_timeout) and restart only when the reload took them down or did not get them
+                                     # there within process_control_timeout and 10 s more; where that wait is over 2 min such a
+                                     # master is not restarted (it may be letting a long request finish), and the job warns; a
                                      # failed check leaves the service as it was (unless its package's restart already took it
-                                     # down: it stays down, the job says so), nothing is rolled back; a restart after which the service did not come up the job names as such:
-                                     # "<unit> was restarted but did not come up"; while the move to the accounts' Apaches has not
+                                     # down: it stays down, the job says so), nothing is rolled back; a service that is down after
+                                     # the panel's reload or restart the job names with what the panel did: "<unit> was reloaded
+                                     # and is failed now", "<unit> was restarted but did not come up", "<unit> was restarted after
+                                     # a failed reload …"; while the move to the accounts' Apaches has not
                                      # finished, also apache2ctl -t of the shared apache2.service before the upgrade (Apache is not
                                      # upgraded when that fails) and its restart after it (graceful when its binary is unchanged);
                                      # it never runs at the same time as the panel update (the job that comes second waits in the

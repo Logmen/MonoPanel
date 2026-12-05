@@ -213,7 +213,10 @@ func (s *Server) registerPHPExtensions() {
 				return nil, huma.Error422UnprocessableEntity(in.Body.Name + " is not installed, nothing to switch off")
 			}
 			// The package brings the ini along (and on Debian enables it).
-			if _, err := s.agent.Pkg(ctx, "install", ext.Package); err != nil {
+			// Its scripts do not restart the branch's php-fpm on Debian
+			// and Ubuntu, which cut the requests that ran: the reload
+			// below loads the extension.
+			if _, err := s.agent.PkgKeepingFPM(ctx, "install", s.keepFPM(in.Version), ext.Package); err != nil {
 				return nil, huma.Error502BadGateway(fmt.Sprintf("install %s: %v", ext.Package, err))
 			}
 			s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "php.extension.install", Target: in.Version + ":" + in.Body.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"package": ext.Package}})
