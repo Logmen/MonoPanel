@@ -587,6 +587,38 @@ func TestMailListenFirewall(t *testing.T) {
 	}
 }
 
+// Two switches that overlap, local and then public: the one whose turn
+// comes last follows the setting as stored then, not as its request saved
+// it — its firewalld steps would close the mail ports of a server that
+// listens on every address again, with nothing pending to tell.
+func TestMailListenOverlappingSwitchesFollowTheStoredSetting(t *testing.T) {
+	f := mailListenFixture(t)
+	fw := newFakeFirewalld(true, "22/tcp")
+	f.agent.ToolHook = fw.hook
+	public := f.s.loadMailConfig(f.ctx)
+	if err := f.s.firewalldOpenMail(f.ctx, t.Logf, mailPortsFor(public)); err != nil {
+		t.Fatal(err)
+	}
+	// The request for local saved and rendered; the one for public saved
+	// after it and is stored now.
+	stale := public
+	stale.Listen, stale.ListenPending = mailListenLocal, true
+	if _, err := f.s.changeMailConfig(f.ctx, func(c *mailConfig) { c.Listen, c.ListenPending = "", true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.mailListenMoved(f.ctx, stale, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"25/tcp", "587/tcp", "993/tcp"} {
+		if rt, perm := fw.state(p); !rt || !perm {
+			t.Errorf("%s closed for a switch the setting no longer asks for (runtime %v, permanent %v)", p, rt, perm)
+		}
+	}
+	if c := f.s.loadMailConfig(f.ctx); c.local() || c.ListenPending {
+		t.Errorf("after the late switch: %+v", c)
+	}
+}
+
 // firewalld: a switch to localhost only closes the mail ports the panel
 // opened there — recorded when it opened them — and no other: one an
 // administrator had open before stays, as does SSH's; public opens them

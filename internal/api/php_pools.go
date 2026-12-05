@@ -443,6 +443,14 @@ func (s *Server) fpmMasterOf(ctx context.Context, b fpmBranch) fpmMaster {
 // site's apply beside the start-up refresh — finds the mark "yes" in its
 // turn and waits for nothing, while one of another branch goes its own way.
 func (s *Server) guardFPMReload(ctx context.Context, logf func(string, ...any), reload, restart []string, call func() ([]string, error)) error {
+	return s.guardFPMReloadUntil(ctx, ctx, logf, reload, restart, call)
+}
+
+// guardFPMReloadUntil is guardFPMReload whose wait for the pools ends with
+// waitCtx as well, while the rest — the call, the marks — goes on with ctx:
+// files already in place (guardedApply) are reloaded whatever ends the wait,
+// or a retry would find them unchanged and reload nothing.
+func (s *Server) guardFPMReloadUntil(ctx, waitCtx context.Context, logf func(string, ...any), reload, restart []string, call func() ([]string, error)) error {
 	units := append(slices.Clone(reload), restart...)
 	pending := s.fpmReloadsPending(ctx, units)
 	if len(pending) == 0 {
@@ -470,7 +478,10 @@ func (s *Server) guardFPMReload(ctx context.Context, logf func(string, ...any), 
 		}
 	}
 	if len(wait) > 0 {
-		s.waitPoolsIdle(ctx, logf, wait, s.fpmFirstWait)
+		s.waitPoolsIdle(waitCtx, logf, wait, s.fpmFirstWait)
+		if waitCtx.Err() != nil && ctx.Err() == nil {
+			logf("php-fpm: the wait for the requests ended (%v); the files are in place, so %s reloads now and cuts what still runs", context.Cause(waitCtx), strings.Join(wait, ", "))
+		}
 	}
 	done, err := call()
 	if err != nil {
@@ -501,8 +512,19 @@ func (s *Server) guardedApply(ctx context.Context, logf func(string, ...any), re
 		if err != nil || len(res.Written) == 0 {
 			return res, err
 		}
+		// The files are in place: their reload goes out whatever ends the
+		// wait before it — a client that leaves, a cancelled job, the API's
+		// stop — since a retry would find them unchanged and reload nothing.
 		then := &agent.ApplyConfigSetRequest{Validate: req.Validate, Reload: req.Reload, Restart: req.Restart, TryReload: req.TryReload, Force: true, Origin: req.Origin}
-		applied, err := s.guardedApply(ctx, logf, then)
+		dctx := context.WithoutCancel(ctx)
+		var applied *agent.ApplyConfigSetResponse
+		err = s.guardFPMReloadUntil(dctx, ctx, logf, reload, req.Restart, func() ([]string, error) {
+			var err error
+			if applied, err = s.agent.ApplyConfigSet(dctx, then); err != nil {
+				return nil, err
+			}
+			return applied.Reloaded, nil
+		})
 		if err != nil {
 			return nil, err
 		}

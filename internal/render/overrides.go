@@ -173,6 +173,11 @@ func (r *Renderer) Overrides() (list []Override, unused []string, err error) {
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, nil, fmt.Errorf("%s: %w", r.overrideDir, err)
 	}
+	// So is a directory in it (mail/, nginx/presets/): its files cannot be
+	// told from none.
+	if err := filepath.WalkDir(r.overrideDir, func(_ string, _ fs.DirEntry, err error) error { return err }); err != nil {
+		return nil, nil, err
+	}
 	names, err := r.List()
 	if err != nil {
 		return nil, nil, err

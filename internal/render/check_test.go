@@ -433,6 +433,16 @@ func TestOverridesUnreadable(t *testing.T) {
 	if _, _, err := New(locked).Overrides(); err == nil || !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("a directory that cannot be read: %v", err)
 	}
+	// So is a directory in it: its files cannot be told from none.
+	sub := t.TempDir()
+	override(t, sub, "mail/main.cf.tmpl", "x")
+	if err := os.Chmod(filepath.Join(sub, "mail"), 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(sub, "mail"), 0o755) }) //nolint:errcheck // cleanup
+	if _, _, err := New(sub).Overrides(); err == nil || !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), filepath.Join(sub, "mail")) {
+		t.Fatalf("a directory in it that cannot be read: %v", err)
+	}
 	// templates_dir that is a file.
 	if _, _, err := New(override(t, t.TempDir(), "file", "x")).Overrides(); err == nil {
 		t.Fatal("templates_dir that is no directory")

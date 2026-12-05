@@ -171,14 +171,22 @@ func (c mailConfig) mapType() string {
 }
 
 func (s *Server) loadMailConfig(ctx context.Context) mailConfig {
+	c, _ := s.readMailConfig(ctx)
+	return c
+}
+
+// readMailConfig is loadMailConfig that says when the stored settings could
+// not be read: c is the defaults then.
+func (s *Server) readMailConfig(ctx context.Context) (mailConfig, error) {
 	c := mailConfig{MaxSizeMB: 50, POP3: true, DKIM: true, Port25: true}
-	if raw, err := s.db.GetSetting(ctx, settingMail); err == nil {
+	raw, err := s.db.GetSetting(ctx, settingMail)
+	if err == nil {
 		_ = json.Unmarshal([]byte(raw), &c)
 	}
 	if c.MaxSizeMB <= 0 {
 		c.MaxSizeMB = 50
 	}
-	return c
+	return c, err
 }
 
 func (s *Server) saveMailConfig(ctx context.Context, c mailConfig) error {

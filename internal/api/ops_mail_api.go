@@ -1162,7 +1162,17 @@ func (s *Server) mailLogf(format string, args ...any) {
 // firewalld follows (mailFirewalldFollow; the panel's nftables table
 // follows in the caller, applyFirewall). Only then is the switch done
 // (ListenPending): one that failed half way is finished by the next try.
+// Two switches that overlap, one each way, take turns (mailListenMoveMu),
+// and each follows the setting as it is stored when its turn comes, not as
+// its request saved it: the later one's firewalld steps would undo the
+// other's — mail refused from outside while the setting says public, and
+// nothing pending to tell.
 func (s *Server) mailListenMoved(ctx context.Context, c mailConfig, logf func(string, ...any)) error {
+	s.mailListenMoveMu.Lock()
+	defer s.mailListenMoveMu.Unlock()
+	if cur, err := s.readMailConfig(ctx); err == nil {
+		c = cur
+	}
 	for _, unit := range []string{postfixService, dovecotService} {
 		if _, err := s.agent.Service(ctx, unit, "restart"); err != nil {
 			return fmt.Errorf("the mail settings are saved, but %s did not start again on them: %v; mp service restart %s, then mp mail apply finishes the switch", unit, err, strings.TrimSuffix(unit, ".service"))

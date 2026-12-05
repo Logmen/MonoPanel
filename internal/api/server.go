@@ -159,6 +159,11 @@ type Server struct {
 	// and write. Taken before webmailMu, held for a read and a write of the
 	// database only.
 	mailListenMu sync.Mutex
+	// mailListenMoveMu lets one switch of listen past its render — the
+	// restarts, firewalld, the end of ListenPending — run at a time
+	// (mailListenMoved). Taken under no other mail lock; it holds agent
+	// calls of seconds.
+	mailListenMoveMu sync.Mutex
 	// firewallMu lets one load of the panel's firewall table run at a time,
 	// from its read of the stored rules to its last step: a rule change
 	// holds it across its lockout guard, the load of the set it makes and

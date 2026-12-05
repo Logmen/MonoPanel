@@ -234,6 +234,11 @@ func writeOverride(cmd *cobra.Command, cfg config.Config, dst string, body []byt
 		return err
 	}
 	for _, d := range made {
+		// 0750 whatever root's umask: under 077 MkdirAll leaves 0700, and
+		// the panel would skip the override without a word.
+		if err := os.Chmod(d, 0o750); err != nil {
+			return err
+		}
 		if err := chownDir(d, uid, gid); err != nil {
 			return err
 		}

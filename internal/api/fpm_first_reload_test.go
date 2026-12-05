@@ -773,6 +773,41 @@ func TestAFirstReloadThatChangesNothingWaitsForNothing(t *testing.T) {
 	}
 }
 
+// The files of a change that is not forced are in place before its wait:
+// whatever ends the wait — a client that leaves, a cancelled job, the API's
+// stop — the reload goes out, or a retry would find the files unchanged and
+// reload nothing (a phpMyAdmin pool php-fpm never loaded).
+func TestAChangeWrittenBeforeTheWaitIsReloadedWhenTheWaitEnds(t *testing.T) {
+	f := newSiteFixture(t)
+	const unit = "php8.4-fpm.service"
+	setFPMMark(t, f, "8.4", fpmControlPending)
+	load := &poolLoad{n: 3, busy: -1}
+	f.s.countPoolRequests = load.count
+	f.s.fpmFirstWait = 30 * time.Second
+	logs := &logBuffer{}
+	logf := func(format string, args ...any) { fmt.Fprintf(logs, format+"\n", args...) }
+	pool := agent.FileSpec{Path: "/etc/php/8.4/fpm/pool.d/pma.conf", Content: "[pma]\n", Mode: 0o644}
+	ctx, cancel := context.WithCancel(f.ctx)
+	time.AfterFunc(500*time.Millisecond, cancel)
+	sets := len(f.agent.ConfigSets())
+	start := time.Now()
+	res, err := f.s.guardedApply(ctx, logf, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{pool}, Reload: []string{unit}, Origin: "test"})
+	if err != nil {
+		t.Fatalf("the reload of files in place failed with the wait: %v\n%s", err, logs.String())
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Fatalf("the wait did not end with the context: %s", took)
+	}
+	got := f.agent.ConfigSets()[sets:]
+	if len(got) != 2 || len(got[0].Files) != 1 || !got[1].Force || !slices.Equal(got[1].Reload, []string{unit}) {
+		t.Fatalf("the files, then their reload: %+v", got)
+	}
+	if !slices.Equal(res.Written, []string{pool.Path}) || !slices.Equal(res.Reloaded, []string{unit}) || fpmMark(t, f, "8.4") != "yes" {
+		t.Fatalf("%+v, mark %q", res, fpmMark(t, f, "8.4"))
+	}
+	inOrder(t, logs.String(), "waits for them", "the wait for the requests ended", "reloads now")
+}
+
 // First reloads of two branches do not queue behind each other: one of
 // 8.4 that comes while 8.3's waits for the pools waits beside it, not
 // after it, and both end marked.

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"monopanel/internal/buildinfo"
@@ -33,6 +34,26 @@ func builtinOf(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// copy makes its directories 0750 under root's umask 077 too: MkdirAll
+// alone leaves them 0700, and the panel would skip the override without a
+// word.
+func TestTemplatesCopyUnderUmask077(t *testing.T) {
+	cfg, dir := templatesHost(t)
+	old := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(old) })
+	if out, err := mp(t, "", "--config", cfg, "config", "templates", "copy", "mail/main.cf.tmpl"); err != nil {
+		t.Fatalf("copy: %v\n%s", err, out)
+	}
+	for _, d := range []string{dir, filepath.Join(dir, "mail")} {
+		if st, err := os.Stat(d); err != nil || st.Mode().Perm() != 0o750 {
+			t.Fatalf("%s: %v %v", d, st, err)
+		}
+	}
+	if st, err := os.Stat(filepath.Join(dir, "mail", "main.cf.tmpl")); err != nil || st.Mode().Perm() != 0o640 {
+		t.Fatalf("the copy: %v %v", st, err)
+	}
 }
 
 // show prints the built-in; a name that is not one says so, with the near
