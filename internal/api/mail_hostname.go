@@ -29,6 +29,19 @@ import (
 // version before 0.9.16 installed.
 const settingMailHostnameLocal = "mail.hostname_local"
 
+// settingMailLocalGuard is the guard of the host's own names the last
+// render put in place with main.cf (mailLocalGuard): since 0.9.16 main.cf
+// reads the hostname_recipients table whatever the host name, and the table
+// refuses outside clients the local recipients of localhost,
+// localhost.localdomain and the host's address literals too
+// (hostnameRecipients). followMailHostname renders once where another one
+// is recorded, or none — a host whose main.cf an earlier version wrote,
+// which delivered <login>@localhost from anywhere.
+const (
+	settingMailLocalGuard = "mail.local_guard"
+	mailLocalGuard        = "1"
+)
+
 // mailHostnameUse is what has the mail server's host name as a domain besides
 // the host: the panel's mail domain of that very name — active or not,
 // receiving or send-only —, or a site with it as its domain or alias. The
@@ -68,30 +81,55 @@ func listedDestination(name string) bool {
 }
 
 // hostnameRecipientsMap is the regexp table smtpd_recipient_restrictions
-// reads while the host name is a local destination (main.cf).
+// reads after reject_unauth_destination (main.cf), whatever the host name.
 const hostnameRecipientsMap = "hostname_recipients"
 
-// hostnameRecipients is that table: of the host name's local recipients,
-// outside clients — neither mynetworks nor signed in — reach the postmaster
-// alone (RFC 5321 wants one; dovecot's notices name it); the rest is
-// refused before reject_unlisted_recipient, so that root, the system's
-// aliases (info@, sales@ and abuse@ go to root on EL) and the accounts'
-// logins take no mail from the internet and answer alike whether they
-// exist or not. Up to 0.9.15 postfix refused them all as relaying. The
-// host's own mail — sendmail, cron, a program on 127.0.0.1 — passes before
-// the table (pickup knows no smtpd restrictions; permit_mynetworks). A
-// pattern, not a domain key: postfix's access tables match a domain's
+// hostnameRecipients is that table: the local recipients of the host's own
+// names take no mail from outside clients — neither mynetworks nor signed
+// in —, refused before reject_unlisted_recipient, so that root, the
+// system's aliases (info@, sales@ and abuse@ go to root on EL) and the
+// accounts' logins take no mail from the internet and answer alike whether
+// they exist or not. The host's own mail — sendmail, cron, a program on
+// 127.0.0.1 — passes before the table (pickup knows no smtpd restrictions;
+// permit_mynetworks), and so does a client signed in over SMTP. The names:
+//
+//   - localhost and localhost.localdomain, which mydestination lists
+//     whatever the host name is: up to 0.9.15 port 25 delivered
+//     <login>@localhost from anywhere to /var/mail/<login>, and its 250 or
+//     550 told which logins exist. No outside client can mean this server
+//     by them — to a client they are its own host (RFC 6761) —, so the
+//     postmaster is refused too.
+//   - The address literals of the host's own addresses ([192.0.2.1],
+//     [IPv6:2001:db8::1]), which postfix counts as local whatever
+//     mydestination says: the same, but for the postmaster — a literal is
+//     how RFC 5321 (4.1.3) lets a sender reach a host whose DNS is broken,
+//     to report it, and postmaster is where such reports go (4.5.1). Any
+//     literal: reject_unauth_destination before the table refuses those
+//     of other hosts.
+//   - The host name while it is a local destination (local): its
+//     postmaster alone, as RFC 5321 wants one for a name the server
+//     serves (dovecot's notices name it). Up to 0.9.15 postfix refused
+//     them all as relaying.
+//
+// Patterns, not domain keys: postfix's access tables match a domain's
 // subdomains too (parent_domain_matches_subdomains), and an account's mail
 // domain below the host name would be refused. Postfix compares regexp
-// tables without regard to case.
+// tables without regard to case, and reads the first pattern that matches.
 func hostnameRecipients(hostname string, local bool) string {
+	out := "# The host's own names are local destinations for its own mail (sendmail, cron, programs on\n" +
+		"# 127.0.0.1); from outside, their local recipients take no mail.\n" +
+		"# localhost and localhost.localdomain: to a client they are its own host (RFC 6761).\n" +
+		"/@localhost(\\.localdomain)?$/ REJECT\n" +
+		"# The address literals of the host's addresses: their postmaster alone (RFC 5321, 4.1.3 and 4.5.1).\n" +
+		"/^postmaster@\\[(ipv6:)?[0-9a-f.:]+\\]$/ DUNNO\n" +
+		"/@\\[.*\\]$/ REJECT\n"
 	h := mailHostnameKey(hostname)
 	if !local || h == "" {
-		return "# The host name is not a local destination of its own (mydestination): main.cf reads no table here.\n"
+		return out + "# The host name is not a local destination of its own (mydestination): no line for it.\n"
 	}
 	q := regexp.QuoteMeta(h)
-	return "# The host name is a local destination (mydestination) for the host's own mail to root;\n" +
-		"# from outside, its local recipients take none but the postmaster's.\n" +
+	return out + "# The host name is a local destination (mydestination) for the host's own mail to root:\n" +
+		"# its postmaster alone.\n" +
 		"/^postmaster@" + q + "$/ DUNNO\n" +
 		"/@" + q + "$/ REJECT\n"
 }
@@ -162,14 +200,16 @@ func yesNo(b bool) string {
 }
 
 // followMailHostname renders the mail configuration again once the host
-// name's place in mydestination is not the one the last render gave it: at
-// the first start of 0.9.16 — no render recorded one yet, and every host
-// whose mail server an earlier version installed sent root's mail away —,
-// after a job that gave a site the name or took it from one (a change of the
-// mail domains renders by itself), and within the hour after a render that
-// failed (retryMoves). A render, not a job: main.cf changes, and postfix and
-// dovecot are reloaded, not restarted; a host whose decision stays as it was
-// is not touched.
+// name's place in mydestination is not the one the last render gave it, or
+// the guard of the host's own names not this version's (mailLocalGuard): at
+// the first start of 0.9.16 — no render recorded either yet, every host
+// whose mail server an earlier version installed sent root's mail away and
+// took mail for <login>@localhost from anywhere —, after a job that gave a
+// site the name or took it from one (a change of the mail domains renders
+// by itself), and within the hour after a render that failed (retryMoves).
+// A render, not a job: main.cf changes, and postfix and dovecot are
+// reloaded, not restarted; a host whose decision and guard stay as they
+// were is not touched.
 func (s *Server) followMailHostname(ctx context.Context) {
 	c := s.loadMailConfig(ctx)
 	if !c.Installed {
@@ -181,12 +221,24 @@ func (s *Server) followMailHostname(ctx context.Context) {
 		return
 	}
 	want := use.local(c)
-	if last, _ := s.db.GetSetting(ctx, settingMailHostnameLocal); last == yesNo(want) {
+	last, _ := s.db.GetSetting(ctx, settingMailHostnameLocal)
+	guard, _ := s.db.GetSetting(ctx, settingMailLocalGuard)
+	if last == yesNo(want) && guard == mailLocalGuard {
 		return
 	}
 	// The render's own lines say "mail: …" already.
 	logf := func(format string, args ...any) { s.log.Info(fmt.Sprintf(format, args...)) }
+	if guard != mailLocalGuard {
+		again := ""
+		if last == yesNo(want) {
+			again = "; the mail configuration is applied again"
+		}
+		logf("mail: outside clients no longer reach the local recipients of localhost, localhost.localdomain and the host's address literals (port 25 delivered <login>@localhost to /var/mail/<login>, and its answer told which logins exist)%s", again)
+	}
 	switch {
+	case last == yesNo(want):
+		// The guard alone, whose line says so: the host name keeps its
+		// place.
 	case want:
 		logf("mail: %s becomes a local destination: system mail to root@%s is delivered on this host (mydestination), mail from outside to its local recipients is refused but the postmaster's; the mail configuration is applied again", c.Hostname, c.Hostname)
 	case use.delivered(c):

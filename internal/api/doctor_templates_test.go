@@ -101,7 +101,7 @@ func TestTemplatesDoctor(t *testing.T) {
 		}
 	}
 	if fail == nil || fail.Status != "fail" ||
-		!strings.HasPrefix(fail.Detail, "the override "+p+" does not fit this version: mail/main.cf.tmpl:110: field .Milter does not exist in render.Postfix; mail/main.cf.tmpl:111: field .Milter does not exist in render.Postfix — every render of it fails") ||
+		!strings.HasPrefix(fail.Detail, "the override "+p+" does not fit this version: mail/main.cf.tmpl:109: field .Milter does not exist in render.Postfix; mail/main.cf.tmpl:110: field .Milter does not exist in render.Postfix — every render of it fails") ||
 		!strings.HasSuffix(fail.Detail, "(mp config templates diff mail/main.cf.tmpl) or remove it (mp config templates rm mail/main.cf.tmpl)") {
 		t.Fatalf("misfit: %+v", cs)
 	}
@@ -155,7 +155,7 @@ func TestSystemTemplatesShowTheFit(t *testing.T) {
 	if s := got["apache/site.conf.tmpl"]; s.Fit != "base_changed" || s.BaseVersion != "0.8.12" {
 		t.Fatalf("an older base: %+v", s)
 	}
-	if s := got["mail/main.cf.tmpl"]; s.Fit != "misfit" || len(s.Problems) != 2 || s.Problems[0] != "mail/main.cf.tmpl:110: field .Milter does not exist in render.Postfix" {
+	if s := got["mail/main.cf.tmpl"]; s.Fit != "misfit" || len(s.Problems) != 2 || s.Problems[0] != "mail/main.cf.tmpl:109: field .Milter does not exist in render.Postfix" {
 		t.Fatalf("a misfit: %+v", s)
 	}
 	if s := got["nftables/monopanel.nft.tmpl"]; s.Override || s.Fit != "" {
@@ -187,7 +187,7 @@ func TestMailPolicyNamesTheOverride(t *testing.T) {
 		t.Fatalf("mail.apply: %s %s", job.Status, job.Error)
 	}
 	got := f.doctorCheck("mail policy")
-	if want := "fail: the mail configuration of this version is not in place, and every try fails: the override " + p + " does not fit this version (mail/main.cf.tmpl:110: field .Milter does not exist in render.Postfix): until it is ported, postfix does not ask the policy, and an account can send as another account's domain; mp config templates diff mail/main.cf.tmpl, then mp mail apply"; got != want {
+	if want := "fail: the mail configuration of this version is not in place, and every try fails: the override " + p + " does not fit this version (mail/main.cf.tmpl:109: field .Milter does not exist in render.Postfix): until it is ported, postfix does not ask the policy, and an account can send as another account's domain; mp config templates diff mail/main.cf.tmpl, then mp mail apply"; got != want {
 		t.Fatalf("doctor:\n%s\nwant:\n%s", got, want)
 	}
 
@@ -291,7 +291,7 @@ func TestMailPolicyGoneNamesTheOverride(t *testing.T) {
 	p := f.override("mail/main.cf.tmpl", milterOverride(t, f.s.render))
 	got := f.doctorCheck("mail policy")
 	if !strings.HasPrefix(got, "fail: postfix does not ask the mail policy (") ||
-		!strings.HasSuffix(got, "), and every mail.apply fails: the override "+p+" does not fit this version (mail/main.cf.tmpl:110: field .Milter does not exist in render.Postfix): an account can send as another account's domain; mp config templates diff mail/main.cf.tmpl, then mp mail apply") {
+		!strings.HasSuffix(got, "), and every mail.apply fails: the override "+p+" does not fit this version (mail/main.cf.tmpl:109: field .Milter does not exist in render.Postfix): an account can send as another account's domain; mp config templates diff mail/main.cf.tmpl, then mp mail apply") {
 		t.Fatalf("with the override: %q", got)
 	}
 }

@@ -427,8 +427,8 @@ func TestMailContentPasses(t *testing.T) {
 			{"2", "hash", "btree", "smtp_tls_CApath = /etc/ssl/certs", "!SSLv2, !SSLv3, !TLSv1, !TLSv1.1", "{ inet:127.0.0.1:8890, default_action=tempfail }"},
 			{"3.6", "lmdb", "lmdb", "smtp_tls_CAfile = /etc/pki/tls/certs/ca-bundle.crt", ">=TLSv1.2", "{ inet:127.0.0.1:8890, default_action=tempfail }, inet:127.0.0.1:8891"},
 		} {
-			// The host name a local destination or not (mydestination and
-			// the regexp table that guards it, mail_hostname.go).
+			// The host name a local destination or not (mydestination, and
+			// the lines of the regexp table that guard it, mail_hostname.go).
 			for _, local := range []bool{false, true} {
 				main := renderT(t, "mail/main.cf.tmpl", render.Postfix{
 					Hostname: "mail.example.com", HostnameLocal: local, MapsDir: "/etc/postfix/monopanel", MailBase: "/var/mail/monopanel", MessageSizeBytes: 52428800,
@@ -464,8 +464,11 @@ func TestMailContentPasses(t *testing.T) {
 	}
 	add("empty map", "/etc/postfix/monopanel/lenient", header+"\n")
 	add("header checks", "/etc/postfix/monopanel/submission_header_checks", header+"# Mail a client sends through 587/465 must not reveal the client's address.\n/^Received:.*with ESMTPSA/ IGNORE\n/^X-Originating-IP:/ IGNORE\n")
-	add("hostname recipients", "/etc/postfix/monopanel/hostname_recipients", header+"# The host name is a local destination (mydestination) for the host's own mail to root;\n# from outside, its local recipients take none but the postmaster's.\n/^postmaster@mail\\.example\\.com$/ DUNNO\n/@mail\\.example\\.com$/ REJECT\n")
-	add("hostname recipients, none", "/etc/postfix/monopanel/hostname_recipients", header+"# The host name is not a local destination of its own (mydestination): main.cf reads no table here.\n")
+	// mail_hostname.go hostnameRecipients: the host's own names, with the
+	// host name's lines while it is a local destination and without.
+	ownNames := "# The host's own names are local destinations for its own mail (sendmail, cron, programs on\n# 127.0.0.1); from outside, their local recipients take no mail.\n# localhost and localhost.localdomain: to a client they are its own host (RFC 6761).\n/@localhost(\\.localdomain)?$/ REJECT\n# The address literals of the host's addresses: their postmaster alone (RFC 5321, 4.1.3 and 4.5.1).\n/^postmaster@\\[(ipv6:)?[0-9a-f.:]+\\]$/ DUNNO\n/@\\[.*\\]$/ REJECT\n"
+	add("hostname recipients", "/etc/postfix/monopanel/hostname_recipients", header+ownNames+"# The host name is a local destination (mydestination) for the host's own mail to root:\n# its postmaster alone.\n/^postmaster@mail\\.example\\.com$/ DUNNO\n/@mail\\.example\\.com$/ REJECT\n")
+	add("hostname recipients, no host name", "/etc/postfix/monopanel/hostname_recipients", header+ownNames+"# The host name is not a local destination of its own (mydestination): no line for it.\n")
 	add("dovecot users 2.3", "/etc/dovecot/monopanel/users", header+"info@example.com:{BLF-CRYPT}$2y$05$abcdefghijklmnopqrstuuJ1d7zDUd7.OZtWkHqXw7mJ2ZK3xaT2::::::userdb_quota_rule=*:storage=1024M\nnopass@example.com:::::::userdb_quota_rule=*:storage=0\n")
 	add("dovecot users 2.4", "/etc/dovecot/monopanel/users", header+"info@example.com:{BLF-CRYPT}$2y$05$abcdefghijklmnopqrstuuJ1d7zDUd7.OZtWkHqXw7mJ2ZK3xaT2::::::userdb_quota_storage_size=1024M\nfree@example.com:{BLF-CRYPT}x::::::userdb_quota_storage_size=unlimited\n")
 	add("dovecot users empty", "/etc/dovecot/monopanel/users", header+"\n")

@@ -134,7 +134,7 @@ func TestTemplatesCopyDiffRm(t *testing.T) {
 	}
 	out, err = mp(t, "", "--config", cfg, "config", "templates", "diff", name)
 	// The line is the file's, base line and all.
-	if err != nil || !strings.Contains(out, "# does not fit this version: mail/main.cf.tmpl:111: field .Milter does not exist in render.Postfix\n") ||
+	if err != nil || !strings.Contains(out, "# does not fit this version: mail/main.cf.tmpl:110: field .Milter does not exist in render.Postfix\n") ||
 		!strings.Contains(out, "--- "+name+" (built-in "+buildinfo.Version+")\n+++ "+p+"\n") ||
 		!strings.Contains(out, "\n-smtpd_milters = {{ .Milters }}\n+smtpd_milters = {{ .Milter }}\n") {
 		t.Fatalf("diff of an edited copy: %v\n%s", err, out)

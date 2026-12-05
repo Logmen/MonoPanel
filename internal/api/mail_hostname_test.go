@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -16,15 +17,19 @@ import (
 const (
 	destWithHost    = "\nmydestination = $myhostname, localhost.localdomain, localhost\n"
 	destWithoutHost = "\nmydestination = localhost.localdomain, localhost\n"
-	// The guard of the host name's local recipients, and its table for
-	// mail.example.com.
-	hostnameGuard = "\n    reject_unauth_destination\n    check_recipient_access regexp:" + postfixMapsDir + "/hostname_recipients\n"
+	// The guard of the host's own names' local recipients, which main.cf
+	// has whatever the host name, and the table's lines for
+	// mail.example.com and for localhost and the address literals.
+	hostnameGuard = "\n    reject_unauth_destination\n    check_recipient_access regexp:" + postfixMapsDir + "/hostname_recipients\n    reject_unknown_recipient_domain\n"
 	hostnameTable = "\n/^postmaster@mail\\.example\\.com$/ DUNNO\n/@mail\\.example\\.com$/ REJECT\n"
+	ownNamesTable = "\n/@localhost(\\.localdomain)?$/ REJECT\n"
+	literalsTable = "\n/^postmaster@\\[(ipv6:)?[0-9a-f.:]+\\]$/ DUNNO\n/@\\[.*\\]$/ REJECT\n"
 )
 
-// wantDestination checks main.cf's mydestination, the guard of the name's
-// local recipients against outside clients with its table, and what the
-// render recorded of it.
+// wantDestination checks main.cf's mydestination, the guard of the host's
+// own names' local recipients against outside clients with its table — the
+// host name's lines in it while the name is local —, and what the render
+// recorded of them.
 func wantDestination(f *siteFixture, local bool, when string) {
 	f.t.Helper()
 	main, _ := f.agent.File("/etc/postfix/main.cf")
@@ -35,15 +40,18 @@ func wantDestination(f *siteFixture, local bool, when string) {
 	if !strings.Contains(main, want) {
 		f.t.Fatalf("%s: main.cf without %q:\n%s", when, strings.TrimSpace(want), main)
 	}
-	if strings.Contains(main, hostnameGuard) != local {
-		f.t.Fatalf("%s: the guard of the host name's local recipients in main.cf is %v, want %v:\n%s", when, !local, local, main)
+	if !strings.Contains(main, hostnameGuard) {
+		f.t.Fatalf("%s: main.cf without the guard of the host's own names:\n%s", when, main)
 	}
 	table, _ := f.agent.File(postfixMapsDir + "/hostname_recipients")
-	if strings.Contains(table, hostnameTable) != local || (!local && strings.Contains(table, "REJECT")) {
+	if strings.Contains(table, hostnameTable) != local || !strings.Contains(table, ownNamesTable) || !strings.Contains(table, literalsTable) || strings.Count(table, "REJECT") != map[bool]int{false: 2, true: 3}[local] {
 		f.t.Fatalf("%s: the table hostname_recipients (local %v):\n%s", when, local, table)
 	}
 	if got, _ := f.db.GetSetting(f.ctx, settingMailHostnameLocal); got != yesNo(local) {
 		f.t.Fatalf("%s: recorded %q, want %q", when, got, yesNo(local))
+	}
+	if got, _ := f.db.GetSetting(f.ctx, settingMailLocalGuard); got != mailLocalGuard {
+		f.t.Fatalf("%s: the guard recorded %q, want %q", when, got, mailLocalGuard)
 	}
 }
 
@@ -163,20 +171,26 @@ func TestMailHostnameAtTheFirstStart(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.db.DeleteSetting(f.ctx, settingMailHostnameLocal); err != nil {
-		t.Fatal(err)
+	// A host of 0.9.15 recorded neither the decision nor the guard of the
+	// host's own names: one render puts both in place.
+	for _, k := range []string{settingMailHostnameLocal, settingMailLocalGuard} {
+		if err := f.db.DeleteSetting(f.ctx, k); err != nil {
+			t.Fatal(err)
+		}
 	}
 	sets, actions := len(f.agent.ConfigSets()), len(f.agent.ServiceActions())
 	f.s.startupRefresh(f.ctx)
 	wantDestination(f, true, "the first start")
 	var mainSet *agent.ApplyConfigSetRequest
+	renders := 0
 	for _, set := range f.agent.ConfigSets()[sets:] {
 		if set.Origin == "mail" {
 			mainSet = &set
+			renders++
 		}
 	}
-	if mainSet == nil || !slices.Contains(mainSet.Reload, postfixService) || len(mainSet.Restart) > 0 || mainSet.Force {
-		t.Fatalf("the render at the first start: %+v", mainSet)
+	if renders != 1 || !slices.Contains(mainSet.Reload, postfixService) || len(mainSet.Restart) > 0 || mainSet.Force {
+		t.Fatalf("%d renders at the first start, the last: %+v", renders, mainSet)
 	}
 	for _, a := range f.agent.ServiceActions()[actions:] {
 		if strings.HasPrefix(a, postfixService+" ") || strings.HasPrefix(a, dovecotService+" ") {
@@ -233,6 +247,74 @@ func TestMailHostnameAtTheFirstStart(t *testing.T) {
 	wantDestination(f, true, "the hourly retry after a refused main.cf")
 }
 
+// A host whose main.cf an earlier build wrote with the host name in
+// mydestination already, but without the guard of the host's other own
+// names — main.cf read the table only for the host name, and port 25
+// delivered <login>@localhost and <login>@[<its address>] from anywhere —
+// gets it at the API's first start: one render, postfix and dovecot
+// reloaded (no restart), a line in the log, and none at the next start.
+// One that failed is done again within the hour.
+func TestMailLocalGuardAtTheFirstStart(t *testing.T) {
+	f := newMailFixture(t)
+	logs := &logBuffer{}
+	f.s.log = slog.New(slog.NewTextHandler(logs, nil))
+	main, _ := f.agent.File("/etc/postfix/main.cf")
+	guardLine := "    check_recipient_access regexp:" + postfixMapsDir + "/hostname_recipients\n"
+	old := strings.Replace(main, guardLine, "", 1)
+	oldTable := "# Generated by MonoPanel\n/^postmaster@mail\\.example\\.com$/ DUNNO\n/@mail\\.example\\.com$/ REJECT\n"
+	if old == main {
+		t.Fatalf("main.cf without the guard:\n%s", main)
+	}
+	if _, err := f.agent.Client().ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{
+		Files: []agent.FileSpec{{Path: "/etc/postfix/main.cf", Content: old, Mode: 0o644}, {Path: postfixMapsDir + "/hostname_recipients", Content: oldTable, Mode: 0o644}}, Origin: "test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.DeleteSetting(f.ctx, settingMailLocalGuard); err != nil {
+		t.Fatal(err)
+	}
+	sets, actions := len(f.agent.ConfigSets()), len(f.agent.ServiceActions())
+	f.s.startupRefresh(f.ctx)
+	wantDestination(f, true, "the first start")
+	var mainSets []agent.ApplyConfigSetRequest
+	for _, set := range f.agent.ConfigSets()[sets:] {
+		if set.Origin == "mail" {
+			mainSets = append(mainSets, set)
+		}
+	}
+	if len(mainSets) != 1 || !slices.Contains(mainSets[0].Reload, postfixService) || len(mainSets[0].Restart) > 0 || mainSets[0].Force {
+		t.Fatalf("the renders at the first start: %+v", mainSets)
+	}
+	for _, a := range f.agent.ServiceActions()[actions:] {
+		if strings.HasPrefix(a, postfixService+" ") || strings.HasPrefix(a, dovecotService+" ") {
+			t.Errorf("a service call besides the reload: %s", a)
+		}
+	}
+	if log := logs.String(); !strings.Contains(log, "mail: outside clients no longer reach the local recipients of localhost, localhost.localdomain and the host's address literals") ||
+		!strings.Contains(log, "which logins exist); the mail configuration is applied again") || strings.Contains(log, "becomes a local destination") {
+		t.Fatalf("the log:\n%s", log)
+	}
+	sets = len(f.agent.ConfigSets())
+	f.s.followMailHostname(f.ctx)
+	if n := len(f.agent.ConfigSets()) - sets; n != 0 {
+		t.Fatalf("the next start applied %d config sets", n)
+	}
+
+	// A render that failed records nothing, and the hourly retry renders.
+	if err := f.db.DeleteSetting(f.ctx, settingMailLocalGuard); err != nil {
+		t.Fatal(err)
+	}
+	f.agent.CheckFails = map[string]string{"/usr/sbin/postfix": "postfix/postconf: fatal: bad boolean"}
+	f.s.followMailHostname(f.ctx)
+	f.agent.CheckFails = nil
+	if got, _ := f.db.GetSetting(f.ctx, settingMailLocalGuard); got != "" {
+		t.Fatalf("a main.cf postfix refused recorded the guard %q", got)
+	}
+	f.s.refreshed.Store(true)
+	f.s.retryMoves(f.ctx)
+	wantDestination(f, true, "the hourly retry")
+}
+
 // A host name main.cf lists in mydestination anyway — localhost.localdomain,
 // which the install takes from the system's host name on many a fresh VM —
 // is not added again, and root's mail to it is delivered here: the doctor
@@ -251,10 +333,9 @@ func TestMailHostnameListedAnyway(t *testing.T) {
 	if got, _ := f.db.GetSetting(f.ctx, settingMailHostnameLocal); got != "no" {
 		t.Fatalf("recorded %q", got)
 	}
-	main, _ := f.agent.File("/etc/postfix/main.cf")
-	if !strings.Contains(main, destWithoutHost) || strings.Contains(main, "hostname_recipients") {
-		t.Fatalf("main.cf:\n%s", main)
-	}
+	// localhost.localdomain's local recipients are guarded all the same
+	// (localhost's lines), and the table has no lines of the host name.
+	wantDestination(f, false, "localhost.localdomain")
 	if log := logs.String(); !strings.Contains(log, "mail: localhost.localdomain is in mydestination already (main.cf lists it)") || strings.Contains(log, "is :") {
 		t.Fatalf("the log:\n%s", log)
 	}
@@ -263,14 +344,10 @@ func TestMailHostnameListedAnyway(t *testing.T) {
 	}
 }
 
-// The table of the host name's local recipients, as postfix reads a regexp
-// table (the first pattern that matches, without regard to case): outside
-// clients reach the postmaster and nobody else of the name — whatever the
-// case, whether the recipient exists or not —, and nothing of another
-// name: a mail domain below the host name, one whose name only looks like
-// it (the dots are literal) or one that ends in it.
-func TestHostnameRecipients(t *testing.T) {
-	table := hostnameRecipients("Mail.Example.com.", true)
+// regexpTable looks an address up as postfix reads a regexp table: the
+// first pattern that matches, without regard to case; "" for none.
+func regexpTable(t *testing.T, table string) func(addr string) string {
+	t.Helper()
 	type rule struct {
 		re     *regexp.Regexp
 		result string
@@ -286,7 +363,7 @@ func TestHostnameRecipients(t *testing.T) {
 		}
 		rules = append(rules, rule{regexp.MustCompile("(?i)" + pat), result})
 	}
-	lookup := func(addr string) string {
+	return func(addr string) string {
 		for _, r := range rules {
 			if r.re.MatchString(addr) {
 				return r.result
@@ -294,7 +371,43 @@ func TestHostnameRecipients(t *testing.T) {
 		}
 		return ""
 	}
-	for addr, want := range map[string]string{
+}
+
+// The table of the host's own names' local recipients: outside clients
+// reach the host name's postmaster and nobody else of the name — whatever
+// the case, whether the recipient exists or not —, and nothing of another
+// name: a mail domain below the host name, one whose name only looks like
+// it (the dots are literal) or one that ends in it. Of localhost and
+// localhost.localdomain nobody at all, the postmaster neither; of an
+// address literal (v4 or v6) the postmaster alone. Whatever the host name,
+// local destination or not.
+func TestHostnameRecipients(t *testing.T) {
+	own := map[string]string{
+		"root@localhost":                     "REJECT",
+		"alex@LocalHost":                     "REJECT",
+		"postmaster@localhost":               "REJECT",
+		"alex@localhost.localdomain":         "REJECT",
+		"postmaster@localhost.localdomain":   "REJECT",
+		"\"a@b\"@localhost":                  "REJECT",
+		"alex@[192.0.2.10]":                  "REJECT",
+		"root@[127.0.0.1]":                   "REJECT",
+		"alex@[IPv6:2001:db8::10]":           "REJECT",
+		"alex@[ipv6:::1]":                    "REJECT",
+		"postmaster+x@[192.0.2.10]":          "REJECT",
+		"xpostmaster@[192.0.2.10]":           "REJECT",
+		"postmaster@x@[192.0.2.10]":          "REJECT",
+		"postmaster@[192.0.2.10]":            "DUNNO",
+		"PostMaster@[IPv6:2001:DB8::10]":     "DUNNO",
+		"postmaster@[ipv6:::ffff:192.0.2.1]": "DUNNO",
+		"box@localhost.example.com":          "",
+		"box@mylocalhost":                    "",
+		"box@sub.localhost":                  "",
+		"box@localhost.localdomain.evil.net": "",
+		"\"x@localhost\"@example.com":        "",
+		"\"x@[1.2.3.4]\"@example.com":        "",
+		"root@example.com":                   "",
+	}
+	host := map[string]string{
 		"root@mail.example.com":          "REJECT",
 		"ROOT@Mail.Example.COM":          "REJECT",
 		"alex@mail.example.com":          "REJECT",
@@ -308,15 +421,26 @@ func TestHostnameRecipients(t *testing.T) {
 		"box@mailxexample.com":           "",
 		"box@xmail.example.com":          "",
 		"root@mail.example.com.evil.net": "",
-		"root@example.com":               "",
-	} {
-		if got := lookup(addr); got != want {
-			t.Errorf("%s: %q, want %q\n%s", addr, got, want, table)
-		}
 	}
-	for _, off := range []string{hostnameRecipients("mail.example.com", false), hostnameRecipients("", true)} {
-		if strings.Contains(off, "/") {
-			t.Errorf("a table with patterns for no local host name:\n%s", off)
+	for _, tc := range []struct {
+		hostname string
+		local    bool
+	}{{"Mail.Example.com.", true}, {"mail.example.com", false}, {"", true}, {"localhost.localdomain", false}} {
+		table := hostnameRecipients(tc.hostname, tc.local)
+		lookup := regexpTable(t, table)
+		for addr, want := range own {
+			if got := lookup(addr); got != want {
+				t.Errorf("%q local=%v, %s: %q, want %q\n%s", tc.hostname, tc.local, addr, got, want, table)
+			}
+		}
+		hostLines := tc.local && tc.hostname != ""
+		for addr, want := range host {
+			if !hostLines {
+				want = ""
+			}
+			if got := lookup(addr); got != want {
+				t.Errorf("%q local=%v, %s: %q, want %q\n%s", tc.hostname, tc.local, addr, got, want, table)
+			}
 		}
 	}
 }
@@ -496,6 +620,152 @@ func TestMailInstallStopsThePostfixAPurgeLeft(t *testing.T) {
 			t.Fatalf("the install's log:\n%s", log)
 		case strings.Contains(log, "port 25 is taken") || !f.s.loadMailConfig(f.ctx).Port25:
 			t.Fatalf("%s: port 25 switched off:\n%s", tc.name, log)
+		}
+	}
+}
+
+// mapReloads are the reloads of postfix a render made for its maps alone
+// among the agent's calls from the from-th on, with whether each came after
+// the last postmap before it — the daemons must open the tables postmap
+// built, not the ones it was rebuilding.
+func mapReloads(t *testing.T, f *siteFixture, from int) (n int, afterPostmap bool) {
+	t.Helper()
+	afterPostmap, postmapped := true, false
+	for _, c := range f.agent.Calls()[from:] {
+		switch c.Path {
+		case "/v1/tool":
+			var req agent.ToolRequest
+			if err := json.Unmarshal(c.Body, &req); err != nil {
+				t.Fatal(err)
+			}
+			if req.Name == "postmap" {
+				postmapped = true
+			}
+		case "/v1/config/apply":
+			var req agent.ApplyConfigSetRequest
+			if err := json.Unmarshal(c.Body, &req); err != nil {
+				t.Fatal(err)
+			}
+			if req.Origin != "mail:maps" {
+				continue
+			}
+			if len(req.Files) > 0 || !req.Force || len(req.Reload)+len(req.Restart) > 0 || !slices.Equal(req.TryReload, []string{postfixService}) {
+				t.Fatalf("the reload for the maps: %+v", req)
+			}
+			n++
+			afterPostmap = afterPostmap && postmapped
+			postmapped = false
+		}
+	}
+	return n, afterPostmap
+}
+
+// A change of the maps reaches postfix's running daemons before the answer:
+// postfix is reloaded once postmap built them (postfixTakesMaps). A domain
+// added a moment ago took no mail for up to ten seconds ("554 Relay access
+// denied" from trivial-rewrite's old table), a new mailbox none from an
+// smtpd that opened the table within the second it was rebuilt. A change
+// that leaves the maps as they are reloads nothing for them; one that
+// rewrites main.cf too reloads postfix there, once. A try-reload: a postfix
+// that does not run reads the tables at its start (mapReloads checks it).
+func TestMailMapsReachPostfixAtOnce(t *testing.T) {
+	f := newMailFixture(t)
+	for _, step := range []struct {
+		what   string
+		do     func()
+		reload int
+	}{
+		{"a domain", func() {
+			f.call(http.MethodPost, "/mail/domains", map[string]any{"name": "shop.example.net", "user": "alex"}, http.StatusCreated, nil)
+		}, 1},
+		{"a mailbox", func() {
+			f.call(http.MethodPost, "/mail/mailboxes", map[string]any{"address": "info@shop.example.net"}, http.StatusCreated, nil)
+		}, 1},
+		{"an alias", func() {
+			f.call(http.MethodPost, "/mail/aliases", map[string]any{"address": "sales@shop.example.net", "destinations": []string{"info@shop.example.net"}}, http.StatusCreated, nil)
+		}, 1},
+		{"a render that changes no file", func() {
+			if err := f.s.applyMail(f.ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+		}, 0},
+		{"POP3 off: dovecot's file alone", func() {
+			f.call(http.MethodPut, "/mail/settings", map[string]any{"pop3": false}, http.StatusOK, nil)
+		}, 0},
+		{"a new host name: main.cf and the table of its local recipients", func() {
+			if _, err := f.s.changeMailConfig(f.ctx, func(c *mailConfig) { c.Hostname = "mx.example.com" }); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.applyMail(f.ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+		}, 0},
+		{"the domain gone", func() {
+			f.call(http.MethodDelete, "/mail/domains/shop.example.net", nil, http.StatusNoContent, nil)
+		}, 1},
+	} {
+		from := len(f.agent.Calls())
+		step.do()
+		if n, after := mapReloads(t, f, from); n != step.reload || !after {
+			t.Fatalf("%s: %d reloads for the maps (want %d), after postmap %v", step.what, n, step.reload, after)
+		}
+	}
+	if table, _ := f.agent.File(postfixMapsDir + "/hostname_recipients"); !strings.Contains(table, "/@mx\\.example\\.com$/ REJECT\n") {
+		t.Fatalf("the table of the new host name:\n%s", table)
+	}
+
+	// LMDB's tables (EL 10) are read anew by every lookup: a mailbox there
+	// reloads nothing. A regexp table, read at a daemon's start, does.
+	if _, err := f.s.changeMailConfig(f.ctx, func(c *mailConfig) { c.MapType = "lmdb" }); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.applyMail(f.ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	from := len(f.agent.Calls())
+	f.call(http.MethodPost, "/mail/domains", map[string]any{"name": "shop.example.org", "user": "alex"}, http.StatusCreated, nil)
+	f.call(http.MethodPost, "/mail/mailboxes", map[string]any{"address": "info@shop.example.org"}, http.StatusCreated, nil)
+	if n, _ := mapReloads(t, f, from); n != 0 {
+		t.Fatalf("%d reloads for LMDB's maps", n)
+	}
+	if _, err := f.agent.Client().ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{
+		Files: []agent.FileSpec{{Path: postfixMapsDir + "/hostname_recipients", Content: "# an older table\n", Mode: 0o644}}, Origin: "test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	from = len(f.agent.Calls())
+	if err := f.s.applyMail(f.ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n, after := mapReloads(t, f, from); n != 1 || !after {
+		t.Fatalf("a regexp table on LMDB: %d reloads for the maps, after postmap %v", n, after)
+	}
+}
+
+// Of the files of the maps a render writes, postfix's daemons go on with
+// the old content of a Berkeley DB table and of a regexp table until they
+// end, and read an LMDB table anew at every lookup; nothing outside the
+// maps' directory is theirs.
+func TestPostfixKeepsOld(t *testing.T) {
+	maps := []string{"domains", "mailboxes", "aliases", "senders", "lenient"}
+	for _, tc := range []struct {
+		mapType, p string
+		want       bool
+	}{
+		{"", postfixMapsDir + "/domains", true},
+		{"hash", postfixMapsDir + "/mailboxes", true},
+		{"btree", postfixMapsDir + "/aliases", true},
+		{"lmdb", postfixMapsDir + "/domains", false},
+		{"lmdb", postfixMapsDir + "/lenient", false},
+		{"lmdb", postfixMapsDir + "/hostname_recipients", true},
+		{"lmdb", mailpolicy.HeaderChecksFile, true},
+		{"hash", postfixMapsDir + "/submission_header_checks", true},
+		{"hash", dovecotUsers, false},
+		{"hash", dkimDir + "/KeyTable", false},
+		{"hash", postfixMapsDir + "/sub/domains", false},
+	} {
+		if got := postfixKeepsOld(mailConfig{MapType: tc.mapType}, maps, tc.p); got != tc.want {
+			t.Errorf("%s %s: %v, want %v", tc.mapType, tc.p, got, tc.want)
 		}
 	}
 }
