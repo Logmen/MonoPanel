@@ -54,8 +54,16 @@ func TestMailPolicyProbeChecksMainCfAndTheListener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Configured || res.OK || !strings.Contains(res.Error, "uid 1000 listens on 127.0.0.1:8890") {
+	if !res.Configured || res.OK || !strings.Contains(res.Error, "uid 1000 listens on 127.0.0.1:8890") || res.NoListener {
 		t.Errorf("an account on the policy's port: %+v", res)
+	}
+	// Nothing on the port at all: a restart of the socket unit mends that
+	// (NoListener), and the API does it.
+	if err := os.WriteFile(filepath.Join(proc, "tcp"), []byte("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := s.mailPolicyProbe(context.Background(), &struct{}{}); res.OK || !res.NoListener || !strings.Contains(res.Error, "nothing listens on 127.0.0.1:8890") {
+		t.Errorf("nothing on the policy's port: %+v", res)
 	}
 	if err := os.WriteFile(s.mainCFPath, []byte("smtpd_milters = inet:127.0.0.1:8891\nnon_smtpd_milters = inet:127.0.0.1:8891\n"), 0o644); err != nil {
 		t.Fatal(err)

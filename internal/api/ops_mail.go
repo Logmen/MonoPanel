@@ -296,8 +296,10 @@ const badMapName = "is empty or has blanks, control characters, \":\", \"/\" or 
 const badMapDomain = "is not a domain name (lower-case Latin letters, digits, hyphens, dots); anything else could change what the lines of the mail maps say"
 
 // mailMaps renders the data files: what postfix accepts, where dovecot finds
-// passwords and which keys opendkim signs with.
-func (s *Server) mailMaps(ctx context.Context, c mailConfig) ([]agent.FileSpec, []string, error) {
+// passwords and which keys opendkim signs with. hostLocal is the host name's
+// place in mydestination (mailHostnameUse), which the hostname_recipients
+// table guards.
+func (s *Server) mailMaps(ctx context.Context, c mailConfig, hostLocal bool) ([]agent.FileSpec, []string, error) {
 	domains, err := s.db.ListMailDomains(ctx, 0)
 	if err != nil {
 		return nil, nil, err
@@ -496,6 +498,7 @@ func (s *Server) mailMaps(ctx context.Context, c mailConfig) ([]agent.FileSpec, 
 	files = append(files,
 		agent.FileSpec{Path: postfixMapsDir + "/submission_header_checks", Mode: 0o644,
 			Content: header + "# Mail a client sends through 587/465 must not reveal the client's address.\n/^Received:.*with ESMTPSA/ IGNORE\n/^X-Originating-IP:/ IGNORE\n"},
+		agent.FileSpec{Path: postfixMapsDir + "/" + hostnameRecipientsMap, Content: header + hostnameRecipients(c.Hostname, hostLocal), Mode: 0o644},
 		agent.FileSpec{Path: dovecotUsers, Content: header + strings.Join(users, "\n") + "\n", Mode: 0o640, Owner: "root", Group: "dovecot"},
 		// The mail policy reads the sender of a local submission from the
 		// copy of pickup's header this table makes (mailpolicy).
@@ -633,7 +636,15 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	if err := s.writeMailPolicy(ctx); err != nil {
 		return err
 	}
-	files, maps, err := s.mailMaps(ctx, c)
+	// The host name is a local destination unless an account has it as a
+	// domain (mailHostnameUse): system mail to root stays on the host. The
+	// maps guard it (hostname_recipients), main.cf lists it.
+	use, err := s.mailHostnameUse(ctx, c)
+	if err != nil {
+		return err
+	}
+	hostLocal := use.local(c)
+	files, maps, err := s.mailMaps(ctx, c, hostLocal)
 	if err != nil {
 		return err
 	}
@@ -706,7 +717,7 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 		ca = "smtp_tls_CAfile = /etc/pki/tls/certs/ca-bundle.crt"
 	}
 	main, err := s.render.Render("mail/main.cf.tmpl", render.Postfix{
-		Hostname: c.Hostname, MapsDir: postfixMapsDir, MailBase: mailBase,
+		Hostname: c.Hostname, HostnameLocal: hostLocal, MapsDir: postfixMapsDir, MailBase: mailBase,
 		MessageSizeBytes: int64(c.MaxSizeMB) * 1024 * 1024, VmailUID: c.VmailUID, VmailGID: c.VmailGID,
 		TLS: tls, CertPath: certPath, KeyPath: keyPath, RBL: c.RBL, Milters: s.mailMilters(c),
 		CompatLevel: compat, MapType: c.mapType(), CacheType: cacheType, CA: ca, TLSProtocols: tlsProtocols, TLSGroups: pfGroups,
@@ -787,6 +798,10 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	// The policy this render followed, with TLS or (no certificate yet)
 	// without: the start-up refresh compares it with the policy of now.
 	if err := s.db.SetSetting(ctx, settingTLSMailGroups, mailGroupsSig(pfGroups, curveList)); err != nil {
+		logf("warning: %v", err)
+	}
+	// So does the host name's place in mydestination (followMailHostname).
+	if err := s.db.SetSetting(ctx, settingMailHostnameLocal, yesNo(hostLocal)); err != nil {
 		logf("warning: %v", err)
 	}
 	// opendkim re-reads its tables on a reload but keeps the socket it started

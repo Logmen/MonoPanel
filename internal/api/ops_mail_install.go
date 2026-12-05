@@ -195,6 +195,9 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 		return err
 	}
 	fresh := installed.Installed["postfix"] == ""
+	if fresh {
+		s.stopRemovedPostfix(ctx, jc)
+	}
 	// Чужой демон на 25 порту — не редкость (на этом хосте его занимает
 	// приёмник mail-tester). Свой postfix узнаётся по баннеру с именем хоста.
 	port25Taken := false
@@ -582,6 +585,25 @@ func mailPortsFor(c mailConfig) []int {
 		ports = append(ports, 110, 995)
 	}
 	return ports
+}
+
+// stopRemovedPostfix stops a postfix whose package is gone while it runs:
+// apt-get purge postfix (and remove) takes the package and its unit file and
+// leaves the master running on its deleted binary — on port 25 too, where it
+// takes connections and says nothing, the configuration gone. The install's
+// probe of port 25 took that master for another service and switched mail
+// from outside off for good. Stopped, the port is free for the postfix the
+// install puts in place. A unit that is only inactive, or whose file is
+// there, is not touched.
+func (s *Server) stopRemovedPostfix(ctx context.Context, jc *jobs.Context) {
+	st, err := s.agent.Service(ctx, postfixService, "status")
+	if err != nil || st.Status.ActiveState != "active" || st.Status.LoadState != "not-found" {
+		return
+	}
+	jc.Logf("postfix runs, though its package is gone (apt-get purge postfix leaves the master running, on port 25 too): it stops, and the install starts the new one")
+	if _, err := s.agent.Service(ctx, postfixService, "stop"); err != nil {
+		jc.Logf("warning: the postfix left by the removal of its package did not stop: %v", err)
+	}
 }
 
 // stubPostfix writes a configuration that binds nothing, so installing the

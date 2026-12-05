@@ -140,8 +140,17 @@ func TestGolden(t *testing.T) {
 		// the listen setting rendered it: these golden files were written by
 		// the templates of 0.9.15, and a host that never chose a mode must
 		// get the same bytes after the upgrade (nothing reloads differently
-		// at its first start).
-		{"mail-main.cf", "mail/main.cf.tmpl", examplePostfix(), []string{"inet_interfaces = all\ninet_protocols = all\n"}},
+		// at its first start) — but for main.cf's mydestination, which has
+		// the host name since 0.9.16 where no account has it as a domain
+		// (mail-main-myhostname.cf); the 0.9.15 bytes are what a host
+		// whose name is an account's domain keeps.
+		{"mail-main.cf", "mail/main.cf.tmpl", examplePostfix(), []string{"inet_interfaces = all\ninet_protocols = all\n", "\nmydestination = localhost.localdomain, localhost\n"}},
+		// The host name is no account's domain: system mail to root (root@
+		// the host name, myorigin) is delivered here instead of going out
+		// by SMTP to this very host, and outside clients reach none of the
+		// name's local recipients but the postmaster (hostname_recipients).
+		// Everything else is the public file's.
+		{"mail-main-myhostname.cf", "mail/main.cf.tmpl", func() Postfix { p := examplePostfix(); p.HostnameLocal = true; return p }(), []string{"\nmyhostname = mail.example.com\nmyorigin = $myhostname\nmydestination = $myhostname, localhost.localdomain, localhost\n", "\n    reject_unauth_destination\n    check_recipient_access regexp:/etc/postfix/monopanel/hostname_recipients\n    reject_unknown_recipient_domain\n"}},
 		{"mail-dovecot.conf", "mail/dovecot.conf.tmpl", exampleDovecot(), []string{"\nlisten = *, ::\n"}},
 		{"mail-dovecot24.conf", "mail/dovecot24.conf.tmpl", exampleDovecot(), []string{"\nlisten = *, ::\n"}},
 		// listen=local: the loopback addresses alone, ::1 only where the

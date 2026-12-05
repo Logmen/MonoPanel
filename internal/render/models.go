@@ -354,7 +354,23 @@ var CloudflareRanges = []string{
 
 // Postfix feeds mail/main.cf.tmpl.
 type Postfix struct {
-	Hostname         string
+	Hostname string
+	// HostnameLocal makes the mail server's host name a local destination
+	// (mydestination = $myhostname, …): what postfix qualifies with it
+	// (myorigin) — root and the other local recipients of cron, of the
+	// system's programs — is delivered on this host, through /etc/aliases.
+	// Without it postfix sent that mail by SMTP to the name, which is
+	// this very host: "loops back to myself", a bounce, and system mail
+	// to root never arrived. False while the name is an account's domain
+	// — a mail domain of the panel, a site or a site's alias of that
+	// very name —, whose mail goes where the domain's goes: postfix must
+	// not find a domain both in mydestination and in the virtual
+	// domains, and a site's domain gets its mail at its MX. With it,
+	// smtpd refuses the name's local recipients to outside clients but
+	// the postmaster (the hostname_recipients table in MapsDir): root,
+	// the system's aliases and every account's login would take mail
+	// from the internet otherwise, the name being in the banner.
+	HostnameLocal    bool
 	MapsDir          string
 	MailBase         string
 	MessageSizeBytes int64

@@ -427,12 +427,16 @@ func TestMailContentPasses(t *testing.T) {
 			{"2", "hash", "btree", "smtp_tls_CApath = /etc/ssl/certs", "!SSLv2, !SSLv3, !TLSv1, !TLSv1.1", "{ inet:127.0.0.1:8890, default_action=tempfail }"},
 			{"3.6", "lmdb", "lmdb", "smtp_tls_CAfile = /etc/pki/tls/certs/ca-bundle.crt", ">=TLSv1.2", "{ inet:127.0.0.1:8890, default_action=tempfail }, inet:127.0.0.1:8891"},
 		} {
-			main := renderT(t, "mail/main.cf.tmpl", render.Postfix{
-				Hostname: "mail.example.com", MapsDir: "/etc/postfix/monopanel", MailBase: "/var/mail/monopanel", MessageSizeBytes: 52428800,
-				VmailUID: 990, VmailGID: 990, TLS: withTLS, CertPath: "/var/lib/monopanel/mail/tls.crt", KeyPath: "/var/lib/monopanel/mail/tls.key",
-				RBL: []string{"zen.spamhaus.org", "bl.spamcop.net"}, Milters: v.milter, CompatLevel: v.compat, MapType: v.mapType, CacheType: v.cache, CA: v.ca, TLSProtocols: v.protocols,
-			})
-			add(fmt.Sprintf("main.cf tls=%v %s", withTLS, v.mapType), "/etc/postfix/main.cf", main)
+			// The host name a local destination or not (mydestination and
+			// the regexp table that guards it, mail_hostname.go).
+			for _, local := range []bool{false, true} {
+				main := renderT(t, "mail/main.cf.tmpl", render.Postfix{
+					Hostname: "mail.example.com", HostnameLocal: local, MapsDir: "/etc/postfix/monopanel", MailBase: "/var/mail/monopanel", MessageSizeBytes: 52428800,
+					VmailUID: 990, VmailGID: 990, TLS: withTLS, CertPath: "/var/lib/monopanel/mail/tls.crt", KeyPath: "/var/lib/monopanel/mail/tls.key",
+					RBL: []string{"zen.spamhaus.org", "bl.spamcop.net"}, Milters: v.milter, CompatLevel: v.compat, MapType: v.mapType, CacheType: v.cache, CA: v.ca, TLSProtocols: v.protocols,
+				})
+				add(fmt.Sprintf("main.cf tls=%v %s local=%v", withTLS, v.mapType, local), "/etc/postfix/main.cf", main)
+			}
 		}
 		for _, port25 := range []bool{false, true} {
 			add(fmt.Sprintf("master.cf tls=%v port25=%v", withTLS, port25), "/etc/postfix/master.cf", renderT(t, "mail/master.cf.tmpl", render.PostfixMaster{
@@ -460,6 +464,8 @@ func TestMailContentPasses(t *testing.T) {
 	}
 	add("empty map", "/etc/postfix/monopanel/lenient", header+"\n")
 	add("header checks", "/etc/postfix/monopanel/submission_header_checks", header+"# Mail a client sends through 587/465 must not reveal the client's address.\n/^Received:.*with ESMTPSA/ IGNORE\n/^X-Originating-IP:/ IGNORE\n")
+	add("hostname recipients", "/etc/postfix/monopanel/hostname_recipients", header+"# The host name is a local destination (mydestination) for the host's own mail to root;\n# from outside, its local recipients take none but the postmaster's.\n/^postmaster@mail\\.example\\.com$/ DUNNO\n/@mail\\.example\\.com$/ REJECT\n")
+	add("hostname recipients, none", "/etc/postfix/monopanel/hostname_recipients", header+"# The host name is not a local destination of its own (mydestination): main.cf reads no table here.\n")
 	add("dovecot users 2.3", "/etc/dovecot/monopanel/users", header+"info@example.com:{BLF-CRYPT}$2y$05$abcdefghijklmnopqrstuuJ1d7zDUd7.OZtWkHqXw7mJ2ZK3xaT2::::::userdb_quota_rule=*:storage=1024M\nnopass@example.com:::::::userdb_quota_rule=*:storage=0\n")
 	add("dovecot users 2.4", "/etc/dovecot/monopanel/users", header+"info@example.com:{BLF-CRYPT}$2y$05$abcdefghijklmnopqrstuuJ1d7zDUd7.OZtWkHqXw7mJ2ZK3xaT2::::::userdb_quota_storage_size=1024M\nfree@example.com:{BLF-CRYPT}x::::::userdb_quota_storage_size=unlimited\n")
 	add("dovecot users empty", "/etc/dovecot/monopanel/users", header+"\n")

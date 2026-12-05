@@ -88,6 +88,21 @@ func Probe(ctx context.Context, l Listener, timeout time.Duration) error {
 	return s.Close()
 }
 
+// ErrNoListener is CheckListener's error where nothing listens at all: no
+// socket at the path — on Debian and Ubuntu apt-get purge postfix removes it
+// with /var/spool/postfix, while PID 1 keeps the socket unit active on the
+// listener it bound there —, or nothing on the port. A restart of the
+// socket unit binds it anew; a milter that does not answer is another
+// matter.
+var ErrNoListener = errors.New("nothing listens where postfix reaches the mail policy")
+
+// noListener is an error of CheckListener that is ErrNoListener, with its
+// own words.
+type noListener struct{ error }
+
+func (e noListener) Is(target error) bool { return target == ErrNoListener }
+func (e noListener) Unwrap() error        { return e.error }
+
 // CheckListener tells whether what listens at l is the panel's, before the
 // probe asks it anything: an answer from an account's process that took the
 // address would say nothing about the policy. On EL the port's listening
@@ -102,7 +117,11 @@ func CheckListener(root string, l Listener, policyUID, postfixUID int) error {
 	case "unix":
 		fi, err := os.Lstat(filepath.Join(root, l.Address))
 		if err != nil {
-			return fmt.Errorf("no socket at %s (systemctl status %s): %w", l.Address, l.Socket, err)
+			err = fmt.Errorf("no socket at %s (systemctl status %s): %w", l.Address, l.Socket, err)
+			if errors.Is(err, os.ErrNotExist) {
+				err = noListener{err}
+			}
+			return err
 		}
 		st, ok := fi.Sys().(*syscall.Stat_t)
 		switch {
@@ -124,7 +143,7 @@ func CheckListener(root string, l Listener, policyUID, postfixUID int) error {
 			return err
 		}
 		if len(uids) == 0 {
-			return fmt.Errorf("nothing listens on %s (systemctl status %s)", l.Address, l.Socket)
+			return noListener{fmt.Errorf("nothing listens on %s (systemctl status %s)", l.Address, l.Socket)}
 		}
 		for _, uid := range uids {
 			if uid != 0 && (policyUID < 0 || uid != policyUID) {
