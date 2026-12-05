@@ -238,12 +238,19 @@ e2e() {
 # upgrade-seed.sh made. Its PASS/FAIL lines and TOTAL go to stdout.
 checks() {
 	local name=$1 vm="mp-$1"
+	# The checks of the upgrade stage start a second after the package: the
+	# panel's first start may just then reload sshd (on EL 9 it writes its
+	# KexAlgorithms drop-in), and sshd closes its listening socket for the
+	# few milliseconds of its re-exec. A refused connection is tried again a
+	# second later instead of failing the stage; an open session is not
+	# touched by a reload.
+	local o=(-o ConnectionAttempts=5)
 	log "$vm: checks${TB_CARRIED:+ (with what the previous release made)}"
-	ssh "$vm" 'mkdir -p /root/tb-checks && chmod 700 /root/tb-checks'
-	scp -q "$root/scripts/testbed/checks.sh" "$root/scripts/testbed/doctor-expected.sh" "$vm:/root/tb-checks/"
-	mid_sync_funcs | ssh "$vm" 'cat >/root/tb-checks/tb-midsync.sh'
+	ssh "${o[@]}" "$vm" 'mkdir -p /root/tb-checks && chmod 700 /root/tb-checks'
+	scp -q "${o[@]}" "$root/scripts/testbed/checks.sh" "$root/scripts/testbed/doctor-expected.sh" "$vm:/root/tb-checks/"
+	mid_sync_funcs | ssh "${o[@]}" "$vm" 'cat >/root/tb-checks/tb-midsync.sh'
 	# shellcheck disable=SC2029
-	ssh -n "$vm" "TB_CARRIED=${TB_CARRIED:+1} bash /root/tb-checks/checks.sh $name"
+	ssh -n "${o[@]}" "$vm" "TB_CARRIED=${TB_CARRIED:+1} bash /root/tb-checks/checks.sh $name"
 }
 
 # step <file> <label> <testbed.sh args...>: one step of a VM's cycle as a
