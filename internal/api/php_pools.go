@@ -236,6 +236,15 @@ func (s *Server) fpmControlConf(ctx context.Context, l *osprofile.PHPLayout, bas
 // (refreshIdlePHPPools), the start's re-apply of the sites
 // (refreshSiteConfigs), a site's apply — takes it up, and waits for the
 // requests that run first (guardFPMReload), the branch being pending.
+//
+// A branch the panel has not made idle yet (the first start after an
+// upgrade from 0.8) still has its distribution's php-fpm.conf, which on EL
+// logs into Remi's log directory: the agent writes no php-fpm.conf that
+// does (confcheck), so the line goes in on top of the idle step's own change
+// of that file (fpmSyslogConf), both in one write here, and the idle step
+// right after finds the file done and writes the pool alone. Once the branch
+// is idle the file is the administrator's, a log file put back included,
+// and the line goes in on top of it as it is.
 func (s *Server) refreshFPMControl(ctx context.Context) {
 	versions, err := s.db.ListPHPVersions(ctx)
 	if err != nil {
@@ -249,7 +258,12 @@ func (s *Server) refreshFPMControl(ctx context.Context) {
 		if done, _ := s.db.GetSetting(ctx, settingFPMControl(v.Version)); done == "yes" || done == fpmControlPending {
 			continue
 		}
-		conf, err := s.fpmControlConf(ctx, l, nil)
+		var base *agent.FileSpec
+		if idle, _ := s.db.GetSetting(ctx, settingPHPDistroIdle(v.Version)); idle != "yes" {
+			// An unreadable file is said by fpmControlConf's own read below.
+			base, _ = s.fpmSyslogConf(ctx, l)
+		}
+		conf, err := s.fpmControlConf(ctx, l, base)
 		if err != nil {
 			s.log.Warn("php: process_control_timeout is not set; the next start tries again", "version", v.Version, "err", err)
 			continue
@@ -259,7 +273,11 @@ func (s *Server) refreshFPMControl(ctx context.Context) {
 				s.log.Warn("php: process_control_timeout is not set; the next start tries again", "version", v.Version, "err", err)
 				continue
 			}
-			s.log.Info("php: a reload of php-fpm lets the requests that run finish from the branch's next reload on", "version", v.Version, "process_control_timeout", fpmControlTimeout, "conf", l.FPMConf)
+			attrs := []any{"version", v.Version, "process_control_timeout", fpmControlTimeout, "conf", l.FPMConf}
+			if base != nil {
+				attrs = append(attrs, "error_log", "syslog")
+			}
+			s.log.Info("php: a reload of php-fpm lets the requests that run finish from the branch's next reload on", attrs...)
 			s.setFPMControl(ctx, v.Version, fpmControlPending)
 			continue
 		}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"monopanel/internal/agent"
+	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/jobs"
 	"monopanel/internal/osprofile"
 	"monopanel/internal/store"
@@ -257,6 +258,108 @@ func TestStartupWaitsBeforeTheBranchsFirstReload(t *testing.T) {
 	}
 	if v := fpmMark(t, f, "8.2"); v != "yes" || strings.Contains(text, "first reload of php8.2-fpm.service") {
 		t.Fatalf("8.2: mark %q\n%s", v, text)
+	}
+}
+
+// The same first start on EL: the distribution's php-fpm.conf logs into
+// Remi's log directory, and the agent writes no php-fpm.conf that does
+// (confcheck). The line goes in with the idle step's change of the master's
+// log to syslog, in one write the agent takes — not on its own, refused,
+// which left the branch unmarked and its first reloads cutting at that
+// start — and the idle pool's reload, the branch's first, waits for the
+// requests that run.
+func TestStartupOnELWritesTheLineWithTheMastersSyslog(t *testing.T) {
+	withOSRelease(t, elRelease)
+	f := newSiteFixture(t)
+	l := osprofile.PHP(f.s.profile, "8.4")
+	unit := systemd.UnitName(l.FPMService)
+	f.agent.Stat[l.PoolDir+"/"] = true
+	f.agent.ReadFile[phpDistroPool(l)] = remiStockPool
+	f.agent.ReadFile[l.FPMConf] = remiStockConf
+	if err := confcheck.Check(l.FPMConf, []byte(remiStockConf)); err == nil {
+		t.Fatal("the agent's check takes Remi's own php-fpm.conf: the test shows nothing")
+	}
+	for _, k := range []string{settingPHPDistroIdle("8.4"), settingFPMControl("8.4")} {
+		if err := f.db.DeleteSetting(f.ctx, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 8.3, made idle by an earlier start, its master's log put back in a
+	// file by the administrator: the line goes in on the file as it is.
+	if err := f.db.UpsertPHPVersion(f.ctx, &store.PHPVersion{Version: "8.3", Source: "remi", Status: store.PHPInstalled}); err != nil {
+		t.Fatal(err)
+	}
+	l83 := osprofile.PHP(f.s.profile, "8.3")
+	f.agent.Stat[l83.PoolDir+"/"] = true
+	pool83, err := f.s.idlePHPPool(l83)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.agent.ReadFile[pool83.Path] = pool83.Content
+	const ownLog = "error_log = /var/log/php83-fpm.log"
+	f.agent.ReadFile[l83.FPMConf] = strings.Replace(strings.ReplaceAll(remiStockConf, "php84", "php83"), "error_log = /var/opt/remi/php83/log/php-fpm/error.log", ownLog, 1)
+	if err := f.db.SetSetting(f.ctx, settingPHPDistroIdle("8.3"), "yes"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.DeleteSetting(f.ctx, settingFPMControl("8.3")); err != nil {
+		t.Fatal(err)
+	}
+	logs := &logBuffer{}
+	f.s.log = slog.New(slog.NewTextHandler(logs, nil))
+	load := &poolLoad{n: 2, busy: 3}
+	f.s.countPoolRequests = load.count
+	watch := watchFPMReloads(t, f, load, map[string]string{unit: l.FPMConf})
+
+	f.s.startupRefresh(f.ctx)
+	f.settle()
+
+	// Every php-fpm.conf the panel sent is one the agent writes; 8.4's line
+	// and syslog went in once, together.
+	writes := 0
+	for _, set := range f.agent.ConfigSets() {
+		for _, file := range set.Files {
+			if file.Path != l.FPMConf && file.Path != l83.FPMConf {
+				continue
+			}
+			if file.Path == l.FPMConf {
+				writes++
+			}
+			if err := confcheck.Check(file.Path, []byte(file.Content)); err != nil {
+				t.Fatalf("a php-fpm.conf the agent refuses (origin %s): %v", set.Origin, err)
+			}
+		}
+	}
+	c83, _ := f.agent.File(l83.FPMConf)
+	if !controlLineRe.MatchString(c83) || !strings.Contains(c83, "\n"+ownLog+"\n") || strings.Contains(c83, "error_log = syslog") || fpmMark(t, f, "8.3") != fpmControlPending {
+		t.Fatalf("8.3, the administrator's log: mark %q\n%s", fpmMark(t, f, "8.3"), c83)
+	}
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "version=8.3 process_control_timeout") && strings.Contains(line, "syslog") {
+			t.Fatalf("8.3: %s", line)
+		}
+	}
+	conf, _ := f.agent.File(l.FPMConf)
+	if writes != 1 || !controlLineRe.MatchString(conf) || !strings.Contains(conf, "\nerror_log = syslog\n") {
+		t.Fatalf("%d writes of php-fpm.conf:\n%s", writes, conf)
+	}
+	reloads := watch.of(unit)
+	if len(reloads) == 0 {
+		t.Fatal("8.4 was not reloaded")
+	}
+	for _, r := range reloads {
+		if !r.idle || !r.line {
+			t.Fatalf("a reload of 8.4 went out while the pools ran requests, or before its process_control_timeout: %+v", reloads)
+		}
+	}
+	inOrder(t, logs.String(),
+		"from the branch's next reload on\" version=8.4",
+		"error_log=syslog",
+		"php-fpm: 2 requests run in the pools; the first reload of "+l.FPMService+" since process_control_timeout was written waits for them",
+		"php-fpm: the requests finished after",
+		"the distribution's pool is idle\" version=8.4")
+	idle, _ := f.db.GetSetting(f.ctx, settingPHPDistroIdle("8.4"))
+	if c := fpmMark(t, f, "8.4"); c != "yes" || idle != "yes" {
+		t.Fatalf("marks: process_control_timeout %q, idle %q\n%s", c, idle, logs.String())
 	}
 }
 
