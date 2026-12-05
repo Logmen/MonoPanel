@@ -399,6 +399,9 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	step(s.refreshPHPMyAdmin)
 	// Last: it may wait on packages.sury.org and two index updates.
 	step(s.switchPHPRepoToSury)
+	// After it, once IPv6 came back at this start: opendkim's trusted hosts
+	// wait for the host's IPv6 addresses from router advertisements.
+	step(s.followIPv6Addrs)
 	switch {
 	case skipped:
 		s.log.Info("start-up refresh stopped with the API; the steps it did not reach run at the next start")

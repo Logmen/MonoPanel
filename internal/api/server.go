@@ -248,6 +248,10 @@ type Server struct {
 	// dovecot and postfix are rendered without it where it is off
 	// (host_ipv6.go). Tests and the demo answer themselves.
 	ipv6 func() bool
+	// ipv6Addrs is what the start-up refresh's last step waits for once
+	// IPv6 came back (followIPv6Addrs); the refresh alone reads and writes
+	// it.
+	ipv6Addrs *ipv6AddrsWanted
 	// lookup resolves a name in public DNS; tests answer themselves.
 	lookup func(ctx context.Context, name string) ([]string, error)
 	// acmeProbe and acmeIssue are the ACME client's HTTP-01 check and

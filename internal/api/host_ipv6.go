@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"monopanel/internal/agent"
 	"monopanel/internal/apitypes"
@@ -115,8 +116,10 @@ func (s *Server) ipv6Followed(ctx context.Context) bool {
 // or back without it. The sites' nginx files and the mail server are
 // rendered for the state of now, a nginx that failed at boot on them is
 // started, postfix and dovecot start again on their addresses, and the state
-// is remembered. A step that fails leaves it as it was: the next start tries
-// again. Nothing changed, nothing is done.
+// is remembered; IPv6 back, the refresh's last step catches up with the
+// addresses that come later (followIPv6Addrs). A step that fails leaves the
+// state as it was: the next start tries again. Nothing changed, nothing is
+// done.
 func (s *Server) followIPv6(ctx context.Context) {
 	if s.ipv6Followed(ctx) {
 		return
@@ -127,11 +130,12 @@ func (s *Server) followIPv6(ctx context.Context) {
 	} else {
 		s.log.Warn("IPv6 is off on this host (ipv6.disable=1, or disable_ipv6 on every interface): the sites' nginx files are rendered without their IPv6 listens, which nginx cannot bind, and the mail server listens on IPv4 alone; each site keeps its IPv6 address for when it is back")
 	}
-	if err := s.followIPv6Nginx(ctx, on); err != nil {
+	back, err := s.followIPv6Nginx(ctx, on)
+	if err != nil {
 		s.log.Warn("IPv6 change: the sites' nginx files are not rendered for it; the next start tries again", "ipv6", ipv6Word(on), "err", err)
 		return
 	}
-	if err := s.followIPv6Mail(ctx); err != nil {
+	if err := s.followIPv6Mail(ctx, on, back); err != nil {
 		s.log.Warn("IPv6 change: the mail server did not follow it; the next start tries again (mp mail apply meanwhile)", "ipv6", ipv6Word(on), "err", err)
 		return
 	}
@@ -155,17 +159,19 @@ var ipv6ListenRe = regexp.MustCompile(`(?m)^[ \t]*listen[ \t]+\[[^\]\n]*\][^;\n]
 // with their next apply —, and their addresses get default servers at once,
 // as before the change: right after boot an address from router
 // advertisements is not there yet, and nginx binds it all the same
-// (net.ipv6.ip_nonlocal_bind). nginx is reloaded only when a file changed,
-// and started when it failed at boot (failed, or waiting for its next
-// restart): a nginx an administrator stopped stays stopped. The sites are
-// locked meanwhile, each in turn, as their applies lock them.
-func (s *Server) followIPv6Nginx(ctx context.Context, on bool) error {
+// (net.ipv6.ip_nonlocal_bind); back are those addresses. nginx is reloaded
+// only when a file changed and it runs (TryReload: a reload-or-restart would
+// start one that does not), and started when it failed at boot (failed, or
+// waiting for its next restart): a nginx an administrator stopped stays
+// stopped. The sites are locked meanwhile, each in turn, as their applies
+// lock them.
+func (s *Server) followIPv6Nginx(ctx context.Context, on bool) (back []string, err error) {
 	q, err := s.agent.Pkg(ctx, "query", "nginx")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if q.Installed["nginx"] == "" {
-		return nil
+		return nil, nil
 	}
 	if !on {
 		if gone := s.pruneDefaultServers(ctx); len(gone) > 0 {
@@ -174,7 +180,7 @@ func (s *Server) followIPv6Nginx(ctx context.Context, on bool) error {
 	}
 	sites, err := s.db.ListSites(ctx, 0)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	sort.Slice(sites, func(i, j int) bool { return sites[i].ID < sites[j].ID })
 	unlock := make([]func(), 0, len(sites))
@@ -187,7 +193,7 @@ func (s *Server) followIPv6Nginx(ctx context.Context, on bool) error {
 		unlock = append(unlock, s.lockSite(site.ID))
 	}
 	var files []agent.FileSpec
-	var names, back []string
+	var names []string
 	for _, site := range sites {
 		// Read again under its lock: an apply may have changed it since
 		// the list.
@@ -195,11 +201,11 @@ func (s *Server) followIPv6Nginx(ctx context.Context, on bool) error {
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		} else if err != nil {
-			return err
+			return nil, err
 		}
 		f, rendered, err := s.followIPv6Site(ctx, cur, on)
 		if err != nil {
-			return fmt.Errorf("%s: %w", cur.Domain, err)
+			return nil, fmt.Errorf("%s: %w", cur.Domain, err)
 		}
 		if f != nil {
 			files, names = append(files, *f), append(names, cur.Domain)
@@ -211,15 +217,15 @@ func (s *Server) followIPv6Nginx(ctx context.Context, on bool) error {
 	if on && len(back) > 0 {
 		defaults, err := s.defaultServerFilesFor(s.defaultInputs(ctx), back)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		files = append(files, defaults...)
 	}
 	web := s.profile.Web()
 	if len(files) > 0 {
-		res, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Files: files, Validate: [][]string{web.NginxCheckArgv}, Reload: []string{web.NginxService}, Restore: []string{"/run/nginx.pid"}, Origin: "host:ipv6"})
+		res, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Files: files, Validate: [][]string{web.NginxCheckArgv}, TryReload: []string{web.NginxService}, Restore: []string{"/run/nginx.pid"}, Origin: "host:ipv6"})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(res.Written) > 0 {
 			s.log.Info("IPv6 change: the sites' server blocks follow it", "ipv6", ipv6Word(on), "sites", strings.Join(names, ", "))
@@ -227,15 +233,15 @@ func (s *Server) followIPv6Nginx(ctx context.Context, on bool) error {
 	}
 	st, err := s.agent.Service(ctx, web.NginxService, "status")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if a := st.Status.ActiveState; a == "failed" || a == "activating" {
 		if _, err := s.agent.Service(ctx, web.NginxService, "start"); err != nil {
-			return err
+			return nil, err
 		}
 		s.log.Info("IPv6 change: nginx started; it had failed on the configuration of the state before", "was", a)
 	}
-	return nil
+	return back, nil
 }
 
 // followIPv6Site is the server block of a site for the IPv6 state on, nil
@@ -281,20 +287,112 @@ func (s *Server) followIPv6Site(ctx context.Context, site *store.Site, on bool) 
 	return &agent.FileSpec{Path: l.nginxConf, Content: conf.nginx, Mode: 0o644}, true, nil
 }
 
-// followIPv6Mail renders the mail server for the IPv6 state of now and starts
+// followIPv6Mail renders the mail server for the IPv6 state on and starts
 // postfix and dovecot again on it: a reload changes neither's listeners, and
-// a dovecot that failed at boot on listen = *, :: starts. The panel's
-// firewall and firewalld follow as after a switch of listen.
-func (s *Server) followIPv6Mail(ctx context.Context) error {
+// a dovecot that failed at boot on listen = *, :: starts. The mail ports stay
+// as they are — the panel's firewall and firewalld open the same ones with
+// IPv6 or without —, so neither is touched: the way of a switch of listen
+// (mailListenCatchUp) would open again in firewalld every mail port an
+// administrator closed there. IPv6 back, opendkim's trusted hosts were
+// rendered from the host's IPv6 addresses of now, which may not have all
+// come yet: the start-up refresh's last step waits for back, the addresses
+// the sites listen on again (followIPv6Addrs).
+func (s *Server) followIPv6Mail(ctx context.Context, on bool, back []string) error {
 	c := s.loadMailConfig(ctx)
 	if !c.Installed {
 		return nil
 	}
 	logf := func(format string, args ...any) { s.log.Info("IPv6 change: mail: " + fmt.Sprintf(format, args...)) }
+	rendered := slices.Clone(s.hostIPv6s())
 	if err := s.applyMailConfig(ctx, logf, true); err != nil && !mailConfigApplied(err) {
 		return err
 	}
-	return s.mailListenCatchUp(ctx, c, logf)
+	for _, unit := range []string{postfixService, dovecotService} {
+		if _, err := s.agent.Service(ctx, unit, "restart"); err != nil {
+			return fmt.Errorf("%s did not start again on its configuration for the change: %w", unit, err)
+		}
+	}
+	if on && c.DKIM {
+		s.ipv6Addrs = &ipv6AddrsWanted{rendered: rendered, want: back, since: time.Now()}
+	}
+	return nil
+}
+
+// ipv6AddrsPoll and ipv6AddrsWait pace and bound followIPv6Addrs' wait for
+// the host's IPv6 addresses; tests shorten them.
+var (
+	ipv6AddrsPoll = 5 * time.Second
+	ipv6AddrsWait = 5 * time.Minute
+)
+
+// ipv6AddrsWanted is what followIPv6Addrs waits for: IPv6 came back at
+// since, the mail server was rendered with the host's IPv6 addresses
+// rendered, and the sites listen on want again.
+type ipv6AddrsWanted struct {
+	rendered, want []string
+	since          time.Time
+}
+
+// followIPv6Addrs is the start-up refresh's last step once IPv6 came back
+// (followIPv6Mail). opendkim signs the mail of the host's own addresses
+// (TrustedHosts, mailMaps), and the follow rendered them right after boot,
+// where an address from router advertisements is not there yet: mail the
+// host sent from it would go unsigned until the mail changed again. So the
+// step waits — ipv6AddrsWait from the follow at most — for the sites' IPv6
+// addresses, or for any global one where no site has any, and renders the
+// mail again once the host's addresses differ from those rendered: the file
+// that changed is written, and opendkim starts again on it. An address is
+// trusted only once the host has it: one that never comes, or went to
+// another host since, is no client whose mail this server signs. It is the
+// last step: the rest of the refresh does not wait for the router.
+func (s *Server) followIPv6Addrs(ctx context.Context) {
+	w := s.ipv6Addrs
+	s.ipv6Addrs = nil
+	if w == nil {
+		return
+	}
+	deadline := w.since.Add(ipv6AddrsWait)
+	for {
+		have := s.hostIPv6s()
+		if ipv6AddrsCame(have, w.want) || !time.Now().Before(deadline) {
+			if sameAddrs(have, w.rendered) {
+				return
+			}
+			s.log.Info("IPv6 is back: opendkim's trusted hosts take the host's IPv6 addresses that came after the panel's start", "addresses", strings.Join(have, ", "))
+			logf := func(format string, args ...any) { s.log.Info("IPv6 addresses: mail: " + fmt.Sprintf(format, args...)) }
+			if err := s.applyMail(ctx, logf); err != nil && ctx.Err() == nil {
+				s.log.Warn("IPv6 addresses: opendkim's trusted hosts did not take them; mp mail apply does", "err", err)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(ipv6AddrsPoll):
+		}
+	}
+}
+
+// ipv6AddrsCame tells whether the host has every address of want, or any
+// IPv6 address at all where want is empty.
+func ipv6AddrsCame(have, want []string) bool {
+	if len(want) == 0 {
+		return len(have) > 0
+	}
+	for _, ip := range want {
+		if !slices.Contains(have, ip) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameAddrs tells whether a and b list the same addresses, in any order.
+func sameAddrs(a, b []string) bool {
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(slices.Compact(a), slices.Compact(b))
 }
 
 // siteNginxConf is a site's server block.

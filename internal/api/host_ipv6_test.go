@@ -1,16 +1,22 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"monopanel/internal/agent"
 	"monopanel/internal/apitypes"
+	"monopanel/internal/config"
+	"monopanel/internal/jobs"
+	"monopanel/internal/osprofile"
 	"monopanel/internal/store"
 )
 
@@ -191,8 +197,10 @@ func TestIPv6FollowOffAndBack(t *testing.T) {
 		t.Error("the IPv4-only site was rewritten")
 	}
 	got := setsOf(f, sets, "host:ipv6")
-	if len(got) != 1 || len(got[0].Files) != 2 || len(got[0].Validate) != 1 || got[0].Validate[0][0] != "/usr/sbin/nginx" || !slices.Contains(got[0].Reload, "nginx.service") {
-		t.Fatalf("the blocks are not one set checked by nginx: %+v", got)
+	// Reloaded while it runs alone: a reload-or-restart would start a nginx
+	// an administrator stopped.
+	if len(got) != 1 || len(got[0].Files) != 2 || len(got[0].Validate) != 1 || got[0].Validate[0][0] != "/usr/sbin/nginx" || !slices.Equal(got[0].TryReload, []string{"nginx.service"}) || len(got[0].Reload) > 0 {
+		t.Fatalf("the blocks are not one set checked by nginx and reloaded while it runs: %+v", got)
 	}
 	if !slices.ContainsFunc(f.agent.Removed(), func(p string) bool { return strings.HasSuffix(p, "/ip-2001:db8::10.conf") }) {
 		t.Errorf("the default server of the IPv6 address stays 12 s after a boot without IPv6: %v", f.agent.Removed())
@@ -235,7 +243,7 @@ func TestIPv6FollowOffAndBack(t *testing.T) {
 	}
 	// The live site's block and its address's default server, one check.
 	got = setsOf(f, sets, "host:ipv6")
-	if len(got) != 1 || len(got[0].Files) != 2 || len(got[0].Validate) != 1 || !slices.Contains(got[0].Reload, "nginx.service") {
+	if len(got) != 1 || len(got[0].Files) != 2 || len(got[0].Validate) != 1 || !slices.Equal(got[0].TryReload, []string{"nginx.service"}) || len(got[0].Reload) > 0 {
 		t.Fatalf("IPv6 back: %+v", got)
 	}
 	main, _ = f.agent.File("/etc/postfix/main.cf")
@@ -444,5 +452,199 @@ func TestStartupRefreshFollowsIPv6First(t *testing.T) {
 			}
 			break
 		}
+	}
+}
+
+// A follow whose mail part fails — dovecot does not start again on its new
+// configuration — leaves the state as it was, as one whose nginx part
+// fails: the next start renders the mail server again.
+func TestIPv6FollowWhoseMailFailsIsTriedAgain(t *testing.T) {
+	f := ipv6Host(t)
+	f.s.SetIPv6(func() bool { return false })
+	f.s.SetHostIPv6s(func() []string { return nil })
+	f.agent.ServiceFails[dovecotService+" restart"] = "Job for dovecot.service failed"
+	f.s.followIPv6(f.ctx)
+	if _, err := f.db.GetSetting(f.ctx, settingIPv6Rendered); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a follow whose mail part failed was remembered: %v", err)
+	}
+	delete(f.agent.ServiceFails, dovecotService+" restart")
+	acts := len(f.agent.ServiceActions())
+	f.s.followIPv6(f.ctx)
+	if !restarted(f, acts, dovecotService) {
+		t.Errorf("the next start did not start dovecot again: %v", f.agent.ServiceActions()[acts:])
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingIPv6Rendered); v != "off" {
+		t.Errorf("state %q after the next start, want off", v)
+	}
+}
+
+// The follow keeps what an administrator chose: a nginx stopped stays
+// stopped (the set reloads it only while it runs, and only a failed one is
+// started), and the mail ports neither the panel's firewall nor firewalld
+// change with IPv6 — one closed in firewalld stays closed, either way.
+func TestIPv6FollowKeepsTheAdministratorsChoices(t *testing.T) {
+	f := ipv6Host(t)
+	if err := f.db.SetSetting(f.ctx, settingFirewall, "yes"); err != nil {
+		t.Fatal(err)
+	}
+	fw := newFakeFirewalld(true, "22/tcp", "25/tcp")
+	f.agent.ToolHook = fw.hook
+	f.agent.SetActiveState("nginx.service", "inactive")
+	tools, acts := len(f.agent.Tools()), len(f.agent.ServiceActions())
+	f.s.SetIPv6(func() bool { return false })
+	f.s.SetHostIPv6s(func() []string { return nil })
+	f.s.followIPv6(f.ctx)
+	f.s.SetIPv6(func() bool { return true })
+	f.s.followIPv6(f.ctx)
+	if v, _ := f.db.GetSetting(f.ctx, settingIPv6Rendered); v != "on" {
+		t.Fatalf("state %q, want on", v)
+	}
+	if slices.Contains(f.agent.ServiceActions()[acts:], "nginx.service start") {
+		t.Errorf("a nginx an administrator stopped was started: %v", f.agent.ServiceActions()[acts:])
+	}
+	if calls := firewallCalls(f, tools); len(calls) > 0 {
+		t.Errorf("the follow touched the firewall: %v", calls)
+	}
+	if !restarted(f, acts, postfixService) || !restarted(f, acts, dovecotService) {
+		t.Errorf("postfix and dovecot did not start again: %v", f.agent.ServiceActions()[acts:])
+	}
+}
+
+// ipv6Back is ipv6Host rendered for IPv6 off, then back with no global
+// IPv6 address on the interface yet: the follow left opendkim's trusted
+// hosts without the site's address, and the refresh's last step waits for
+// it (ipv6AddrsPoll is short).
+func ipv6Back(t *testing.T) *siteFixture {
+	t.Helper()
+	f := ipv6Host(t)
+	prevPoll, prevWait := ipv6AddrsPoll, ipv6AddrsWait
+	ipv6AddrsPoll = time.Millisecond
+	t.Cleanup(func() { ipv6AddrsPoll, ipv6AddrsWait = prevPoll, prevWait })
+	f.s.SetIPv6(func() bool { return false })
+	f.s.SetHostIPv6s(func() []string { return nil })
+	f.s.followIPv6(f.ctx)
+	f.s.SetIPv6(func() bool { return true })
+	f.s.followIPv6(f.ctx)
+	if v, _ := f.db.GetSetting(f.ctx, settingIPv6Rendered); v != "on" {
+		t.Fatalf("state %q, want on", v)
+	}
+	if trusted := trustedHosts(f); !strings.Contains(trusted, "\n127.0.0.1\n") || strings.Contains(trusted, "2001:db8::10") {
+		t.Fatalf("opendkim's trusted hosts before the address came:\n%s", trusted)
+	}
+	return f
+}
+
+func trustedHosts(f *siteFixture) string {
+	c, _ := f.agent.File("/etc/opendkim/TrustedHosts")
+	return c
+}
+
+// IPv6 back, the address the site listens on comes from the router a while
+// after the panel's start — another one first: once it is there, opendkim's
+// trusted hosts take both and opendkim starts again on them — mail the host
+// sends from either is signed.
+func TestIPv6BackTrustsTheAddressOnceItComes(t *testing.T) {
+	f := ipv6Back(t)
+	ipv6AddrsWait = time.Minute
+	var calls atomic.Int32
+	f.s.SetHostIPv6s(func() []string {
+		switch n := calls.Add(1); {
+		case n <= 3:
+			return nil
+		case n <= 6:
+			return []string{"2001:db8::99"}
+		}
+		return []string{"2001:db8::99", "2001:db8::10"}
+	})
+	acts := len(f.agent.ServiceActions())
+	f.s.followIPv6Addrs(f.ctx)
+	if trusted := trustedHosts(f); !strings.Contains(trusted, "\n2001:db8::10\n") || !strings.Contains(trusted, "\n2001:db8::99\n") {
+		t.Errorf("opendkim's trusted hosts once the address came:\n%s", trusted)
+	}
+	if !slices.Contains(f.agent.ServiceActions()[acts:], dkimService+" reload-or-restart") {
+		t.Errorf("opendkim did not start again on its trusted hosts: %v", f.agent.ServiceActions()[acts:])
+	}
+	// Once: the next start has nothing to wait for.
+	sets := len(f.agent.ConfigSets())
+	f.s.followIPv6Addrs(f.ctx)
+	if got := f.agent.ConfigSets()[sets:]; len(got) > 0 {
+		t.Errorf("the wait ran twice: %+v", got)
+	}
+}
+
+// An address that never comes is not trusted: the wait ends at its bound
+// with the mail as the follow rendered it.
+func TestIPv6BackTrustsNoAddressThatNeverComes(t *testing.T) {
+	f := ipv6Back(t)
+	ipv6AddrsWait = 20 * time.Millisecond
+	sets := len(f.agent.ConfigSets())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.s.followIPv6Addrs(f.ctx)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the wait for an address that never comes did not end")
+	}
+	if got := f.agent.ConfigSets()[sets:]; len(got) > 0 {
+		t.Errorf("the mail was rendered again with no address come: %+v", got)
+	}
+	if trusted := trustedHosts(f); strings.Contains(trusted, "2001:db8::10") {
+		t.Errorf("an address the host has not is trusted:\n%s", trusted)
+	}
+}
+
+// The start-up refresh waits for the addresses at its end: IPv6 back at the
+// start, the address from the router after the follow restarted the mail
+// server.
+func TestStartupRefreshTrustsTheIPv6AddressesThatCome(t *testing.T) {
+	f := ipv6Host(t)
+	prevPoll, prevWait := ipv6AddrsPoll, ipv6AddrsWait
+	ipv6AddrsPoll, ipv6AddrsWait = time.Millisecond, time.Minute
+	t.Cleanup(func() { ipv6AddrsPoll, ipv6AddrsWait = prevPoll, prevWait })
+	f.s.SetIPv6(func() bool { return false })
+	f.s.SetHostIPv6s(func() []string { return nil })
+	f.s.followIPv6(f.ctx)
+	f.s.SetIPv6(func() bool { return true })
+	acts := len(f.agent.ServiceActions())
+	f.s.SetHostIPv6s(func() []string {
+		if !restarted(f, acts, dovecotService) {
+			return nil
+		}
+		return []string{"2001:db8::10"}
+	})
+	f.s.startupRefresh(f.ctx)
+	if trusted := trustedHosts(f); !strings.Contains(trusted, "\n2001:db8::10\n") {
+		t.Errorf("opendkim's trusted hosts after the start:\n%s", trusted)
+	}
+}
+
+// The panel reads the host's IPv6 from the kernel (hostIPv6) unless a test
+// or the demo answers itself.
+func TestNewReadsTheHostIPv6(t *testing.T) {
+	inet6, conf := fakeProcIPv6(t, false, nil)
+	prevInet6, prevConf := procIfInet6, procIPv6Conf
+	procIfInet6, procIPv6Conf = inet6, conf
+	t.Cleanup(func() { procIfInet6, procIPv6Conf = prevInet6, prevConf })
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	db, err := store.Open(context.Background(), filepath.Join(cfg.DataDir, "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	rel, _ := osprofile.ParseOSRelease(strings.NewReader("ID=debian\nVERSION_ID=13\n"))
+	profile, _ := osprofile.FromRelease(rel)
+	s := New(cfg, db, agent.NewClient(filepath.Join(t.TempDir(), "none.sock")), jobs.NewRunner(db, 1, nil), profile, nil)
+	if s.ipv6On() {
+		t.Error("a kernel without IPv6 (no if_inet6) reads as IPv6 on")
+	}
+	if err := os.WriteFile(inet6, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !s.ipv6On() {
+		t.Error("a kernel with IPv6 reads as off")
 	}
 }
