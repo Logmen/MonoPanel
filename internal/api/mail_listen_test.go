@@ -342,7 +342,9 @@ func TestMailListenFirewalld(t *testing.T) {
 		Warnings []string `json:"warnings"`
 	}
 	f.call(http.MethodGet, "/mail", nil, http.StatusOK, &st)
-	if !slices.ContainsFunc(st.Warnings, func(w string) bool { return strings.Contains(w, "firewalld lets the mail ports 993/tcp in") }) {
+	if !slices.ContainsFunc(st.Warnings, func(w string) bool {
+		return strings.Contains(w, "firewalld lets the mail ports 993/tcp in") && strings.Contains(w, "firewall-cmd --permanent --remove-port=993/tcp and firewall-cmd --remove-port=993/tcp close them")
+	}) {
 		t.Errorf("no warning of the mail port left open: %v", st.Warnings)
 	}
 

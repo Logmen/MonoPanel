@@ -1386,7 +1386,8 @@ func (s *Server) mailWarnings(ctx context.Context, c mailConfig, tls string, pro
 	// the administrator's to decide.
 	if c.local() {
 		if open := s.firewalldMailOpen(ctx); len(open) > 0 {
-			out = append(out, "firewalld lets the mail ports "+strings.Join(open, " ")+" in, though mail listens on localhost only: firewall-cmd --permanent --remove-port=<port> and firewall-cmd --remove-port=<port> close them")
+			args := "--remove-port=" + strings.Join(open, " --remove-port=")
+			out = append(out, "firewalld lets the mail ports "+strings.Join(open, " ")+" in, though mail listens on localhost only: firewall-cmd --permanent "+args+" and firewall-cmd "+args+" close them")
 		}
 	}
 	if c.DKIM && s.secrets == nil {
