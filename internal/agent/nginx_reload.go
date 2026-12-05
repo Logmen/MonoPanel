@@ -37,7 +37,10 @@ import (
 // it), and on EL it runs in the agent's SELinux domain, not the master's.
 // So when the bound passes with the master the same and no new worker of
 // it, the reload fails with NginxKeptConfig (config/apply then answers
-// "files applied but reload failed"), and the error log says which.
+// "files applied but reload failed"), and the error log says which. A call
+// that ends inside the wait — the API's request went away, its time ran
+// out — fails with NginxReloadUnknown: the reload was sent, and whether
+// the master took it is not known; it never counts as one that took.
 //
 // The master reads the whole configuration before it starts a worker —
 // every site's certificate and key, every host name of a proxy_pass, each
@@ -60,6 +63,12 @@ const nginxLoadFactor = 3
 // NginxKeptConfig starts the error of a reload nginx's master did not take;
 // the API recognises it by this text.
 const NginxKeptConfig = "nginx kept its previous configuration"
+
+// NginxReloadUnknown starts the error of a reload whose call ended — the
+// caller went away, its time ran out — before nginx showed whether its
+// master took the configuration: the reload was sent, what came of it is
+// not known. The API takes it as no answer at all.
+const NginxReloadUnknown = "nginx was sent the reload, but the call ended before nginx showed whether it took the configuration"
 
 const (
 	nginxWorkerTitle   = "nginx: worker process"
@@ -177,6 +186,15 @@ func (s *Server) reloadSettled(ctx context.Context, conn systemdConn, unit strin
 		// returns once it runs), or it ran no worker the agent could see.
 		return nil
 	}
+	// The call that ends before nginx showed what it made of the reload —
+	// the caller left, its time ran out — is not a reload that took: told
+	// so, a caller would keep a file the master refused, and every later
+	// reload would be refused with it. The reload was sent; what came of
+	// it is not known, and the answer says that.
+	unknown := func() error {
+		s.log.Warn("nginx was sent the reload, but the call ended before nginx showed whether it took the configuration", "unit", unit, "master", master, "err", ctx.Err())
+		return fmt.Errorf("%s (%v); nginx's error log and its workers say what came of it", NginxReloadUnknown, ctx.Err())
+	}
 	// A master that is another process now (a restart), or none, runs only
 	// workers of its own.
 	sameMaster := func() bool {
@@ -187,6 +205,11 @@ func (s *Server) reloadSettled(ctx context.Context, conn systemdConn, unit strin
 	start := time.Now()
 	for {
 		if !sameMaster() {
+			// A call that ended fails to read the master, and that says
+			// nothing of it.
+			if ctx.Err() != nil {
+				return unknown()
+			}
 			return nil
 		}
 		now := nginxWorkers(master)
@@ -214,7 +237,7 @@ func (s *Server) reloadSettled(ctx context.Context, conn systemdConn, unit strin
 		}
 		select {
 		case <-ctx.Done():
-			return nil
+			return unknown()
 		case <-time.After(25 * time.Millisecond):
 		}
 	}

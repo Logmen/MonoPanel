@@ -208,6 +208,68 @@ func TestNginxReloadThatTheMasterRefusedFails(t *testing.T) {
 	}
 }
 
+// A call that ends while nginx is waited for — the API's request went away
+// (a client that left a request of the API, an API that stops), its time
+// ran out — does not make a reload the master may have refused look taken:
+// it fails with NginxReloadUnknown, whether it ends inside the wait or
+// right as systemd's job is done, and config/apply answers "files applied
+// but reload failed" with it, for the API to take as no answer. It does not
+// wait out the bound for that.
+func TestNginxReloadCallThatEndsIsNotTaken(t *testing.T) {
+	proc := withFakeProc(t)
+	proc.run(100, 1, "nginx: master process")
+	proc.run(101, 100, nginxWorkerTitle)
+	f := withFakeSystemd(t)
+	f.mainPID = map[string]uint32{"nginx.service": 100}
+	withNginxWaits(t, 50*time.Millisecond, 10*time.Second)
+	s, _, allowed, logs := startLimitHost(t)
+
+	// Inside the wait: no new worker yet when the call ends.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	err := s.startUnit(ctx, f, "reload-or-restart", "nginx.service")
+	if err == nil || !strings.Contains(err.Error(), NginxReloadUnknown) {
+		t.Fatalf("a call that ended inside the wait: %v", err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("waited %s after the call ended", took)
+	}
+	if !strings.Contains(logs.String(), "the call ended before nginx showed whether it took the configuration") {
+		t.Errorf("the log does not say so: %s", logs)
+	}
+
+	// Right as the job is done: the master cannot be read any more.
+	ctx, cancel = context.WithCancel(context.Background())
+	f.afterJob = func(string, string) { cancel() }
+	err = s.startUnit(ctx, f, "reload-or-restart", "nginx.service")
+	if err == nil || !strings.Contains(err.Error(), NginxReloadUnknown) {
+		t.Fatalf("a call that ended with the job: %v", err)
+	}
+
+	// config/apply says the files are in place, and why the reload failed.
+	ctx, cancel = context.WithCancel(context.Background())
+	f.afterJob = func(string, string) { cancel() }
+	res, err := s.applyConfigSet(ctx, &ApplyConfigSetRequest{Files: []FileSpec{{Path: filepath.Join(allowed, "webmail.conf"), Content: "x"}}, Reload: []string{"nginx.service"}})
+	var ae *Error
+	if !errors.As(err, &ae) || !strings.HasPrefix(ae.Message, "files applied but reload failed") || !strings.Contains(ae.Output, NginxReloadUnknown) || res != nil {
+		t.Fatalf("config/apply: %+v %v", res, err)
+	}
+
+	// A call that goes on to the end still takes the new workers.
+	f.afterJob = func(string, string) {
+		proc.run(102, 100, nginxWorkerTitle)
+		proc.exit(101)
+	}
+	if err := s.startUnit(context.Background(), f, "reload-or-restart", "nginx.service"); err != nil {
+		t.Fatalf("a reload that took: %v", err)
+	}
+}
+
 // The master reads the whole configuration before it starts a worker — on
 // a host of thousands of certificates, or with a proxy_pass host name
 // behind a nameserver that does not answer, longer than nginxRefuseTimeout

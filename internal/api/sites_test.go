@@ -632,9 +632,9 @@ func TestSiteCustomNginxNoAnswer(t *testing.T) {
 	site := f.createSite(map[string]any{"domain": "custom.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
 	customPath := "/etc/nginx/monopanel/sites/custom.example.com.d/custom.conf"
 	kept := agent.NginxKeptConfig + ": no new worker within 15s of the reload; nginx's error log says why"
-	was := siteCustomWriteTimeout
-	siteCustomWriteTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { siteCustomWriteTimeout = was })
+	was := nginxRequestTimeout
+	nginxRequestTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { nginxRequestTimeout = was })
 	release := make(chan struct{})
 	// hold keeps the agent's call that matches until the test ends (5 s at
 	// most): far beyond the bound of the write.
