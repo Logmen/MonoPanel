@@ -84,7 +84,7 @@ func newFixture(t *testing.T, tweak func(*config.Config)) *siteFixture {
 	s.hostRoot = t.TempDir()
 	// Nor its FIPS mode and crypto policy the key exchange policy (none
 	// here), and the doctor's handshakes dial none of its ports.
-	s.fipsFile, s.cryptoPolicySSH = filepath.Join(cfg.RunDir, "fips_enabled"), filepath.Join(cfg.RunDir, "opensshserver.config")
+	s.fipsFile, s.cryptoPolicyState, s.cryptoPolicySSH = filepath.Join(cfg.RunDir, "fips_enabled"), filepath.Join(cfg.RunDir, "crypto-policy-state"), filepath.Join(cfg.RunDir, "opensshserver.config")
 	s.tlsProbe = func(context.Context, tlsProbeTarget) (string, error) {
 		return "", &probeDialError{errors.New("no TLS server behind the fake agent")}
 	}

@@ -82,6 +82,8 @@ func (s *Server) registerTLSPolicy() {
 func (s *Server) jobTLSApply(ctx context.Context, jc *jobs.Context) error {
 	c := s.tlsCaps(ctx)
 	pq := s.postQuantum(ctx)
+	// A reload of sshd that failed with its file in place is run again.
+	retrySSHD := s.sshdReloadFailed(ctx)
 	for _, k := range []string{settingTLSNginxError, settingTLSDovecotError, settingTLSSSHDError} {
 		s.setTLSError(ctx, k, nil)
 	}
@@ -108,7 +110,7 @@ func (s *Server) jobTLSApply(ctx context.Context, jc *jobs.Context) error {
 		}
 	}
 	jc.Progress(70, "sshd")
-	if err := s.applySSHKex(ctx, c, pq, jc.Logf); err != nil {
+	if err := s.applySSHKex(ctx, c, pq, retrySSHD, jc.Logf); err != nil {
 		errs = append(errs, err)
 	}
 	s.tlsPQ.Store(pq)
@@ -131,32 +133,53 @@ func (s *Server) tlsPolicy(ctx context.Context) apitypes.TLSPolicy {
 	out := apitypes.TLSPolicy{PostQuantum: pq, EarlyRenewal: s.earlyRenewalOn(ctx), Minimum: acme.Minimum, Endpoints: s.tlsEndpoints(ctx, c, pq)}
 	if certs, err := s.db.ListCertificates(ctx); err == nil {
 		s.decorateCertKeys(ctx, certs)
-		out.BelowMinimum, out.WaitingEarlyRenewal, out.EarlyFailed, out.ImportedBelowMinimum = certMinimumCounts(certs)
+		n := certMinimumCounts(certs, time.Now())
+		out.BelowMinimum, out.WaitingEarlyRenewal, out.EarlyFailed, out.ImportedBelowMinimum = n.below, n.waiting, n.failed, n.imported
+		out.RenewSoon, out.RenewSoonFailed = n.soon, n.soonFailed
 	}
 	return out
 }
 
-// certMinimumCounts counts the certificates below the minimum: all, those
-// the early renewal replaces (and of them, those whose last try ordered
-// nothing: a name that did not point here, or a failed order), and the
-// imported ones.
-func certMinimumCounts(certs []*store.Certificate) (below, waiting, failed, imported int) {
+// certMinimum are the certificates below the minimum, counted as the
+// renewals will take them: all; those the early renewal replaces — valid
+// and more than renewBefore from their end, as pickEarly takes them, or
+// being ordered right now — and of them, those the last try of the past
+// earlyRenewBackoff ordered nothing for (a name that did not point here, a
+// failed order), which wait a week; the ACME ones the panel renews itself
+// within renewBefore of their end, which the ordinary renewal takes at the
+// minimum, and of them, those whose last try failed; and the imported ones.
+// The rest — ACME without auto-renew, or with the early renewal off — the
+// panel does not replace by itself.
+type certMinimum struct {
+	below, waiting, failed, soon, soonFailed, imported int
+}
+
+func (n certMinimum) rest() int { return n.below - n.waiting - n.soon - n.imported }
+
+// certMinimumCounts counts decorated certificates (certMinimum).
+func certMinimumCounts(certs []*store.Certificate, now time.Time) certMinimum {
+	var n certMinimum
 	for _, c := range certs {
 		if !c.BelowMinimum {
 			continue
 		}
-		below++
+		n.below++
 		switch {
-		case c.EarlyRenewal:
-			waiting++
-			if c.LastError != "" {
-				failed++
-			}
 		case c.Kind != store.CertKindACME:
-			imported++
+			n.imported++
+		case renewsItself(c) && (c.NotAfter == nil || !c.NotAfter.After(now.Add(renewBefore))):
+			n.soon++
+			if c.LastError != "" {
+				n.soonFailed++
+			}
+		case c.EarlyRenewal && (c.Status == store.CertValid || c.Status == store.CertPending):
+			n.waiting++
+			if c.Status == store.CertValid && c.LastError != "" && c.LastAttempt != nil && now.Sub(*c.LastAttempt) < earlyRenewBackoff {
+				n.failed++
+			}
 		}
 	}
-	return below, waiting, failed, imported
+	return n
 }
 
 // tlsEndpoints are the endpoints' states (apitypes.TLSEndpoint).
@@ -185,6 +208,11 @@ func (s *Server) tlsEndpoints(ctx context.Context, c tlsCaps, pq bool) []apitype
 		nginx.State, nginx.Group = "off", tlsGroupsClassical
 	case refusal(settingTLSNginxError) != "":
 		nginx.State, nginx.Detail = "refused", refusal(settingTLSNginxError)
+		if strings.HasPrefix(nginx.Detail, nginxOldOpenSSL) {
+			// Its master runs an older OpenSSL than nginx -t: a restart
+			// of nginx, then mp ssl policy --pq on.
+			nginx.Reason = "restart"
+		}
 	default:
 		nginx.State, nginx.Group, nginx.Detail = "active", hybrid, "http.d/"+nginxGroupsName
 	}
@@ -254,11 +282,16 @@ func (s *Server) sshEndpoint(ctx context.Context, c tlsCaps, pq bool) apitypes.T
 		e.State, e.Detail = "refused", err.Error()
 	case !pq:
 		// The panel adds nothing; what the server offers by itself stays
-		// (Debian and Ubuntu, EL 10 offer a hybrid).
+		// (Debian and Ubuntu, EL 10 offer a hybrid): reason "own".
 		e.State, e.Group = "off", first
 		if first != "" {
-			e.Detail = "the server's own list offers " + first
+			e.Reason, e.Detail = "own", "the server's own list offers "+first
 		}
+	case first != "" && written == "written" && s.sshdReloadFailed(ctx):
+		// sshd -T reads the files: the panel's list is in them, but the
+		// sshd that runs was not reloaded with it.
+		v, _ := s.db.GetSetting(ctx, settingTLSSSHDError)
+		e.State, e.Group, e.Detail = "refused", first, v
 	case first != "":
 		e.State, e.Group = "active", first
 		if written == "written" {
@@ -268,11 +301,11 @@ func (s *Server) sshEndpoint(ctx context.Context, c tlsCaps, pq bool) apitypes.T
 		e.State, e.Reason, e.Detail = "unavailable", "policy", why
 	default:
 		// The panel's list is wanted and not in effect: sshd -t refused
-		// it, or no start has applied it yet.
+		// it, or no start has applied it yet (reason "pending").
 		e.State = "refused"
-		e.Detail = "sshd offers no hybrid key exchange yet"
+		e.Reason, e.Detail = "pending", "sshd offers no hybrid key exchange yet"
 		if v, _ := s.db.GetSetting(ctx, settingTLSSSHDError); v != "" {
-			e.Detail = v
+			e.Reason, e.Detail = "", v
 		}
 	}
 	return e
@@ -479,40 +512,52 @@ func (s *Server) tlsDoctorChecks(ctx context.Context) []apitypes.Check {
 		case "unavailable":
 			out = append(out, check(name, "ok", "unavailable: "+e.Detail))
 		case "refused":
-			out = append(out, check(name, "warn", e.Detail+"; mp ssl policy --pq on tries again"))
+			d := e.Detail + "; mp ssl policy --pq on tries again"
+			if e.Reason == "restart" {
+				d = e.Detail // it says what to do first
+			}
+			out = append(out, check(name, "warn", d))
 		case "active":
 			out = append(out, s.measuredCheck(ctx, name, e))
 		}
 	}
 	if certs, err := s.db.ListCertificates(ctx); err == nil {
 		s.decorateCertKeys(ctx, certs)
-		if below, waiting, failed, imported := certMinimumCounts(certs); below > 0 {
+		if n := certMinimumCounts(certs, time.Now()); n.below > 0 {
 			var parts []string
-			if waiting > 0 {
-				p := fmt.Sprintf("%d renewed ahead of time by the panel, a few a day", waiting)
-				if failed > 0 {
+			if n.waiting > 0 {
+				p := fmt.Sprintf("%d renewed ahead of time by the panel, a few a day", n.waiting)
+				if n.failed > 0 {
 					// A name that does not point here yet, or an order that
 					// failed: mp ssl list has each one's reason.
-					p += fmt.Sprintf(" (%d not renewed on the last try, which waits a week: mp ssl list says why)", failed)
+					p += fmt.Sprintf(" (%d not renewed on the last try, which waits a week: mp ssl list says why)", n.failed)
 				}
 				parts = append(parts, p)
 			}
-			if imported > 0 {
-				parts = append(parts, fmt.Sprintf("%d imported: import one with a stronger key (mp ssl import)", imported))
+			if n.soon > 0 {
+				// The ordinary renewal's, every 12 hours after a failure.
+				p := fmt.Sprintf("%d renew within 30 days with %s", n.soon, acme.Minimum)
+				if n.soonFailed > 0 {
+					p += fmt.Sprintf(" (%d not renewed on the last try: mp ssl list says why)", n.soonFailed)
+				}
+				parts = append(parts, p)
 			}
-			rest := below - waiting - imported
-			if rest > 0 {
+			if n.imported > 0 {
+				parts = append(parts, fmt.Sprintf("%d imported: import one with a stronger key (mp ssl import)", n.imported))
+			}
+			if rest := n.rest(); rest > 0 {
 				parts = append(parts, fmt.Sprintf("%d without auto-renew or with the early renewal off: mp ssl renew <name>", rest))
 			}
-			// Certificates that only wait for their turn in the early renewal
-			// need nothing from the administrator: a server with dozens of
-			// them would otherwise warn for days. A failed try, an imported
-			// certificate or one the panel will not renew does.
+			// Certificates that only wait for their turn — in the early
+			// renewal or the ordinary one — need nothing from the
+			// administrator: a server with dozens of them would otherwise
+			// warn for days. A failed try, an imported certificate or one
+			// the panel will not renew does.
 			status := "ok"
-			if failed > 0 || imported > 0 || rest > 0 {
+			if n.failed > 0 || n.soonFailed > 0 || n.imported > 0 || n.rest() > 0 {
 				status = "warn"
 			}
-			out = append(out, check("certificate minimum", status, fmt.Sprintf("%d below %s: %s", below, acme.Minimum, strings.Join(parts, "; "))))
+			out = append(out, check("certificate minimum", status, fmt.Sprintf("%d below %s: %s", n.below, acme.Minimum, strings.Join(parts, "; "))))
 		}
 	}
 	return out

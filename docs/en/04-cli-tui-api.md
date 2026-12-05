@@ -157,9 +157,9 @@ mp ssl import [name] --cert f --key f [--chain f] [--no-auto-renew] [--site <dom
 mp ssl panel                         # the panel's own certificate and the record behind it
 mp ssl panel issue [--dns …] [--staging] [--key-type …] [--rsa] [--email …] | import --cert f --key f | self-signed
 mp ssl policy                        # post-quantum key exchange per service (nginx, SMTP, IMAP, the panel, SSH), the certificate
-                                     # minimum and how many certificates are below it
+                                     # minimum and how many certificates are below it (early, within 30 days, imported)
 mp ssl policy --pq on|off            # the hybrid X25519MLKEM768 first (on by default) — the tls.apply job: nginx -t and a reload,
-                                     # mail, sshd (reload), the panel's port without a restart; on also retries what a service refused
+                                     # mail, sshd (reload, only when it runs), the panel's port without a restart; on also retries what a service refused
 mp ssl policy --early-renew on|off   # early renewal of ACME certificates below the minimum (on by default, ≤3 per 11 hours)
 mp web tls                           # which certificate the panel is serving right now
 mp dns-provider types | list

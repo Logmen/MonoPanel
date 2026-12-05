@@ -144,6 +144,9 @@ func (s *Server) service(ctx context.Context, req *ServiceRequest) (*ServiceResp
 			return nil, &Error{Message: "status " + unit, Output: err.Error()}
 		}
 		st.BinaryReplaced = binaryReplaced(ctx, conn, unit, st)
+		if nginxUnit(unit) {
+			st.LibSSLDeleted = libsslDeleted(ctx, conn, unit, st)
+		}
 		resp.Status = st
 	}
 	return resp, nil

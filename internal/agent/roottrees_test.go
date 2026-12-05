@@ -497,6 +497,10 @@ func TestRootDaemonTreesBeforeActing(t *testing.T) {
 		gone(t, conf)
 		_, err = s.applyConfigSet(ctx, &ApplyConfigSetRequest{Files: []FileSpec{{Path: conf, Content: "x"}}, Restart: []string{"php84-php-fpm.service"}})
 		refused(t, err, php)
+		// A try-reload acts on a running php-fpm as a reload does.
+		_, err = s.applyConfigSet(ctx, &ApplyConfigSetRequest{Files: []FileSpec{{Path: conf, Content: "x"}}, TryReload: []string{"php8.4-fpm.service"}})
+		refused(t, err, php)
+		gone(t, conf)
 		_, err = s.service(ctx, &ServiceRequest{Unit: "php8.4-fpm.service", Action: "restart"})
 		refused(t, err, php)
 		_, err = s.service(ctx, &ServiceRequest{Unit: "php8.4-fpm.service", Action: "start"})

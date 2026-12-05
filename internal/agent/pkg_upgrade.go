@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"net/http"
@@ -225,6 +226,45 @@ func exeOf(pid uint32) (string, bool) {
 		return p, true
 	}
 	return target, false
+}
+
+// libsslDeleted is the OpenSSL library a running service's main process has
+// mapped from a file an upgrade has replaced since ("" when none): the
+// kernel shows such a mapping as "<path> (deleted)" in /proc/<pid>/maps.
+// Read for nginx (ops_system.go): a master started before an OpenSSL upgrade
+// refuses on reload the key exchange groups only the new one knows.
+func libsslDeleted(ctx context.Context, conn systemdConn, unit string, st systemd.Status) string {
+	if st.ActiveState != "active" && st.ActiveState != "reloading" {
+		return ""
+	}
+	pid, err := conn.MainPID(ctx, unit)
+	if err != nil || pid == 0 {
+		return ""
+	}
+	f, err := os.Open(filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "maps"))
+	if err != nil {
+		return ""
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		// address perms offset dev inode path: the path is the rest of
+		// the line after the fifth field, and may hold spaces.
+		line := sc.Text()
+		path, ok := strings.CutSuffix(line, " (deleted)")
+		if !ok {
+			continue
+		}
+		i := strings.IndexByte(path, '/')
+		if i < 0 {
+			continue
+		}
+		path = path[i:]
+		if base := filepath.Base(path); strings.HasPrefix(base, "libssl.so") || strings.HasPrefix(base, "libcrypto.so") {
+			return path
+		}
+	}
+	return ""
 }
 
 // exeDeleted tells whether the program file of a process is gone.

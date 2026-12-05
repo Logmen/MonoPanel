@@ -105,18 +105,22 @@ func TestNginxReloadWaitsForTheNewWorkers(t *testing.T) {
 	}
 }
 
-// A master that kept its configuration (no new workers) is waited for
-// nginxSettleTimeout at most, and the reload stays done; other units and an
-// nginx that was not running are not waited for.
+// New workers whose elders still take connections (a long download, a
+// websocket) end the wait after nginxSettleTimeout: the new configuration
+// serves, and the reload is done; the agent says why it went on. Other
+// units and an nginx that was not running are not waited for.
 func TestNginxReloadWaitIsBounded(t *testing.T) {
 	proc := withFakeProc(t)
 	proc.run(100, 1, "nginx: master process")
 	proc.run(101, 100, nginxWorkerTitle)
 	f := withFakeSystemd(t)
 	f.mainPID = map[string]uint32{"nginx.service": 100, "php8.4-fpm.service": 200}
-	prev := nginxSettleTimeout
-	nginxSettleTimeout = 150 * time.Millisecond
-	t.Cleanup(func() { nginxSettleTimeout = prev })
+	f.afterJob = func(_, unit string) {
+		if unit == "nginx.service" {
+			proc.run(102, 100, nginxWorkerTitle)
+		}
+	}
+	withNginxWaits(t, 150*time.Millisecond, 10*time.Second)
 	s, _, _, logs := startLimitHost(t)
 	start := time.Now()
 	if err := s.startUnit(context.Background(), f, "reload-or-restart", "nginx.service"); err != nil {
@@ -128,6 +132,7 @@ func TestNginxReloadWaitIsBounded(t *testing.T) {
 	if !strings.Contains(logs.String(), "workers that ran before still take connections") {
 		t.Fatalf("the agent says why it went on: %s", logs)
 	}
+	f.afterJob = nil
 	for _, unit := range []string{"php8.4-fpm.service"} {
 		start = time.Now()
 		if err := s.startUnit(context.Background(), f, "reload-or-restart", unit); err != nil || time.Since(start) > nginxSettleTimeout {
@@ -139,6 +144,70 @@ func TestNginxReloadWaitIsBounded(t *testing.T) {
 	if err := s.startUnit(context.Background(), f, "reload-or-restart", "nginx.service"); err != nil || time.Since(start) > nginxSettleTimeout {
 		t.Fatalf("an nginx that did not run: %v after %s", err, time.Since(start))
 	}
+}
+
+// A master that starts no new worker at all kept its previous
+// configuration — it refused the new one on HUP: a master started before
+// an OpenSSL upgrade does not know the group names nginx -t, a new process,
+// took. That reload is not done: it fails once nginxRefuseTimeout passes,
+// whichever way it came (config/apply answers "files applied but reload
+// failed", /v1/service a failed reload), and the agent says so.
+func TestNginxReloadThatTheMasterRefusedFails(t *testing.T) {
+	proc := withFakeProc(t)
+	proc.run(100, 1, "nginx: master process")
+	proc.run(101, 100, nginxWorkerTitle)
+	proc.run(102, 100, nginxWorkerTitle)
+	f := withFakeSystemd(t)
+	f.mainPID = map[string]uint32{"nginx.service": 100}
+	withNginxWaits(t, 50*time.Millisecond, 200*time.Millisecond)
+	s, _, allowed, logs := startLimitHost(t)
+	ctx := context.Background()
+	start := time.Now()
+	err := s.startUnit(ctx, f, "reload-or-restart", "nginx.service")
+	if err == nil || !strings.Contains(err.Error(), NginxKeptConfig) || !strings.Contains(err.Error(), "systemctl restart nginx.service") {
+		t.Fatalf("a reload the master did not take: %v", err)
+	}
+	if took := time.Since(start); took < nginxRefuseTimeout {
+		t.Errorf("gave up after %s, before %s", took, nginxRefuseTimeout)
+	}
+	if !strings.Contains(logs.String(), "nginx kept its previous configuration") {
+		t.Errorf("the log does not say so: %s", logs)
+	}
+	// Once only: the start limit's retry is for a job systemd refused.
+	if got := f.asked(); got != "reload-or-restart nginx.service" {
+		t.Errorf("asked systemd: %s", got)
+	}
+
+	res, err := s.applyConfigSet(ctx, &ApplyConfigSetRequest{Files: []FileSpec{{Path: filepath.Join(allowed, "groups.conf"), Content: "x"}}, Reload: []string{"nginx.service"}})
+	var ae *Error
+	if !errors.As(err, &ae) || !strings.HasPrefix(ae.Message, "files applied but reload failed") || !strings.Contains(ae.Output, NginxKeptConfig) || res != nil {
+		t.Fatalf("config/apply: %+v %v", res, err)
+	}
+	if b, rerr := os.ReadFile(filepath.Join(allowed, "groups.conf")); rerr != nil || string(b) != "x" {
+		t.Errorf("the file is not in place: %q %v", b, rerr)
+	}
+	if _, err := s.service(ctx, &ServiceRequest{Unit: "nginx", Action: "reload"}); err == nil || !strings.Contains(err.Error(), NginxKeptConfig) {
+		t.Errorf("/v1/service reload: %v", err)
+	}
+
+	// A master that is another process after the job (a restart) runs only
+	// workers of its own: done.
+	f.afterJob = func(_, unit string) {
+		f.mu.Lock()
+		f.mainPID[unit] = 300
+		f.mu.Unlock()
+	}
+	if err := s.startUnit(ctx, f, "reload-or-restart", "nginx.service"); err != nil {
+		t.Errorf("a restarted master: %v", err)
+	}
+}
+
+// withNginxWaits shortens the waits after a reload of nginx for one test.
+func withNginxWaits(t *testing.T, settle, refuse time.Duration) {
+	t.Helper()
+	ps, pr := nginxSettleTimeout, nginxRefuseTimeout
+	nginxSettleTimeout, nginxRefuseTimeout = settle, refuse
+	t.Cleanup(func() { nginxSettleTimeout, nginxRefuseTimeout = ps, pr })
 }
 
 // The doctor reads a site's generated server block through the agent, and

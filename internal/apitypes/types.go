@@ -249,28 +249,36 @@ type TLSPolicy struct {
 	EarlyRenewal bool          `json:"early_renewal" doc:"Renew ACME certificates below the minimum ahead of time, a few at a time"`
 	Minimum      string        `json:"minimum" doc:"The certificate minimum (read-only)"`
 	Endpoints    []TLSEndpoint `json:"endpoints"`
-	// The certificates whose key is below the minimum: all of them, the
-	// ACME ones the panel renews ahead of time (of which EarlyFailed were
-	// not renewed on the last try — a name that did not point here, or an
-	// order that failed — and wait a week), the imported ones that only a
-	// stronger import replaces.
+	// The certificates whose key is below the minimum: all of them; the
+	// ACME ones the panel renews ahead of time — valid, more than 30 days
+	// from their end (of which EarlyFailed were not renewed on the last try
+	// of the past week — a name that did not point here, or an order that
+	// failed — and wait a week); the ACME ones within 30 days of their end,
+	// which the ordinary renewal takes at the minimum (of which
+	// RenewSoonFailed failed on the last try); the imported ones that only
+	// a stronger import replaces.
 	BelowMinimum         int `json:"below_minimum"`
 	WaitingEarlyRenewal  int `json:"waiting_early_renewal"`
 	EarlyFailed          int `json:"early_failed"`
+	RenewSoon            int `json:"renew_soon" doc:"ACME certificates below the minimum within 30 days of their end: the ordinary renewal orders them at the minimum"`
+	RenewSoonFailed      int `json:"renew_soon_failed" doc:"Of renew_soon, those whose last renewal failed (mp ssl list says why)"`
 	ImportedBelowMinimum int `json:"imported_below_minimum"`
 }
 
 // TLSEndpoint is the key exchange of one kind of server on this host.
-// State: active (the hybrid is offered first), off (the switch is off),
+// State: active (the hybrid is offered first), off (the switch is off;
+// Reason own when the server offers a hybrid of its own, in Group),
 // unavailable (the host cannot: Reason openssl, postfix, openssh, fips or
 // policy, with Version and Upgrade), not_installed, refused (the service
 // did not take the panel's list, or offers no hybrid although it should:
-// Detail says why).
+// Detail says why; Reason pending when no apply has put the panel's list in
+// effect yet, restart when nginx's master runs an older OpenSSL than the
+// one on disk and has to be restarted).
 type TLSEndpoint struct {
 	Name    string `json:"name" enum:"nginx,smtp,imap,panel,ssh"`
 	State   string `json:"state" enum:"active,off,unavailable,not_installed,refused"`
 	Group   string `json:"group,omitempty" doc:"The hybrid offered first, or what the server offers instead"`
-	Reason  string `json:"reason,omitempty" doc:"Why unavailable: openssl, postfix, openssh, fips or policy"`
+	Reason  string `json:"reason,omitempty" doc:"Why unavailable: openssl, postfix, openssh, fips or policy; for off: own (the server offers a hybrid itself); for refused: pending (not applied yet) or restart (restart nginx first)"`
 	Version string `json:"version,omitempty" doc:"The version the reason is about"`
 	Upgrade string `json:"upgrade,omitempty" doc:"The release of this OS that brings what is missing"`
 	Detail  string `json:"detail,omitempty"`

@@ -264,8 +264,11 @@ the early renewal of weak certificates, and a badge per service — nginx (sites
 phpMyAdmin, webmail), SMTP, IMAP/POP3, the panel's port, SSH: "X25519MLKEM768" (the hybrid
 first), "off", "unavailable: OpenSSL 3.0.13, comes with Ubuntu 26.04", "unavailable: the
 server's own sshd settings" (an administrator's `KexAlgorithms`, which the panel leaves
-alone), "not installed" or "refused" (the badge's tooltip and `mp doctor` say more); below the badges are the minimum
-of ECDSA P-384 / RSA-3072 and how many certificates are below it. Switching post-quantum
+alone), "not installed" or "refused" (the badge's tooltip and `mp doctor` say more; "refused:
+restart nginx, then turn it on again" — nginx's master runs the older OpenSSL it was started
+with; "not applied yet" — the panel's list is not applied yet); below the badges are the minimum
+of ECDSA P-384 / RSA-3072 and how many certificates are below it: how many renew early, how
+many renew within 30 days and how many are imported. Switching post-quantum
 key exchange runs a job whose log shows on the page. Then comes the panel's own
 certificate: self-signed, issued over ACME (HTTP-01 or DNS-01, an ECDSA P-384, RSA-3072 or
 RSA-4096 key, staging if wanted) or imported; it can be renewed, or the self-signed one put back.

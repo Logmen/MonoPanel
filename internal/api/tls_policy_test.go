@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -226,6 +227,7 @@ func TestSSHKexPlan(t *testing.T) {
 	u2204 := strings.Split("curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,sntrup761x25519-sha512@openssh.com,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256", ",")
 	legacyCP := append(slices.Clone(el9Effective), "diffie-hellman-group14-sha1")
 	narrowCP := []string{"ecdh-sha2-nistp384", "diffie-hellman-group16-sha512"}
+	fipsCP := []string{"ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521", "diffie-hellman-group-exchange-sha256", "diffie-hellman-group14-sha256", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512"}
 	for _, tc := range []struct {
 		name      string
 		caps      tlsCaps
@@ -252,7 +254,22 @@ func TestSSHKexPlan(t *testing.T) {
 		{name: "fips after a list", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", FIPS: true, CPSSHKex: el9Effective}, effective: ours, pq: true, written: true, write: true, why: "FIPS"},
 		{name: "legacy policy", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: legacyCP}, effective: legacyCP, pq: true, why: "diffie-hellman-group14-sha1"},
 		{name: "legacy policy after a list", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: legacyCP}, effective: ours, pq: true, written: true, write: true, why: "diffie-hellman-group14-sha1"},
-		{name: "no classical every client has", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: narrowCP}, effective: narrowCP, pq: true, why: "neither curve25519-sha256 nor ecdh-sha2-nistp256"},
+		// Every hybrid is built on X25519: a policy that leaves it out
+		// gets none, and a list written before is taken back.
+		{name: "a policy without X25519", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: narrowCP}, effective: narrowCP, pq: true, why: "the crypto policy allows no X25519"},
+		{name: "a policy without X25519 after a list", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: narrowCP}, effective: append(slices.Clone(ours[:3]), narrowCP...), pq: true, written: true, write: true, why: "the crypto policy allows no X25519"},
+		// The crypto policy FIPS without the kernel's mode (a container).
+		{name: "fips policy", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", FIPS: true, FIPSPolicy: "FIPS:OSPP", CPSSHKex: fipsCP}, effective: fipsCP, pq: true, why: "the crypto policy is FIPS:OSPP, where the X25519 hybrids are not allowed"},
+		{name: "fips policy after a list", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", FIPS: true, FIPSPolicy: "FIPS", CPSSHKex: fipsCP}, effective: append(slices.Clone(ours[:3]), fipsCP...), pq: true, written: true, write: true, why: "the crypto policy is FIPS"},
+		// The panel's own list in effect that the setting does not know —
+		// its file stayed when the reload after it failed: the panel's all
+		// the same, kept with the switch on, taken back with it off.
+		{name: "el9 the panel's list unrecorded", caps: el9, effective: ours, pq: true, write: true, list: strings.Join(ours, ",")},
+		{name: "el9 off, the panel's list unrecorded", caps: el9, effective: ours, pq: false, write: true},
+		{name: "el9 fips, the panel's list unrecorded", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", FIPS: true, CPSSHKex: el9Effective}, effective: ours, pq: true, write: true, why: "FIPS"},
+		// A list like it that is not the policy's with the hybrids first
+		// is an administrator's.
+		{name: "el9 an administrator's list with hybrids", caps: el9, effective: append(slices.Clone(ours[:1]), el9Effective...), pq: false},
 		{name: "sshd -T empty", caps: tlsCaps{OpenSSH: "1:8.9p1-3ubuntu0.13"}, effective: nil, pq: true, why: "named no key exchange"},
 		// 40-legacy.conf of an administrator's sorts before 50-redhat.conf
 		// and allows a SHA-1 group for an old SFTP client: the panel's file
@@ -312,6 +329,11 @@ func TestSSHKexOnEL9(t *testing.T) {
 	}
 	f.tlsHost(map[string]string{"openssl-libs": "1:3.5.1-4.el9_7", "openssh-server": "9.9p1-7.el9", "nginx": "1:1.28.0-1.el9.ngx"}, "kexalgorithms "+el9Kex+"\n")
 	ours := "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com," + el9Kex
+	// Before any start applied it: wanted, not there yet (a reason the
+	// clients put in their language).
+	if e := endpointOf(f.tlsPolicyNow(), "ssh"); e.State != "refused" || e.Reason != "pending" || e.Detail != "sshd offers no hybrid key exchange yet" {
+		t.Errorf("ssh before the start: %+v", e)
+	}
 	f.s.refreshTLSPolicy(f.ctx)
 	got, _ := f.agent.File(sshKexDropIn)
 	if !strings.Contains(got, "\nKexAlgorithms "+ours+"\n") {
@@ -319,8 +341,9 @@ func TestSSHKexOnEL9(t *testing.T) {
 	}
 	set := f.agent.ConfigSets()
 	last := set[len(set)-1]
-	if !slices.ContainsFunc(last.Validate, func(v []string) bool { return slices.Equal(v, []string{"/usr/sbin/sshd", "-t"}) }) || !slices.ContainsFunc(last.Reload, func(u string) bool { return strings.HasPrefix(u, "sshd") }) || len(last.Restart) != 0 {
-		t.Errorf("sshd -t and a reload, no restart: %+v", last)
+	// try-reload-or-restart: an sshd that is stopped stays stopped.
+	if !slices.ContainsFunc(last.Validate, func(v []string) bool { return slices.Equal(v, []string{"/usr/sbin/sshd", "-t"}) }) || !slices.Equal(last.TryReload, []string{"sshd.service"}) || len(last.Reload) != 0 || len(last.Restart) != 0 {
+		t.Errorf("sshd -t and a reload of a running sshd, no restart: %+v", last)
 	}
 	if v, _ := f.db.GetSetting(f.ctx, settingSSHDKex); v != "written" {
 		t.Fatalf("not recorded: %q", v)
@@ -513,6 +536,10 @@ func TestTLSPolicySwitch(t *testing.T) {
 	// negotiated with the switch off), and the doctor says so.
 	if got := f.doctorCheck("post-quantum ssh"); got != "ok: off (mp ssl policy --pq on); the server's own list offers mlkem768x25519-sha256" {
 		t.Errorf("doctor ssh off: %q", got)
+	}
+	// The clients say it in their language by the reason.
+	if e := endpointOf(p, "ssh"); e.State != "off" || e.Reason != "own" || e.Group != "mlkem768x25519-sha256" {
+		t.Errorf("ssh off: %+v", e)
 	}
 
 	f.agent.CheckFails = map[string]string{"/usr/sbin/nginx": "nginx: [emerg] SSL_CTX_set1_groups_list(\"X25519MLKEM768:...\") failed"}
@@ -765,5 +792,340 @@ func TestMailGroupsAppliedOnceAtStart(t *testing.T) {
 				t.Error("the second start applied the mail configuration again")
 			}
 		}
+	}
+}
+
+// nginx whose master was started before an upgrade of OpenSSL refuses the
+// list on the reload and keeps its previous configuration (the agent says
+// so: agent.NginxKeptConfig) although nginx -t, a new process, took it; the
+// file would keep every later reload of nginx from taking. The file's
+// comment goes back, which that master takes; the setting stays as it was;
+// the refusal says to restart nginx, and the doctor does not ask for
+// another try first. After the restart the switch takes.
+func TestNginxKeptItsConfiguration(t *testing.T) {
+	f := newSiteFixture(t)
+	f.tlsHost(map[string]string{"libssl3t64": "3.5.4-1~deb13u1", "openssh-server": "1:10.0p1-7", "nginx": "1.28.0-1~trixie"},
+		"kexalgorithms mlkem768x25519-sha256,curve25519-sha256\n")
+	conf := path.Join("/etc/nginx", "monopanel", "http.d", nginxGroupsName)
+	// Debian's library has no version in its name: only the reload tells.
+	f.agent.LibSSLDeleted = map[string]string{"nginx.service": "/usr/lib/x86_64-linux-gnu/libssl.so.3"}
+	kept := agent.NginxKeptConfig + ": no new worker within 15s of the reload; see its error log (a master started before a library upgrade needs a restart: systemctl restart nginx.service)"
+	var groupSets []string
+	f.agent.SetBefore(func(p string, body []byte) {
+		if p != "/v1/config/apply" || !strings.Contains(string(body), "http.d") {
+			return
+		}
+		var req agent.ApplyConfigSetRequest
+		if err := json.Unmarshal(body, &req); err != nil || len(req.Files) != 1 {
+			return
+		}
+		groupSets = append(groupSets, req.Files[0].Content)
+		if strings.Contains(req.Files[0].Content, "ssl_ecdh_curve ") {
+			f.agent.SetRestartFails("nginx.service", kept)
+		} else {
+			f.agent.SetRestartFails("nginx.service", "")
+		}
+	})
+	t.Cleanup(func() { f.agent.SetBefore(nil) })
+	f.s.refreshTLSPolicy(f.ctx)
+	if len(groupSets) != 2 || !strings.Contains(groupSets[0], "ssl_ecdh_curve "+tlsGroupsPQ+";") || groupSets[1] != nginxGroupsNone {
+		t.Fatalf("applies of the groups file: %q", groupSets)
+	}
+	if got, _ := f.agent.File(conf); got != nginxGroupsNone {
+		t.Fatalf("the list stays in the file:\n%s", got)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingTLSNginxGroups); v != "" {
+		t.Errorf("recorded as written: %q", v)
+	}
+	e := endpointOf(f.tlsPolicyNow(), "nginx")
+	if e.State != "refused" || e.Reason != "restart" || !strings.HasPrefix(e.Detail, nginxOldOpenSSL+" and kept its previous configuration") || !strings.HasSuffix(e.Detail, "restart nginx (systemctl restart nginx.service), then mp ssl policy --pq on") {
+		t.Errorf("nginx: %+v", e)
+	}
+	if got := f.doctorCheck("post-quantum nginx"); !strings.HasPrefix(got, "warn: "+nginxOldOpenSSL) || strings.Contains(got, "tries again") {
+		t.Errorf("doctor: %q", got)
+	}
+
+	// A list written before (the switch off: the classical one) stays
+	// recorded when the next one is refused so: the comment goes back.
+	f.agent.SetBefore(nil)
+	f.agent.SetRestartFails("nginx.service", "")
+	var ch apitypes.TLSPolicyChange
+	f.call(http.MethodPut, "/ssl/policy", map[string]any{"post_quantum": false}, http.StatusOK, &ch)
+	if job := f.waitJob(ch.JobID); job.Status != store.JobDone {
+		t.Fatalf("off: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingTLSNginxGroups); v != "written" {
+		t.Fatalf("the classical list is not recorded: %q", v)
+	}
+	groupSets = nil
+	f.agent.SetBefore(func(p string, body []byte) {
+		if p != "/v1/config/apply" || !strings.Contains(string(body), "http.d") {
+			return
+		}
+		if strings.Contains(string(body), "X25519MLKEM768") {
+			f.agent.SetRestartFails("nginx.service", kept)
+		} else {
+			f.agent.SetRestartFails("nginx.service", "")
+		}
+		groupSets = append(groupSets, p)
+	})
+	f.call(http.MethodPut, "/ssl/policy", map[string]any{"post_quantum": true}, http.StatusOK, &ch)
+	if job := f.waitJob(ch.JobID); job.Status != store.JobFailed || !strings.Contains(job.Error, nginxOldOpenSSL) || !strings.Contains(job.Log, "kept its previous configuration after the reload; the panel's key exchange groups are taken out again") {
+		t.Fatalf("on with the old master: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if got, _ := f.agent.File(conf); got != nginxGroupsNone || len(groupSets) != 2 {
+		t.Errorf("after the refusal (%d applies):\n%s", len(groupSets), got)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingTLSNginxGroups); v != "written" {
+		t.Errorf("the setting changed: %q", v)
+	}
+
+	// systemctl restart nginx: the master runs the library on disk.
+	f.agent.SetBefore(nil)
+	f.agent.SetRestartFails("nginx.service", "")
+	f.agent.LibSSLDeleted = nil
+	f.call(http.MethodPut, "/ssl/policy", map[string]any{"post_quantum": true}, http.StatusOK, &ch)
+	if job := f.waitJob(ch.JobID); job.Status != store.JobDone {
+		t.Fatalf("after the restart: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if got, _ := f.agent.File(conf); !strings.Contains(got, "ssl_ecdh_curve "+tlsGroupsPQ+";") {
+		t.Errorf("after the restart:\n%s", got)
+	}
+	if e := endpointOf(f.tlsPolicyNow(), "nginx"); e.State != "active" {
+		t.Errorf("after the restart: %+v", e)
+	}
+}
+
+// The agent tells the panel that nginx's master maps an OpenSSL library an
+// upgrade replaced: one whose name says it is older than 3.5 (EL 9 after
+// openssl-libs 3.5 under a running nginx) gets no list — a list the panel
+// wrote before is taken back — and the refusal says to restart nginx; one
+// of 3.5 or later (a security update since the start) takes the list.
+func TestNginxMasterWithAnOlderOpenSSL(t *testing.T) {
+	withOSRelease(t, "ID=rocky\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=9.7\nPRETTY_NAME=\"Rocky Linux 9.7 (Blue Onyx)\"\n")
+	f := newSiteFixture(t)
+	f.tlsHost(map[string]string{"openssl-libs": "1:3.5.1-4.el9_7", "openssh-server": "9.9p1-7.el9", "nginx": "1:1.28.0-1.el9.ngx"}, "kexalgorithms "+el9Kex+"\n")
+	conf := path.Join("/etc/nginx", "monopanel", "http.d", nginxGroupsName)
+	nginxSets := func() int {
+		n := 0
+		for _, set := range f.agent.ConfigSets() {
+			if slices.ContainsFunc(set.Files, func(fs agent.FileSpec) bool { return fs.Path == conf }) {
+				n++
+			}
+		}
+		return n
+	}
+	f.agent.LibSSLDeleted = map[string]string{"nginx.service": "/usr/lib64/libssl.so.3.2.2"}
+	f.s.refreshTLSPolicy(f.ctx)
+	if n := nginxSets(); n != 0 {
+		t.Fatalf("%d applies of the groups file for a master of OpenSSL 3.2", n)
+	}
+	e := endpointOf(f.tlsPolicyNow(), "nginx")
+	if e.State != "refused" || e.Reason != "restart" || e.Detail != nginxOldOpenSSL+" (/usr/lib64/libssl.so.3.2.2; OpenSSL 3.5.1 is on disk): restart nginx (systemctl restart nginx.service), then mp ssl policy --pq on" {
+		t.Errorf("nginx: %+v", e)
+	}
+	if got := f.doctorCheck("post-quantum nginx"); !strings.HasPrefix(got, "warn: "+nginxOldOpenSSL) || strings.Contains(got, "tries again") {
+		t.Errorf("doctor: %q", got)
+	}
+
+	f.agent.LibSSLDeleted = map[string]string{"nginx.service": "/usr/lib64/libssl.so.3.5.1"}
+	f.s.refreshTLSPolicy(f.ctx)
+	if got, _ := f.agent.File(conf); !strings.Contains(got, "ssl_ecdh_curve "+tlsGroupsPQ+";") {
+		t.Fatalf("a master of OpenSSL 3.5 without the list:\n%s", got)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingTLSNginxError); v != "" {
+		t.Errorf("the refusal stays: %q", v)
+	}
+
+	// openssl-libs downgraded under it, or its 3.2 libcrypto mapped: the
+	// list goes back out.
+	f.agent.LibSSLDeleted = map[string]string{"nginx.service": "/usr/lib64/libcrypto.so.3.2.2"}
+	f.s.refreshTLSPolicy(f.ctx)
+	if got, _ := f.agent.File(conf); got != nginxGroupsNone {
+		t.Fatalf("the list stays for a master of OpenSSL 3.2:\n%s", got)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingTLSNginxGroups); v != "" {
+		t.Errorf("still recorded: %q", v)
+	}
+	if e := endpointOf(f.tlsPolicyNow(), "nginx"); e.Reason != "restart" || !strings.Contains(e.Detail, "libcrypto.so.3.2.2") {
+		t.Errorf("nginx: %+v", e)
+	}
+	for lib, want := range map[string]string{
+		"": "", "/usr/lib64/libssl.so.3.2.2": "/usr/lib64/libssl.so.3.2.2", "/usr/lib64/libssl.so.3.5.4": "",
+		"/usr/lib/x86_64-linux-gnu/libssl.so.3": "", "/usr/lib64/libcrypto.so.3.0.7": "/usr/lib64/libcrypto.so.3.0.7",
+	} {
+		f.agent.LibSSLDeleted = map[string]string{"nginx.service": lib}
+		if got := f.s.nginxOldLibSSL(f.ctx, "nginx.service"); got != want {
+			t.Errorf("%q: %q, want %q", lib, got, want)
+		}
+	}
+}
+
+// The crypto policy FIPS without the kernel's FIPS mode (a container, where
+// the kernel's cannot be turned on) is FIPS all the same: its lists leave
+// X25519 out, and the panel's must not bring it back — nginx's list and
+// sshd's are taken back, and the endpoints name the policy.
+func TestFIPSCryptoPolicy(t *testing.T) {
+	withOSRelease(t, "ID=rocky\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=9.7\nPRETTY_NAME=\"Rocky Linux 9.7 (Blue Onyx)\"\n")
+	f := newSiteFixture(t)
+	fipsKex := "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group14-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512"
+	policy := func(name, kex string) {
+		t.Helper()
+		if err := os.WriteFile(f.s.cryptoPolicyState, []byte(name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f.s.cryptoPolicySSH, []byte("KexAlgorithms "+kex+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, fips := range map[string]bool{"DEFAULT": false, "DEFAULT:SHA1": false, "FIPS": true, "FIPS:OSPP": true, "FIPSX": false, "LEGACY": false} {
+		policy(name, el9Kex)
+		if c := f.s.tlsCaps(f.ctx); c.FIPS != fips || fips && c.FIPSPolicy != name {
+			t.Errorf("%s: FIPS %v %q", name, c.FIPS, c.FIPSPolicy)
+		}
+	}
+	policy("DEFAULT", el9Kex)
+	conf := path.Join("/etc/nginx", "monopanel", "http.d", nginxGroupsName)
+	ours := "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com," + el9Kex
+	f.tlsHost(map[string]string{"openssl-libs": "1:3.5.1-4.el9_7", "openssh-server": "9.9p1-7.el9", "nginx": "1:1.28.0-1.el9.ngx"}, "kexalgorithms "+el9Kex+"\n")
+	f.s.refreshTLSPolicy(f.ctx)
+	if got, _ := f.agent.File(conf); !strings.Contains(got, "ssl_ecdh_curve "+tlsGroupsPQ+";") {
+		t.Fatalf("DEFAULT: nginx\n%s", got)
+	}
+	if got, _ := f.agent.File(sshKexDropIn); !strings.Contains(got, "KexAlgorithms "+ours+"\n") {
+		t.Fatalf("DEFAULT: sshd\n%s", got)
+	}
+
+	// update-crypto-policies --set FIPS: sshd -T still reads the panel's
+	// file.
+	policy("FIPS", fipsKex)
+	f.tlsHost(f.agent.PackageVersions, "kexalgorithms "+ours+"\n")
+	f.s.refreshTLSPolicy(f.ctx)
+	if got, _ := f.agent.File(conf); got != nginxGroupsNone {
+		t.Errorf("FIPS: nginx keeps the list\n%s", got)
+	}
+	if got, _ := f.agent.File(sshKexDropIn); strings.Contains(got, "KexAlgorithms") {
+		t.Errorf("FIPS: sshd keeps the list\n%s", got)
+	}
+	for _, k := range []string{settingTLSNginxGroups, settingSSHDKex} {
+		if v, _ := f.db.GetSetting(f.ctx, k); v != "" {
+			t.Errorf("FIPS: %s still %q", k, v)
+		}
+	}
+	f.tlsHost(f.agent.PackageVersions, "kexalgorithms "+fipsKex+"\n")
+	p := f.tlsPolicyNow()
+	for _, name := range []string{"nginx", "ssh"} {
+		if e := endpointOf(p, name); e.State != "unavailable" || e.Reason != "fips" || !strings.HasPrefix(e.Detail, "the crypto policy is FIPS, where") {
+			t.Errorf("FIPS: %+v", e)
+		}
+	}
+}
+
+// A reload of sshd that fails after its file was written (the agent writes
+// the files first): the file is the panel's all the same — recorded, so
+// that the switch off takes it back — and the failure is kept: the endpoint
+// shows it while sshd -T, which reads the files, names the hybrid, and the
+// next apply reloads sshd again with the file unchanged.
+func TestSSHKexReloadFailed(t *testing.T) {
+	withOSRelease(t, "ID=rocky\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=9.7\nPRETTY_NAME=\"Rocky Linux 9.7 (Blue Onyx)\"\n")
+	f := newSiteFixture(t)
+	if err := os.WriteFile(f.s.cryptoPolicySSH, []byte("KexAlgorithms "+el9Kex+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ours := "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com," + el9Kex
+	f.tlsHost(map[string]string{"openssl-libs": "1:3.5.1-4.el9_7", "openssh-server": "9.9p1-7.el9"}, "kexalgorithms "+el9Kex+"\n")
+	f.agent.MissingPackages = map[string]bool{"nginx": true}
+	f.agent.SetRestartFails("sshd.service", "Job for sshd.service failed because the control process exited with error code.")
+	f.s.refreshTLSPolicy(f.ctx)
+	if got, _ := f.agent.File(sshKexDropIn); !strings.Contains(got, "KexAlgorithms "+ours+"\n") {
+		t.Fatalf("the file:\n%s", got)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingSSHDKex); v != "written" {
+		t.Errorf("the file in place is not recorded: %q", v)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingTLSSSHDError); !strings.HasPrefix(v, "files applied but") {
+		t.Errorf("the failure is not kept: %q", v)
+	}
+	f.tlsHost(f.agent.PackageVersions, "kexalgorithms "+ours+"\n")
+	if e := endpointOf(f.tlsPolicyNow(), "ssh"); e.State != "refused" || e.Group != "mlkem768x25519-sha256" || !strings.Contains(e.Detail, "Job for sshd.service failed") {
+		t.Errorf("ssh: %+v", e)
+	}
+	if got := f.doctorCheck("post-quantum ssh"); !strings.HasPrefix(got, "warn: files applied but") || !strings.HasSuffix(got, "mp ssl policy --pq on tries again") {
+		t.Errorf("doctor: %q", got)
+	}
+
+	// The next start reloads it again, the file unchanged.
+	f.agent.SetRestartFails("sshd.service", "")
+	f.agent.SetActiveState("sshd.service", "")
+	f.s.refreshTLSPolicy(f.ctx)
+	set := f.agent.ConfigSets()
+	if last := set[len(set)-1]; !last.Force || !slices.Equal(last.TryReload, []string{"sshd.service"}) {
+		t.Errorf("no forced reload: %+v", last)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingTLSSSHDError); v != "" {
+		t.Errorf("the failure stays: %q", v)
+	}
+	if e := endpointOf(f.tlsPolicyNow(), "ssh"); e.State != "active" {
+		t.Errorf("ssh after the reload: %+v", e)
+	}
+	before := len(f.agent.ConfigSets())
+	f.s.refreshTLSPolicy(f.ctx)
+	if set := f.agent.ConfigSets(); len(set) > before && set[len(set)-1].Force {
+		t.Errorf("forced again: %+v", set[len(set)-1])
+	}
+
+	// It fails once more; the switch off takes the file back.
+	f.agent.SetRestartFails("sshd.service", "Job for sshd.service failed")
+	if err := f.db.SetSetting(f.ctx, settingSSHDKex, ""); err != nil {
+		t.Fatal(err)
+	}
+	var ch apitypes.TLSPolicyChange
+	f.call(http.MethodPut, "/ssl/policy", map[string]any{"post_quantum": false}, http.StatusOK, &ch)
+	if job := f.waitJob(ch.JobID); job.Status != store.JobFailed || !strings.Contains(job.Error, "the key exchange file is in place, but sshd was not reloaded") {
+		t.Fatalf("off: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if got, _ := f.agent.File(sshKexDropIn); strings.Contains(got, "KexAlgorithms") || !strings.HasPrefix(got, "# Generated by MonoPanel") {
+		t.Errorf("off: not taken back\n%s", got)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingSSHDKex); v != "" {
+		t.Errorf("off: still recorded %q", v)
+	}
+}
+
+// Only an sshd that runs is reloaded for the panel's drop-ins: the key
+// exchange one and the SFTP one. An sshd an administrator stopped stays
+// stopped and reads them at its next start; the state is recorded all the
+// same.
+func TestSSHDropInsReloadOnlyARunningSSHD(t *testing.T) {
+	withOSRelease(t, "ID=rocky\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=9.7\nPRETTY_NAME=\"Rocky Linux 9.7 (Blue Onyx)\"\n")
+	f := newSiteFixture(t)
+	if err := os.WriteFile(f.s.cryptoPolicySSH, []byte("KexAlgorithms "+el9Kex+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.tlsHost(map[string]string{"openssl-libs": "1:3.5.1-4.el9_7", "openssh-server": "9.9p1-7.el9"}, "kexalgorithms "+el9Kex+"\n")
+	f.agent.MissingPackages = map[string]bool{"nginx": true}
+	f.agent.SetActiveState("sshd.service", "inactive")
+	f.s.refreshTLSPolicy(f.ctx)
+	if v, _ := f.db.GetSetting(f.ctx, settingSSHDKex); v != "written" {
+		t.Errorf("not recorded: %q", v)
+	}
+	if err := f.s.ensureSSHConfig(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, set := range f.agent.ConfigSets() {
+		if !slices.ContainsFunc(set.Files, func(fs agent.FileSpec) bool { return strings.HasPrefix(fs.Path, "/etc/ssh/sshd_config.d/") }) {
+			continue
+		}
+		n++
+		if !slices.Equal(set.TryReload, []string{"sshd.service"}) || len(set.Reload) != 0 || len(set.Restart) != 0 {
+			t.Errorf("%s: %+v", set.Files[0].Path, set)
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d sshd drop-ins applied", n)
+	}
+	if a := f.agent.UnitAction("sshd.service"); a != "" {
+		t.Errorf("a stopped sshd got %q", a)
 	}
 }

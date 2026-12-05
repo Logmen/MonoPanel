@@ -153,9 +153,9 @@ mp ssl import [имя] --cert f --key f [--chain f] [--no-auto-renew] [--site <�
 mp ssl panel                         # сертификат самой панели и запись за ним
 mp ssl panel issue [--dns …] [--staging] [--key-type …] [--rsa] [--email …] | import --cert f --key f | self-signed
 mp ssl policy                        # постквантовый обмен ключами по службам (nginx, SMTP, IMAP, панель, SSH), минимум сертификатов
-                                     # и сколько сертификатов ниже него
+                                     # и сколько сертификатов ниже него (досрочно, в ближайшие 30 дней, импортированные)
 mp ssl policy --pq on|off            # гибрид X25519MLKEM768 первым (по умолчанию on) — задача tls.apply: nginx -t и reload,
-                                     # почта, sshd (reload), порт панели — без перезапуска; on заодно повторяет отклонённое службой
+                                     # почта, sshd (reload, только если работает), порт панели — без перезапуска; on заодно повторяет отклонённое службой
 mp ssl policy --early-renew on|off   # досрочное продление ACME-сертификатов ниже минимума (по умолчанию on, ≤3 за 11 часов)
 mp web tls                           # какой сертификат панель отдаёт прямо сейчас
 mp dns-provider types | list

@@ -33,6 +33,7 @@ type systemdConn interface {
 	Reload(ctx context.Context, unit string) error
 	Restart(ctx context.Context, unit string) error
 	ReloadOrRestart(ctx context.Context, unit string) error
+	ReloadOrTryRestart(ctx context.Context, unit string) error
 	Enable(ctx context.Context, unit string) error
 	Disable(ctx context.Context, unit string) error
 	DaemonReload(ctx context.Context) error
@@ -55,7 +56,9 @@ var connectSystemd = func(ctx context.Context) (systemdConn, error) {
 }
 
 // startUnit runs a job that starts unit if it is not running — start,
-// restart or reload-or-restart (action) — and, when systemd refused it for
+// restart or reload-or-restart (action), or try-reload-or-restart, which
+// reloads or restarts a unit that runs and leaves one that does not as it
+// is — and, when systemd refused it for
 // the unit's start limit, resets the unit and runs it once more. The checks
 // the agent makes before it starts a unit run again first, exactly as they
 // ran before the first try (vetStart): the retry is a start of its own, and
@@ -68,6 +71,8 @@ func (s *Server) startUnit(ctx context.Context, conn systemdConn, action, unit s
 			return conn.Start(ctx, unit)
 		case "restart":
 			return conn.Restart(ctx, unit)
+		case "try-reload-or-restart":
+			return s.reloadSettled(ctx, conn, unit, func() error { return conn.ReloadOrTryRestart(ctx, unit) })
 		}
 		// nginx's reload is a signal: done once the new configuration
 		// serves (reloadSettled).

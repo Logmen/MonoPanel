@@ -1867,7 +1867,10 @@ func (s *Server) orderSiteCertificate(ctx context.Context, jc *jobs.Context, sit
 		jc.Logf("certificate order for %s is already in progress", site.Domain)
 		return
 	}
-	if err == nil && (existing.CertPath == "" || extend) && renewalBackoff(existing) {
+	// An early renewal that waits (a name that did not point here) ordered
+	// nothing and failed nothing: a new alias is ordered at once, the names
+	// that point here with it.
+	if err == nil && (existing.CertPath == "" || extend) && renewalBackoff(existing) && !strings.HasPrefix(existing.LastError, earlyWaitPrefix) {
 		jc.Logf("certificate: last attempt failed (%s); retry after %s", existing.LastError, existing.LastAttempt.Add(renewRetryBackoff).Format("15:04"))
 		return
 	}
@@ -1899,9 +1902,9 @@ func (s *Server) orderSiteCertificate(ctx context.Context, jc *jobs.Context, sit
 	if c == nil {
 		c = &store.Certificate{Name: site.Domain, AutoRenew: true}
 	}
-	// An existing record keeps its key's family (an RSA one stays RSA), at
-	// the minimum.
-	c.Names, c.Kind, c.DirectoryURL, c.Email, c.KeyType = names, store.CertKindACME, acme.LetsEncrypt, email, orderKeyTypeOf(existing)
+	// An existing record keeps its key type (recordKeyType): the order
+	// moves it up to the minimum, an RSA one staying RSA.
+	c.Names, c.Kind, c.DirectoryURL, c.Email, c.KeyType = names, store.CertKindACME, acme.LetsEncrypt, email, recordKeyType(existing)
 	c.Status, c.LastError = store.CertPending, ""
 	uid := site.UserID
 	c.UserID = &uid

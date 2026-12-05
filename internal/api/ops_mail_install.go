@@ -498,7 +498,7 @@ func (s *Server) orderMailCertificate(ctx context.Context, jc *jobs.Context, c m
 	email, _ := s.db.GetSetting(ctx, settingACMEEmail)
 	cert := &store.Certificate{Name: c.Hostname, Names: []string{c.Hostname}, Kind: store.CertKindACME, DirectoryURL: acme.LetsEncrypt, Email: email, KeyType: acme.DefaultKeyType, AutoRenew: true, Status: store.CertPending}
 	if existing, err := s.db.GetCertificateByName(ctx, c.Hostname); err == nil {
-		cert.ID, cert.KeyType = existing.ID, orderKeyTypeOf(existing)
+		cert.ID, cert.KeyType = existing.ID, recordKeyType(existing)
 	}
 	if err := s.db.UpsertCertificate(ctx, cert); err != nil {
 		jc.Logf("certificate: %v", err)

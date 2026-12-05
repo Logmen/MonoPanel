@@ -1,7 +1,9 @@
--- The certificate minimum (ECDSA P-384 / RSA-3072): the key an ACME
--- certificate is ordered with next moves up. The key it has now stays until
--- that order; the renewal loop renews the ACME certificates below the
--- minimum ahead of time, a few at a time. Imported (custom) and self-signed
--- rows keep the type of the key they really have.
-UPDATE certificates SET key_type = 'ec384' WHERE kind = 'acme' AND key_type IN ('ec256', '');
-UPDATE certificates SET key_type = 'rsa3072' WHERE kind = 'acme' AND key_type = 'rsa2048';
+-- The certificate minimum (ECDSA P-384 / RSA-3072) is applied when a
+-- certificate is ordered, not here. Up to 0.9.16 this migration moved the
+-- stored key type of every ACME record up (ec256 -> ec384, rsa2048 ->
+-- rsa3072), but a panel up to 0.9.15 knows no such type and refuses to
+-- renew it, and going back to it after an upgrade restores its binary, not
+-- the database: the records keep the type they have, and the order moves it
+-- up (acme.NormalizeKeyType). The version row stays, so that every database
+-- has the same list of migrations.
+SELECT 1;

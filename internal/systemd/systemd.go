@@ -81,6 +81,12 @@ func (c *Conn) ReloadOrRestart(ctx context.Context, unit string) error {
 	return c.wait(ctx, "reload-or-restart", unit, c.c.ReloadOrRestartUnitContext)
 }
 
+// ReloadOrTryRestart is systemctl try-reload-or-restart: as ReloadOrRestart
+// for a unit that runs, nothing for one that does not.
+func (c *Conn) ReloadOrTryRestart(ctx context.Context, unit string) error {
+	return c.wait(ctx, "try-reload-or-restart", unit, c.c.ReloadOrTryRestartUnitContext)
+}
+
 // Enable enables a unit for boot.
 func (c *Conn) Enable(ctx context.Context, unit string) error {
 	if _, _, err := c.c.EnableUnitFilesContext(ctx, []string{unit}, false, true); err != nil {
@@ -150,6 +156,13 @@ type Status struct {
 	// file an upgrade has replaced since it started: the old code runs on
 	// until a restart. The agent fills it in (Status does not).
 	BinaryReplaced bool `json:"binary_replaced,omitempty"`
+	// LibSSLDeleted is the OpenSSL library file (libssl or libcrypto) that
+	// nginx's master has loaded and an upgrade has replaced since it started
+	// ("/usr/lib64/libssl.so.3.2.2"): the master runs that OpenSSL until a
+	// restart, while nginx -t runs the one on disk. The agent fills it in for
+	// nginx alone, whose configuration the panel writes for the OpenSSL on
+	// disk (Status does not).
+	LibSSLDeleted string `json:"libssl_deleted,omitempty"`
 }
 
 // Status returns the state of a unit.

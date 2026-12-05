@@ -296,7 +296,7 @@ Under each heading are that area's `mp` commands.
 
 - The panel finds a new version in this repository's releases, downloads the package for its OS, verifies the ed25519 signature and installs it from a separate systemd unit. If the new version does not answer, the previous binary comes back; `mp update apply` installs that version once more, the automatic update does not retry it.
 - Only root on the server changes the key the signature is checked against (`mp update trust`): it never passes through the panel process — neither the API nor the console; the web UI shows it read-only.
-- The panel never installs a version older than the installed one; should going back be unavoidable, root does it by hand — see [Going back to an older version](#going-back-to-an-older-version): from 0.9.0 to an older version it takes steps afterwards.
+- The panel never installs a version older than the installed one; should going back be unavoidable, root does it by hand — see [Going back to an older version](#going-back-to-an-older-version): from 0.9.0 to an older version it takes steps afterwards, from 0.9.16 to an older one a command before it (the certificates' key types).
 
 ### Panel settings
 
@@ -915,6 +915,25 @@ moves of 0.9.0 remember they were done and do not repeat by themselves after suc
 upgrade: run `mp stack install apache` (if sites run in Apache mode), `mp site apply` for
 every site, and `mp mail apply` if the webmail has a port of its own. The panel puts the
 mail policy back into `main.cf` by itself.
+
+Going back from 0.9.16 or later to a version below 0.9.16: the certificate records that
+were there before 0.9.16 keep their key type as it is (`ec256`, `rsa2048`; 0.9.16 applies
+the minimum of ECDSA P-384 / RSA-3072 when it orders), and the older version renews them
+as before. The records 0.9.16 created or ordered anew (a new site with SSL, `mp ssl
+issue`, an imported Let's Encrypt certificate with auto-renew, a move) keep `ec384`,
+`rsa3072` or `rsa4096`, which a version below 0.9.16 does not know: its renewal of those
+certificates fails ("unsupported key type"). Before installing the older package, give
+them back types it knows (`sqlite3` is the package `sqlite3` on Debian and Ubuntu,
+`sqlite` on EL):
+
+```sh
+systemctl stop monopanel-api
+sqlite3 /var/lib/monopanel/panel.db "UPDATE certificates SET key_type='ec256' WHERE kind='acme' AND key_type IN ('ec384');
+  UPDATE certificates SET key_type='rsa2048' WHERE kind='acme' AND key_type IN ('rsa3072','rsa4096');"
+```
+
+The older version then orders them with P-256 and RSA-2048 keys, as before 0.9.16; once
+upgraded again, 0.9.16 orders them at the minimum and renews them ahead of time.
 
 ### Removing the panel
 

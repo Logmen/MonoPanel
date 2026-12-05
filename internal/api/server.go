@@ -213,6 +213,10 @@ type Server struct {
 	hostIPv6s func() []string
 	// lookup resolves a name in public DNS; tests answer themselves.
 	lookup func(ctx context.Context, name string) ([]string, error)
+	// acmeProbe and acmeIssue are the ACME client's HTTP-01 check and
+	// order (s.acme's); tests answer themselves.
+	acmeProbe func(ctx context.Context, name, localIP string) error
+	acmeIssue func(ctx context.Context, req acme.IssueRequest) (*acme.Result, error)
 	// recordLookup asks public DNS for the records of a name by type (MX,
 	// TXT, PTR…): the mail DNS check. Tests and the demo answer themselves.
 	recordLookup func(ctx context.Context, name string, qtype uint16) ([]string, error)
@@ -257,9 +261,11 @@ type Server struct {
 	// (tls.post_quantum) as the panel's own HTTPS port follows it: set at
 	// start and by the tls.apply job, so turning it off needs no restart.
 	tlsPQ atomic.Bool
-	// fipsFile and cryptoPolicySSH are the host files tlsCaps reads (FIPS
-	// mode, EL's crypto policy for sshd); tests point them elsewhere.
-	fipsFile, cryptoPolicySSH string
+	// fipsFile, cryptoPolicyState and cryptoPolicySSH are the host files
+	// tlsCaps reads (the kernel's FIPS mode, EL's crypto policy by name — a
+	// container cannot turn the kernel's on but runs the FIPS policy — and
+	// its list for sshd); tests point them elsewhere.
+	fipsFile, cryptoPolicyState, cryptoPolicySSH string
 	// mailTLSProbe checks that dovecot still answers TLS after a reload
 	// that changed its group list (doveconf -n cannot tell); tests answer
 	// themselves.
@@ -346,7 +352,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 		db.SetAuditSink(s.auditFile(cfg.Log.AuditFile))
 	}
 	s.tlsPQ.Store(true)
-	s.fipsFile, s.cryptoPolicySSH = fipsEnabledFile, cryptoPolicySSHFile
+	s.fipsFile, s.cryptoPolicyState, s.cryptoPolicySSH = fipsEnabledFile, cryptoPolicyStateFile, cryptoPolicySSHFile
 	s.mailTLSProbe, s.tlsProbe = s.dovecotTLSProbe, s.cachedTLSProbe
 	// A reload of php-fpm lets the requests that run finish first, for
 	// process_control_timeout (30 s, php_pools.go): only then do the new
@@ -395,6 +401,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 		log.Warn("secret key unavailable; encrypted settings (backups, DNS tokens) are disabled", "err", err)
 	}
 	s.acme = acme.New(filepath.Join(cfg.DataDir, "acme"), filepath.Join(cfg.DataDir, "acme", "webroot"), filepath.Join(cfg.DataDir, "certs"), "monopanel/"+buildinfo.Version, log)
+	s.acmeProbe, s.acmeIssue = s.acme.Probe, s.acme.Issue
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID, middleware.Recoverer, requestInfoMiddleware, securityHeaders(uiCSPFromEmbed()), s.accessLog)
 

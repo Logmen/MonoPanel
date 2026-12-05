@@ -113,6 +113,9 @@ func TestConfigApplyVetsItsUnits(t *testing.T) {
 		{Restart: []string{"debug-shell.service"}},
 		{Restart: []string{"rescue.target"}},
 		{Reload: []string{"nginx; reboot"}},
+		{TryReload: []string{"debug-shell.service"}},
+		{TryReload: []string{"modprobe@dccp"}},
+		{TryReload: []string{"monopanel-update.service"}},
 	} {
 		if _, err := s.applyConfigSet(t.Context(), req); err == nil || !strings.Contains(err.Error(), "not allowed") {
 			t.Errorf("%+v: %v", req, err)

@@ -324,6 +324,9 @@ func TestVetMountStartRefusesMountsBelowTheWebRoot(t *testing.T) {
 	mount := filepath.Join(h.home, "kaspy")
 	mkdirs(t, mount)
 	name := h.placeUnit(t, mount)
+	if err := h.s.vetMountStart(name, "try-reload-or-restart"); agentStatus(err) != http.StatusForbidden {
+		t.Fatalf("try-reload-or-restart (the retry after a start limit): %v", err)
+	}
 	for _, action := range []string{"start", "restart", "reload", "reload-or-restart", "enable"} {
 		_, err := h.s.service(ctx, &ServiceRequest{Unit: name, Action: action})
 		if agentStatus(err) != http.StatusForbidden || !strings.Contains(err.Error(), "binds the shared folders itself") {
@@ -341,6 +344,9 @@ func TestVetMountStartRefusesMountsBelowTheWebRoot(t *testing.T) {
 	}
 	if _, err := h.s.applyConfigSet(ctx, &ApplyConfigSetRequest{Reload: []string{name}}); agentStatus(err) != http.StatusForbidden {
 		t.Fatalf("config/apply reload: %v", err)
+	}
+	if _, err := h.s.applyConfigSet(ctx, &ApplyConfigSetRequest{TryReload: []string{name}}); agentStatus(err) != http.StatusForbidden {
+		t.Fatalf("config/apply try-reload: %v", err)
 	}
 	if _, err := h.s.removePaths(ctx, &RemovePathsRequest{Reload: []string{name}}); agentStatus(err) != http.StatusForbidden {
 		t.Fatalf("paths/remove reload: %v", err)
