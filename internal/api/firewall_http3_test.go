@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -11,7 +12,7 @@ import (
 // configurations apart: runtime (what works now) and permanent (what a
 // reload or a reboot brings back). --query-port, --add-port and
 // --remove-port act on one of them, --permanent says which; --reload
-// replaces runtime with permanent.
+// replaces runtime with permanent; --list-ports lists runtime's.
 type fakeFirewalld struct {
 	mu        sync.Mutex
 	running   bool
@@ -47,6 +48,14 @@ func (fw *fakeFirewalld) hook(req agentReq) *agentRes {
 	set := fw.runtime
 	if len(a) > 0 && a[0] == "--permanent" {
 		set, a = fw.permanent, a[1:]
+	}
+	if len(a) == 1 && a[0] == "--list-ports" {
+		var ports []string
+		for p := range fw.runtime {
+			ports = append(ports, p)
+		}
+		sort.Strings(ports)
+		return &agentRes{Output: strings.Join(ports, " ") + "\n"}
 	}
 	if len(a) == 1 && a[0] == "--reload" {
 		fw.runtime = map[string]bool{}

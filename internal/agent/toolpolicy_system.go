@@ -233,18 +233,29 @@ func (s *Server) planNft(c *toolCall) (*toolPlan, error) {
 }
 
 var (
-	firewalldPortRe  = regexp.MustCompile(`^--add-port=([0-9]{1,5})/(tcp|udp)$`)
-	firewalldQueryRe = regexp.MustCompile(`^--query-port=([0-9]{1,5})/(tcp|udp)$`)
+	firewalldPortRe   = regexp.MustCompile(`^--add-port=([0-9]{1,5})/(tcp|udp)$`)
+	firewalldQueryRe  = regexp.MustCompile(`^--query-port=([0-9]{1,5})/(tcp|udp)$`)
+	firewalldRemoveRe = regexp.MustCompile(`^--remove-port=([0-9]{1,5})/tcp$`)
 )
+
+// firewalldMailPorts are the TCP ports of the mail protocols the panel opens
+// in firewalld (internal/api ops_mail_install.go mailPorts), and the only
+// TCP ports it may close there again: when mail listens on localhost only,
+// nothing outside may reach them. Neither SSH nor the panel's own port is
+// among them by default, and the API leaves out a port either listens on.
+var firewalldMailPorts = map[string]bool{
+	"25": true, "110": true, "143": true, "465": true, "587": true, "993": true, "995": true, "4190": true,
+}
 
 // planFirewallCmd: firewalld's state, what its default zone lets in now
 // (the zone, its services and ports — read-only, for the firewall page),
 // whether a port is open (now and for good), opening the panel's ports (for
 // good and now — no --reload, which would drop everybody else's runtime
-// rules) and closing UDP 443 the panel opened for HTTP/3, on either side
-// (internal/api/firewalld.go, firewall_http3.go). Closing goes no further:
-// SSH never runs on UDP, so the one port the API may close cannot lock
-// anybody out.
+// rules), closing UDP 443 the panel opened for HTTP/3 and the mail ports it
+// opened, on either side (internal/api/firewalld.go, firewall_http3.go).
+// Closing goes no further: SSH never runs on UDP, and the mail ports are
+// the protocols' fixed ones, so what the API may close does not take the
+// host's own way in.
 func (s *Server) planFirewallCmd(c *toolCall) (*toolPlan, error) {
 	if err := onlyTool(c); err != nil {
 		return nil, err
@@ -270,6 +281,15 @@ func (s *Server) planFirewallCmd(c *toolCall) (*toolPlan, error) {
 	}
 	if len(rest) == 0 {
 		return nil, refuseArgs("firewall-cmd", a, "not a form the panel uses")
+	}
+	if strings.HasPrefix(rest[0], "--remove-port=") {
+		for _, p := range rest {
+			m := firewalldRemoveRe.FindStringSubmatch(p)
+			if m == nil || !firewalldMailPorts[m[1]] {
+				return nil, refuseArgs("firewall-cmd", a, "the panel closes only the mail ports it opened (--remove-port=<25|110|143|465|587|993|995|4190>/tcp) and udp/443")
+			}
+		}
+		return &toolPlan{args: a}, nil
 	}
 	for _, p := range rest {
 		m := firewalldPortRe.FindStringSubmatch(p)

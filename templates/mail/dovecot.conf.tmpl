@@ -2,7 +2,7 @@
 # The configuration is complete: the distribution's conf.d is deliberately not
 # included, so that the server's state is defined by the panel alone.
 protocols = imap{{ if .POP3 }} pop3{{ end }} lmtp sieve
-listen = *, ::
+listen = {{ with .Listen }}{{ . }}{{ else }}*, ::{{ end }}
 log_path = syslog
 auth_mechanisms = plain login
 disable_plaintext_auth = yes

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -140,6 +141,9 @@ var dovecotVersionRe = regexp.MustCompile(`([0-9]+)\.([0-9]+)\.([0-9]+)`)
 type mailInstallPayload struct {
 	Hostname string `json:"hostname,omitempty"`
 	POP3     *bool  `json:"pop3,omitempty"`
+	// Listen is the mail setting listen the install sets; "" keeps the
+	// one the settings have.
+	Listen string `json:"listen,omitempty"`
 }
 
 // jobMailInstall installs and configures postfix, dovecot and opendkim.
@@ -147,6 +151,15 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 	var p mailInstallPayload
 	if err := jc.Unmarshal(&p); err != nil {
 		return err
+	}
+	// Checked by the request too; a domain that receives mail may have come
+	// since, while the job waited for its turn.
+	if p.Listen == mailListenLocal {
+		if why, err := s.mailLocalBlockers(ctx); err != nil {
+			return err
+		} else if why != "" {
+			return errors.New(why)
+		}
 	}
 	pkgs, dovecotPkg := s.mailPkgs()
 	c := s.loadMailConfig(ctx)
@@ -166,7 +179,13 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 	if p.POP3 != nil {
 		c.POP3 = *p.POP3
 	}
+	if p.Listen != "" {
+		c.Listen = mailListenValue(p.Listen)
+	}
 	jc.Logf("mail server: %s", c.Hostname)
+	if c.local() {
+		jc.Logf("mail listens on localhost only: the sites send through sendmail and 127.0.0.1:25, nothing of it is reachable from outside")
+	}
 
 	// Порты проверяются до установки: пакет postfix стартует сам, и если 25-й
 	// уже занят чужим демоном, установка упала бы на его postinst.
@@ -287,6 +306,7 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 	// without one, a name set meanwhile stays.
 	found := c
 	renamed, since := false, time.Now()
+	listenWas := ""
 	c, err = s.changeMailConfig(ctx, func(cur *mailConfig) {
 		if p.Hostname != "" || cur.Hostname == "" {
 			renamed = cur.Installed && cur.Hostname != found.Hostname
@@ -294,6 +314,10 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 		}
 		if p.POP3 != nil {
 			cur.POP3 = *p.POP3
+		}
+		listenWas = cur.listenMode()
+		if p.Listen != "" {
+			cur.Listen = mailListenValue(p.Listen)
 		}
 		if port25Taken {
 			cur.Port25 = false
@@ -330,6 +354,14 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 	if _, err := s.agent.Service(ctx, postfixService, "restart"); err != nil {
 		return err
 	}
+	// Dovecot started on the package's configuration, every address, and
+	// a reload is not asked to give up a listener: on localhost only, or
+	// back from it, it starts again on the panel's (restartForListen).
+	if c.local() || listenWas != c.listenMode() {
+		if _, err := s.agent.Service(ctx, dovecotService, "restart"); err != nil {
+			return err
+		}
+	}
 	for _, unit := range []string{postfixService, dovecotService, dkimService} {
 		if unit == dkimService && !c.DKIM {
 			continue
@@ -351,15 +383,23 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 	if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
 		if _, err := s.applyFirewall(ctx); err != nil {
 			jc.Logf("warning: firewall reload failed: %v", err)
+		} else if list := mailPortList(c); list != "" {
+			jc.Logf("firewall: opened ports %s", list)
 		} else {
-			jc.Logf("firewall: opened ports %s", mailPortList(c))
+			jc.Logf("firewall: no mail port opened, mail listens on localhost only")
 		}
 	}
-	tcp := []string{}
-	for _, p := range firewallMailPorts(c) {
-		tcp = append(tcp, fmt.Sprintf("%d/tcp", p))
+	// firewalld: the mail protocols' ports while mail listens on every
+	// address (the panel's own openings recorded, to close them again when
+	// it switches to localhost only), the webmail's port while it has one.
+	if c.local() {
+		s.firewalldCloseMail(ctx, jc.Logf)
+	} else {
+		s.firewalldOpenMail(ctx, jc.Logf, mailPortsFor(c))
 	}
-	s.firewalldOpen(ctx, jc.Logf, tcp...)
+	if c.WebmailPort > 0 && c.Webmail != "" {
+		s.firewalldOpen(ctx, jc.Logf, fmt.Sprintf("%d/tcp", c.WebmailPort))
+	}
 	probes := s.probePorts(allMailPorts())
 	open := []string{}
 	for _, mp := range mailPorts {
@@ -373,31 +413,92 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 	if missing := missingMailPorts(c, probes); len(missing) > 0 {
 		return fmt.Errorf("ports %s did not come up; see journalctl -u postfix -u dovecot", strings.Join(missing, ", "))
 	}
+	if outside := outsideMailPorts(c, probes); len(outside) > 0 {
+		jc.Logf("warning: mail listens on localhost only by the settings, yet %s answer on %s", strings.Join(outside, ", "), s.outsideIP())
+	}
 	jc.Progress(100, "mail server is ready")
 	return nil
 }
 
+// mailListenValue is the stored form of the setting listen as the API
+// takes it: "" for public, which every host had before the setting.
+func mailListenValue(v string) string {
+	if v == mailListenLocal {
+		return mailListenLocal
+	}
+	return ""
+}
+
+// mailPortName is the protocol of a mail port, as mailPorts names it.
+func mailPortName(port int) string {
+	for _, mp := range mailPorts {
+		if mp.Port == port {
+			return mp.Name
+		}
+	}
+	return ""
+}
+
 // missingMailPorts lists the listeners the settings promise but which nothing
-// answers on, out of probes already taken.
+// answers on, out of probes already taken. On every address (public) a
+// port that answers on the loopback alone is missing too: nobody outside
+// reaches it. On localhost only the loopback is where it belongs.
 func missingMailPorts(c mailConfig, probes map[int]probeResult) []string {
 	if !c.Installed {
 		return nil
-	}
-	names := map[int]string{}
-	for _, mp := range mailPorts {
-		names[mp.Port] = mp.Name
 	}
 	missing := []string{}
 	for _, port := range mailPortsFor(c) {
 		switch {
 		case !probes[port].Open:
-			missing = append(missing, fmt.Sprintf("%d/%s", port, names[port]))
-		case probes[port].LocalOnly:
-			missing = append(missing, fmt.Sprintf("%d/%s (only on 127.0.0.1)", port, names[port]))
+			missing = append(missing, fmt.Sprintf("%d/%s", port, mailPortName(port)))
+		case probes[port].LocalOnly && !c.local():
+			missing = append(missing, fmt.Sprintf("%d/%s (only on 127.0.0.1)", port, mailPortName(port)))
 		}
 	}
 	sort.Strings(missing)
 	return missing
+}
+
+// outsideMailPorts lists, while mail listens on localhost only, the mail
+// ports that answer on the host's outside address all the same: a daemon
+// that did not start again on the panel's configuration, an override of a
+// template, another program.
+func outsideMailPorts(c mailConfig, probes map[int]probeResult) []string {
+	if !c.Installed || !c.local() {
+		return nil
+	}
+	out := []string{}
+	for _, port := range mailPortsFor(c) {
+		if probes[port].Outside {
+			out = append(out, fmt.Sprintf("%d/%s", port, mailPortName(port)))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// mailLoopbackOnly says whether every port the settings promise answers on
+// the loopback alone — what template overrides that bind postfix and
+// dovecot to localhost look like, while the settings say every address. A
+// postfix alone on the loopback (the install's stub still bound) is not
+// that.
+func mailLoopbackOnly(c mailConfig, probes map[int]probeResult) bool {
+	ports := mailPortsFor(c)
+	for _, port := range ports {
+		if !probes[port].LocalOnly {
+			return false
+		}
+	}
+	return len(ports) > 0
+}
+
+// outsideIP is the address the probes try a port on from outside.
+func (s *Server) outsideIP() string {
+	if ips := s.hostIPs(); len(ips) > 0 {
+		return ips[0]
+	}
+	return "the host's address"
 }
 
 // allMailPorts is every port the panel knows about, managed or not.
@@ -435,16 +536,28 @@ func mailPortList(c mailConfig) string {
 }
 
 // firewallMailPorts is everything the firewall opens for mail, including the
-// webmail port when the webmail is published on one.
+// webmail port when the webmail is published on one (nginx serves it on
+// the host's address whatever mail listens on).
 func firewallMailPorts(c mailConfig) []int {
-	ports := mailPortsFor(c)
+	ports := mailOutsidePorts(c)
 	if c.WebmailPort > 0 && c.Webmail != "" {
 		ports = append(ports, c.WebmailPort)
 	}
 	return ports
 }
 
-// mailPortsFor is what the mail protocols themselves need.
+// mailOutsidePorts are the mail protocols' ports the firewall opens: none
+// while mail listens on localhost only, where nothing outside may reach
+// them.
+func mailOutsidePorts(c mailConfig) []int {
+	if c.local() {
+		return nil
+	}
+	return mailPortsFor(c)
+}
+
+// mailPortsFor is what the mail protocols themselves need: where they
+// listen, on every address or on the loopback alone.
 func mailPortsFor(c mailConfig) []int {
 	if !c.Installed {
 		return nil
@@ -523,7 +636,7 @@ func (s *Server) mailStatus(ctx context.Context) apitypes.MailStatus {
 	c := s.loadMailConfig(ctx)
 	_, _, kind, until := s.mailTLS(ctx, c)
 	out := apitypes.MailStatus{
-		Installed: c.Installed, Hostname: c.Hostname, POP3: c.POP3, DKIM: c.DKIM, Port25: c.Port25,
+		Installed: c.Installed, Hostname: c.Hostname, POP3: c.POP3, DKIM: c.DKIM, Port25: c.Port25, Listen: c.listenMode(),
 		MaxSizeMB: c.MaxSizeMB, RBL: c.RBL, Webmail: c.Webmail, WebmailPort: c.WebmailPort, TLS: kind, CertName: c.Hostname, CertUntil: until,
 		Versions: map[string]string{"postfix": c.PostfixVersion, "dovecot": c.DovecotVersion, "roundcube": c.WebmailVersion},
 	}

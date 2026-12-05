@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 
 	"monopanel/internal/agent"
 	"monopanel/internal/apitypes"
+	"monopanel/internal/store"
 )
 
 // firewalldOpen opens ports ("80/tcp") in firewalld when it is running. Some
@@ -122,4 +125,134 @@ func (s *Server) firewalldStatus(ctx context.Context) *apitypes.FirewalldStatus 
 	st.Services = append(st.Services, strings.Fields(read("--list-services"))...)
 	st.Ports = append(st.Ports, strings.Fields(read("--list-ports"))...)
 	return st
+}
+
+// settingMailFirewalld lists the ports ("587/tcp 993/tcp …") the panel
+// opened in firewalld for the mail protocols — permanent rules it added
+// there itself, a port open for good before is not on it. They are what it
+// closes again once mail listens on localhost only (firewalldCloseMail); an
+// administrator's opening stays. A panel before the setting listen opened
+// the mail ports without this record: those it does not close (mailWarnings
+// says how).
+const settingMailFirewalld = "mail.firewalld_ports"
+
+// mailFirewalldPorts is the record of settingMailFirewalld.
+func (s *Server) mailFirewalldPorts(ctx context.Context) []string {
+	v, _ := s.db.GetSetting(ctx, settingMailFirewalld)
+	return strings.Fields(v)
+}
+
+// firewalldOpenMail opens the mail protocols' ports in a running firewalld,
+// for good and at once, as firewalldAdd does, and records the permanent
+// rules it adds as the panel's own. Failures are logged: the mail server
+// itself works.
+func (s *Server) firewalldOpenMail(ctx context.Context, logf func(string, ...any), ports []int) {
+	if len(ports) == 0 || !s.firewalldRunning(ctx) {
+		return
+	}
+	own := s.mailFirewalldPorts(ctx)
+	var permanent, runtime, opened []string
+	for _, p := range ports {
+		port := fmt.Sprintf("%d/tcp", p)
+		rt, perm := s.firewalldPort(ctx, port)
+		if !perm {
+			permanent = append(permanent, "--add-port="+port)
+			if !slices.Contains(own, port) {
+				own = append(own, port)
+			}
+		}
+		if !rt {
+			runtime = append(runtime, "--add-port="+port)
+		}
+		if !perm || !rt {
+			opened = append(opened, port)
+		}
+	}
+	if len(permanent) > 0 {
+		if err := s.firewallCmd(ctx, append([]string{"-q", "--permanent"}, permanent...)...); err != nil {
+			logf("firewalld: cannot open %s: %v", strings.Join(opened, " "), err)
+			return
+		}
+		if err := s.db.SetSetting(ctx, settingMailFirewalld, strings.Join(own, " ")); err != nil {
+			logf("warning: firewalld: the mail ports the panel opened are not recorded (%v): switched to localhost only, it would leave them open", err)
+		}
+	}
+	if len(runtime) > 0 {
+		if err := s.firewallCmd(ctx, append([]string{"-q"}, runtime...)...); err != nil {
+			logf("firewalld: cannot open %s until the next reload: %v", strings.Join(opened, " "), err)
+			return
+		}
+	}
+	if len(opened) > 0 {
+		logf("firewalld: opened %s", strings.Join(opened, " "))
+	}
+}
+
+// firewalldCloseMail closes the mail ports the panel opened in firewalld
+// (settingMailFirewalld), for good and at once, when mail listens on
+// localhost only. A port SSH or the panel listens on is never closed,
+// whatever the record says. Without firewalld running the record waits.
+func (s *Server) firewalldCloseMail(ctx context.Context, logf func(string, ...any)) {
+	own := s.mailFirewalldPorts(ctx)
+	if len(own) == 0 || !s.firewalldRunning(ctx) {
+		return
+	}
+	keep := map[string]bool{}
+	for _, p := range append(s.sshPorts(ctx), s.panelPorts()...) {
+		keep[fmt.Sprintf("%d/tcp", p)] = true
+	}
+	var remove, closed, kept []string
+	for _, port := range own {
+		if keep[port] {
+			kept = append(kept, port)
+			continue
+		}
+		remove = append(remove, "--remove-port="+port)
+		closed = append(closed, port)
+	}
+	if len(remove) > 0 {
+		if err := s.firewallCmd(ctx, append([]string{"-q", "--permanent"}, remove...)...); err != nil {
+			logf("warning: firewalld: the mail ports %s stay open: %v", strings.Join(closed, " "), err)
+			return
+		}
+		if err := s.firewallCmd(ctx, append([]string{"-q"}, remove...)...); err != nil {
+			logf("warning: firewalld: the mail ports %s stay open until the next reload: %v", strings.Join(closed, " "), err)
+		}
+		logf("firewalld: closed %s, mail listens on localhost only", strings.Join(closed, " "))
+	}
+	var err error
+	if len(kept) > 0 {
+		err = s.db.SetSetting(ctx, settingMailFirewalld, strings.Join(kept, " "))
+	} else {
+		err = s.db.DeleteSetting(ctx, settingMailFirewalld)
+		if errors.Is(err, store.ErrNotFound) {
+			err = nil
+		}
+	}
+	if err != nil {
+		logf("warning: firewalld: %v", err)
+	}
+}
+
+// firewalldMailOpen lists the mail ports a running firewalld lets in now
+// (its default zone's ports): while mail listens on localhost only, what
+// an older panel opened without a record, or an administrator did.
+func (s *Server) firewalldMailOpen(ctx context.Context) []string {
+	st := s.firewalldStatus(ctx)
+	if st == nil {
+		return nil
+	}
+	var out []string
+	for _, p := range st.Ports {
+		n, proto, _ := strings.Cut(p, "/")
+		if proto != "tcp" {
+			continue
+		}
+		for _, mp := range mailPorts {
+			if n == strconv.Itoa(mp.Port) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
 }

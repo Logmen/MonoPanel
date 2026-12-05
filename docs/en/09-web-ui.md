@@ -224,6 +224,12 @@ mailbox's row has how much it takes on disk, editing of its name, quota (0 — n
 random password and deletion, optionally with the messages; an alias's row has editing of
 its destinations.
 
+The "Listen on localhost only" checkbox in the mail settings and in the install form is
+for a server whose domains only send their mail: postfix and dovecot listen on 127.0.0.1
+and ::1, no mail port is opened in the firewall, and the ports card says "localhost
+only". While a domain receives mail here or a mailbox or alias exists, the panel refuses
+and names what is in the way ([06 §8](06-mail.md#8-send-only-domain)).
+
 ![Mail, the "Mailboxes" tab: address, name, quota and disk usage](img/mail-boxes.webp)
 
 An administrator installs the mail server, changes its settings,

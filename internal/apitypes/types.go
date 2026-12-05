@@ -1048,6 +1048,7 @@ type MailStatus struct {
 	POP3        bool              `json:"pop3"`
 	DKIM        bool              `json:"dkim"`
 	Port25      bool              `json:"port25"`
+	Listen      string            `json:"listen" enum:"public,local" doc:"Where postfix and dovecot listen: public — every address; local — 127.0.0.1 and ::1 only (the sites send through sendmail and 127.0.0.1:25, no port is opened in the firewall)"`
 	MaxSizeMB   int               `json:"max_size_mb"`
 	RBL         []string          `json:"rbl,omitempty"`
 	Webmail     string            `json:"webmail,omitempty"`
@@ -1081,12 +1082,16 @@ type MailSettingsRequest struct {
 	RBL       *[]string `json:"rbl,omitempty" maxItems:"8" doc:"Blocklists for incoming mail, e.g. zen.spamhaus.org"`
 	// WebmailPort публикует вебпочту на порту почтового хоста; 0 выключает.
 	WebmailPort *int `json:"webmail_port,omitempty" minimum:"0" maximum:"65535"`
+	// Listen: localhost only suits a host whose domains are all send-only;
+	// it is refused while mail is received here.
+	Listen string `json:"listen,omitempty" enum:"public,local" doc:"Where postfix and dovecot listen: public — every address; local — 127.0.0.1 and ::1 only, for a host whose domains are all send-only (refused while a domain receives mail here or a mailbox or alias exists)"`
 }
 
 // MailInstallRequest installs the mail stack.
 type MailInstallRequest struct {
 	Hostname string `json:"hostname,omitempty" doc:"Mail server hostname; the host's FQDN by default"`
 	POP3     *bool  `json:"pop3,omitempty"`
+	Listen   string `json:"listen,omitempty" enum:"public,local" doc:"Where postfix and dovecot listen (as in the mail settings); the current setting by default, public on a new server"`
 }
 
 // MailDomainRequest adds a mail domain.

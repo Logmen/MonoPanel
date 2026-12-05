@@ -194,15 +194,11 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	}
 
 	jc.Progress(80, "configuration")
-	certKind := ""
-	if _, _, kind, _ := s.mailTLS(ctx, c); kind != "" {
-		certKind = kind
-	}
-	verified := certKind == store.CertKindACME || certKind == store.CertKindCustom
-	host := c.Hostname
-	if !verified {
-		host = "localhost"
-	}
+	// The server the webmail signs in to (webmailServer): localhost too
+	// while mail listens on localhost only — the name points at an address
+	// nothing of the mail server answers on then.
+	host := s.webmailServer(ctx, c)
+	verified := host != "localhost"
 	desKey := kept.desKey
 	if desKey == "" {
 		token, err := auth.NewToken(18)
@@ -1105,6 +1101,9 @@ func (s *Server) webmailJobSince(ctx context.Context, since time.Time) bool {
 // unchecked while it has the self-signed fallback (an expired or removed
 // certificate counts as none).
 func (s *Server) webmailServer(ctx context.Context, c mailConfig) string {
+	if c.local() {
+		return "localhost"
+	}
 	if _, _, kind, _ := s.mailTLS(ctx, c); kind == store.CertKindACME || kind == store.CertKindCustom {
 		return c.Hostname
 	}

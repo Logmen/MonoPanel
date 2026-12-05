@@ -259,6 +259,10 @@ func TestToolPolicyAcceptsThePanelsCallsDebian(t *testing.T) {
 		{"firewalld query permanent port", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--query-port=443/udp")},
 		{"firewalld close http3", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=443/udp")},
 		{"firewalld close http3 at runtime", tc(modeTool, "firewall-cmd", "-q", "--remove-port=443/udp")},
+		// The mail ports the panel opened, closed when mail listens on
+		// localhost only (firewalldCloseMail).
+		{"firewalld close mail", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=25/tcp", "--remove-port=587/tcp", "--remove-port=465/tcp", "--remove-port=143/tcp", "--remove-port=993/tcp", "--remove-port=110/tcp", "--remove-port=995/tcp", "--remove-port=4190/tcp")},
+		{"firewalld close mail at runtime", tc(modeTool, "firewall-cmd", "-q", "--remove-port=587/tcp")},
 		{"valkey clients", tc(modeTool, "valkey-cli", "-s", "/run/monopanel-valkey/bitrix-sessions/valkey.sock", "INFO", "clients")},
 		{"valkey keyspace", tc(modeTool, "valkey-cli", "-s", "/run/monopanel-valkey/alex-cache/valkey.sock", "INFO", "keyspace")},
 		// metrics.go, ops_apps.go
@@ -573,6 +577,21 @@ func TestToolPolicyRefusesTheRest(t *testing.T) {
 		{"firewalld close ssh", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=22/tcp")},
 		{"firewalld close https tcp", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=443/tcp")},
 		{"firewalld close ssh at runtime", tc(modeTool, "firewall-cmd", "-q", "--remove-port=22/tcp")},
+		// The mail ports, and no other TCP port, mixed in or alone: not the
+		// panel's own, not the webmail's or phpMyAdmin's, not over UDP, not
+		// with an opening or a reload in the same call.
+		{"firewalld close mail and ssh", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=587/tcp", "--remove-port=22/tcp")},
+		{"firewalld close ssh then mail", tc(modeTool, "firewall-cmd", "-q", "--remove-port=22/tcp", "--remove-port=587/tcp")},
+		{"firewalld close panel port", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=8443/tcp")},
+		{"firewalld close webmail port", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=2096/tcp")},
+		{"firewalld close mail over udp", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=587/udp")},
+		{"firewalld close mail range", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=1-65535/tcp")},
+		{"firewalld close mail padded", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=0587/tcp")},
+		{"firewalld close mail then open", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=587/tcp", "--add-port=22222/tcp")},
+		{"firewalld open then close mail", tc(modeTool, "firewall-cmd", "-q", "--add-port=80/tcp", "--remove-port=587/tcp")},
+		{"firewalld close mail and reload", tc(modeTool, "firewall-cmd", "-q", "--remove-port=587/tcp", "--reload")},
+		{"firewalld close mail without -q", tc(modeTool, "firewall-cmd", "--permanent", "--remove-port=587/tcp")},
+		{"firewalld close mail in a zone", tc(modeTool, "firewall-cmd", "-q", "--zone=trusted", "--remove-port=587/tcp")},
 		// valkey-cli asks an instance's socket for INFO, nothing else.
 		{"valkey other socket", tc(modeTool, "valkey-cli", "-s", "/run/other/valkey.sock", "INFO", "clients")},
 		{"valkey dotdot", tc(modeTool, "valkey-cli", "-s", "/run/monopanel-valkey/../x-cache/valkey.sock", "INFO", "clients")},

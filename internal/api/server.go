@@ -218,6 +218,10 @@ type Server struct {
 	// ones; tests move the host.
 	hostIPs   func() []string
 	hostIPv6s func() []string
+	// loopback6 says whether the host can bind ::1 (hasLoopback6): dovecot
+	// listens there too when mail listens on localhost only. Tests answer
+	// themselves.
+	loopback6 func() bool
 	// lookup resolves a name in public DNS; tests answer themselves.
 	lookup func(ctx context.Context, name string) ([]string, error)
 	// acmeProbe and acmeIssue are the ACME client's HTTP-01 check and
@@ -398,6 +402,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	s.reach = reachPort
 	s.hostIPs = localIPv4s
 	s.hostIPv6s = localIPv6s
+	s.loopback6 = hasLoopback6
 	s.lookup = publicLookup
 	s.recordLookup = publicRecords
 	s.localLookup = net.DefaultResolver.LookupHost

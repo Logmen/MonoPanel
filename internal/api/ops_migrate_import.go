@@ -1066,13 +1066,22 @@ func (s *Server) migrateMail(ctx context.Context, jc *jobs.Context, src migrateS
 	if len(b.MailDomains) == 0 {
 		return 0, nil
 	}
-	if c := s.loadMailConfig(ctx); !c.Installed {
+	c := s.loadMailConfig(ctx)
+	if !c.Installed {
 		return 0, errors.New("no mail server is installed here; the domains were skipped")
 	}
 	failed := 0
 	byID := map[int64]*store.MailDomain{}
 	for _, d := range b.MailDomains {
 		if v.why(d) != "" {
+			continue
+		}
+		// Localhost only: a domain received here could get no mail from
+		// outside (mailLocalRefusal); its mailboxes and aliases stay behind
+		// with it, the send-only ones come.
+		if c.local() && !d.SendOnly {
+			jc.Logf("mail domain %s was not moved: %s, then migrate it again", d.Name, mailLocalRefusal)
+			failed++
 			continue
 		}
 		row := &store.MailDomain{UserID: u.ID, Name: d.Name, Active: d.Active, Lenient: d.Lenient, SendOnly: d.SendOnly}

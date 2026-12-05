@@ -41,13 +41,13 @@
   let aliasEdit = $state<{ address: string; destinations: string } | null>(null);
   let saving = $state(false);
 
-  let install = $state({ hostname: '', pop3: true });
+  let install = $state({ hostname: '', pop3: true, local: false });
   let installFilled = false;
   let domainForm = $state({ name: '', user: '', lenient: false, send_only: false, dkim: true });
   let boxForm = $state({ address: '', password: '', name: '', quota_mb: 1024 });
   let aliasForm = $state({ address: '', destinations: '' });
   let webmailForm = $state({ domain: '', user: '', php_version: '', port: 2096 });
-  let settings = $state({ hostname: '', max_size_mb: 50, pop3: true, dkim: true, port25: true, rbl: '', webmail_port: 0 });
+  let settings = $state({ hostname: '', max_size_mb: 50, pop3: true, dkim: true, port25: true, rbl: '', webmail_port: 0, local: false });
   let showSettings = $state(false);
 
   const fail = (e: unknown) => { error = e instanceof ApiError ? e.text : String(e); notify(error, 'err'); };
@@ -90,10 +90,10 @@
         admin ? api('/users') : Promise.resolve([])
       ]);
       st = status;
-      settings = { hostname: st.hostname ?? '', max_size_mb: st.max_size_mb || 50, pop3: !!st.pop3, dkim: !!st.dkim, port25: !!st.port25, rbl: (st.rbl ?? []).join(', '), webmail_port: st.webmail_port ?? 0 };
+      settings = { hostname: st.hostname ?? '', max_size_mb: st.max_size_mb || 50, pop3: !!st.pop3, dkim: !!st.dkim, port25: !!st.port25, rbl: (st.rbl ?? []).join(', '), webmail_port: st.webmail_port ?? 0, local: st.listen === 'local' };
       // Форма установки берёт то, что сервер уже помнит (POP3 по умолчанию
       // включён), — но один раз, чтобы перезагрузка не стёрла введённое.
-      if (!st.installed && !installFilled) { install = { hostname: st.hostname ?? '', pop3: st.pop3 ?? true }; installFilled = true; }
+      if (!st.installed && !installFilled) { install = { hostname: st.hostname ?? '', pop3: st.pop3 ?? true, local: st.listen === 'local' }; installFilled = true; }
       domains = d as any[];
       // Список другого фильтра затёр бы тот, что уже показал showDomain.
       if (b.f === filter) boxes = b.list;
@@ -119,7 +119,7 @@
 
   async function doInstall() {
     error = '';
-    try { const r: any = await api('/mail/install', { method: 'POST', json: { hostname: install.hostname.trim(), pop3: install.pop3 } }); job = r.job_id; } catch (e) { fail(e); }
+    try { const r: any = await api('/mail/install', { method: 'POST', json: { hostname: install.hostname.trim(), pop3: install.pop3, listen: install.local ? 'local' : 'public' } }); job = r.job_id; } catch (e) { fail(e); }
   }
   // mp mail apply: в отличие от «Сохранить и применить», перечитывает сервисы
   // и тогда, когда ни один файл не изменился.
@@ -132,7 +132,7 @@
     e.preventDefault(); error = '';
     try {
       const body: any = { hostname: settings.hostname, max_size_mb: Number(settings.max_size_mb), pop3: settings.pop3, dkim: settings.dkim, port25: settings.port25,
-        webmail_port: Number(settings.webmail_port) || 0, rbl: addressList(settings.rbl) };
+        webmail_port: Number(settings.webmail_port) || 0, rbl: addressList(settings.rbl), listen: settings.local ? 'local' : 'public' };
       st = await api('/mail/settings', { method: 'PUT', json: body });
       notify(t('mail.settingsSaved')); showSettings = false; await load();
     } catch (e) { fail(e); }
@@ -316,6 +316,7 @@
           <input id="h" class="input font-mono" bind:value={install.hostname} placeholder="mail.example.com" />
           <p class="text-xs text-muted mt-1">{t('mail.hostnameHint')}</p></div>
         <label class="flex items-center gap-2 text-sm pb-1.5" title={t('mail.pop3Hint')}><input type="checkbox" bind:checked={install.pop3} /> POP3 (110/995)</label>
+        <label class="flex items-center gap-2 text-sm pb-1.5" title={t('mail.localOnlyHint')}><input type="checkbox" bind:checked={install.local} /> {t('mail.localOnly')}</label>
         <button class="btn btn-primary">{t('mail.install')}</button>
       </form>
     {:else}
@@ -335,6 +336,8 @@
       <label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={settings.pop3} /> POP3 (110/995)</label>
       <label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={settings.dkim} /> {t('mail.signDkim')}</label>
       <label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={settings.port25} /> {t('mail.port25')}</label>
+      <div class="md:col-span-3"><label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={settings.local} /> {t('mail.localOnly')}</label>
+        <p class="text-xs text-muted mt-1">{t('mail.localOnlyHint')}</p></div>
       <div class="md:col-span-3 flex gap-2"><button class="btn btn-primary">{t('mail.saveApply')}</button><button type="button" class="btn" onclick={() => (showSettings = false)}>{t('common.cancel')}</button></div>
     </form>
   {/if}
@@ -351,7 +354,7 @@
       <div class="flex justify-between text-sm py-0.5"><span>{t('mail.maxSize')}</span><span class="tabular-nums">{st.max_size_mb}</span></div>
     </div>
     <div class="card rise" style="--i:1">
-      <div class="text-xs text-muted mb-2">{t('mail.ports')}</div>
+      <div class="text-xs text-muted mb-2">{t('mail.ports')}{#if st.listen === 'local'}{' · '}{t('mail.listenLocal')}{/if}</div>
       <div class="flex flex-wrap gap-1.5">
         {#each st.ports ?? [] as p}
           <span class="text-xs px-1.5 py-0.5 rounded border {p.managed && p.open ? 'border-ok/40 text-ok' : p.managed ? 'border-danger/40 text-danger' : p.open ? 'border-warn/40 text-warn' : 'border-line text-muted'}"

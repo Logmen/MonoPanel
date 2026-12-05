@@ -249,6 +249,7 @@ func start(ctx context.Context, o Options, cfg config.Config, ag *Agent) (*runni
 	srv.SetLookup(lookup)
 	srv.SetRecordLookup(records)
 	srv.SetPortProbe(ag.probe)
+	srv.SetReach(ag.reach)
 	// The pretend repository's snapshots are the pretend server's (latest
 	// takes this server's own).
 	srv.SetMachineName(func() (string, error) { return Hostname, nil })
@@ -330,6 +331,32 @@ func (a *Agent) probe(port int, _ bool) (bool, string) {
 		return true, ""
 	}
 	return false, ""
+}
+
+// reach answers the probe of a port on the pretend server's own address:
+// what answers the probe, but for the mail ports while the panel's own
+// configuration binds postfix or dovecot to the loopback (the mail setting
+// listen=local), as the real daemons would.
+func (a *Agent) reach(_ string, port int) bool {
+	open, _ := a.probe(port, false)
+	if !open {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	file := func(p string) string {
+		if f, ok := a.st.Files[p]; ok {
+			return f.Content
+		}
+		return ""
+	}
+	switch port {
+	case 25, 465, 587:
+		return !strings.Contains(file("/etc/postfix/main.cf"), "\ninet_interfaces = loopback-only\n")
+	case 110, 143, 993, 995, 4190:
+		return !strings.Contains(file("/etc/dovecot/dovecot.conf"), "\nlisten = 127.0.0.1")
+	}
+	return true
 }
 
 func waitReady(ctx context.Context, cl *client.Client) error {

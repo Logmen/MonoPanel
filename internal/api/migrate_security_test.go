@@ -1382,3 +1382,37 @@ func TestMigrationDropsIniValuesOfTheWrongKind(t *testing.T) {
 		t.Fatalf("the site's php_ini: %+v %v", site, err)
 	}
 }
+
+// A target whose mail listens on localhost only takes the send-only domains
+// of a move and leaves the ones that receive mail — with their mailboxes
+// and aliases — behind, saying why: nothing outside could deliver their
+// mail there (mailLocalRefusal).
+func TestMigrationOnLocalhostOnlyTakesSendOnlyDomains(t *testing.T) {
+	f := newMigrationTarget(t)
+	if _, err := f.s.changeMailConfig(f.ctx, func(c *mailConfig) { c.Listen = mailListenLocal }); err != nil {
+		t.Fatal(err)
+	}
+	src := newFakeMonoPanel(t)
+	sendOnly := func(b *apitypes.MigrationBundle) *apitypes.MigrationBundle {
+		b.MailDomains = append(b.MailDomains, &store.MailDomain{ID: 8, Name: "send.example.org", Active: true, SendOnly: true})
+		return b
+	}
+	src.plan, src.state = sendOnly(evilBundle(t, false, false)), sendOnly(evilBundle(t, false, true))
+	var ref struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodPost, "/migrate/run", src.request(), http.StatusAccepted, &ref)
+	job := f.waitJob(ref.JobID)
+	if d, err := f.db.GetMailDomain(f.ctx, "send.example.org"); err != nil || !d.SendOnly {
+		t.Errorf("send-only domain: %+v %v (%s)", d, err, job.Log)
+	}
+	if d, err := f.db.GetMailDomain(f.ctx, "evil.example.org"); err == nil {
+		t.Errorf("a receiving domain came to a mail server on localhost only: %+v", d)
+	}
+	if boxes, _ := f.db.ListMailboxes(f.ctx, 0, 0); len(boxes) != 0 {
+		t.Errorf("mailboxes came: %v", boxes)
+	}
+	if !strings.Contains(job.Log, "mail domain evil.example.org was not moved: "+mailLocalRefusal) {
+		t.Errorf("the job does not say why:\n%s", job.Log)
+	}
+}

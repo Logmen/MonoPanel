@@ -48,20 +48,51 @@ func (s *Server) mailDoctorChecks(ctx context.Context) []apitypes.Check {
 }
 
 // mailCheck: every port the settings publish listens, and the daemons
-// present a certificate clients accept.
+// present a certificate clients accept. On localhost only (the setting
+// listen) the ports belong on the loopback and no mail client connects from
+// outside: a port that answers outside all the same is the warning there,
+// and the certificate is nobody's concern.
 func (s *Server) mailCheck(ctx context.Context, c mailConfig, probes map[int]probeResult) apitypes.Check {
 	const name = "mail"
 	if missing := missingMailPorts(c, probes); len(missing) > 0 {
-		return check(name, "fail", "ports not listening: "+strings.Join(missing, ", ")+"; journalctl -u postfix -u dovecot, then mp mail apply")
+		hint := "; journalctl -u postfix -u dovecot, then mp mail apply"
+		if !c.local() && mailLoopbackOnly(c, probes) {
+			// What overrides of the templates that bind the daemons to
+			// the loopback look like; mp mail apply would change nothing.
+			hint = " — the mail server listens on localhost only: an override of mail/main.cf.tmpl or mail/dovecot.conf.tmpl? mp mail settings --listen local"
+		}
+		return check(name, "fail", "ports not listening: "+strings.Join(missing, ", ")+hint)
 	}
+	if c.local() {
+		if outside := outsideMailPorts(c, probes); len(outside) > 0 {
+			return check(name, "warn", fmt.Sprintf("the settings say localhost only, yet %s answer on %s: mp service restart postfix and mp service restart dovecot start them on the panel's configuration (or a template override binds them to every address)", strings.Join(outside, ", "), s.outsideIP()))
+		}
+		return check(name, "ok", fmt.Sprintf("%s listens on localhost only (mp mail settings --listen), %d ports on the loopback", c.Hostname, len(mailPortsFor(c))))
+	}
+	hint := s.mailLocalHint(ctx)
 	_, _, kind, _ := s.mailTLS(ctx, c)
 	switch kind {
 	case store.CertKindSelfSigned:
-		return check(name, "warn", fmt.Sprintf("%s presents a self-signed certificate: mail clients complain about it; mp ssl issue %s", c.Hostname, c.Hostname))
+		return check(name, "warn", fmt.Sprintf("%s presents a self-signed certificate: mail clients complain about it; mp ssl issue %s", c.Hostname, c.Hostname)+hint)
 	case "none":
-		return check(name, "fail", fmt.Sprintf("no certificate for %s: submission (587/465) is off; mp ssl issue %s", c.Hostname, c.Hostname))
+		return check(name, "fail", fmt.Sprintf("no certificate for %s: submission (587/465) is off; mp ssl issue %s", c.Hostname, c.Hostname)+hint)
 	}
-	return check(name, "ok", fmt.Sprintf("%s, %s certificate, %d ports listening", c.Hostname, kind, len(mailPortsFor(c))))
+	return check(name, "ok", fmt.Sprintf("%s, %s certificate, %d ports listening", c.Hostname, kind, len(mailPortsFor(c)))+hint)
+}
+
+// mailLocalHint is the doctor's note, on every address, for a mail server
+// that receives nothing — every domain send-only, no mailbox, no alias —
+// and so needs no port outside at all; "" for one that receives mail, or
+// has no domain yet.
+func (s *Server) mailLocalHint(ctx context.Context) string {
+	domains, err := s.db.ListMailDomains(ctx, 0)
+	if err != nil || len(domains) == 0 {
+		return ""
+	}
+	if why, err := s.mailLocalBlockers(ctx); err != nil || why != "" {
+		return ""
+	}
+	return "; mail can listen on localhost only: mp mail settings --listen local"
 }
 
 // webmailCheck: the site the settings name is there, its Roundcube is the

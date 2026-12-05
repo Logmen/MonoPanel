@@ -151,7 +151,16 @@ func (s *Server) registerMail() {
 		if h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(in.Body.Hostname), ".")); h != "" && !mailDomainOK(h) {
 			return nil, huma.Error422UnprocessableEntity("mail server hostname must be fully qualified, e.g. mail.example.com")
 		}
-		job, err := s.jobs.Enqueue(ctx, "mail.install", mailInstallPayload{Hostname: in.Body.Hostname, POP3: in.Body.POP3}, jobs.WithLockKey("mail"), jobs.WithRequestedBy(p.Login))
+		// An install again over domains that receive mail here: on
+		// localhost only their mail would stop arriving.
+		if in.Body.Listen == mailListenLocal {
+			if why, err := s.mailLocalBlockers(ctx); err != nil {
+				return nil, err
+			} else if why != "" {
+				return nil, huma.Error422UnprocessableEntity(why)
+			}
+		}
+		job, err := s.jobs.Enqueue(ctx, "mail.install", mailInstallPayload{Hostname: in.Body.Hostname, POP3: in.Body.POP3, Listen: in.Body.Listen}, jobs.WithLockKey("mail"), jobs.WithRequestedBy(p.Login))
 		if err != nil {
 			return nil, err
 		}
@@ -202,11 +211,25 @@ func (s *Server) registerMail() {
 				}
 			}
 		}
+		// Localhost only while mail is received here would strand it: the
+		// answer names what is in the way.
+		if b.Listen == mailListenLocal {
+			if why, err := s.mailLocalBlockers(ctx); err != nil {
+				return nil, err
+			} else if why != "" {
+				return nil, huma.Error422UnprocessableEntity(why)
+			}
+		}
 		renamed, since := false, time.Now()
+		listenWas := ""
 		c, err := s.changeMailConfig(ctx, func(cur *mailConfig) {
+			listenWas = cur.listenMode()
 			if hostname != "" {
 				renamed = cur.Hostname != hostname
 				cur.Hostname = hostname
+			}
+			if b.Listen != "" {
+				cur.Listen = mailListenValue(b.Listen)
 			}
 			if b.MaxSizeMB > 0 {
 				cur.MaxSizeMB = b.MaxSizeMB
@@ -241,6 +264,11 @@ func (s *Server) registerMail() {
 			}
 			if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
 				s.applyFirewall(ctx) //nolint:errcheck // порты — не повод отказать в сохранении настроек
+			}
+			if listenWas != c.listenMode() {
+				if err := s.mailListenMoved(ctx, c); err != nil {
+					return nil, huma.Error502BadGateway(err.Error())
+				}
 			}
 			if renamed && c.Webmail != "" {
 				if err := s.webmailFollowsHostname(ctx, c, p.Login, since); err != nil {
@@ -303,6 +331,9 @@ func (s *Server) registerMail() {
 		}
 		if in.Body.SendOnly && in.Body.Lenient {
 			return nil, huma.Error422UnprocessableEntity("a send-only domain receives no mail here, so it cannot be lenient")
+		}
+		if c.local() && !in.Body.SendOnly {
+			return nil, huma.Error422UnprocessableEntity(mailLocalRefusal)
 		}
 		d := &store.MailDomain{UserID: owner.ID, Name: name, Active: true, Lenient: in.Body.Lenient, SendOnly: in.Body.SendOnly}
 		wantDKIM := c.DKIM && (in.Body.DKIM == nil || *in.Body.DKIM)
@@ -395,6 +426,9 @@ func (s *Server) registerMail() {
 			if len(boxes)+len(aliases) > 0 {
 				return nil, huma.Error409Conflict(fmt.Sprintf("the domain has %d mailboxes and %d aliases here; delete them before it becomes send-only", len(boxes), len(aliases)))
 			}
+		}
+		if in.Body.SendOnly != nil && !*in.Body.SendOnly && d.SendOnly && s.loadMailConfig(ctx).local() {
+			return nil, huma.Error422UnprocessableEntity(mailLocalRefusal)
 		}
 		if in.Body.SendOnly != nil {
 			d.SendOnly = *in.Body.SendOnly
@@ -503,6 +537,9 @@ func (s *Server) registerMail() {
 		d, err := s.mailDomainFor(ctx, domain)
 		if err != nil {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
+		}
+		if s.loadMailConfig(ctx).local() {
+			return nil, huma.Error422UnprocessableEntity(mailLocalRefusal)
 		}
 		if d.SendOnly {
 			return nil, huma.Error422UnprocessableEntity(sendOnlyRefusal(d.Name))
@@ -674,6 +711,9 @@ func (s *Server) registerMail() {
 		d, err := s.mailDomainFor(ctx, domain)
 		if err != nil {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
+		}
+		if s.loadMailConfig(ctx).local() {
+			return nil, huma.Error422UnprocessableEntity(mailLocalRefusal)
 		}
 		if d.SendOnly {
 			return nil, huma.Error422UnprocessableEntity(sendOnlyRefusal(d.Name))
@@ -1014,4 +1054,66 @@ func (s *Server) mailStatusFor(ctx context.Context) apitypes.MailStatus {
 // sendOnlyRefusal explains why a send-only domain takes no mailboxes.
 func sendOnlyRefusal(domain string) string {
 	return domain + " is send-only: its mail is received by another server, so it has no mailboxes or aliases here (mp mail domain set " + domain + " --send-only=false to receive here)"
+}
+
+// mailLocalBlockers says what keeps mail from listening on localhost only:
+// the domains that receive mail here (not send-only), the mailboxes and the
+// aliases — nothing outside could deliver their mail any more. "" when
+// nothing does. All of them count, switched off or not: one switched on
+// again would receive.
+func (s *Server) mailLocalBlockers(ctx context.Context) (string, error) {
+	domains, err := s.db.ListMailDomains(ctx, 0)
+	if err != nil {
+		return "", err
+	}
+	var receiving []string
+	boxes, aliases := 0, 0
+	for _, d := range domains {
+		if !d.SendOnly {
+			receiving = append(receiving, d.Name)
+		}
+		boxes += d.Mailboxes
+		aliases += d.Aliases
+	}
+	if len(receiving) == 0 && boxes == 0 && aliases == 0 {
+		return "", nil
+	}
+	var what []string
+	if n := len(receiving); n > 0 {
+		list := receiving
+		if n > 5 {
+			list = append(slices.Clone(receiving[:5]), fmt.Sprintf("%d more", n-5))
+		}
+		what = append(what, "domains that receive mail here: "+strings.Join(list, ", "))
+	}
+	if boxes > 0 {
+		what = append(what, fmt.Sprintf("%d mailboxes", boxes))
+	}
+	if aliases > 0 {
+		what = append(what, fmt.Sprintf("%d aliases", aliases))
+	}
+	return "mail cannot listen on localhost only while it is received here (" + strings.Join(what, "; ") + "): their mail would stop arriving. Delete the mailboxes and aliases and make each domain send-only (mp mail domain set <domain> --send-only) first", nil
+}
+
+// mailListenMoved follows a change of the setting listen past the render:
+// postfix starts again — a reload keeps the listeners it has, and Postfix
+// asks for a stop and a start when inet_interfaces changes — and so does
+// dovecot, whose reload is not asked to give a listener up either; neither
+// has mailboxes to serve on either side of the switch (mailLocalBlockers).
+// The panel's own openings in firewalld close when mail goes to localhost
+// only and open again when it comes back (the panel's nftables table
+// follows in the caller, applyFirewall).
+func (s *Server) mailListenMoved(ctx context.Context, c mailConfig) error {
+	for _, unit := range []string{postfixService, dovecotService} {
+		if _, err := s.agent.Service(ctx, unit, "restart"); err != nil {
+			return fmt.Errorf("the mail settings are saved, but %s did not start again on them: %v; mp service restart %s", unit, err, strings.TrimSuffix(unit, ".service"))
+		}
+	}
+	logf := func(format string, args ...any) { s.log.Info("mail: " + fmt.Sprintf(format, args...)) }
+	if c.local() {
+		s.firewalldCloseMail(ctx, logf)
+	} else {
+		s.firewalldOpenMail(ctx, logf, mailPortsFor(c))
+	}
+	return nil
 }

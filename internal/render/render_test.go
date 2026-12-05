@@ -37,6 +37,29 @@ func examplePool() Pool {
 	}
 }
 
+// examplePostfix is main.cf as renderMail hands it over on a Debian host
+// with a certificate, a blocklist and DKIM on.
+func examplePostfix() Postfix {
+	return Postfix{
+		Hostname: "mail.example.com", MapsDir: "/etc/postfix/monopanel", MailBase: "/var/mail/monopanel",
+		MessageSizeBytes: 50 * 1024 * 1024, VmailUID: 1500, VmailGID: 1500,
+		TLS: true, CertPath: "/var/lib/monopanel/certs/mail.example.com/fullchain.pem", KeyPath: "/var/lib/monopanel/certs/mail.example.com/privkey.pem",
+		RBL: []string{"zen.spamhaus.org"}, Milters: "{ unix:/var/spool/postfix/private/monopanel-mailpolicy, default_action=tempfail }, local:/run/opendkim/opendkim.sock",
+		CompatLevel: "3.6", MapType: "hash", CacheType: "btree", CA: "smtp_tls_CApath = /etc/ssl/certs", TLSProtocols: ">=TLSv1.2",
+		TLSGroups: &PostfixGroups{EECDH: "X25519MLKEM768 X25519 prime256v1 secp384r1", FFDHE: "ffdhe2048 ffdhe3072"},
+	}
+}
+
+// exampleDovecot is dovecot.conf as renderMail hands it over, POP3 on.
+func exampleDovecot() Dovecot {
+	return Dovecot{
+		Hostname: "mail.example.com", MailBase: "/var/mail/monopanel", UsersFile: "/etc/dovecot/monopanel/users", VmailUser: "vmail",
+		VmailUID: 1500, VmailGID: 1500, TLS: true,
+		CertPath: "/var/lib/monopanel/certs/mail.example.com/fullchain.pem", KeyPath: "/var/lib/monopanel/certs/mail.example.com/privkey.pem",
+		POP3: true, Postmaster: "postmaster@mail.example.com", CurveList: "X25519MLKEM768:X25519:prime256v1:secp384r1",
+	}
+}
+
 func TestGolden(t *testing.T) {
 	r := New("")
 	cases := []struct {
@@ -113,6 +136,20 @@ func TestGolden(t *testing.T) {
 		{"logrotate-sites-nginx-only", "logrotate/sites.tmpl", SiteLogrotate{NginxPID: "/run/nginx.pid", Accounts: []LogrotateAccount{{Login: "alex", LogDir: "/var/log/monopanel/sites/alex"}}}, []string{
 			"kill -USR1 \"$(cat /run/nginx.pid)\" 2>/dev/null || true\n\tendscript"}},
 		{"php-fpm-pool.conf", "php-fpm/pool.conf.tmpl", examplePool(), []string{"[example.com]", "listen.group = monopanel-web", "php_value[memory_limit] = 256M", "pm = ondemand", "slowlog = /var/log/monopanel/sites/alex/example.com.php.slow.log", "php_admin_value[error_log]         = /var/log/monopanel/sites/alex/example.com.php.error.log"}},
+		// The mail server listening on every address, as every panel before
+		// the listen setting rendered it: these golden files were written by
+		// the templates of 0.9.15, and a host that never chose a mode must
+		// get the same bytes after the upgrade (nothing reloads differently
+		// at its first start).
+		{"mail-main.cf", "mail/main.cf.tmpl", examplePostfix(), []string{"inet_interfaces = all\ninet_protocols = all\n"}},
+		{"mail-dovecot.conf", "mail/dovecot.conf.tmpl", exampleDovecot(), []string{"\nlisten = *, ::\n"}},
+		{"mail-dovecot24.conf", "mail/dovecot24.conf.tmpl", exampleDovecot(), []string{"\nlisten = *, ::\n"}},
+		// listen=local: the loopback addresses alone, ::1 only where the
+		// host has it. Everything else is the public file's.
+		{"mail-main-local.cf", "mail/main.cf.tmpl", func() Postfix { p := examplePostfix(); p.LoopbackOnly = true; return p }(), []string{"inet_interfaces = loopback-only\ninet_protocols = all\n"}},
+		{"mail-dovecot-local.conf", "mail/dovecot.conf.tmpl", func() Dovecot { d := exampleDovecot(); d.Listen = "127.0.0.1, ::1"; return d }(), []string{"\nlisten = 127.0.0.1, ::1\n"}},
+		{"mail-dovecot-local-noipv6.conf", "mail/dovecot.conf.tmpl", func() Dovecot { d := exampleDovecot(); d.Listen = "127.0.0.1"; return d }(), []string{"\nlisten = 127.0.0.1\n"}},
+		{"mail-dovecot24-local.conf", "mail/dovecot24.conf.tmpl", func() Dovecot { d := exampleDovecot(); d.Listen = "127.0.0.1, ::1"; return d }(), []string{"\nlisten = 127.0.0.1, ::1\n"}},
 	}
 	presets := []string{"nginx/presets/wordpress.conf.tmpl", "nginx/presets/joomla.conf.tmpl", "nginx/presets/bitrix.conf.tmpl", "nginx/presets/opencart.conf.tmpl", SiteUpstreamTemplate}
 	// 1C-Bitrix's 600 s of max_execution_time: nginx waits the pool's 630 s
