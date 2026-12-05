@@ -279,11 +279,16 @@ func (s *Server) sshEndpoint(ctx context.Context, c tlsCaps, pq bool) apitypes.T
 	written, _ := s.db.GetSetting(ctx, settingSSHDKex)
 	_, _, why := sshKexPlan(c, effective, pq, written == "written")
 	switch {
-	case written != "written" && (!pq || why != "") && s.sshdReloadFailed(ctx):
+	case written != "written" && s.sshdReloadFailed(ctx):
 		// The panel took its list back — the switch off, FIPS, a policy it
-		// adds nothing to — and the reload after that failed: sshd -T reads
-		// the file without it, but the sshd that runs offers the panel's
-		// list until it is reloaded (the next start tries again).
+		// will not extend or one that offers a hybrid itself — and the
+		// reload after that failed: sshd -T reads the file without it, but
+		// the sshd that runs offers the panel's list until it is reloaded
+		// (the next start tries again). Under a policy with a hybrid of its
+		// own a hybrid is offered either way, but not that policy's list:
+		// not "active" either. While the list is still recorded (the switch
+		// off before its job ran) the reload that failed was the one that
+		// should have taken it up: the cases below say so.
 		v, _ := s.db.GetSetting(ctx, settingTLSSSHDError)
 		e.State, e.Reason, e.Detail = "refused", "not_reloaded", "sshd was not reloaded after the panel took its key exchange list back, and offers that list until it is: "+v
 	case c.FIPS:

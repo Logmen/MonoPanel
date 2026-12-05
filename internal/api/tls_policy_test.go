@@ -1285,7 +1285,9 @@ func TestFIPSCryptoPolicy(t *testing.T) {
 // next apply reloads sshd again with the file unchanged. So for the taking
 // back of the list: the sshd that runs offers the panel's list until it is
 // reloaded, which the endpoint and the doctor say instead of "off", and the
-// next start reloads it once with the comment as it is.
+// next start reloads it once with the comment as it is. A try again that
+// reaches no reload (sshd -t or sshd -T refusing an sshd_config changed
+// meanwhile) keeps it owed: the next start after the fix reloads sshd.
 func TestSSHKexReloadFailed(t *testing.T) {
 	withOSRelease(t, "ID=rocky\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=9.7\nPRETTY_NAME=\"Rocky Linux 9.7 (Blue Onyx)\"\n")
 	f := newSiteFixture(t)
@@ -1295,6 +1297,18 @@ func TestSSHKexReloadFailed(t *testing.T) {
 	ours := "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com," + el9Kex
 	f.tlsHost(map[string]string{"openssl-libs": "1:3.5.1-4.el9_7", "openssh-server": "9.9p1-7.el9"}, "kexalgorithms "+el9Kex+"\n")
 	f.agent.MissingPackages = map[string]bool{"nginx": true}
+	// sshd -t refuses the first write: nothing is in place, nothing is
+	// owed, and the refusal is said as it is.
+	const badConfig = "/etc/ssh/sshd_config line 5: Bad configuration option: Foo"
+	f.agent.CheckFails = map[string]string{"/usr/sbin/sshd": badConfig}
+	f.s.refreshTLSPolicy(f.ctx)
+	if v, _ := f.db.GetSetting(f.ctx, settingTLSSSHDError); !strings.HasPrefix(v, badConfig) {
+		t.Errorf("the first write refused: %q", v)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingSSHDKex); v != "" {
+		t.Errorf("the first write refused: recorded %q", v)
+	}
+	f.agent.CheckFails = nil
 	f.agent.SetRestartFails("sshd.service", "Job for sshd.service failed because the control process exited with error code.")
 	f.s.refreshTLSPolicy(f.ctx)
 	if got, _ := f.agent.File(sshKexDropIn); !strings.Contains(got, "KexAlgorithms "+ours+"\n") {
@@ -1325,9 +1339,21 @@ func TestSSHKexReloadFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The next start reloads it again, the file unchanged.
+	// An sshd_config changed meanwhile, which sshd -t refuses: the start
+	// reaches no reload, and the reload stays owed.
 	f.agent.SetRestartFails("sshd.service", "")
 	f.agent.SetActiveState("sshd.service", "")
+	f.agent.CheckFails = map[string]string{"/usr/sbin/sshd": badConfig}
+	f.s.refreshTLSPolicy(f.ctx)
+	if v, _ := f.db.GetSetting(f.ctx, settingTLSSSHDError); !strings.HasPrefix(v, "files applied but sshd was not reloaded; trying again failed: ") || !strings.Contains(v, badConfig) {
+		t.Errorf("the try again refused: %q", v)
+	}
+	if e := endpointOf(f.tlsPolicyNow(), "ssh"); e.State != "refused" || !strings.Contains(e.Detail, badConfig) {
+		t.Errorf("ssh, the try again refused: %+v", e)
+	}
+	f.agent.CheckFails = nil
+
+	// The next start reloads it again, the file unchanged.
 	f.s.refreshTLSPolicy(f.ctx)
 	set := f.agent.ConfigSets()
 	if last := set[len(set)-1]; !last.Force || !slices.Equal(last.TryReload, []string{"sshd.service"}) {
@@ -1372,6 +1398,42 @@ func TestSSHKexReloadFailed(t *testing.T) {
 		t.Errorf("doctor after the failed taking back: %q", got)
 	}
 
+	// An sshd_config changed meanwhile: neither the start nor mp ssl policy
+	// reaches a reload while sshd -t refuses it, nor the job once sshd -T
+	// refuses it too, the refusals cleared first; the reload stays owed.
+	f.agent.SetRestartFails("sshd.service", "")
+	f.agent.SetActiveState("sshd.service", "")
+	f.agent.CheckFails = map[string]string{"/usr/sbin/sshd": badConfig}
+	owed := func(step, cause string) {
+		t.Helper()
+		if v, _ := f.db.GetSetting(f.ctx, settingTLSSSHDError); !strings.HasPrefix(v, "files applied but sshd was not reloaded; trying again failed: ") || !strings.Contains(v, cause) {
+			t.Errorf("%s: %q", step, v)
+		}
+		if e := endpointOf(f.tlsPolicyNow(), "ssh"); e.State != "refused" || e.Reason != "not_reloaded" || !strings.Contains(e.Detail, cause) {
+			t.Errorf("%s: %+v", step, e)
+		}
+	}
+	f.s.refreshTLSPolicy(f.ctx)
+	owed("the start, sshd -t refusing", badConfig)
+	f.call(http.MethodPut, "/ssl/policy", map[string]any{"post_quantum": false}, http.StatusOK, &ch)
+	if job := f.waitJob(ch.JobID); job.Status != store.JobFailed || !strings.Contains(job.Error, "sshd was not reloaded after the panel took its key exchange list back") || !strings.Contains(job.Error, badConfig) {
+		t.Errorf("the job, sshd -t refusing: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	owed("the job, sshd -t refusing", badConfig)
+	f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
+		if req.Name == "sshd" {
+			return &agent.ToolResponse{ExitCode: 255, Output: badConfig}
+		}
+		return nil
+	}
+	f.call(http.MethodPut, "/ssl/policy", map[string]any{"post_quantum": false}, http.StatusOK, &ch)
+	if job := f.waitJob(ch.JobID); job.Status != store.JobFailed || !strings.Contains(job.Error, "sshd -T: "+badConfig) {
+		t.Errorf("the job, sshd -T refusing: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	owed("the job, sshd -T refusing", "sshd -T: "+badConfig)
+	f.agent.ToolHook = nil
+	f.agent.CheckFails = nil
+
 	// The next start, whose reload works, reloads sshd once, the comment
 	// as it is.
 	f.agent.SetRestartFails("sshd.service", "")
@@ -1407,6 +1469,66 @@ func TestSSHKexReloadFailed(t *testing.T) {
 	}
 	if sets := sshSets(before); len(sets) != 0 {
 		t.Errorf("off again: %+v", sets)
+	}
+}
+
+// A crypto policy that offers a hybrid itself takes the panel's list back
+// (nothing to add). When the reload after that fails, a hybrid is offered
+// either way, but the sshd that runs offers the panel's list, not the
+// policy's: "not reloaded", as after the switch off, not "active"; the next
+// start reloads it with the comment as it is, and the policy's own hybrid
+// is active.
+func TestSSHKexTakenBackForAPolicyWithAHybrid(t *testing.T) {
+	withOSRelease(t, "ID=rocky\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=9.7\nPRETTY_NAME=\"Rocky Linux 9.7 (Blue Onyx)\"\n")
+	f := newSiteFixture(t)
+	policy := func(kex string) {
+		t.Helper()
+		if err := os.WriteFile(f.s.cryptoPolicySSH, []byte("KexAlgorithms "+kex+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	policy(el9Kex)
+	ours := "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com," + el9Kex
+	f.tlsHost(map[string]string{"openssl-libs": "1:3.5.1-4.el9_7", "openssh-server": "9.9p1-7.el9"}, "kexalgorithms "+el9Kex+"\n")
+	f.agent.MissingPackages = map[string]bool{"nginx": true}
+	f.s.refreshTLSPolicy(f.ctx)
+	if v, _ := f.db.GetSetting(f.ctx, settingSSHDKex); v != "written" {
+		t.Fatalf("not written: %q", v)
+	}
+
+	// A policy with a hybrid of its own; sshd -T still reads the panel's
+	// file, which sorts first.
+	withHybrid := "mlkem768x25519-sha256," + el9Kex
+	policy(withHybrid)
+	f.tlsHost(f.agent.PackageVersions, "kexalgorithms "+ours+"\n")
+	f.agent.SetRestartFails("sshd.service", "Job for sshd.service failed because the control process exited with error code.")
+	f.s.refreshTLSPolicy(f.ctx)
+	if got, _ := f.agent.File(sshKexDropIn); got != sshKexNone {
+		t.Fatalf("not taken back:\n%s", got)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingSSHDKex); v != "" {
+		t.Errorf("still recorded: %q", v)
+	}
+	f.tlsHost(f.agent.PackageVersions, "kexalgorithms "+withHybrid+"\n")
+	if e := endpointOf(f.tlsPolicyNow(), "ssh"); e.State != "refused" || e.Reason != "not_reloaded" || !strings.Contains(e.Detail, "Job for sshd.service failed") {
+		t.Errorf("ssh after the failed taking back: %+v", e)
+	}
+	if got := f.doctorCheck("post-quantum ssh"); !strings.HasPrefix(got, "warn: sshd was not reloaded") || !strings.HasSuffix(got, "mp ssl policy --pq on reloads it again") {
+		t.Errorf("doctor after the failed taking back: %q", got)
+	}
+
+	f.agent.SetRestartFails("sshd.service", "")
+	f.agent.SetActiveState("sshd.service", "")
+	before := len(f.agent.ConfigSets())
+	f.s.refreshTLSPolicy(f.ctx)
+	if sets := f.agent.ConfigSets()[before:]; len(sets) != 1 || !sets[0].Force || sets[0].Files[0].Content != sshKexNone || !slices.Equal(sets[0].TryReload, []string{"sshd.service"}) {
+		t.Errorf("the reload after the taking back: %+v", sets)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingTLSSSHDError); v != "" {
+		t.Errorf("the failure stays: %q", v)
+	}
+	if e := endpointOf(f.tlsPolicyNow(), "ssh"); e.State != "active" || e.Group != "mlkem768x25519-sha256" || e.Detail != "" {
+		t.Errorf("ssh after the reload: %+v", e)
 	}
 }
 

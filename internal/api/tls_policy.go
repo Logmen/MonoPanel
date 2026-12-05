@@ -621,13 +621,20 @@ func (s *Server) sshdEffectiveKex(ctx context.Context) ([]string, error) {
 // takes it back or keeps it as the policy says. retry runs the reload again
 // with the file unchanged, after a reload that failed (the setting of
 // sshd's refusal says so) — also after one that followed the taking back of
-// the panel's list, where the plan writes nothing more.
+// the panel's list, where the plan writes nothing more. A retry that reaches
+// no reload leaves that setting saying a reload failed (sshdReloadFailed):
+// sshd -T or sshd -t refusing an sshd_config changed meanwhile, or no answer
+// of the agent, leaves the sshd that runs as it was, and the next start or
+// job tries again once that is fixed.
 func (s *Server) applySSHKex(ctx context.Context, c tlsCaps, pq, retry bool, logf func(string, ...any)) error {
 	if c.OpenSSH == "" {
 		return nil
 	}
 	effective, err := s.sshdEffectiveKex(ctx)
 	if err != nil {
+		if retry {
+			s.sshdStillOwed(ctx, err)
+		}
 		return err
 	}
 	written := false
@@ -657,11 +664,21 @@ func (s *Server) applySSHKex(ctx context.Context, c tlsCaps, pq, retry bool, log
 		Force:     retry,
 		Origin:    "tls:ssh",
 	})
-	s.setTLSError(ctx, settingTLSSSHDError, err)
 	applied := err == nil || filesApplied(err)
 	if !applied {
+		// Nothing was reloaded: the agent put the file back as it was (a
+		// refusal), or gave no answer.
+		if retry {
+			s.sshdStillOwed(ctx, err)
+		} else {
+			s.setTLSError(ctx, settingTLSSSHDError, err)
+		}
+		if takeBack {
+			return fmt.Errorf("sshd was not reloaded after the panel took its key exchange list back: %w", err)
+		}
 		return fmt.Errorf("sshd did not take the key exchange list: %w", err)
 	}
+	s.setTLSError(ctx, settingTLSSSHDError, err)
 	changed := err != nil || len(res.Written) > 0
 	listed := strings.Contains(content, "KexAlgorithms ")
 	state := ""
@@ -697,6 +714,17 @@ func filesApplied(err error) bool {
 func (s *Server) sshdReloadFailed(ctx context.Context) bool {
 	v, _ := s.db.GetSetting(ctx, settingTLSSSHDError)
 	return strings.HasPrefix(v, "files applied but")
+}
+
+// sshdStillOwed records the failure of a retry that reached no reload of
+// sshd in the form sshdReloadFailed knows: the reload is owed as before.
+// With the failure alone in the setting no later start or job would try
+// again, while the sshd that runs offers what it offered — the panel's list
+// it was to take back, or not the one it was to take up. jobTLSApply clears
+// the setting before the retry, so it is written again here rather than
+// left as it was.
+func (s *Server) sshdStillOwed(ctx context.Context, err error) {
+	s.setTLSError(ctx, settingTLSSSHDError, fmt.Errorf("files applied but sshd was not reloaded; trying again failed: %w", err))
 }
 
 // refreshTLSPolicy brings the key exchange of the host's servers to the
