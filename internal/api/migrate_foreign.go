@@ -60,7 +60,33 @@ func (f *foreignSource) findMySQL(ctx context.Context) error {
 			return nil
 		}
 	}
-	return errors.New("no MySQL access as root on the source: /root/.my.cnf with the root password is required")
+	return sourceMySQLError(f.clientError(ctx))
+}
+
+// clientError is the first line the old server's mysql client printed when
+// it could not get in: what tells a server that is down from one that
+// refused root.
+func (f *foreignSource) clientError(ctx context.Context) string {
+	out, _, err := f.conn.exec(ctx, "mysql -N -B -e 'SELECT 1' 2>&1 | head -1")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// sourceMySQLError names why the old server's MySQL took no queries. A
+// server that does not run (a crash, a host rebooted with a stale socket
+// lock) answers 2002/2003: asking for root's password then sent the
+// administrator after the wrong thing.
+func sourceMySQLError(client string) error {
+	if strings.Contains(client, "ERROR 2002") || strings.Contains(client, "ERROR 2003") || strings.Contains(client, "Can't connect to") {
+		return fmt.Errorf("MySQL on the source does not answer (%s): start it there and run the plan again", client)
+	}
+	msg := "no MySQL access as root on the source: /root/.my.cnf with the root password is required"
+	if client != "" {
+		msg += " (the client said: " + client + ")"
+	}
+	return errors.New(msg)
 }
 
 // query runs SQL through the old server's client and returns rows of

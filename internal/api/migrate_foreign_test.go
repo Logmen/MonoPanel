@@ -1024,3 +1024,34 @@ func (f *siteFixture) installDB() {
 		f.t.Fatal(err)
 	}
 }
+
+// A source whose MySQL does not run says so: the plan used to ask for root's
+// password in /root/.my.cnf, which was there all along (a BitrixVM machine
+// rebooted with a stale socket lock).
+func TestSourceMySQLDown(t *testing.T) {
+	remote := newFakeSSH(t)
+	down := "ERROR 2002 (HY000): Can't connect to local MySQL server through socket '/var/lib/mysqld/mysqld.sock' (111)"
+	remote.handler = func(cmd string) (string, int) {
+		if cmd == "mysql -N -B -e 'SELECT 1' 2>&1 | head -1" {
+			return down + "\n", 0
+		}
+		return "", 1
+	}
+	conn, err := dialSSH(context.Background(), "root@"+remote.addr, remote.password, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.close()
+	f := &foreignSource{conn: conn}
+	err = f.findMySQL(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "MySQL on the source does not answer ("+down+")") || strings.Contains(err.Error(), ".my.cnf") {
+		t.Errorf("a source with MySQL down: %v", err)
+	}
+	// Root refused: the password is what is missing.
+	if err := sourceMySQLError("ERROR 1045 (28000): Access denied for user 'root'@'localhost' (using password: NO)"); !strings.Contains(err.Error(), "/root/.my.cnf") || !strings.Contains(err.Error(), "Access denied") {
+		t.Errorf("root refused: %v", err)
+	}
+	if err := sourceMySQLError(""); err.Error() != "no MySQL access as root on the source: /root/.my.cnf with the root password is required" {
+		t.Errorf("no client output: %v", err)
+	}
+}
