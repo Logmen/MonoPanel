@@ -37,12 +37,13 @@ func newMailFixtureOn(t *testing.T, versions map[string]string, prepare func(*si
 	t.Helper()
 	f := newSiteFixture(t)
 	f.agent.PackageVersions = versions
+	// За фейковым агентом никто портов не занимает: считаем, что слушает наш
+	// же postfix — его установка узнаёт по баннеру с именем хоста (prepare
+	// может это заменить).
+	f.s.SetPortProbe(func(int, bool) (bool, string) { return true, "220 mail.example.com ESMTP" })
 	if prepare != nil {
 		prepare(f)
 	}
-	// За фейковым агентом никто портов не занимает: считаем, что слушает наш
-	// же postfix — его установка узнаёт по баннеру с именем хоста.
-	f.s.SetPortProbe(func(int, bool) (bool, string) { return true, "220 mail.example.com ESMTP" })
 	dir := t.TempDir()
 	cert, key := filepath.Join(dir, "fullchain.pem"), filepath.Join(dir, "key.pem")
 	if _, err := EnsureSelfSigned(cert, key, []string{"mail.example.com"}); err != nil {

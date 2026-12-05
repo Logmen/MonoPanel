@@ -322,3 +322,47 @@ func TestMailPolicySocketGoneAfterPurge(t *testing.T) {
 		})
 	}
 }
+
+// apt-get purge postfix also leaves postfix's master running — its package
+// and unit file gone — on port 25, where it takes connections and says
+// nothing: the install's probe took it for another service and switched
+// mail from outside off. The install stops that master first, and port 25
+// stays on. A postfix unit whose file is there, or one that does not run
+// (a host that never had postfix), is not stopped.
+func TestMailInstallStopsThePostfixAPurgeLeft(t *testing.T) {
+	for _, tc := range []struct {
+		name, load string
+		dormant    bool
+		left       bool
+	}{
+		{"left by the purge", "not-found", false, true},
+		{"its unit there", "", false, false},
+		{"never installed", "not-found", true, false},
+	} {
+		f := newMailFixtureOn(t, nil, func(f *siteFixture) {
+			f.agent.NotInstalled = map[string]bool{"postfix": true}
+			if tc.load != "" {
+				f.agent.LoadState = map[string]string{"postfix.service": tc.load}
+			}
+			if tc.dormant {
+				f.agent.Dormant = map[string]bool{"postfix.service": true}
+			}
+			f.s.SetPortProbe(func(port int, _ bool) (bool, string) {
+				if port == 25 && tc.left && !slices.Contains(f.agent.ServiceActions(), "postfix.service stop") {
+					return true, "" // the purged postfix's master
+				}
+				return true, "220 mail.example.com ESMTP"
+			})
+		})
+		log := f.lastJobLog("mail.install")
+		stopped := slices.Contains(f.agent.ServiceActions(), "postfix.service stop")
+		switch {
+		case stopped != tc.left:
+			t.Fatalf("%s: postfix stopped=%v; actions %v", tc.name, stopped, f.agent.ServiceActions())
+		case tc.left && !strings.Contains(log, "postfix runs, though its package is gone (apt-get purge postfix leaves the master running, on port 25 too): it stops"):
+			t.Fatalf("the install's log:\n%s", log)
+		case strings.Contains(log, "port 25 is taken") || !f.s.loadMailConfig(f.ctx).Port25:
+			t.Fatalf("%s: port 25 switched off:\n%s", tc.name, log)
+		}
+	}
+}
