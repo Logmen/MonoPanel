@@ -365,7 +365,11 @@ type Postfix struct {
 	// — a mail domain of the panel, a site or a site's alias of that
 	// very name —, whose mail goes where the domain's goes: postfix must
 	// not find a domain both in mydestination and in the virtual
-	// domains, and a site's domain gets its mail at its MX.
+	// domains, and a site's domain gets its mail at its MX. With it,
+	// smtpd refuses the name's local recipients to outside clients but
+	// the postmaster (the hostname_recipients table in MapsDir): root,
+	// the system's aliases and every account's login would take mail
+	// from the internet otherwise, the name being in the banner.
 	HostnameLocal    bool
 	MapsDir          string
 	MailBase         string

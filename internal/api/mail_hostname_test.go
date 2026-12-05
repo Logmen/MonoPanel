@@ -1,7 +1,9 @@
 package api
 
 import (
+	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -14,10 +16,15 @@ import (
 const (
 	destWithHost    = "\nmydestination = $myhostname, localhost.localdomain, localhost\n"
 	destWithoutHost = "\nmydestination = localhost.localdomain, localhost\n"
+	// The guard of the host name's local recipients, and its table for
+	// mail.example.com.
+	hostnameGuard = "\n    reject_unauth_destination\n    check_recipient_access regexp:" + postfixMapsDir + "/hostname_recipients\n"
+	hostnameTable = "\n/^postmaster@mail\\.example\\.com$/ DUNNO\n/@mail\\.example\\.com$/ REJECT\n"
 )
 
-// wantDestination checks main.cf's mydestination and what the render
-// recorded of it.
+// wantDestination checks main.cf's mydestination, the guard of the name's
+// local recipients against outside clients with its table, and what the
+// render recorded of it.
 func wantDestination(f *siteFixture, local bool, when string) {
 	f.t.Helper()
 	main, _ := f.agent.File("/etc/postfix/main.cf")
@@ -27,6 +34,13 @@ func wantDestination(f *siteFixture, local bool, when string) {
 	}
 	if !strings.Contains(main, want) {
 		f.t.Fatalf("%s: main.cf without %q:\n%s", when, strings.TrimSpace(want), main)
+	}
+	if strings.Contains(main, hostnameGuard) != local {
+		f.t.Fatalf("%s: the guard of the host name's local recipients in main.cf is %v, want %v:\n%s", when, !local, local, main)
+	}
+	table, _ := f.agent.File(postfixMapsDir + "/hostname_recipients")
+	if strings.Contains(table, hostnameTable) != local || (!local && strings.Contains(table, "REJECT")) {
+		f.t.Fatalf("%s: the table hostname_recipients (local %v):\n%s", when, local, table)
 	}
 	if got, _ := f.db.GetSetting(f.ctx, settingMailHostnameLocal); got != yesNo(local) {
 		f.t.Fatalf("%s: recorded %q, want %q", when, got, yesNo(local))
@@ -87,11 +101,13 @@ func TestMailHostnameIsLocalDestination(t *testing.T) {
 	if got := f.doctorCheck("mail to root"); got != "ok: root@mail.example.com goes to the catch-all of the mail domain mail.example.com" {
 		t.Fatalf("doctor, an alias switched off: %q", got)
 	}
-	// Disabled, it stays out of mydestination: its mail goes where the
-	// domain's goes, nowhere here.
+	// Disabled, it stays out of mydestination — its system addresses take
+	// no mail while it is —, and out of the maps: root's mail goes by SMTP
+	// to the domain's MX, this host while its DNS points here, which
+	// bounces it as a loop: the doctor warns.
 	f.call(http.MethodPatch, "/mail/domains/mail.example.com", map[string]any{"active": false}, http.StatusOK, nil)
 	wantDestination(f, false, "a disabled mail domain of the host name")
-	if got := f.doctorCheck("mail to root"); got != "ok: root@mail.example.com leaves this host for the MX of mail.example.com: the name is the disabled mail domain mail.example.com" {
+	if got := f.doctorCheck("mail to root"); got != "warn: system mail to root (cron, unattended upgrades) goes to root@mail.example.com, and the mail domain mail.example.com is disabled, in no map of postfix: it goes by SMTP to the MX of mail.example.com and bounces as a loop while that MX is this host; mp mail domain set mail.example.com --active true takes it here again" {
 		t.Fatalf("doctor, disabled: %q", got)
 	}
 	f.call(http.MethodDelete, "/mail/domains/mail.example.com", nil, http.StatusNoContent, nil)
@@ -186,6 +202,123 @@ func TestMailHostnameAtTheFirstStart(t *testing.T) {
 	f.s.refreshed.Store(true)
 	f.s.retryMoves(f.ctx)
 	wantDestination(f, true, "the hourly retry")
+
+	// One whose maps went in and whose main.cf postfix refused (postfix
+	// check): the decision is recorded only with main.cf in place, so the
+	// hourly retry renders again — recorded before, root's mail would go
+	// on looping with no render to come.
+	if _, err := f.agent.Client().ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{
+		Files: []agent.FileSpec{{Path: "/etc/postfix/main.cf", Content: old, Mode: 0o644}}, Origin: "test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.DeleteSetting(f.ctx, settingMailHostnameLocal); err != nil {
+		t.Fatal(err)
+	}
+	sets = len(f.agent.ConfigSets())
+	f.agent.CheckFails = map[string]string{"/usr/sbin/postfix": "postfix/postconf: fatal: bad boolean"}
+	f.s.followMailHostname(f.ctx)
+	f.agent.CheckFails = nil
+	maps := false
+	for _, set := range f.agent.ConfigSets()[sets:] {
+		maps = maps || set.Origin == "mail:data"
+	}
+	if main, _ := f.agent.File("/etc/postfix/main.cf"); !maps || !strings.Contains(main, destWithoutHost) {
+		t.Fatalf("the maps applied %v; main.cf:\n%s", maps, main)
+	}
+	if got, _ := f.db.GetSetting(f.ctx, settingMailHostnameLocal); got != "" {
+		t.Fatalf("a main.cf postfix refused recorded %q", got)
+	}
+	f.s.retryMoves(f.ctx)
+	wantDestination(f, true, "the hourly retry after a refused main.cf")
+}
+
+// A host name main.cf lists in mydestination anyway — localhost.localdomain,
+// which the install takes from the system's host name on many a fresh VM —
+// is not added again, and root's mail to it is delivered here: the doctor
+// and the start-up log say so (not "leaves this host", not "is :").
+func TestMailHostnameListedAnyway(t *testing.T) {
+	f := newMailFixture(t)
+	logs := &logBuffer{}
+	f.s.log = slog.New(slog.NewTextHandler(logs, nil))
+	if _, err := f.s.changeMailConfig(f.ctx, func(c *mailConfig) { c.Hostname = "localhost.localdomain" }); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.DeleteSetting(f.ctx, settingMailHostnameLocal); err != nil {
+		t.Fatal(err)
+	}
+	f.s.followMailHostname(f.ctx)
+	if got, _ := f.db.GetSetting(f.ctx, settingMailHostnameLocal); got != "no" {
+		t.Fatalf("recorded %q", got)
+	}
+	main, _ := f.agent.File("/etc/postfix/main.cf")
+	if !strings.Contains(main, destWithoutHost) || strings.Contains(main, "hostname_recipients") {
+		t.Fatalf("main.cf:\n%s", main)
+	}
+	if log := logs.String(); !strings.Contains(log, "mail: localhost.localdomain is in mydestination already (main.cf lists it)") || strings.Contains(log, "is :") {
+		t.Fatalf("the log:\n%s", log)
+	}
+	if got := f.doctorCheck("mail to root"); got != "ok: root@localhost.localdomain is delivered on this host (mydestination): /etc/aliases, then /var/mail/root" {
+		t.Fatalf("doctor: %q", got)
+	}
+}
+
+// The table of the host name's local recipients, as postfix reads a regexp
+// table (the first pattern that matches, without regard to case): outside
+// clients reach the postmaster and nobody else of the name — whatever the
+// case, whether the recipient exists or not —, and nothing of another
+// name: a mail domain below the host name, one whose name only looks like
+// it (the dots are literal) or one that ends in it.
+func TestHostnameRecipients(t *testing.T) {
+	table := hostnameRecipients("Mail.Example.com.", true)
+	type rule struct {
+		re     *regexp.Regexp
+		result string
+	}
+	var rules []rule
+	for _, l := range strings.Split(table, "\n") {
+		if l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		pat, result, ok := strings.Cut(l[1:], "/ ")
+		if !ok || l[0] != '/' {
+			t.Fatalf("not a regexp table line: %q", l)
+		}
+		rules = append(rules, rule{regexp.MustCompile("(?i)" + pat), result})
+	}
+	lookup := func(addr string) string {
+		for _, r := range rules {
+			if r.re.MatchString(addr) {
+				return r.result
+			}
+		}
+		return ""
+	}
+	for addr, want := range map[string]string{
+		"root@mail.example.com":          "REJECT",
+		"ROOT@Mail.Example.COM":          "REJECT",
+		"alex@mail.example.com":          "REJECT",
+		"info@mail.example.com":          "REJECT",
+		"xpostmaster@mail.example.com":   "REJECT",
+		"postmaster+x@mail.example.com":  "REJECT",
+		"\"a@b\"@mail.example.com":       "REJECT",
+		"postmaster@mail.example.com":    "DUNNO",
+		"PostMaster@MAIL.example.com":    "DUNNO",
+		"box@sub.mail.example.com":       "",
+		"box@mailxexample.com":           "",
+		"box@xmail.example.com":          "",
+		"root@mail.example.com.evil.net": "",
+		"root@example.com":               "",
+	} {
+		if got := lookup(addr); got != want {
+			t.Errorf("%s: %q, want %q\n%s", addr, got, want, table)
+		}
+	}
+	for _, off := range []string{hostnameRecipients("mail.example.com", false), hostnameRecipients("", true)} {
+		if strings.Contains(off, "/") {
+			t.Errorf("a table with patterns for no local host name:\n%s", off)
+		}
+	}
 }
 
 // The names main.cf lists in mydestination anyway are not listed twice, and

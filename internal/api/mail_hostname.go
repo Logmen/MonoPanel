@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"monopanel/internal/apitypes"
@@ -18,6 +19,8 @@ import (
 // found" where the name does not resolve): system mail to root never
 // arrived. Now the name is in mydestination, and local(8) delivers that mail
 // here, through /etc/aliases, unless an account has the name as a domain.
+// Only the host's own mail: from outside, the name's local recipients take
+// none but the postmaster's (hostnameRecipients).
 
 // settingMailHostnameLocal is what the last render that put main.cf in place
 // decided (mailHostnameUse): "yes" with the host name in mydestination,
@@ -48,7 +51,49 @@ type mailHostnameUse struct {
 // and it is not one of the names main.cf lists there anyway.
 func (u mailHostnameUse) local(c mailConfig) bool {
 	h := mailHostnameKey(c.Hostname)
-	return u.domain == nil && u.site == nil && h != "" && h != "localhost" && h != "localhost.localdomain"
+	return u.domain == nil && u.site == nil && h != "" && !listedDestination(h)
+}
+
+// delivered says whether postfix delivers root@<host name> on this host:
+// mydestination gets the name, or main.cf lists it there anyway — a host
+// that took localhost.localdomain from the system's host name.
+func (u mailHostnameUse) delivered(c mailConfig) bool {
+	return u.local(c) || (u.domain == nil && u.site == nil && listedDestination(mailHostnameKey(c.Hostname)))
+}
+
+// listedDestination says whether main.cf lists the name in mydestination
+// whatever the host name is.
+func listedDestination(name string) bool {
+	return name == "localhost" || name == "localhost.localdomain"
+}
+
+// hostnameRecipientsMap is the regexp table smtpd_recipient_restrictions
+// reads while the host name is a local destination (main.cf).
+const hostnameRecipientsMap = "hostname_recipients"
+
+// hostnameRecipients is that table: of the host name's local recipients,
+// outside clients — neither mynetworks nor signed in — reach the postmaster
+// alone (RFC 5321 wants one; dovecot's notices name it); the rest is
+// refused before reject_unlisted_recipient, so that root, the system's
+// aliases (info@, sales@ and abuse@ go to root on EL) and the accounts'
+// logins take no mail from the internet and answer alike whether they
+// exist or not. Up to 0.9.15 postfix refused them all as relaying. The
+// host's own mail — sendmail, cron, a program on 127.0.0.1 — passes before
+// the table (pickup knows no smtpd restrictions; permit_mynetworks). A
+// pattern, not a domain key: postfix's access tables match a domain's
+// subdomains too (parent_domain_matches_subdomains), and an account's mail
+// domain below the host name would be refused. Postfix compares regexp
+// tables without regard to case.
+func hostnameRecipients(hostname string, local bool) string {
+	h := mailHostnameKey(hostname)
+	if !local || h == "" {
+		return "# The host name is not a local destination of its own (mydestination): main.cf reads no table here.\n"
+	}
+	q := regexp.QuoteMeta(h)
+	return "# The host name is a local destination (mydestination) for the host's own mail to root;\n" +
+		"# from outside, its local recipients take none but the postmaster's.\n" +
+		"/^postmaster@" + q + "$/ DUNNO\n" +
+		"/@" + q + "$/ REJECT\n"
 }
 
 // what names it for the log and the doctor.
@@ -141,9 +186,12 @@ func (s *Server) followMailHostname(ctx context.Context) {
 	}
 	// The render's own lines say "mail: …" already.
 	logf := func(format string, args ...any) { s.log.Info(fmt.Sprintf(format, args...)) }
-	if want {
-		logf("mail: %s becomes a local destination: system mail to root@%s is delivered on this host (mydestination); the mail configuration is applied again", c.Hostname, c.Hostname)
-	} else {
+	switch {
+	case want:
+		logf("mail: %s becomes a local destination: system mail to root@%s is delivered on this host (mydestination), mail from outside to its local recipients is refused but the postmaster's; the mail configuration is applied again", c.Hostname, c.Hostname)
+	case use.delivered(c):
+		logf("mail: %s is in mydestination already (main.cf lists it): system mail to root@%s is delivered on this host; the mail configuration is applied again", c.Hostname, c.Hostname)
+	default:
 		logf("mail: %s is %s: it leaves mydestination, its mail goes where the domain's goes; the mail configuration is applied again", c.Hostname, use.what())
 	}
 	if err := s.applyMailConfig(ctx, logf, false); err != nil && !mailConfigApplied(err) {
@@ -155,8 +203,10 @@ func (s *Server) followMailHostname(ctx context.Context) {
 // installed: where the mail the host's programs send to root — cron's,
 // unattended-upgrades', smartd's — goes, which postfix addresses to root@
 // the host name (myorigin). A warning only where this very server refuses
-// it: the host name is a mail domain of the panel that has no mailbox, alias
-// or catch-all for root.
+// it or sends it back to itself: the host name is a mail domain of the panel
+// that has no mailbox, alias or catch-all for root, or one that is disabled
+// — in no map, so postfix sends root's mail by SMTP to the name's MX, this
+// host while the domain's DNS still points here ("loops back to myself").
 func (s *Server) mailRootCheck(ctx context.Context, c mailConfig) *apitypes.Check {
 	const name = "mail to root"
 	use, err := s.mailHostnameUse(ctx, c)
@@ -166,9 +216,11 @@ func (s *Server) mailRootCheck(ctx context.Context, c mailConfig) *apitypes.Chec
 	addr := "root@" + c.Hostname
 	var out apitypes.Check
 	switch {
-	case use.local(c):
+	case use.delivered(c):
 		out = check(name, "ok", fmt.Sprintf("%s is delivered on this host (mydestination): /etc/aliases, then /var/mail/root", addr))
-	case use.domain != nil && use.domain.Active && !use.domain.SendOnly:
+	case use.domain != nil && !use.domain.Active && !use.domain.SendOnly:
+		out = check(name, "warn", fmt.Sprintf("system mail to root (cron, unattended upgrades) goes to %s, and the mail domain %s is disabled, in no map of postfix: it goes by SMTP to the MX of %s and bounces as a loop while that MX is this host; mp mail domain set %s --active true takes it here again", addr, use.domain.Name, use.domain.Name, use.domain.Name))
+	case use.domain != nil && !use.domain.SendOnly:
 		taker, err := s.mailAddressTaker(ctx, use.domain, "root")
 		switch {
 		case err != nil:
