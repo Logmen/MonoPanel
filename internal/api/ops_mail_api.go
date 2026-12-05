@@ -236,7 +236,7 @@ func (s *Server) registerMail() {
 		defer cancel()
 		if c.Installed {
 			if err := s.applyMailRequest(ctx); err != nil {
-				return nil, huma.Error502BadGateway(err.Error())
+				return nil, mailApplyError(err)
 			}
 			if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
 				s.applyFirewall(ctx) //nolint:errcheck // порты — не повод отказать в сохранении настроек
@@ -330,7 +330,7 @@ func (s *Server) registerMail() {
 		ctx, cancel := nginxRequestContext(ctx)
 		defer cancel()
 		if err := s.applyMailRequest(ctx); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+			return nil, mailApplyError(err)
 		}
 		d.Login = owner.Login
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.domain.create", Target: name, IP: requestInfo(ctx).IP})
@@ -360,7 +360,7 @@ func (s *Server) registerMail() {
 		ctx, cancel := nginxRequestContext(ctx)
 		defer cancel()
 		if err := s.applyMailRequest(ctx); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+			return nil, mailApplyError(err)
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.domain.delete", Target: d.Name, IP: requestInfo(ctx).IP})
 		return nil, nil
@@ -409,7 +409,7 @@ func (s *Server) registerMail() {
 		ctx, cancel := nginxRequestContext(ctx)
 		defer cancel()
 		if err := s.applyMailRequest(ctx); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+			return nil, mailApplyError(err)
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.domain.update", Target: d.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"active": d.Active, "lenient": d.Lenient, "send_only": d.SendOnly}})
 		return &mailDomainOutput{Status: http.StatusOK, Body: d}, nil
@@ -446,7 +446,7 @@ func (s *Server) registerMail() {
 		ctx, cancel := nginxRequestContext(ctx)
 		defer cancel()
 		if err := s.applyMailRequest(ctx); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+			return nil, mailApplyError(err)
 		}
 		// The old key file goes once opendkim signs with the new one: removed
 		// before, it left the KeyTable naming a file that was not there, and
@@ -542,7 +542,7 @@ func (s *Server) registerMail() {
 		ctx, cancel := nginxRequestContext(ctx)
 		defer cancel()
 		if err := s.applyMailRequest(ctx); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+			return nil, mailApplyError(err)
 		}
 		b.Domain = d.Name
 		c := s.loadMailConfig(ctx)
@@ -599,7 +599,7 @@ func (s *Server) registerMail() {
 		ctx, cancel := nginxRequestContext(ctx)
 		defer cancel()
 		if err := s.applyMailRequest(ctx); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+			return nil, mailApplyError(err)
 		}
 		out := &mailboxOutput{Status: http.StatusOK, Body: apitypes.MailboxResponse{Mailbox: b}}
 		if generated {
@@ -635,7 +635,7 @@ func (s *Server) registerMail() {
 		ctx, cancel := nginxRequestContext(ctx)
 		defer cancel()
 		if err := s.applyMailRequest(ctx); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+			return nil, mailApplyError(err)
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.mailbox.delete", Target: b.Address, IP: requestInfo(ctx).IP, Details: map[string]any{"purge": in.Purge}})
 		return nil, nil
@@ -702,7 +702,7 @@ func (s *Server) registerMail() {
 		ctx, cancel := nginxRequestContext(ctx)
 		defer cancel()
 		if err := s.applyMailRequest(ctx); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+			return nil, mailApplyError(err)
 		}
 		a.Domain, a.Address = d.Name, source+"@"+d.Name
 		if source == "@" {
@@ -736,7 +736,7 @@ func (s *Server) registerMail() {
 		ctx, cancel := nginxRequestContext(ctx)
 		defer cancel()
 		if err := s.applyMailRequest(ctx); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+			return nil, mailApplyError(err)
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.alias.delete", Target: a.Address, IP: requestInfo(ctx).IP})
 		return nil, nil

@@ -301,7 +301,7 @@ func TestWebmailPortReloadRefused(t *testing.T) {
 	port := func() int { return f.s.loadMailConfig(f.ctx).WebmailPort }
 
 	f.refuseNginx(applying(":8444 ssl"))
-	got := f.detail(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 8444}, http.StatusBadGateway)
+	got := f.detail(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 8444}, http.StatusUnprocessableEntity)
 	if !strings.HasPrefix(got, "nginx did not take the webmail's server block on port 8444 on reload, although nginx -t passed (previous version restored") ||
 		!strings.Contains(got, agent.NginxKeptConfig) || !strings.HasSuffix(got, "; the mail settings name port 2096 again, the port the webmail is on") {
 		t.Errorf("answer: %q", got)
@@ -317,7 +317,7 @@ func TestWebmailPortReloadRefused(t *testing.T) {
 
 	// The master refuses the previous block as well.
 	f.refuseNginx(every)
-	got = f.detail(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 8444}, http.StatusBadGateway)
+	got = f.detail(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 8444}, http.StatusUnprocessableEntity)
 	if !strings.Contains(got, "; the previous version is back in place, but nginx did not take that reload either") || !strings.HasSuffix(got, "port 2096 again, the port the webmail is on") || strings.Contains(got, "restored") {
 		t.Errorf("answer: %q", got)
 	}
@@ -328,7 +328,7 @@ func TestWebmailPortReloadRefused(t *testing.T) {
 	// The port switched off, and the master does not take the configuration
 	// without the block: it goes back, and so does its port.
 	f.refuseNginx(removing)
-	got = f.detail(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 0}, http.StatusBadGateway)
+	got = f.detail(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 0}, http.StatusUnprocessableEntity)
 	if !strings.HasPrefix(got, "nginx did not take the configuration without the webmail's server block (previous version restored") || !strings.HasSuffix(got, "port 2096 again, the port the webmail is on") {
 		t.Errorf("answer: %q", got)
 	}
@@ -349,7 +349,7 @@ func TestWebmailPortReloadRefused(t *testing.T) {
 		}
 		return true
 	})
-	got = f.detail(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 2098}, http.StatusBadGateway)
+	got = f.detail(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 2098}, http.StatusUnprocessableEntity)
 	if !strings.Contains(got, "(previous version restored") || strings.Contains(got, "again") {
 		t.Errorf("answer: %q", got)
 	}
@@ -364,7 +364,7 @@ func TestWebmailPortReloadRefused(t *testing.T) {
 	f.call(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 0}, http.StatusOK, nil)
 	f.hostFiles(map[string][]byte{})
 	f.refuseNginx(applying(":2097 ssl"))
-	got = f.detail(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 2097}, http.StatusBadGateway)
+	got = f.detail(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 2097}, http.StatusUnprocessableEntity)
 	if !strings.Contains(got, "(previous version restored") || !strings.HasSuffix(got, "; the mail settings name no webmail port again: the webmail is on none") {
 		t.Errorf("answer: %q", got)
 	}
@@ -374,7 +374,7 @@ func TestWebmailPortReloadRefused(t *testing.T) {
 
 	// It cannot go: the settings name the port of the block in the file.
 	f.agent.Fail["/v1/paths/remove"] = "remove: input/output error"
-	got = f.detail(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 2097}, http.StatusBadGateway)
+	got = f.detail(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 2097}, http.StatusUnprocessableEntity)
 	delete(f.agent.Fail, "/v1/paths/remove")
 	if !strings.Contains(got, ", and putting the previous version back failed: the new server block (port 2097) is still in place") || strings.Contains(got, "restored") || strings.Contains(got, "again") {
 		t.Errorf("answer: %q", got)
@@ -397,6 +397,32 @@ func TestWebmailPortClientGone(t *testing.T) {
 		got, _ := f.agent.File(block)
 		return got == old && f.s.loadMailConfig(f.ctx).WebmailPort == 2096
 	})
+
+	// A write the agent gives no answer to is the agent's (502), not a
+	// refusal whose outcome is known (422), and nothing goes back blindly.
+	was := nginxRequestTimeout
+	nginxRequestTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { nginxRequestTimeout = was })
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	f.agent.SetBefore(func(p string, body []byte) {
+		if applying(":2097 ssl")(p, body) {
+			select {
+			case <-release:
+			case <-time.After(5 * time.Second):
+			}
+		}
+	})
+	sets := len(f.agent.ConfigSets())
+	got := f.detail(http.MethodPut, "/mail/settings", map[string]any{"webmail_port": 2097}, http.StatusBadGateway)
+	if !strings.HasPrefix(got, "the agent gave no answer to the write of the webmail's server block (") || strings.Contains(got, "restored") || strings.Contains(got, "again") {
+		t.Errorf("answer: %q", got)
+	}
+	for _, set := range f.agent.ConfigSets()[sets:] {
+		if set.Origin == "mail:webmail:restore" {
+			t.Errorf("put back blindly: %+v", set)
+		}
+	}
 }
 
 // A mail change of a request runs to its end once the client left — the

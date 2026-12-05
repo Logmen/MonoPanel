@@ -445,6 +445,20 @@ func (s *Server) applyMailRequest(ctx context.Context) error {
 	return s.renderMail(ctx, nil, false, true)
 }
 
+// mailApplyError is a request's answer to an applyMailRequest that failed.
+// One whose outcome the panel knows — nginx did not take the webmail's
+// block on its port, and what the file holds now is known (422,
+// nginxNotTaken) — keeps its status, as the same refusal does in the site's
+// directives and the trusted proxies; the rest is the agent's or a
+// service's (502).
+func mailApplyError(err error) error {
+	var se huma.StatusError
+	if errors.As(err, &se) {
+		return huma.NewError(se.GetStatus(), err.Error())
+	}
+	return huma.Error502BadGateway(err.Error())
+}
+
 // applyMailConfig is applyMail with a say in whether the services are reloaded
 // even though no file changed — which is what a renewed certificate needs: the
 // paths in main.cf stay the same while the file behind them is new.
