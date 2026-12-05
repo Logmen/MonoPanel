@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"monopanel/internal/agent"
 	"monopanel/internal/agent/confcheck"
@@ -283,6 +284,39 @@ func TestFPMControlTimeout(t *testing.T) {
 	// One in a pool is no master's setting; without [global] the line goes first.
 	if out, _ := fpmControl("pid = /run/php/x.pid\n[www]\nprocess_control_timeout = 5s\n"); out != controlLines+"pid = /run/php/x.pid\n[www]\nprocess_control_timeout = 5s\n" {
 		t.Errorf("fpmControl of a file without [global]: %q", out)
+	}
+}
+
+// The process_control_timeout a master reads, as php-fpm reads it: the
+// master's last line, in seconds or with php-fpm's suffixes; 0 without
+// one, and none known for what php-fpm refuses or expands.
+func TestFPMControlTimeoutOf(t *testing.T) {
+	stock := strings.Replace(debianStockConf, "[global]\n", "[global]\n"+controlLines, 1)
+	for _, c := range []struct {
+		conf string
+		want time.Duration
+		ok   bool
+	}{
+		{stock, 30 * time.Second, true},
+		{debianStockConf, 0, true}, // ";process_control_timeout = 0" is a comment
+		{"[global]\nprocess_control_timeout = 90\n", 90 * time.Second, true},
+		{"process_control_timeout=2m\n[www]\nlisten = /run/x.sock\n", 2 * time.Minute, true},
+		{"[global]\nPROCESS_CONTROL_TIMEOUT = 1h ; an hour\n", time.Hour, true},
+		{"[global]\nprocess_control_timeout = \"1d\"\n", 24 * time.Hour, true},
+		{"[global]\nprocess_control_timeout = '45 s'\n", 45 * time.Second, true},
+		{"[global]\nprocess_control_timeout = 10s\nprocess_control_timeout = 60s\n", time.Minute, true},
+		// A pool's line is no master's setting.
+		{"[global]\npid = /run/x.pid\n[www]\nprocess_control_timeout = 60s\n", 0, true},
+		{"[global]\nprocess_control_timeout = 10s\n[global]\nprocess_control_timeout = 20s\n", 20 * time.Second, true},
+		{"[global]\nprocess_control_timeout = ${FPM_PCT}\n", 0, false},
+		{"[global]\nprocess_control_timeout = 30S\n", 0, false},
+		{"[global]\nprocess_control_timeout = -5\n", 0, false},
+		{"[global]\nprocess_control_timeout =\n", 0, false},
+		{"[global]\nprocess_control_timeout = \"30s\n", 0, false},
+	} {
+		if got, ok := fpmControlTimeoutOf(c.conf); got != c.want || ok != c.ok {
+			t.Errorf("fpmControlTimeoutOf(%q) = %s, %v; want %s, %v", c.conf, got, ok, c.want, c.ok)
+		}
 	}
 }
 

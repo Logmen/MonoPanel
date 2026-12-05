@@ -21,6 +21,7 @@ func TestStackUpgradeCommands(t *testing.T) {
 			{"name": "memcached", "installed": true, "version": "1.6.24-1ubuntu0.3", "kind": "tool"},
 			{"name": "apache", "installed": true, "version": "2.4.58-1ubuntu8.9", "kind": "web", "instances": map[string]any{"running": 2, "total": 2, "replaced": 1}},
 			{"name": "fail2ban", "installed": true, "version": "1.0.2-3ubuntu0.1", "kind": "security", "service": map[string]any{"unit": "fail2ban.service", "active_state": "active", "binary_replaced": true}},
+			{"name": "php-8.4", "installed": true, "version": "8.4.28-1", "kind": "php", "service": map[string]any{"unit": "php8.4-fpm.service", "active_state": "active", "binary_replaced": true}},
 		}},
 		"POST /stack/upgrade":     {status: http.StatusAccepted, body: map[string]any{"job_id": 42}},
 		"GET /stack/auto-upgrade": {body: auto},
@@ -31,11 +32,13 @@ func TestStackUpgradeCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An Apache on the binary the distribution's upgrade replaced: the
-	// upgrade restarts it, with nothing to install. fail2ban on a Python
-	// the distribution upgraded is none of the upgrade's: a restart by hand.
+	// upgrade restarts it, with nothing to install; a php-fpm it reloads.
+	// fail2ban on a Python the distribution upgraded is none of the
+	// upgrade's: a restart by hand.
 	for _, want := range []string{"UPDATE", "→ 1.30.7-1~noble (nginx.org)", "→ 8.4.7-7-1.noble", "updates wait: mp stack upgrade (nginx, PHP, Apache), or the daily upgrade at 04:00 installs them\n", "mp stack upgrade db (the server restarts)",
 		"2 of 2 running · on a replaced binary", "apache runs a binary an upgrade replaced: mp stack upgrade apache restarts it after checking the configuration\n",
-		"fail2ban runs a binary an upgrade replaced: the new version takes effect after systemctl restart fail2ban.service\n"} {
+		"fail2ban runs a binary an upgrade replaced: the new version takes effect after systemctl restart fail2ban.service\n",
+		"php-8.4 runs a binary an upgrade replaced: mp stack upgrade php reloads it after php-fpm -t — its master takes up the new binary once the running requests have finished (for up to process_control_timeout)\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("stack list lacks %q:\n%s", want, out)
 		}

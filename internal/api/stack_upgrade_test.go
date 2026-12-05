@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -72,9 +73,10 @@ func component(t *testing.T, comps []apitypes.StackComponent, name string) apity
 
 // What the repositories offer shows on the stack list; mp stack upgrade
 // installs it — nginx, then the PHP branches —, checks the configuration
-// with the new binaries, reloads nginx (nginx.org's package upgraded the
-// running binary itself) and restarts php-fpm; the database server is no
-// part of it. The record and the PHP branch's version follow.
+// with the new binaries and reloads nginx (nginx.org's package upgraded the
+// running binary itself) and php-fpm, whose package did not restart it here
+// (the reload has its master execute the new binary); the database server
+// is no part of it. The record and the PHP branch's version follow.
 func TestStackUpgradeUpgradesAndReloads(t *testing.T) {
 	f := newSiteFixture(t)
 	f.agent.PackageVersions = map[string]string{"nginx": "1.30.5-1~trixie", "php8.4-fpm": "8.4.27-1", "php8.4-common": "8.4.27-1", "percona-server-server": "8.4.6-6-1.trixie"}
@@ -122,7 +124,7 @@ func TestStackUpgradeUpgradesAndReloads(t *testing.T) {
 		"check /usr/sbin/nginx reload nginx.service",
 		"check /usr/sbin/php-fpm8.4",
 		"pkg upgrade php8.4-fpm php8.4-common",
-		"check /usr/sbin/php-fpm8.4 restart php8.4-fpm.service",
+		"check /usr/sbin/php-fpm8.4 reload php8.4-fpm.service",
 	}
 	if got := withoutCandidates(trace); !slices.Equal(got, want) {
 		t.Fatalf("upgrade:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -132,7 +134,7 @@ func TestStackUpgradeUpgradesAndReloads(t *testing.T) {
 	}
 	full, _ := f.db.GetJob(f.ctx, job.ID)
 	for _, line := range []string{"nginx: nginx 1.30.5-1~trixie → 1.30.7-1~trixie from nginx.org", "php-8.4: php8.4-fpm 8.4.27-1 → 8.4.28-1 from packages.sury.org (2 packages)",
-		"the configuration is valid with the new nginx; nginx.service reloaded", "php-fpm -t passed with the new PHP 8.4; restarted"} {
+		"the configuration is valid with the new nginx; nginx.service reloaded", "php-fpm -t passed with the new PHP 8.4; reloaded: its master executes php-fpm anew once the requests that run have finished"} {
 		if !strings.Contains(full.Log, line) {
 			t.Errorf("the job's log lacks %q:\n%s", line, full.Log)
 		}
@@ -198,8 +200,10 @@ func TestStackUpgradeRecordsThePHPPackageAlone(t *testing.T) {
 }
 
 // A service still on the binary an upgrade replaced is restarted, not
-// reloaded: the reload would keep the old code running. That holds for one
-// the distribution's upgrades left there too, with nothing to install.
+// reloaded: nginx's reload would keep the old code running. php-fpm's does
+// not — its master executes the new binary on it —, and it is reloaded.
+// That holds for one the distribution's upgrades left there too, with
+// nothing to install.
 func TestStackUpgradeRestartsAReplacedBinary(t *testing.T) {
 	f := newSiteFixture(t)
 	f.agent.SetUpgrades(map[string]osprofile.Candidate{"nginx": {Version: "1.30.7-1~trixie"}})
@@ -220,14 +224,259 @@ func TestStackUpgradeRestartsAReplacedBinary(t *testing.T) {
 	if job := f.stackJob(t, http.MethodPost, "/stack/upgrade", map[string]any{"component": "php"}); job.Status != store.JobDone {
 		t.Fatalf("php: %s %s", job.Status, job.Error)
 	}
-	if got, want := withoutCandidates(upgradeTrace(f, from)), []string{"pkg update-index", "check /usr/sbin/php-fpm8.4 restart php8.4-fpm.service"}; !slices.Equal(got, want) {
+	if got, want := withoutCandidates(upgradeTrace(f, from)), []string{"pkg update-index", "check /usr/sbin/php-fpm8.4 reload php8.4-fpm.service"}; !slices.Equal(got, want) {
 		t.Fatalf("php-fpm on its old binary, nothing to install:\n%s", strings.Join(got, "\n"))
+	}
+	if f.agent.RunsReplacedBinary("php8.4-fpm.service") {
+		t.Fatal("php-fpm still runs the old binary")
 	}
 	// And nothing at all when nothing changed.
 	from = len(f.agent.Calls())
 	f.stackJob(t, http.MethodPost, "/stack/upgrade", map[string]any{})
 	if got := withoutCandidates(upgradeTrace(f, from)); !slices.Equal(got, []string{"pkg update-index"}) {
 		t.Fatalf("nothing to do:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// php-fpm after an upgrade: every restart cuts the requests that run, and
+// the packages restart it themselves (Debian's postinst and trigger, Remi's
+// trigger). One its package started during the upgrade runs the new
+// php-fpm and is left as it is; the others are reloaded after php-fpm -t,
+// which has the master execute the new binary once its requests finished
+// (for up to the branch's process_control_timeout) — and restarted only
+// when the reload did not get it there in that time, or took it down, also
+// as the new master started. A master that may still be letting a long
+// request finish is not restarted in the middle of it.
+func TestStackUpgradeSettlesPHPWithoutASecondRestart(t *testing.T) {
+	const unit, confPath = "php8.4-fpm.service", "/etc/php/8.4/fpm/php-fpm.conf"
+	type hooks struct {
+		upgrade, reload, restart func(a *agenttest.Agent)
+		// polled is called at every status read of the unit after the
+		// reload, n counting from 1.
+		polled func(a *agenttest.Agent, n int)
+	}
+	for _, c := range []struct {
+		name string
+		// control is the branch's process_control_timeout line ("30s"
+		// when empty, the panel's), "-" for a php-fpm.conf the panel
+		// cannot read.
+		control string
+		setup   func(f *siteFixture)
+		hooks   hooks
+		settle  []string // what comes after the package step
+		log     string
+		// maxPolls bounds the status reads between the reload and the
+		// restart; replaced is that php-fpm is left on its old binary.
+		maxPolls int
+		replaced bool
+	}{
+		{name: "the package restarted it", hooks: hooks{upgrade: func(a *agenttest.Agent) { a.SetActiveSince(unit, time.Now()) }},
+			log: unit + ": its package restarted it during the upgrade with the new php-fpm; not restarted again"},
+		{name: "the package restarted it before replacing the binary", hooks: hooks{upgrade: func(a *agenttest.Agent) {
+			a.SetActiveSince(unit, time.Now())
+			a.SetBinaryReplaced(unit)
+		}}, settle: []string{"check /usr/sbin/php-fpm8.4 reload " + unit},
+			log: unit + ": php-fpm -t passed with the new PHP 8.4; reloaded: its master let the requests that ran finish (process_control_timeout 30s) and runs the new php-fpm"},
+		{name: "its state before the upgrade unknown", setup: func(f *siteFixture) { f.agent.SetServiceFails(unit+" status", "Failed to connect to bus") },
+			hooks: hooks{upgrade: func(a *agenttest.Agent) {
+				a.SetServiceFails(unit+" status", "")
+				a.SetActiveSince(unit, time.Now())
+			}}, settle: []string{"check /usr/sbin/php-fpm8.4 reload " + unit}, log: "reloaded: its master executes php-fpm anew once the requests that run have finished (process_control_timeout 30s)"},
+		{name: "not restarted by its package", settle: []string{"check /usr/sbin/php-fpm8.4 reload " + unit},
+			log: unit + ": php-fpm -t passed with the new PHP 8.4; reloaded: its master executes php-fpm anew once the requests that run have finished (process_control_timeout 30s)"},
+		{name: "a reload that does not execute the new binary", control: "1s", setup: func(f *siteFixture) {
+			f.agent.SetBinaryReplaced(unit)
+			f.agent.ReloadKeepsBinary = map[string]bool{unit: true}
+		}, settle: []string{"check /usr/sbin/php-fpm8.4 reload " + unit, "check /usr/sbin/php-fpm8.4 restart " + unit},
+			log: unit + ": php-fpm -t passed with the new PHP 8.4; restarted: its master still ran the replaced binary 1s after the reload (process_control_timeout 1s)"},
+		{name: "a master that executes the new binary once its requests finished", control: "10s", setup: func(f *siteFixture) {
+			f.agent.SetBinaryReplaced(unit)
+			f.agent.ReloadKeepsBinary = map[string]bool{unit: true}
+		}, hooks: hooks{polled: func(a *agenttest.Agent, n int) {
+			if n == 3 {
+				a.ClearBinaryReplaced(unit)
+			}
+		}}, settle: []string{"check /usr/sbin/php-fpm8.4 reload " + unit}, log: "reloaded: its master let the requests that ran finish (process_control_timeout 10s) and runs the new php-fpm"},
+		{name: "a master still reloading at first", control: "10s", setup: func(f *siteFixture) {
+			f.agent.SetBinaryReplaced(unit)
+		}, hooks: hooks{polled: func(a *agenttest.Agent, n int) {
+			switch n {
+			case 1:
+				a.SetActiveState(unit, "reloading")
+			case 2:
+				a.SetActiveState(unit, "")
+			}
+		}}, settle: []string{"check /usr/sbin/php-fpm8.4 reload " + unit}, log: "reloaded: its master let the requests that ran finish"},
+		// Down ends the wait at once: the branch's sites are without PHP
+		// until the restart.
+		{name: "a reload that took it down", hooks: hooks{
+			reload:  func(a *agenttest.Agent) { a.SetActiveState(unit, "failed") },
+			restart: func(a *agenttest.Agent) { a.SetActiveState(unit, "") },
+		}, settle: []string{"check /usr/sbin/php-fpm8.4 reload " + unit, "check /usr/sbin/php-fpm8.4 restart " + unit},
+			log: unit + ": php-fpm -t passed with the new PHP 8.4; restarted: the reload left it failed", maxPolls: 1},
+		// The new image can still fail as it starts, after the master
+		// executed it: the reload counts once it stayed up a while.
+		{name: "a new master that fails as it starts", setup: func(f *siteFixture) {
+			f.agent.SetBinaryReplaced(unit)
+			f.s.fpmReexecSettle = 3 * time.Second
+		}, hooks: hooks{
+			polled: func(a *agenttest.Agent, n int) {
+				if n == 2 {
+					a.SetActiveState(unit, "failed")
+				}
+			},
+			restart: func(a *agenttest.Agent) { a.SetActiveState(unit, "") },
+		}, settle: []string{"check /usr/sbin/php-fpm8.4 reload " + unit, "check /usr/sbin/php-fpm8.4 restart " + unit},
+			log: unit + ": php-fpm -t passed with the new PHP 8.4; restarted: the reload left it failed", maxPolls: 2},
+		{name: "a new master that systemd started again", setup: func(f *siteFixture) {
+			f.agent.SetBinaryReplaced(unit)
+			f.s.fpmReexecSettle = 3 * time.Second
+		}, hooks: hooks{polled: func(a *agenttest.Agent, n int) {
+			if n == 2 {
+				a.SetActiveSince(unit, time.Now())
+			}
+		}}, settle: []string{"check /usr/sbin/php-fpm8.4 reload " + unit},
+			log: unit + ": php-fpm -t passed with the new PHP 8.4; reloaded, but the new master stopped and systemd started php-fpm again, which cut the requests that ran (journalctl -u " + unit + ")"},
+		// A process_control_timeout longer than the stack upgrade waits
+		// for, or one it cannot tell: the master may still be letting a
+		// request finish, and a restart would cut it.
+		{name: "a longer process_control_timeout than the wait", control: "10m", setup: func(f *siteFixture) {
+			f.agent.SetBinaryReplaced(unit)
+			f.agent.ReloadKeepsBinary = map[string]bool{unit: true}
+			f.s.fpmReexecCap = time.Second
+		}, settle: []string{"check /usr/sbin/php-fpm8.4 reload " + unit}, replaced: true,
+			log: "warning: " + unit + ": its master still runs the replaced binary 1s after the reload, letting the requests that run finish (process_control_timeout 10m0s); not restarted"},
+		{name: "a process_control_timeout not known", control: "-", setup: func(f *siteFixture) {
+			f.agent.SetBinaryReplaced(unit)
+			f.agent.ReloadKeepsBinary = map[string]bool{unit: true}
+			f.s.fpmReexecCap = time.Second
+		}, settle: []string{"check /usr/sbin/php-fpm8.4 reload " + unit}, replaced: true,
+			log: "(process_control_timeout not known: " + confPath + " could not be read); not restarted"},
+		{name: "down after its package's restart", hooks: hooks{
+			upgrade: func(a *agenttest.Agent) { a.SetActiveState(unit, "failed") },
+			restart: func(a *agenttest.Agent) { a.SetActiveState(unit, "") },
+		}, settle: []string{"check /usr/sbin/php-fpm8.4 restart " + unit},
+			log: unit + ": php-fpm -t passed with the new PHP 8.4; started again: it stopped during the upgrade"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newSiteFixture(t)
+			f.agent.PackageVersions = map[string]string{"php8.4-fpm": "8.4.27-1"}
+			f.agent.SetUpgrades(map[string]osprofile.Candidate{"php8.4-fpm": {Version: "8.4.28-1", Origin: "packages.sury.org"}})
+			f.agent.SetActiveSince(unit, time.Now().Add(-time.Hour))
+			switch c.control {
+			case "-":
+			case "":
+				f.agent.ReadFile[confPath] = fpmConfWithControl("30s")
+			default:
+				f.agent.ReadFile[confPath] = fpmConfWithControl(c.control)
+			}
+			if c.setup != nil {
+				c.setup(f)
+			}
+			var mu sync.Mutex
+			reloaded, polls, pollsAtRestart := false, 0, -1
+			f.agent.SetBefore(func(p string, body []byte) {
+				mu.Lock()
+				defer mu.Unlock()
+				run := func(h func(a *agenttest.Agent)) {
+					if h != nil {
+						h(f.agent)
+					}
+				}
+				switch p {
+				case "/v1/pkg":
+					var req agent.PkgRequest
+					if json.Unmarshal(body, &req) == nil && req.Action == "upgrade" {
+						run(c.hooks.upgrade)
+					}
+				case "/v1/config/apply":
+					var req agent.ApplyConfigSetRequest
+					if json.Unmarshal(body, &req) != nil {
+						return
+					}
+					if slices.Contains(req.Reload, unit) {
+						reloaded = true
+						run(c.hooks.reload)
+					}
+					if slices.Contains(req.Restart, unit) {
+						if pollsAtRestart < 0 {
+							pollsAtRestart = polls
+						}
+						run(c.hooks.restart)
+					}
+				case "/v1/service":
+					var req agent.ServiceRequest
+					if json.Unmarshal(body, &req) == nil && req.Unit == unit && req.Action == "status" && reloaded {
+						polls++
+						if c.hooks.polled != nil {
+							c.hooks.polled(f.agent, polls)
+						}
+					}
+				}
+			})
+			t.Cleanup(func() { f.agent.SetBefore(nil) })
+			from := len(f.agent.Calls())
+			job := f.stackJob(t, http.MethodPost, "/stack/upgrade", map[string]any{"component": "php"})
+			if job.Status != store.JobDone {
+				t.Fatalf("php: %s %s\n%s", job.Status, job.Error, job.Log)
+			}
+			want := append([]string{"pkg update-index", "check /usr/sbin/php-fpm8.4", "pkg upgrade php8.4-fpm"}, c.settle...)
+			if got := withoutCandidates(upgradeTrace(f, from)); !slices.Equal(got, want) {
+				t.Fatalf("upgrade:\n%s\nwant:\n%s\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"), job.Log)
+			}
+			if !strings.Contains(job.Log, c.log) {
+				t.Errorf("the job's log lacks %q:\n%s", c.log, job.Log)
+			}
+			mu.Lock()
+			if c.maxPolls > 0 && pollsAtRestart > c.maxPolls {
+				t.Errorf("restarted after %d looks at it since the reload, not within %d", pollsAtRestart, c.maxPolls)
+			}
+			mu.Unlock()
+			if f.agent.RunsReplacedBinary(unit) != c.replaced {
+				t.Errorf("php-fpm runs the replaced binary: %v", !c.replaced)
+			}
+			if row, _ := f.db.GetPHPVersion(f.ctx, "8.4"); row.PackageVersion != "8.4.28-1" {
+				t.Errorf("PHP 8.4 is recorded as %q", row.PackageVersion)
+			}
+		})
+	}
+}
+
+// fpmConfWithControl is a branch's php-fpm.conf with the
+// process_control_timeout line given.
+func fpmConfWithControl(control string) string {
+	return "[global]\npid = /run/php/php8.4-fpm.pid\nerror_log = /var/log/php8.4-fpm.log\nprocess_control_timeout = " + control + "\ninclude=/etc/php/8.4/fpm/pool.d/*.conf\n"
+}
+
+// The wait for a reloaded php-fpm's master follows the branch's own
+// process_control_timeout: a restart while the master still lets a
+// request finish within it would cut that request. Past the cap the panel
+// stops waiting and does not restart.
+func TestFPMReexecWait(t *testing.T) {
+	f := newSiteFixture(t)
+	f.s.fpmReexecMargin, f.s.fpmReexecCap = 10*time.Second, 2*time.Minute
+	l := phpLayout(f.s, "8.4")
+	for _, c := range []struct {
+		conf    string // "-" for none
+		wait    time.Duration
+		control string
+		patient bool
+	}{
+		{conf: fpmConfWithControl("30s"), wait: 40 * time.Second, control: "30s"},
+		{conf: fpmConfWithControl("90"), wait: 100 * time.Second, control: "1m30s"},
+		{conf: fpmConfWithControl("2m"), wait: 2 * time.Minute, control: "2m0s", patient: true},
+		{conf: fpmConfWithControl("1h"), wait: 2 * time.Minute, control: "1h0m0s", patient: true},
+		{conf: "[global]\npid = /run/php/php8.4-fpm.pid\n", wait: 10 * time.Second, control: "0, php-fpm's default"},
+		{conf: fpmConfWithControl("${PCT}"), wait: 2 * time.Minute, control: "not known", patient: true},
+		{conf: "-", wait: 2 * time.Minute, control: "not known: " + l.FPMConf + " could not be read", patient: true},
+	} {
+		delete(f.agent.ReadFile, l.FPMConf)
+		if c.conf != "-" {
+			f.agent.ReadFile[l.FPMConf] = c.conf
+		}
+		if wait, control, patient := f.s.fpmReexecWait(f.ctx, l); wait != c.wait || control != c.control || patient != c.patient {
+			t.Errorf("%q: %s, %q, patient %v; want %s, %q, %v", c.conf, wait, control, patient, c.wait, c.control, c.patient)
+		}
 	}
 }
 
@@ -242,7 +491,7 @@ func TestStackUpgradeFailedCheckReloadsNothing(t *testing.T) {
 		"/usr/sbin/php-fpm8.4": {Package: "php8.4-fpm", Output: "ERROR: [pool shop] unknown entry 'pm.max_spawn_rate'"},
 	}
 	job := f.stackJob(t, http.MethodPost, "/stack/upgrade", map[string]any{})
-	if job.Status != store.JobFailed || !strings.Contains(job.Error, "nginx was not reloaded and runs on as it was") || !strings.Contains(job.Error, "php-fpm was not restarted") {
+	if job.Status != store.JobFailed || !strings.Contains(job.Error, "nginx was not reloaded and runs on as it was") || !strings.Contains(job.Error, "php-fpm was not reloaded and runs on as it was") {
 		t.Fatalf("upgrade with a refused configuration: %s %s", job.Status, job.Error)
 	}
 	for _, unit := range []string{"nginx.service", "php8.4-fpm.service"} {
@@ -335,7 +584,7 @@ func TestStackUpgradeChecksBeforeUpgrading(t *testing.T) {
 	if job.Status != store.JobFailed || !strings.Contains(job.Error, "fails with the version that runs now") || !strings.Contains(job.Error, "cannot load certificate") || !strings.Contains(job.Error, "mp stack upgrade nginx") {
 		t.Fatalf("an nginx whose configuration fails now: %s %s", job.Status, job.Error)
 	}
-	want := []string{"pkg update-index", "check /usr/sbin/nginx", "check /usr/sbin/php-fpm8.4", "pkg upgrade php8.4-fpm", "check /usr/sbin/php-fpm8.4 restart php8.4-fpm.service"}
+	want := []string{"pkg update-index", "check /usr/sbin/nginx", "check /usr/sbin/php-fpm8.4", "pkg upgrade php8.4-fpm", "check /usr/sbin/php-fpm8.4 reload php8.4-fpm.service"}
 	if got := withoutCandidates(upgradeTrace(f, from)); !slices.Equal(got, want) {
 		t.Fatalf("nginx left out, PHP upgraded:\n%s", strings.Join(got, "\n"))
 	}
@@ -361,7 +610,7 @@ func TestStackUpgradeChecksBeforeUpgrading(t *testing.T) {
 			t.Fatalf("%s was upgraded on a configuration that fails: %v", comp, f.agent.Upgraded())
 		}
 	}
-	if f.agent.UnitAction("mysql.service") != "" || f.agent.UnitAction("php8.4-fpm.service") != "restart" {
+	if f.agent.UnitAction("mysql.service") != "" || f.agent.UnitAction("php8.4-fpm.service") != "reload" {
 		t.Fatalf("services touched: mysql %q, php-fpm %q", f.agent.UnitAction("mysql.service"), f.agent.UnitAction("php8.4-fpm.service"))
 	}
 }
@@ -603,6 +852,19 @@ func TestDoctorUpgradeLines(t *testing.T) {
 	if got := f.doctorCheck("service fail2ban.service"); !strings.HasPrefix(got, "warn: ") || !strings.HasSuffix(got, "; systemctl restart fail2ban.service") {
 		t.Errorf("fail2ban on a replaced binary: %q", got)
 	}
+	// php-fpm the upgrade reloads: its master executes the new binary.
+	row, err := f.db.GetPHPVersion(f.ctx, "8.4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.FPMService = "php8.4-fpm.service"
+	if err := f.db.UpsertPHPVersion(f.ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	f.agent.SetBinaryReplaced("php8.4-fpm.service")
+	if got := f.doctorCheck("service php8.4-fpm.service"); !strings.HasPrefix(got, "warn: ") || !strings.Contains(got, "runs only after a reload (its master executes the new binary") || !strings.Contains(got, "; mp stack upgrade php reloads it after php-fpm -t") {
+		t.Errorf("php-fpm on a replaced binary: %q", got)
+	}
 	if got := f.doctorCheck("service mysql.service"); !strings.Contains(got, "mp stack upgrade db restarts it") {
 		t.Errorf("the database server on a replaced binary: %q", got)
 	}
@@ -727,7 +989,7 @@ func TestDoctorKernelModules(t *testing.T) {
 }
 
 // On EL the branches are Remi's: their packages, their php-fpm -t, their
-// unit.
+// unit, reloaded as well.
 func TestStackUpgradeEL(t *testing.T) {
 	withOSRelease(t, "ID=almalinux\nVERSION_ID=9.6\nID_LIKE=\"rhel centos fedora\"\n")
 	f := newSiteFixture(t)
@@ -736,7 +998,7 @@ func TestStackUpgradeEL(t *testing.T) {
 	if job := f.stackJob(t, http.MethodPost, "/stack/upgrade", map[string]any{"component": "php"}); job.Status != store.JobDone {
 		t.Fatalf("php on EL: %s %s", job.Status, job.Error)
 	}
-	want := []string{"pkg update-index", "check /opt/remi/php84/root/usr/sbin/php-fpm", "pkg upgrade php84-php-fpm php84-php-common", "check /opt/remi/php84/root/usr/sbin/php-fpm restart php84-php-fpm.service"}
+	want := []string{"pkg update-index", "check /opt/remi/php84/root/usr/sbin/php-fpm", "pkg upgrade php84-php-fpm php84-php-common", "check /opt/remi/php84/root/usr/sbin/php-fpm reload php84-php-fpm.service"}
 	if got := withoutCandidates(upgradeTrace(f, from)); !slices.Equal(got, want) {
 		t.Fatalf("php on EL:\n%s", strings.Join(got, "\n"))
 	}

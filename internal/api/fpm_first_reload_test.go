@@ -547,16 +547,30 @@ func TestEveryReloadOfAPendingBranchWaits(t *testing.T) {
 		}
 	})
 	t.Run("stack upgrade", func(t *testing.T) {
+		// The reload that brings a master on the replaced binary onto the
+		// new one waits like any other.
 		f := newSiteFixture(t)
+		f.agent.SetBinaryReplaced(unit)
+		waited(t, f, "8.4", lastLog(f, "stack.upgrade"), func() {
+			if job := f.stackJob(t, http.MethodPost, "/stack/upgrade", map[string]any{"component": "php"}); job.Status != store.JobDone {
+				t.Fatalf("php: %s %s", job.Status, job.Error)
+			}
+		})
+		// The restart after a reload that left it there — for longer
+		// than the branch's process_control_timeout — waits for nothing
+		// more.
+		f.agent.ReadFile["/etc/php/8.4/fpm/php-fpm.conf"] = fpmConfWithControl("1s")
 		setFPMMark(t, f, "8.4", fpmControlPending)
 		load := &poolLoad{n: 1, busy: -1}
 		f.s.countPoolRequests = load.count
+		f.s.fpmFirstWait = 200 * time.Millisecond
 		f.agent.SetBinaryReplaced(unit)
-		if job := f.stackJob(t, http.MethodPost, "/stack/upgrade", map[string]any{"component": "php"}); job.Status != store.JobDone {
-			t.Fatalf("php: %s %s", job.Status, job.Error)
+		f.agent.ReloadKeepsBinary = map[string]bool{unit: true}
+		if job := f.stackJob(t, http.MethodPost, "/stack/upgrade", map[string]any{"component": "php"}); job.Status != store.JobDone || !strings.Contains(job.Log, "restarted: its master still ran the replaced binary") {
+			t.Fatalf("php: %s %s\n%s", job.Status, job.Error, job.Log)
 		}
-		if polls, _ := load.state(); polls != 0 || fpmMark(t, f, "8.4") != "yes" {
-			t.Fatalf("the restart after an upgrade waits (%d polls) or keeps the mark %q", polls, fpmMark(t, f, "8.4"))
+		if polls, _ := load.state(); fpmMark(t, f, "8.4") != "yes" || f.agent.RunsReplacedBinary(unit) {
+			t.Fatalf("after the restart (%d polls): mark %q, on the old binary %v", polls, fpmMark(t, f, "8.4"), f.agent.RunsReplacedBinary(unit))
 		}
 	})
 	t.Run("phpMyAdmin", func(t *testing.T) {
