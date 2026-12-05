@@ -489,8 +489,16 @@ func (s *Server) planPostconf(c *toolCall) (*toolPlan, error) {
 	return exactShapes(c, []string{"-m"})
 }
 
+// planNewaliases: the alias database of /etc/aliases, with no option at all
+// (-oA would have it write the database of any file, as root). A missing
+// /etc/aliases is made first (aliasesRun).
 func (s *Server) planNewaliases(c *toolCall) (*toolPlan, error) {
-	return exactShapes(c, []string{})
+	plan, err := exactShapes(c, []string{})
+	if err != nil {
+		return nil, err
+	}
+	plan.wrap = s.aliasesRun(plan.args)
+	return plan, nil
 }
 
 // valkeySocketRe is the socket of an account's Valkey instance

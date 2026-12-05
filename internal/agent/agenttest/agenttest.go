@@ -139,6 +139,10 @@ type Agent struct {
 	// MissingPackages are absent from every repository: "available" leaves
 	// them out and "query" reports them as not installed.
 	MissingPackages map[string]bool
+	// NotInstalled are packages the repositories carry that the host does
+	// not have yet: "query" reports them as not installed until an
+	// "install" names them (a fresh install of the mail server).
+	NotInstalled map[string]bool
 	// InstallFails makes "install" fail with the given output when the
 	// request names the package: a dependency no enabled repository carries.
 	InstallFails map[string]string
@@ -895,7 +899,7 @@ func (a *Agent) respond(path string, body []byte) any {
 		}
 		versions := map[string]string{}
 		for _, p := range req.Packages {
-			if !a.MissingPackages[p] {
+			if !a.MissingPackages[p] && (req.Action != "query" || !a.NotInstalled[p]) {
 				versions[p] = "1.0-test"
 				if v, ok := a.PackageVersions[p]; ok {
 					versions[p] = v
@@ -905,6 +909,7 @@ func (a *Agent) respond(path string, body []byte) any {
 		if req.Action == "install" {
 			for _, p := range req.Packages {
 				delete(a.MissingTools, p)
+				delete(a.NotInstalled, p)
 			}
 		}
 		out, ok := a.PkgOutput[req.Action]

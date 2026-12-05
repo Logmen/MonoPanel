@@ -386,6 +386,12 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	step(s.moveMailPolicy)
 	// Once on EL: smtpd reads the mail server's self-signed certificate.
 	step(s.refreshSELinuxMailTLS)
+	// /etc/aliases, which Debian's and Ubuntu's postfix did not make for
+	// the mail an earlier version installed, and its database.
+	step(s.refreshMailAliases)
+	// Once: the mail ports an earlier version opened in firewalld become
+	// the panel's, closed with a switch to localhost only.
+	step(s.adoptMailFirewalld)
 	step(s.refreshRepoSchemes)
 	// The MySQL repository's key of 2023, expired since 2025-10-22.
 	step(s.refreshRepoKeys)

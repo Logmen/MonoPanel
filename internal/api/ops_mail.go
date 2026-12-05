@@ -1435,10 +1435,11 @@ func (s *Server) mailWarnings(ctx context.Context, c mailConfig, tls string, pro
 	if outside := outsideMailPorts(c, probes); len(outside) > 0 {
 		out = append(out, "the settings say localhost only, yet "+strings.Join(outside, ", ")+" answer on "+s.outsideIP()+": mp service restart postfix and mp service restart dovecot")
 	}
-	// Localhost only, and firewalld still lets mail in: an older panel
-	// opened the ports without recording them (settingMailFirewalld), or
-	// an administrator did. Nothing answers there from outside; closing is
-	// the administrator's to decide.
+	// Localhost only, and firewalld still lets mail in: an administrator
+	// opened the ports — or a port this configuration does not open, which
+	// an earlier panel's install did (POP3 switched off since), stayed
+	// out of the record at its adoption (adoptMailFirewalld). Nothing
+	// answers there from outside; closing is the administrator's to decide.
 	if c.local() {
 		if open := s.firewalldMailOpen(ctx); len(open) > 0 {
 			args := "--remove-port=" + strings.Join(open, " --remove-port=")

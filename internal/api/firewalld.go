@@ -51,13 +51,42 @@ func (s *Server) firewalldAdd(ctx context.Context, ports ...string) (running boo
 // firewalldPort says whether a port ("443/udp") is open in firewalld now
 // (runtime) and for good (permanent). The two differ until a reload: an
 // admin's --permanent alone, or a port opened at runtime only, which the
-// next reload or reboot takes away.
+// next reload or reboot takes away. A query that fails counts as closed
+// here; what must not take a failure for a closed port asks
+// firewalldQueryPort (adoptMailFirewalld).
 func (s *Server) firewalldPort(ctx context.Context, port string) (runtime, permanent bool) {
-	query := func(args ...string) bool {
+	runtime, permanent, _ = s.firewalldQueryPort(ctx, port)
+	return runtime, permanent
+}
+
+// firewalldQueryPort is firewalldPort that tells a failed query from a
+// closed port: firewall-cmd answers 0 for open and 1 for closed; any other
+// exit code — firewalld busy or reloading, its D-Bus not answering — or an
+// agent that did not run it is the error, the port's side unknown.
+func (s *Server) firewalldQueryPort(ctx context.Context, port string) (runtime, permanent bool, err error) {
+	query := func(args ...string) (bool, error) {
 		res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "firewall-cmd", Args: args})
-		return err == nil && res.ExitCode == 0 // 0 yes, 1 no
+		switch {
+		case err != nil:
+			return false, err
+		case res.ExitCode == 0:
+			return true, nil
+		case res.ExitCode == 1:
+			return false, nil
+		}
+		if out := strings.TrimSpace(res.Output); out != "" {
+			return false, fmt.Errorf("firewall-cmd %s: exit code %d: %s", strings.Join(args, " "), res.ExitCode, out)
+		}
+		return false, fmt.Errorf("firewall-cmd %s: exit code %d", strings.Join(args, " "), res.ExitCode)
 	}
-	return query("-q", "--query-port="+port), query("-q", "--permanent", "--query-port="+port)
+	// Both are asked, as firewalldPort always did; the first failure is
+	// the one said.
+	runtime, err = query("-q", "--query-port="+port)
+	permanent, errPermanent := query("-q", "--permanent", "--query-port="+port)
+	if err == nil {
+		err = errPermanent
+	}
+	return runtime, permanent, err
 }
 
 // firewallCmd runs firewall-cmd; a non-zero exit is an error with its output.
@@ -132,9 +161,78 @@ func (s *Server) firewalldStatus(ctx context.Context) *apitypes.FirewalldStatus 
 // there itself, a port open for good before is not on it. They are what it
 // closes again once mail listens on localhost only (firewalldCloseMail); an
 // administrator's opening stays. A panel before the setting listen opened
-// the mail ports without this record: those it does not close (mailWarnings
-// says how).
+// the mail ports without this record: those become the panel's once, at the
+// first start of this version (adoptMailFirewalld).
 const settingMailFirewalld = "mail.firewalld_ports"
+
+// settingMailFirewalldAdopted says that the start of this version has
+// decided which of the open mail ports an earlier version opened
+// (adoptMailFirewalld): it does so once.
+const settingMailFirewalldAdopted = "mail.firewalld_adopted"
+
+// adoptMailFirewalld records, once, as the panel's own the mail ports an
+// earlier version of the panel opened in firewalld without a record: on a
+// host whose mail server it installed before the record existed — no record
+// at the first start of this version, which has not installed anything yet
+// —, the mail ports open in firewalld (for good or at runtime) that the
+// install opens for this configuration (mailPortsFor). Such an install
+// opened exactly those, and on localhost only nothing listens on them
+// outside, so a switch there that closes them cuts nothing. Any other port
+// stays the administrator's — 110 while POP3 is off, say — and mp mail
+// status keeps warning of it on localhost only. Without firewalld running,
+// or with a query of it that fails, the next start looks again; without the panel's mail, or with a record,
+// there is nothing to adopt, and an opening made later is the panel's own,
+// recorded as it is made, or the administrator's. A switch of listen that
+// a request starts meanwhile waits for it (mailListenMoveMu): it would
+// close by a record not written yet.
+func (s *Server) adoptMailFirewalld(ctx context.Context) {
+	if v, _ := s.db.GetSetting(ctx, settingMailFirewalldAdopted); v != "" {
+		return
+	}
+	s.mailListenMoveMu.Lock()
+	defer s.mailListenMoveMu.Unlock()
+	c, err := s.readMailConfig(ctx)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return
+	}
+	adopted := []string{}
+	_, err = s.db.GetSetting(ctx, settingMailFirewalld)
+	switch {
+	case !c.Installed || err == nil:
+	case !errors.Is(err, store.ErrNotFound):
+		return
+	case !s.firewalldRunning(ctx):
+		return
+	default:
+		for _, p := range mailPortsFor(c) {
+			port := fmt.Sprintf("%d/tcp", p)
+			// A query that fails is no closed port: the port would stay
+			// out of the record for good, open after the switch to
+			// localhost only. Nothing is decided then, as without
+			// firewalld running.
+			rt, perm, err := s.firewalldQueryPort(ctx, port)
+			if err != nil {
+				s.log.Warn("firewalld: cannot tell whether a mail port an earlier version opened is open; the next start looks again", "port", port, "err", err)
+				return
+			}
+			if rt || perm {
+				adopted = append(adopted, port)
+			}
+		}
+		if len(adopted) > 0 {
+			if err := s.db.SetSetting(ctx, settingMailFirewalld, strings.Join(adopted, " ")); err != nil {
+				s.log.Warn("firewalld: the mail ports an earlier version opened are not recorded as the panel's; the next start tries again", "ports", strings.Join(adopted, " "), "err", err)
+				return
+			}
+		}
+	}
+	if err := s.db.SetSetting(ctx, settingMailFirewalldAdopted, "1"); err != nil {
+		s.log.Warn("firewalld: the adoption of the mail ports is not marked done; the next start looks again", "err", err)
+	}
+	if len(adopted) > 0 {
+		s.log.Info("firewalld: the mail ports an earlier version of the panel opened are the panel's now, closed again when mail switches to localhost only (mp mail settings --listen local)", "ports", strings.Join(adopted, " "))
+	}
+}
 
 // mailFirewalldPorts is the record of settingMailFirewalld.
 func (s *Server) mailFirewalldPorts(ctx context.Context) []string {
@@ -241,8 +339,9 @@ func (s *Server) firewalldCloseMail(ctx context.Context, logf func(string, ...an
 }
 
 // firewalldMailOpen lists the mail ports a running firewalld lets in now
-// (its default zone's ports): while mail listens on localhost only, what
-// an older panel opened without a record, or an administrator did.
+// (its default zone's ports): while mail listens on localhost only, what an
+// administrator opened (adoptMailFirewalld made an earlier panel's
+// openings the panel's), or what a closing that failed left.
 func (s *Server) firewalldMailOpen(ctx context.Context) []string {
 	st := s.firewalldStatus(ctx)
 	if st == nil {
