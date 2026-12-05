@@ -1113,7 +1113,8 @@ func (s *Server) webmailServer(ctx context.Context, c mailConfig) string {
 // webmailFollowsCertificate queues the webmail job when the certificate of
 // the mail server's name changed kind since the webmail was set up — an
 // ACME certificate issued for a name that had the self-signed one, or one
-// that expired or went: config.inc.php names the server and checks its
+// that expired or went — or mail moved to localhost only or back
+// (webmailServer): config.inc.php names the server and checks its
 // certificate, or names localhost and does not, and only the webmail job
 // writes it. Left as it was, the webmail refused every login (a checked
 // self-signed certificate) or checked nothing it could. It runs after every
@@ -1145,8 +1146,13 @@ func (s *Server) webmailFollowsCertificate(ctx context.Context) {
 		return
 	}
 	why := "the mail server's certificate is the self-signed one now"
-	if want != "localhost" {
-		why = "the mail server's name has a certificate now"
+	switch {
+	case c.local():
+		// The certificate may be the same: the webmail goes to localhost
+		// because nothing of the mail server answers on its name now.
+		why = "mail listens on localhost only now"
+	case want != "localhost":
+		why = "the mail server's name has a certificate, and mail listens on every address"
 	}
 	if err := s.rerunWebmail(ctx, c, "system", why); err != nil {
 		s.log.Warn("mail: the webmail was not set up for the mail server's certificate; mp mail webmail "+c.Webmail+" does it", "err", err)

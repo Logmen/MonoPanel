@@ -211,25 +211,13 @@ func (s *Server) registerMail() {
 				}
 			}
 		}
-		// Localhost only while mail is received here would strand it: the
-		// answer names what is in the way.
-		if b.Listen == mailListenLocal {
-			if why, err := s.mailLocalBlockers(ctx); err != nil {
-				return nil, err
-			} else if why != "" {
-				return nil, huma.Error422UnprocessableEntity(why)
-			}
-		}
 		renamed, since := false, time.Now()
-		listenWas := ""
-		c, err := s.changeMailConfig(ctx, func(cur *mailConfig) {
-			listenWas = cur.listenMode()
+		// Localhost only while mail is received here would strand it: the
+		// answer names what is in the way (changeMailListen).
+		c, err := s.changeMailListen(ctx, b.Listen, func(cur *mailConfig) {
 			if hostname != "" {
 				renamed = cur.Hostname != hostname
 				cur.Hostname = hostname
-			}
-			if b.Listen != "" {
-				cur.Listen = mailListenValue(b.Listen)
 			}
 			if b.MaxSizeMB > 0 {
 				cur.MaxSizeMB = b.MaxSizeMB
@@ -265,8 +253,9 @@ func (s *Server) registerMail() {
 			if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
 				s.applyFirewall(ctx) //nolint:errcheck // порты — не повод отказать в сохранении настроек
 			}
-			if listenWas != c.listenMode() {
-				if err := s.mailListenMoved(ctx, c); err != nil {
+			// A switch of listen, this one or one that did not finish.
+			if c.ListenPending {
+				if err := s.mailListenMoved(ctx, c, s.mailLogf); err != nil {
 					return nil, huma.Error502BadGateway(err.Error())
 				}
 			}
@@ -332,9 +321,6 @@ func (s *Server) registerMail() {
 		if in.Body.SendOnly && in.Body.Lenient {
 			return nil, huma.Error422UnprocessableEntity("a send-only domain receives no mail here, so it cannot be lenient")
 		}
-		if c.local() && !in.Body.SendOnly {
-			return nil, huma.Error422UnprocessableEntity(mailLocalRefusal)
-		}
 		d := &store.MailDomain{UserID: owner.ID, Name: name, Active: true, Lenient: in.Body.Lenient, SendOnly: in.Body.SendOnly}
 		wantDKIM := c.DKIM && (in.Body.DKIM == nil || *in.Body.DKIM)
 		if wantDKIM {
@@ -351,7 +337,14 @@ func (s *Server) registerMail() {
 			}
 			d.DKIMSelector, d.DKIMPublic, d.DKIMKeyEnc = newDKIMSelector("", time.Now()), pub, enc
 		}
-		if err := s.db.CreateMailDomain(ctx, d); err != nil {
+		create := func() error { return s.db.CreateMailDomain(ctx, d) }
+		if !d.SendOnly {
+			// Received here: not while mail listens on localhost only.
+			err = s.whileMailReceives(ctx, create)
+		} else {
+			err = create()
+		}
+		if err != nil {
 			if errors.Is(err, store.ErrExists) {
 				return nil, huma.Error409Conflict("domain already added")
 			}
@@ -427,16 +420,22 @@ func (s *Server) registerMail() {
 				return nil, huma.Error409Conflict(fmt.Sprintf("the domain has %d mailboxes and %d aliases here; delete them before it becomes send-only", len(boxes), len(aliases)))
 			}
 		}
-		if in.Body.SendOnly != nil && !*in.Body.SendOnly && d.SendOnly && s.loadMailConfig(ctx).local() {
-			return nil, huma.Error422UnprocessableEntity(mailLocalRefusal)
-		}
+		// Received here from now on: not while mail listens on localhost
+		// only (whileMailReceives, with the row).
+		receives := in.Body.SendOnly != nil && !*in.Body.SendOnly && d.SendOnly
 		if in.Body.SendOnly != nil {
 			d.SendOnly = *in.Body.SendOnly
 		}
 		if d.SendOnly && d.Lenient {
 			return nil, huma.Error422UnprocessableEntity("a send-only domain receives no mail here, so it cannot be lenient")
 		}
-		if err := s.db.UpdateMailDomain(ctx, d); err != nil {
+		update := func() error { return s.db.UpdateMailDomain(ctx, d) }
+		if receives {
+			err = s.whileMailReceives(ctx, update)
+		} else {
+			err = update()
+		}
+		if err != nil {
 			return nil, err
 		}
 		// Changed: the render and what follows run to their end whatever the
@@ -569,7 +568,7 @@ func (s *Server) registerMail() {
 			quota = *in.Body.QuotaMB // 0: no limit
 		}
 		b := &store.Mailbox{DomainID: d.ID, LocalPart: local, Address: local + "@" + domain, Name: in.Body.Name, PasswordHash: hash, QuotaMB: quota, Active: true}
-		if err := s.db.CreateMailbox(ctx, b); err != nil {
+		if err := s.whileMailReceives(ctx, func() error { return s.db.CreateMailbox(ctx, b) }); err != nil {
 			if errors.Is(err, store.ErrExists) {
 				return nil, huma.Error409Conflict("mailbox already exists")
 			}
@@ -729,13 +728,17 @@ func (s *Server) registerMail() {
 			return nil, huma.Error409Conflict("this mailbox already exists; an alias with the same address would intercept its mail")
 		}
 		a := &store.MailAlias{DomainID: d.ID, Source: source, Destination: strings.Join(dests, ","), Active: true}
-		if existing, err := s.db.GetMailAlias(ctx, d.ID, source); err == nil {
-			existing.Destination, existing.Active = a.Destination, true
-			if err := s.db.UpdateMailAlias(ctx, existing); err != nil {
-				return nil, err
+		if err := s.whileMailReceives(ctx, func() error {
+			if existing, err := s.db.GetMailAlias(ctx, d.ID, source); err == nil {
+				existing.Destination, existing.Active = a.Destination, true
+				if err := s.db.UpdateMailAlias(ctx, existing); err != nil {
+					return err
+				}
+				a = existing
+				return nil
 			}
-			a = existing
-		} else if err := s.db.CreateMailAlias(ctx, a); err != nil {
+			return s.db.CreateMailAlias(ctx, a)
+		}); err != nil {
 			return nil, err
 		}
 		// Changed: the render and what follows run to their end whatever the
@@ -1092,7 +1095,56 @@ func (s *Server) mailLocalBlockers(ctx context.Context) (string, error) {
 	if aliases > 0 {
 		what = append(what, fmt.Sprintf("%d aliases", aliases))
 	}
-	return "mail cannot listen on localhost only while it is received here (" + strings.Join(what, "; ") + "): their mail would stop arriving. Delete the mailboxes and aliases and make each domain send-only (mp mail domain set <domain> --send-only) first", nil
+	return "mail cannot listen on localhost only while it is received here (" + strings.Join(what, "; ") + "): their mail would stop arriving. Delete the mailboxes and aliases and make each domain send-only (mp mail domain set <domain> --send-only=true) first", nil
+}
+
+// changeMailListen is changeMailConfig for a change that may set listen
+// (want: "" keeps it). A switch to localhost only is refused while mail is
+// received here (mailLocalBlockers, 422), checked under mailListenMu right
+// before the setting is saved: a domain, a mailbox or an alias made
+// meanwhile (whileMailReceives) cannot slip in between. A change of listen
+// is marked pending (ListenPending) until mailListenMoved has followed it.
+func (s *Server) changeMailListen(ctx context.Context, want string, change func(cur *mailConfig)) (mailConfig, error) {
+	if want == mailListenLocal {
+		s.mailListenMu.Lock()
+		defer s.mailListenMu.Unlock()
+		if why, err := s.mailLocalBlockers(ctx); err != nil {
+			return mailConfig{}, err
+		} else if why != "" {
+			return mailConfig{}, huma.Error422UnprocessableEntity(why)
+		}
+	}
+	return s.changeMailConfig(ctx, func(cur *mailConfig) {
+		was := cur.listenMode()
+		change(cur)
+		if want != "" {
+			cur.Listen = mailListenValue(want)
+		}
+		if cur.listenMode() != was {
+			cur.ListenPending = true
+		}
+	})
+}
+
+// whileMailReceives runs add — the row of a domain that receives mail, of a
+// mailbox, of an alias — unless mail listens on localhost only (422,
+// mailLocalRefusal), under mailListenMu: a switch to localhost only checks
+// the rows and saves under the same lock (changeMailListen), so neither
+// slips past the other. The mailbox and the alias check the setting before
+// already, for the answer that comes first (before the send-only domain's);
+// this check is the one that holds.
+func (s *Server) whileMailReceives(ctx context.Context, add func() error) error {
+	s.mailListenMu.Lock()
+	defer s.mailListenMu.Unlock()
+	if s.loadMailConfig(ctx).local() {
+		return huma.Error422UnprocessableEntity(mailLocalRefusal)
+	}
+	return add()
+}
+
+// mailLogf is the log of a request's mail work that has no job log.
+func (s *Server) mailLogf(format string, args ...any) {
+	s.log.Info("mail: " + fmt.Sprintf(format, args...))
 }
 
 // mailListenMoved follows a change of the setting listen past the render:
@@ -1100,20 +1152,40 @@ func (s *Server) mailLocalBlockers(ctx context.Context) (string, error) {
 // asks for a stop and a start when inet_interfaces changes — and so does
 // dovecot, whose reload is not asked to give a listener up either; neither
 // has mailboxes to serve on either side of the switch (mailLocalBlockers).
-// The panel's own openings in firewalld close when mail goes to localhost
-// only and open again when it comes back (the panel's nftables table
-// follows in the caller, applyFirewall).
-func (s *Server) mailListenMoved(ctx context.Context, c mailConfig) error {
+// firewalld follows (mailFirewalldFollow; the panel's nftables table
+// follows in the caller, applyFirewall). Only then is the switch done
+// (ListenPending): one that failed half way is finished by the next try.
+func (s *Server) mailListenMoved(ctx context.Context, c mailConfig, logf func(string, ...any)) error {
 	for _, unit := range []string{postfixService, dovecotService} {
 		if _, err := s.agent.Service(ctx, unit, "restart"); err != nil {
-			return fmt.Errorf("the mail settings are saved, but %s did not start again on them: %v; mp service restart %s", unit, err, strings.TrimSuffix(unit, ".service"))
+			return fmt.Errorf("the mail settings are saved, but %s did not start again on them: %v; mp service restart %s, then mp mail apply finishes the switch", unit, err, strings.TrimSuffix(unit, ".service"))
 		}
 	}
-	logf := func(format string, args ...any) { s.log.Info("mail: " + fmt.Sprintf(format, args...)) }
-	if c.local() {
-		s.firewalldCloseMail(ctx, logf)
-	} else {
-		s.firewalldOpenMail(ctx, logf, mailPortsFor(c))
+	if err := s.mailFirewalldFollow(ctx, logf, c); err != nil {
+		return fmt.Errorf("the mail settings are saved, but firewalld did not follow them: %v; mp mail apply tries again", err)
 	}
+	s.mailListenSettled(ctx, c)
 	return nil
+}
+
+// mailFirewalldFollow brings a running firewalld to the setting listen:
+// the panel's own openings of the mail ports closed on localhost only, the
+// mail ports open on every address.
+func (s *Server) mailFirewalldFollow(ctx context.Context, logf func(string, ...any), c mailConfig) error {
+	if c.local() {
+		return s.firewalldCloseMail(ctx, logf)
+	}
+	return s.firewalldOpenMail(ctx, logf, mailPortsFor(c))
+}
+
+// mailListenSettled marks the switch to c's listen done (ListenPending),
+// unless listen has moved again since: that switch is still to follow.
+func (s *Server) mailListenSettled(ctx context.Context, c mailConfig) {
+	if _, err := s.changeMailConfig(ctx, func(cur *mailConfig) {
+		if cur.Listen == c.Listen {
+			cur.ListenPending = false
+		}
+	}); err != nil {
+		s.log.Warn("mail: the finished switch of listen is not recorded; the next mp mail apply starts postfix and dovecot again", "err", err)
+	}
 }

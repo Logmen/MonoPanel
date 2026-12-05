@@ -142,6 +142,14 @@ type Server struct {
 	// change. Taken before webmailMu, never under it nor under a site's
 	// lock; a render takes seconds (the agent's checks and reloads).
 	mailRenderMu sync.Mutex
+	// mailListenMu holds a switch of mail to localhost only together, from
+	// its check that nothing receives mail here (mailLocalBlockers) to the
+	// setting saved, and the change that would receive mail — a domain not
+	// send-only, a mailbox, an alias — from its check of the setting to its
+	// row (whileMailReceives): neither slips in between the other's check
+	// and write. Taken before webmailMu, held for a read and a write of the
+	// database only.
+	mailListenMu sync.Mutex
 	// firewallMu lets one load of the panel's firewall table run at a time,
 	// from its read of the stored rules to its last step: a rule change
 	// holds it across its lockout guard, the load of the set it makes and

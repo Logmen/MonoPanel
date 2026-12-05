@@ -56,12 +56,20 @@ func (s *Server) mailCheck(ctx context.Context, c mailConfig, probes map[int]pro
 	const name = "mail"
 	if missing := missingMailPorts(c, probes); len(missing) > 0 {
 		hint := "; journalctl -u postfix -u dovecot, then mp mail apply"
-		if !c.local() && mailLoopbackOnly(c, probes) {
+		switch {
+		case c.ListenPending:
+			// A switch of listen that stopped half way: a daemon that did
+			// not start again on it.
+			hint = "; " + mailListenUnfinished
+		case !c.local() && mailLoopbackOnly(c, probes):
 			// What overrides of the templates that bind the daemons to
 			// the loopback look like; mp mail apply would change nothing.
-			hint = " — the mail server listens on localhost only: an override of mail/main.cf.tmpl or mail/dovecot.conf.tmpl? mp mail settings --listen local"
+			hint = " — " + s.mailLoopbackHint(ctx, c)
 		}
 		return check(name, "fail", "ports not listening: "+strings.Join(missing, ", ")+hint)
+	}
+	if c.ListenPending {
+		return check(name, "warn", mailListenUnfinished)
 	}
 	if c.local() {
 		if outside := outsideMailPorts(c, probes); len(outside) > 0 {
@@ -78,6 +86,20 @@ func (s *Server) mailCheck(ctx context.Context, c mailConfig, probes map[int]pro
 		return check(name, "fail", fmt.Sprintf("no certificate for %s: submission (587/465) is off; mp ssl issue %s", c.Hostname, c.Hostname)+hint)
 	}
 	return check(name, "ok", fmt.Sprintf("%s, %s certificate, %d ports listening", c.Hostname, kind, len(mailPortsFor(c)))+hint)
+}
+
+// mailLoopbackHint is what a mail server bound to the loopback alone while
+// the settings say every address looks like: overrides of the templates —
+// main.cf's and the one dovecot is rendered from on this host
+// (dovecotTemplate: dovecot 2.4 has its own). Where nothing is received
+// here, the setting does the same; where mail is, the switch would be
+// refused, and the override is what has to go.
+func (s *Server) mailLoopbackHint(ctx context.Context, c mailConfig) string {
+	what := "the mail server listens on localhost only: an override of mail/main.cf.tmpl or " + dovecotTemplate(c) + " in " + s.cfg.TemplatesDir + "?"
+	if why, err := s.mailLocalBlockers(ctx); err == nil && why == "" {
+		return what + " mp mail settings --listen local does it without one"
+	}
+	return what + " mail is received here, so remove the override, then mp mail apply"
 }
 
 // mailLocalHint is the doctor's note, on every address, for a mail server

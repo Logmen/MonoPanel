@@ -144,11 +144,11 @@ func (s *Server) mailFirewalldPorts(ctx context.Context) []string {
 
 // firewalldOpenMail opens the mail protocols' ports in a running firewalld,
 // for good and at once, as firewalldAdd does, and records the permanent
-// rules it adds as the panel's own. Failures are logged: the mail server
-// itself works.
-func (s *Server) firewalldOpenMail(ctx context.Context, logf func(string, ...any), ports []int) {
+// rules it adds as the panel's own. Failures are logged, and answered for
+// the caller to try again (ListenPending): the mail server itself works.
+func (s *Server) firewalldOpenMail(ctx context.Context, logf func(string, ...any), ports []int) error {
 	if len(ports) == 0 || !s.firewalldRunning(ctx) {
-		return
+		return nil
 	}
 	own := s.mailFirewalldPorts(ctx)
 	var permanent, runtime, opened []string
@@ -171,7 +171,7 @@ func (s *Server) firewalldOpenMail(ctx context.Context, logf func(string, ...any
 	if len(permanent) > 0 {
 		if err := s.firewallCmd(ctx, append([]string{"-q", "--permanent"}, permanent...)...); err != nil {
 			logf("firewalld: cannot open %s: %v", strings.Join(opened, " "), err)
-			return
+			return err
 		}
 		if err := s.db.SetSetting(ctx, settingMailFirewalld, strings.Join(own, " ")); err != nil {
 			logf("warning: firewalld: the mail ports the panel opened are not recorded (%v): switched to localhost only, it would leave them open", err)
@@ -180,22 +180,27 @@ func (s *Server) firewalldOpenMail(ctx context.Context, logf func(string, ...any
 	if len(runtime) > 0 {
 		if err := s.firewallCmd(ctx, append([]string{"-q"}, runtime...)...); err != nil {
 			logf("firewalld: cannot open %s until the next reload: %v", strings.Join(opened, " "), err)
-			return
+			return err
 		}
 	}
 	if len(opened) > 0 {
 		logf("firewalld: opened %s", strings.Join(opened, " "))
 	}
+	return nil
 }
 
 // firewalldCloseMail closes the mail ports the panel opened in firewalld
 // (settingMailFirewalld), for good and at once, when mail listens on
 // localhost only. A port SSH or the panel listens on is never closed,
 // whatever the record says. Without firewalld running the record waits.
-func (s *Server) firewalldCloseMail(ctx context.Context, logf func(string, ...any)) {
+// The error is the permanent rules' that stay, the record with them, for
+// the caller to try again (ListenPending); the runtime rules that stay
+// after the permanent ones went are logged — the next reload of firewalld
+// drops them.
+func (s *Server) firewalldCloseMail(ctx context.Context, logf func(string, ...any)) error {
 	own := s.mailFirewalldPorts(ctx)
 	if len(own) == 0 || !s.firewalldRunning(ctx) {
-		return
+		return nil
 	}
 	keep := map[string]bool{}
 	for _, p := range append(s.sshPorts(ctx), s.panelPorts()...) {
@@ -213,7 +218,7 @@ func (s *Server) firewalldCloseMail(ctx context.Context, logf func(string, ...an
 	if len(remove) > 0 {
 		if err := s.firewallCmd(ctx, append([]string{"-q", "--permanent"}, remove...)...); err != nil {
 			logf("warning: firewalld: the mail ports %s stay open: %v", strings.Join(closed, " "), err)
-			return
+			return err
 		}
 		if err := s.firewallCmd(ctx, append([]string{"-q"}, remove...)...); err != nil {
 			logf("warning: firewalld: the mail ports %s stay open until the next reload: %v", strings.Join(closed, " "), err)
@@ -232,6 +237,7 @@ func (s *Server) firewalldCloseMail(ctx context.Context, logf func(string, ...an
 	if err != nil {
 		logf("warning: firewalld: %v", err)
 	}
+	return nil
 }
 
 // firewalldMailOpen lists the mail ports a running firewalld lets in now

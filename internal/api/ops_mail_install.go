@@ -153,7 +153,8 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 		return err
 	}
 	// Checked by the request too; a domain that receives mail may have come
-	// since, while the job waited for its turn.
+	// since, while the job waited for its turn. Checked once more where the
+	// setting is saved (changeMailListen): the packages take minutes.
 	if p.Listen == mailListenLocal {
 		if why, err := s.mailLocalBlockers(ctx); err != nil {
 			return err
@@ -306,18 +307,13 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 	// without one, a name set meanwhile stays.
 	found := c
 	renamed, since := false, time.Now()
-	listenWas := ""
-	c, err = s.changeMailConfig(ctx, func(cur *mailConfig) {
+	c, err = s.changeMailListen(ctx, p.Listen, func(cur *mailConfig) {
 		if p.Hostname != "" || cur.Hostname == "" {
 			renamed = cur.Installed && cur.Hostname != found.Hostname
 			cur.Hostname = found.Hostname
 		}
 		if p.POP3 != nil {
 			cur.POP3 = *p.POP3
-		}
-		listenWas = cur.listenMode()
-		if p.Listen != "" {
-			cur.Listen = mailListenValue(p.Listen)
 		}
 		if port25Taken {
 			cur.Port25 = false
@@ -356,8 +352,10 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 	}
 	// Dovecot started on the package's configuration, every address, and
 	// a reload is not asked to give up a listener: on localhost only, or
-	// back from it, it starts again on the panel's (restartForListen).
-	if c.local() || listenWas != c.listenMode() {
+	// back from it (a switch not finished yet, ListenPending), it starts
+	// again on the panel's, as after mp mail settings --listen
+	// (mailListenMoved).
+	if c.local() || c.ListenPending {
 		if _, err := s.agent.Service(ctx, dovecotService, "restart"); err != nil {
 			return err
 		}
@@ -392,10 +390,11 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 	// firewalld: the mail protocols' ports while mail listens on every
 	// address (the panel's own openings recorded, to close them again when
 	// it switches to localhost only), the webmail's port while it has one.
-	if c.local() {
-		s.firewalldCloseMail(ctx, jc.Logf)
-	} else {
-		s.firewalldOpenMail(ctx, jc.Logf, mailPortsFor(c))
+	// With the daemons started again above, a switch of listen is done
+	// once firewalld has followed; a failure is logged, and the switch
+	// stays pending for mp mail apply.
+	if err := s.mailFirewalldFollow(ctx, jc.Logf, c); err == nil && c.ListenPending {
+		s.mailListenSettled(ctx, c)
 	}
 	if c.WebmailPort > 0 && c.Webmail != "" {
 		s.firewalldOpen(ctx, jc.Logf, fmt.Sprintf("%d/tcp", c.WebmailPort))
@@ -411,7 +410,11 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 	// systemd отвечает «active» и когда мастер postfix не поднялся: у него
 	// юнит-обёртка. Верить можно только тому, что порт действительно открыт.
 	if missing := missingMailPorts(c, probes); len(missing) > 0 {
-		return fmt.Errorf("ports %s did not come up; see journalctl -u postfix -u dovecot", strings.Join(missing, ", "))
+		hint := "see journalctl -u postfix -u dovecot"
+		if !c.local() && mailLoopbackOnly(c, probes) {
+			hint = s.mailLoopbackHint(ctx, c)
+		}
+		return fmt.Errorf("ports %s did not come up; %s", strings.Join(missing, ", "), hint)
 	}
 	if outside := outsideMailPorts(c, probes); len(outside) > 0 {
 		jc.Logf("warning: mail listens on localhost only by the settings, yet %s answer on %s", strings.Join(outside, ", "), s.outsideIP())
@@ -628,7 +631,23 @@ func (s *Server) orderMailCertificate(ctx context.Context, jc *jobs.Context, c m
 // nothing changed — an administrator asks for it exactly when something looks
 // off.
 func (s *Server) jobMailApply(ctx context.Context, jc *jobs.Context) error {
-	return s.applyMailConfig(ctx, jc.Logf, true)
+	if err := s.applyMailConfig(ctx, jc.Logf, true); err != nil {
+		return err
+	}
+	// A switch of listen whose render, restart or firewalld step failed
+	// (ListenPending) is finished here: the setting is saved, postfix and
+	// dovecot start again on it, the panel's firewall and firewalld follow.
+	c := s.loadMailConfig(ctx)
+	if !c.ListenPending {
+		return nil
+	}
+	jc.Logf("finishing the switch of listen (%s): postfix and dovecot start again", c.listenMode())
+	if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
+		if _, err := s.applyFirewall(ctx); err != nil {
+			jc.Logf("warning: firewall reload failed: %v", err)
+		}
+	}
+	return s.mailListenMoved(ctx, c, jc.Logf)
 }
 
 // mailStatus is the payload of GET /mail.

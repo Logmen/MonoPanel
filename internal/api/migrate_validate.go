@@ -1323,6 +1323,10 @@ var dkimSelectorRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func (s *Server) vetMail(ctx context.Context, v *migrateVet, b *apitypes.MigrationBundle, ownerID int64) {
 	own := s.panelNames(ctx)
+	// Localhost only: nothing outside could deliver the mail of a domain
+	// received here (mailLocalRefusal) — a conflict the plan shows, rather
+	// than a domain that stays behind with its mailboxes unnoticed.
+	local := s.loadMailConfig(ctx).local()
 	byID := map[int64]*store.MailDomain{}
 	seen := map[string]bool{}
 	for _, d := range b.MailDomains {
@@ -1345,6 +1349,8 @@ func (s *Server) vetMail(ctx context.Context, v *migrateVet, b *apitypes.Migrati
 			v.refuse(d, "mail", target, "DKIM public key: "+dkimPublicOK(d.DKIMPublic).Error())
 		case own[d.Name]:
 			v.refuse(d, "mail", target, "a hostname of this panel itself (the panel or its mail server)")
+		case local && !d.SendOnly:
+			v.refuseFix(d, "mail", target, "the domain receives mail, but mail listens on localhost only here: nothing outside could deliver it", "mp mail settings --listen public before the migration")
 		}
 		if v.why(d) != "" {
 			continue

@@ -1066,22 +1066,13 @@ func (s *Server) migrateMail(ctx context.Context, jc *jobs.Context, src migrateS
 	if len(b.MailDomains) == 0 {
 		return 0, nil
 	}
-	c := s.loadMailConfig(ctx)
-	if !c.Installed {
+	if c := s.loadMailConfig(ctx); !c.Installed {
 		return 0, errors.New("no mail server is installed here; the domains were skipped")
 	}
 	failed := 0
 	byID := map[int64]*store.MailDomain{}
 	for _, d := range b.MailDomains {
 		if v.why(d) != "" {
-			continue
-		}
-		// Localhost only: a domain received here could get no mail from
-		// outside (mailLocalRefusal); its mailboxes and aliases stay behind
-		// with it, the send-only ones come.
-		if c.local() && !d.SendOnly {
-			jc.Logf("mail domain %s was not moved: %s, then migrate it again", d.Name, mailLocalRefusal)
-			failed++
 			continue
 		}
 		row := &store.MailDomain{UserID: u.ID, Name: d.Name, Active: d.Active, Lenient: d.Lenient, SendOnly: d.SendOnly}
@@ -1097,7 +1088,18 @@ func (s *Server) migrateMail(ctx context.Context, jc *jobs.Context, src migrateS
 		} else if d.DKIMSelector != "" {
 			jc.Logf("mail %s arrives without its DKIM key, so its mail is not signed: mp mail domain dkim %s", d.Name, d.Name)
 		}
-		if err := s.db.CreateMailDomain(ctx, row); err != nil {
+		// A domain received here comes only while mail listens on every
+		// address: vetMail refused it on localhost only, and a switch to it
+		// since is checked with the row (whileMailReceives); its mailboxes
+		// and aliases stay behind with it.
+		create := func() error { return s.db.CreateMailDomain(ctx, row) }
+		var err error
+		if row.SendOnly {
+			err = create()
+		} else {
+			err = s.whileMailReceives(ctx, create)
+		}
+		if err != nil {
 			jc.Logf("mail domain %s: %v", d.Name, err)
 			failed++
 			continue

@@ -98,6 +98,13 @@ type mailConfig struct {
 	// public, so the settings of a host that never chose stay as they were,
 	// byte for byte, and so do the files rendered from them.
 	Listen string `json:"listen,omitempty"`
+	// ListenPending: listen changed, and postfix and dovecot have not
+	// started again on it yet, or firewalld has not followed it
+	// (mailListenMoved). A switch whose render, restart or firewalld step
+	// failed is finished by the next change of the settings, mp mail apply
+	// or an install, not only by a switch again — the setting saved
+	// already says where it is going.
+	ListenPending bool `json:"listen_pending,omitempty"`
 }
 
 // The values of the mail setting listen (apitypes.MailSettingsRequest).
@@ -124,6 +131,11 @@ func (c mailConfig) listenMode() string {
 // receives mail while mail listens on localhost only: nothing outside could
 // deliver its mail.
 const mailLocalRefusal = "mail listens on localhost only: mp mail settings --listen public first"
+
+// mailListenUnfinished is the warning of a switch of listen that has not
+// started postfix and dovecot again on it, or not brought firewalld along
+// (ListenPending).
+const mailListenUnfinished = "the switch of mp mail settings --listen did not finish: postfix and dovecot may still listen as before, or firewalld not follow; mp mail apply finishes it"
 
 // dovecotListen is dovecot's listen for the settings: "" (the template's
 // every address) when public, the loopback addresses the host has when
@@ -678,10 +690,7 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	if err != nil {
 		return err
 	}
-	doveTemplate := "mail/dovecot.conf.tmpl"
-	if dovecot24(c) {
-		doveTemplate = "mail/dovecot24.conf.tmpl"
-	}
+	doveTemplate := dovecotTemplate(c)
 	var apply *agent.ApplyConfigSetResponse
 	var written []string // across both tries: opendkim's restart below looks at the first one too
 	for {
@@ -1201,6 +1210,16 @@ func (s *Server) probePorts(ports []int) map[int]probeResult {
 // dovecot24 says whether the installed dovecot reads the 2.4 configuration
 // syntax: Debian 13 and Ubuntu 26.04 ship it, and it is not compatible with
 // 2.3 — settings are renamed, blocks are named, quota and sieve changed.
+// dovecotTemplate is the template dovecot.conf is rendered from on this
+// host: the 2.4 syntax has one of its own (and an override of its own,
+// under that name in the templates' override directory).
+func dovecotTemplate(c mailConfig) string {
+	if dovecot24(c) {
+		return "mail/dovecot24.conf.tmpl"
+	}
+	return "mail/dovecot.conf.tmpl"
+}
+
 func dovecot24(c mailConfig) bool {
 	m := dovecotVersionRe.FindStringSubmatch(c.DovecotVersion)
 	if m == nil {
@@ -1366,13 +1385,22 @@ func (s *Server) mailDomainFor(ctx context.Context, name string) (*store.MailDom
 // passed in: the status page has already asked every port once.
 func (s *Server) mailWarnings(ctx context.Context, c mailConfig, tls string, probes map[int]probeResult) []string {
 	var out []string
-	if tls == store.CertKindSelfSigned {
-		out = append(out, "self-signed certificate: mail clients will complain; issue a certificate for "+c.Hostname)
-	} else if tls == "none" {
-		out = append(out, "no certificate: submission (587/465) is off, since passwords would travel in plain text")
+	// On localhost only no mail client connects and no mail arrives from
+	// outside: the certificate and port 25 are nobody's concern there, as
+	// in the doctor (mailCheck), and a certificate for a name whose mail
+	// another server takes is one ACME may not even issue.
+	if !c.local() {
+		if tls == store.CertKindSelfSigned {
+			out = append(out, "self-signed certificate: mail clients will complain; issue a certificate for "+c.Hostname)
+		} else if tls == "none" {
+			out = append(out, "no certificate: submission (587/465) is off, since passwords would travel in plain text")
+		}
+		if !c.Port25 {
+			out = append(out, "accepting mail on port 25 is off: no mail will arrive from outside")
+		}
 	}
-	if !c.Port25 {
-		out = append(out, "accepting mail on port 25 is off: no mail will arrive from outside")
+	if c.Installed && c.ListenPending {
+		out = append(out, mailListenUnfinished)
 	}
 	if missing := missingMailPorts(c, probes); len(missing) > 0 {
 		out = append(out, "ports not listening: "+strings.Join(missing, ", ")+"; see journalctl -u postfix -u dovecot")

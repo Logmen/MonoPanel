@@ -3,9 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"monopanel/internal/store"
@@ -139,6 +142,11 @@ func TestMailListenGuards(t *testing.T) {
 	if status != http.StatusUnprocessableEntity || !strings.Contains(raw, "domains that receive mail here: example.com") || strings.Contains(raw, "shop.example.com") {
 		t.Fatalf("a receiving domain: %d %s", status, raw)
 	}
+	// The way out it names is a command that works: --send-only takes a
+	// value (true|false).
+	if !strings.Contains(raw, "mp mail domain set <domain> --send-only=true") {
+		t.Fatalf("the refusal names no working command: %s", raw)
+	}
 	f.call(http.MethodPost, "/mail/mailboxes", map[string]any{"address": "ivan@example.com"}, http.StatusCreated, nil)
 	f.call(http.MethodPost, "/mail/aliases", map[string]any{"address": "sales@example.com", "destinations": []string{"ivan@example.com"}}, http.StatusCreated, nil)
 	status, raw = f.putListen("local")
@@ -239,11 +247,242 @@ func TestMailDoctorFollowsListen(t *testing.T) {
 		t.Errorf("local, a port closed: %+v", got)
 	}
 
-	// A domain that receives mail: no note.
+	// Dovecot 2.4 is rendered from a template of its own: the override to
+	// look for has its name.
 	c.Listen = ""
+	c24 := c
+	c24.DovecotVersion = "2.4.1"
+	if got := f.s.mailCheck(f.ctx, c24, loopback); !strings.Contains(got.Detail, "mail/dovecot24.conf.tmpl") || strings.Contains(got.Detail, "mail/dovecot.conf.tmpl") {
+		t.Errorf("public, loopback only, dovecot 2.4: %+v", got)
+	}
+
+	// A domain that receives mail: no note, and on the loopback alone the
+	// override has to go — the setting would be refused.
 	f.call(http.MethodPost, "/mail/domains", map[string]any{"name": "example.com", "user": "alex"}, http.StatusCreated, nil)
 	if got := f.s.mailCheck(f.ctx, c, everywhere); got.Status != "ok" || strings.Contains(got.Detail, "--listen") {
 		t.Errorf("public, a receiving domain: %+v", got)
+	}
+	if got := f.s.mailCheck(f.ctx, c, loopback); got.Status != "fail" || !strings.Contains(got.Detail, "remove the override, then mp mail apply") || strings.Contains(got.Detail, "--listen local") {
+		t.Errorf("public, loopback only, a receiving domain: %+v", got)
+	}
+
+	// No domain yet: nothing to say about localhost only either.
+	bare := newMailFixture(t)
+	if got := bare.s.mailCheck(bare.ctx, bare.s.loadMailConfig(bare.ctx), everywhere); got.Status != "ok" || strings.Contains(got.Detail, "--listen") {
+		t.Errorf("public, no domain: %+v", got)
+	}
+}
+
+// On localhost only no client connects and nothing arrives from outside:
+// the status does not ask for a certificate nor for port 25, as on every
+// address it does.
+func TestMailWarningsOnLocalhostOnly(t *testing.T) {
+	f := mailListenFixture(t)
+	c := f.s.loadMailConfig(f.ctx)
+	c.Port25 = false
+	has := func(list []string, part string) bool {
+		return slices.ContainsFunc(list, func(w string) bool { return strings.Contains(w, part) })
+	}
+	for _, tls := range []string{store.CertKindSelfSigned, "none"} {
+		public := f.s.mailWarnings(f.ctx, c, tls, nil)
+		if !has(public, "certificate") || !has(public, "port 25 is off") {
+			t.Errorf("public, %s: %v", tls, public)
+		}
+		local := c
+		local.Listen = mailListenLocal
+		if got := f.s.mailWarnings(f.ctx, local, tls, nil); has(got, "certificate") || has(got, "port 25") {
+			t.Errorf("local, %s: %v", tls, got)
+		}
+	}
+}
+
+// A switch of listen that stopped half way — the render refused, postfix
+// or dovecot not started again — stays pending: the status and the doctor
+// say so, and the next change of the settings or mp mail apply finishes it
+// (the daemons started again, firewalld brought along), where a switch to
+// the same value again found nothing to do.
+func TestMailListenUnfinishedSwitch(t *testing.T) {
+	f := mailListenFixture(t)
+	fw := newFakeFirewalld(true, "22/tcp")
+	f.agent.ToolHook = fw.hook
+	if err := f.s.firewalldOpenMail(f.ctx, t.Logf, mailPortsFor(f.s.loadMailConfig(f.ctx))); err != nil {
+		t.Fatal(err)
+	}
+	warned := func() bool {
+		var st struct {
+			Warnings []string `json:"warnings"`
+		}
+		f.call(http.MethodGet, "/mail", nil, http.StatusOK, &st)
+		return slices.Contains(st.Warnings, mailListenUnfinished)
+	}
+
+	// The render fails: the setting is saved, nothing started again.
+	f.agent.Fail["/v1/config/apply"] = "postfix/postfix-script: fatal: bad configuration"
+	n := len(f.agent.ServiceActions())
+	if status, raw := f.putListen("local"); status < 400 {
+		t.Fatalf("PUT listen local over a failing render: %d %s", status, raw)
+	}
+	delete(f.agent.Fail, "/v1/config/apply")
+	if c := f.s.loadMailConfig(f.ctx); !c.local() || !c.ListenPending {
+		t.Fatalf("after the failed render: %+v", c)
+	}
+	if restarted(f, n, postfixService) {
+		t.Fatal("postfix started again over a render that failed")
+	}
+	if !warned() {
+		t.Error("the status does not say the switch did not finish")
+	}
+	outside := map[int]probeResult{}
+	for _, p := range allMailPorts() {
+		outside[p] = probeResult{Open: true, Outside: true}
+	}
+	if got := f.s.mailCheck(f.ctx, f.s.loadMailConfig(f.ctx), outside); got.Status != "warn" || got.Detail != mailListenUnfinished {
+		t.Errorf("doctor, the switch not finished: %+v", got)
+	}
+
+	// Another change of the settings finishes it.
+	n = len(f.agent.ServiceActions())
+	if status, raw, _ := f.send(http.MethodPut, "/mail/settings", map[string]any{"max_size_mb": 30}); status != http.StatusOK {
+		t.Fatalf("PUT max size: %d %s", status, raw)
+	}
+	if !restarted(f, n, postfixService) || !restarted(f, n, dovecotService) {
+		t.Errorf("the switch was not finished: %v", f.agent.ServiceActions()[n:])
+	}
+	if rt, perm := fw.state("587/tcp"); rt || perm {
+		t.Error("firewalld still lets 587 in after the switch finished")
+	}
+	if c := f.s.loadMailConfig(f.ctx); c.ListenPending || warned() {
+		t.Errorf("still pending after it finished: %+v", c)
+	}
+
+	// Back to every address, dovecot does not start again: 502, and
+	// firewalld, the step after, has not opened the ports.
+	f.agent.ServiceFails[dovecotService+" restart"] = "Job for dovecot.service failed"
+	status, raw := f.putListen("public")
+	delete(f.agent.ServiceFails, dovecotService+" restart")
+	if status != http.StatusBadGateway || !strings.Contains(raw, "mp mail apply finishes the switch") {
+		t.Fatalf("PUT listen public, postfix failing: %d %s", status, raw)
+	}
+	if rt, _ := fw.state("587/tcp"); rt {
+		t.Fatal("firewalld opened 587 before postfix listened there")
+	}
+	// The same switch again before the fix found nothing to do; mp mail
+	// apply finishes it.
+	n = len(f.agent.ServiceActions())
+	var ref struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodPost, "/mail/apply", nil, http.StatusAccepted, &ref)
+	if job := f.waitJob(ref.JobID); job.Status != store.JobDone {
+		t.Fatalf("mail apply: %s %s", job.Status, job.Error)
+	}
+	if !restarted(f, n, postfixService) || !restarted(f, n, dovecotService) {
+		t.Errorf("mp mail apply did not finish the switch: %v", f.agent.ServiceActions()[n:])
+	}
+	if rt, perm := fw.state("587/tcp"); !rt || !perm {
+		t.Error("firewalld does not let 587 in after the switch to public finished")
+	}
+	if c := f.s.loadMailConfig(f.ctx); c.ListenPending {
+		t.Errorf("still pending: %+v", c)
+	}
+	// Done: the next mp mail apply only reloads.
+	n = len(f.agent.ServiceActions())
+	f.call(http.MethodPost, "/mail/apply", nil, http.StatusAccepted, &ref)
+	f.waitJob(ref.JobID)
+	if restarted(f, n, postfixService) || restarted(f, n, dovecotService) {
+		t.Errorf("mp mail apply restarted the daemons with no switch pending: %v", f.agent.ServiceActions()[n:])
+	}
+}
+
+// firewalld that refuses a rule leaves the switch pending, as a daemon that
+// does not start again does: the answer says so, and mp mail apply opens
+// the ports once firewalld takes them.
+func TestMailListenFirewalldFailure(t *testing.T) {
+	f := mailListenFixture(t)
+	fw := newFakeFirewalld(true, "22/tcp")
+	refuse := true
+	var mu sync.Mutex
+	f.agent.ToolHook = func(req agentReq) *agentRes {
+		mu.Lock()
+		r := refuse
+		mu.Unlock()
+		if r && req.Name == "firewall-cmd" && slices.ContainsFunc(req.Args, func(a string) bool { return strings.HasPrefix(a, "--add-port=") }) {
+			return &agentRes{ExitCode: 1, Output: "Error: INVALID_ZONE"}
+		}
+		return fw.hook(req)
+	}
+	if status, raw := f.putListen("local"); status != http.StatusOK {
+		t.Fatalf("PUT listen local: %d %s", status, raw)
+	}
+	status, raw := f.putListen("public")
+	if status != http.StatusBadGateway || !strings.Contains(raw, "firewalld did not follow them") {
+		t.Fatalf("PUT listen public, firewalld refusing: %d %s", status, raw)
+	}
+	if c := f.s.loadMailConfig(f.ctx); c.local() || !c.ListenPending {
+		t.Fatalf("after firewalld refused: %+v", c)
+	}
+	mu.Lock()
+	refuse = false
+	mu.Unlock()
+	var ref struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodPost, "/mail/apply", nil, http.StatusAccepted, &ref)
+	if job := f.waitJob(ref.JobID); job.Status != store.JobDone {
+		t.Fatalf("mail apply: %s %s", job.Status, job.Error)
+	}
+	if rt, perm := fw.state("587/tcp"); !rt || !perm {
+		t.Error("587 not open after mp mail apply")
+	}
+	if c := f.s.loadMailConfig(f.ctx); c.ListenPending {
+		t.Errorf("still pending: %+v", c)
+	}
+}
+
+// The switch to localhost only is checked where the setting is saved, and
+// a row that would receive mail is checked where it is written, under the
+// same lock (changeMailListen, whileMailReceives).
+func TestMailListenCheckedWithTheWrite(t *testing.T) {
+	f := mailListenFixture(t)
+	ran := false
+	if err := f.s.whileMailReceives(f.ctx, func() error { ran = true; return nil }); err != nil || !ran {
+		t.Fatalf("public: %v, ran %v", err, ran)
+	}
+	if status, raw := f.putListen("local"); status != http.StatusOK {
+		t.Fatalf("PUT listen local: %d %s", status, raw)
+	}
+	ran = false
+	if err := f.s.whileMailReceives(f.ctx, func() error { ran = true; return nil }); err == nil || ran || !strings.Contains(err.Error(), mailLocalRefusal) {
+		t.Fatalf("local: %v, ran %v", err, ran)
+	}
+	if status, raw := f.putListen("public"); status != http.StatusOK {
+		t.Fatalf("PUT listen public: %d %s", status, raw)
+	}
+
+	// The install checks when its turn comes, and again where it saves
+	// the setting: a domain that receives mail came while the packages
+	// were installed (here: when the install rebuilds the aliases).
+	alex, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.agent.ToolHook = func(req agentReq) *agentRes {
+		if req.Name == "newaliases" {
+			if err := f.db.CreateMailDomain(f.ctx, &store.MailDomain{UserID: alex.ID, Name: "late.example.com", Active: true}); err != nil {
+				t.Error(err)
+			}
+		}
+		return nil
+	}
+	job, err := f.s.jobs.Enqueue(f.ctx, "mail.install", mailInstallPayload{Listen: mailListenLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := f.waitJob(job.ID); done.Status != store.JobFailed || !strings.Contains(done.Error, "domains that receive mail here: late.example.com") {
+		t.Fatalf("install over a domain that came meanwhile: %s %s", done.Status, done.Error)
+	}
+	if f.s.loadMailConfig(f.ctx).local() {
+		t.Fatal("the install saved localhost only over a domain that receives mail")
 	}
 }
 
@@ -371,6 +610,22 @@ func TestMailListenFirewalld(t *testing.T) {
 	if own := f.s.mailFirewalldPorts(f.ctx); !slices.Equal(own, []string{"22/tcp"}) {
 		t.Errorf("record after the closing: %v", own)
 	}
+	// Nor the panel's port.
+	panel := fmt.Sprintf("%d/tcp", f.s.panelPort())
+	fw.set(panel, true, true)
+	fw.set("465/tcp", true, true)
+	if err := f.db.SetSetting(f.ctx, settingMailFirewalld, panel+" 465/tcp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.firewalldCloseMail(f.ctx, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	if rt, perm := fw.state(panel); !rt || !perm {
+		t.Error("the panel's port was closed")
+	}
+	if rt, perm := fw.state("465/tcp"); rt || perm {
+		t.Error("465 not closed")
+	}
 }
 
 // mp mail install --listen local: the ports answer on the loopback alone,
@@ -405,11 +660,54 @@ func TestMailInstallLocal(t *testing.T) {
 			t.Errorf("firewalld opened %s for a mail server on localhost only", p)
 		}
 	}
+	// An install again on localhost only, nothing switched: dovecot,
+	// which a package installed afresh starts on every address, starts
+	// again on the loopback all the same.
+	n := len(f.agent.ServiceActions())
+	if job := f.installMail(map[string]any{"listen": "local"}); job.Status != store.JobDone {
+		t.Fatalf("install again on localhost only: %s %s", job.Status, job.Error)
+	}
+	if !restarted(f, n, dovecotService) {
+		t.Errorf("dovecot not started again by an install on localhost only: %v", f.agent.ServiceActions()[n:])
+	}
+
 	// The same ports on every address would have failed the install.
 	c := f.s.loadMailConfig(f.ctx)
 	c.Listen = ""
 	if missing := missingMailPorts(c, f.s.probePorts(allMailPorts())); len(missing) == 0 {
 		t.Error("public with the ports on the loopback alone passes")
+	}
+
+	// Back to every address by an install: dovecot starts again on it as
+	// well, the ports answer outside, firewalld lets them in.
+	f.s.SetReach(func(string, int) bool { return true })
+	n = len(f.agent.ServiceActions())
+	if job := f.installMail(map[string]any{"listen": "public"}); job.Status != store.JobDone {
+		t.Fatalf("install back on every address: %s %s", job.Status, job.Error)
+	}
+	if c := f.s.loadMailConfig(f.ctx); c.local() || c.ListenPending {
+		t.Fatalf("after the install on every address: %+v", c)
+	}
+	if !restarted(f, n, dovecotService) {
+		t.Errorf("dovecot not started again on every address: %v", f.agent.ServiceActions()[n:])
+	}
+	if rt, perm := fw.state("587/tcp"); !rt || !perm {
+		t.Error("firewalld does not let 587 in after the install on every address")
+	}
+}
+
+// An install on every address whose ports come up on the loopback alone —
+// overrides of the templates binding postfix and dovecot there — fails
+// with what it looks like, not with the daemons' journal alone.
+func TestMailInstallOnTheLoopbackAlone(t *testing.T) {
+	f := newSiteFixture(t)
+	f.s.SetLookup(func(context.Context, string) ([]string, error) { return nil, nil })
+	f.s.SetPortProbe(func(int, bool) (bool, string) { return true, "220 mail.example.com ESMTP" })
+	f.s.SetHostIPs(func() []string { return []string{"203.0.113.10"} })
+	f.s.SetReach(func(string, int) bool { return false })
+	job := f.installMail(map[string]any{"hostname": "mail.example.com"})
+	if job.Status != store.JobFailed || !strings.Contains(job.Error, "(only on 127.0.0.1)") || !strings.Contains(job.Error, "an override of mail/main.cf.tmpl or mail/dovecot.conf.tmpl") || !strings.Contains(job.Error, "mp mail settings --listen local") {
+		t.Fatalf("install on every address, ports on the loopback: %s %s", job.Status, job.Error)
 	}
 }
 
@@ -424,6 +722,51 @@ func TestWebmailServerOnLocalhostOnly(t *testing.T) {
 	c.Listen = mailListenLocal
 	if got := f.s.webmailServer(f.ctx, c); got != "localhost" {
 		t.Fatalf("local: %q", got)
+	}
+}
+
+// With a certificate of the CA the webmail signs in to the mail server's
+// name; on localhost only nothing answers there, and the switch sets the
+// webmail up for localhost again (webmailFollowsCertificate), once — and
+// for the name again on the way back.
+func TestWebmailFollowsTheSwitchToLocalhost(t *testing.T) {
+	f, _, home := newWebmailFixture(t)
+	logs := &logBuffer{}
+	f.s.log = slog.New(slog.NewTextHandler(logs, nil))
+	f.s.loopback6 = func() bool { return true }
+	const file = "/var/www/alex/data/www/webmail.example.com/config/config.inc.php"
+	if conf := installedWebmail(t, f, home, map[string]any{"port": 2096}); !strings.Contains(conf, "'tls://mail.example.com:143'") {
+		t.Fatalf("the webmail does not sign in to mail.example.com:\n%s", conf)
+	}
+	f.call(http.MethodPost, "/mail/domains", map[string]any{"name": "shop.example.com", "user": "alex", "send_only": true}, http.StatusCreated, nil)
+	f.settle()
+	runs := webmailRuns(f)
+	if status, raw := f.putListen("local"); status != http.StatusOK {
+		t.Fatalf("PUT listen local: %d %s", status, raw)
+	}
+	f.settle()
+	if n := webmailRuns(f); n != runs+1 {
+		t.Fatalf("the switch to localhost ran mail.webmail %d times, want once", n-runs)
+	}
+	if conf, _ := f.agent.File(file); !strings.Contains(conf, "'tls://localhost:143'") || strings.Contains(conf, "mail.example.com:143") {
+		t.Fatalf("config.inc.php on localhost only:\n%s", conf)
+	}
+	if c := f.s.loadMailConfig(f.ctx); c.WebmailServer != "localhost" {
+		t.Fatalf("recorded server %q", c.WebmailServer)
+	}
+	// The log gives the reason: the certificate did not change.
+	if l := logs.String(); !strings.Contains(l, "mail listens on localhost only now, the webmail is set up for it again") || strings.Contains(l, "self-signed one now") {
+		t.Errorf("the log gives another reason:\n%s", l)
+	}
+	if status, raw := f.putListen("public"); status != http.StatusOK {
+		t.Fatalf("PUT listen public: %d %s", status, raw)
+	}
+	f.settle()
+	if n := webmailRuns(f); n != runs+2 {
+		t.Fatalf("the way back ran mail.webmail %d times in all, want twice", n-runs)
+	}
+	if conf, _ := f.agent.File(file); !strings.Contains(conf, "'tls://mail.example.com:143'") {
+		t.Fatalf("config.inc.php back on every address:\n%s", conf)
 	}
 }
 
@@ -446,10 +789,12 @@ func TestMailStatusListen(t *testing.T) {
 }
 
 // The install job checks localhost only once more when its turn comes: a
-// domain that receives mail may have come while it waited.
+// domain that receives mail may have come while it waited. It fails then,
+// before it installs anything.
 func TestMailInstallJobGuard(t *testing.T) {
 	f := mailListenFixture(t)
 	f.call(http.MethodPost, "/mail/domains", map[string]any{"name": "example.com", "user": "alex"}, http.StatusCreated, nil)
+	calls := len(f.agent.Calls())
 	job, err := f.s.jobs.Enqueue(f.ctx, "mail.install", mailInstallPayload{Listen: mailListenLocal})
 	if err != nil {
 		t.Fatal(err)
@@ -459,5 +804,10 @@ func TestMailInstallJobGuard(t *testing.T) {
 	}
 	if f.s.loadMailConfig(f.ctx).local() {
 		t.Fatal("the refused install saved localhost only")
+	}
+	for _, c := range f.agent.Calls()[calls:] {
+		if c.Path == "/v1/pkg" {
+			t.Fatalf("the refused install went on to the packages: %s %s", c.Path, c.Body)
+		}
 	}
 }
