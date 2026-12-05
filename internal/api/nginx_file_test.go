@@ -233,9 +233,7 @@ func TestRealIPClientGoneAndNoAnswer(t *testing.T) {
 		t.Errorf("the file after the client left:\n%s", got)
 	}
 
-	was := nginxRequestTimeout
-	nginxRequestTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { nginxRequestTimeout = was })
+	shortenNginxRequest(t, 300*time.Millisecond)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	f.agent.SetBefore(func(p string, body []byte) {
@@ -386,6 +384,14 @@ func TestWebmailPortReloadRefused(t *testing.T) {
 	}
 }
 
+// shortenNginxRequest bounds a request's change of nginx's configuration
+// to d for one test.
+func shortenNginxRequest(t *testing.T, d time.Duration) {
+	t.Helper()
+	was := nginxRequestTimeout.Swap(int64(d))
+	t.Cleanup(func() { nginxRequestTimeout.Store(was) })
+}
+
 // A client that leaves PUT /mail/settings while nginx is waited for leaves
 // no block behind that the master refuses, nor settings that name its port.
 func TestWebmailPortClientGone(t *testing.T) {
@@ -402,9 +408,7 @@ func TestWebmailPortClientGone(t *testing.T) {
 
 	// A write the agent gives no answer to is the agent's (502), not a
 	// refusal whose outcome is known (422), and nothing goes back blindly.
-	was := nginxRequestTimeout
-	nginxRequestTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { nginxRequestTimeout = was })
+	shortenNginxRequest(t, 300*time.Millisecond)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	f.agent.SetBefore(func(p string, body []byte) {
@@ -434,12 +438,8 @@ func TestWebmailPortClientGone(t *testing.T) {
 func TestMailRequestRunsToItsEnd(t *testing.T) {
 	f := newMailFixture(t)
 	f.settle()
-	was := nginxRequestTimeout
-	nginxRequestTimeout = time.Second
-	t.Cleanup(func() {
-		nginxRequestTimeout = was
-		f.s.beforeMailRender = nil
-	})
+	shortenNginxRequest(t, time.Second)
+	t.Cleanup(func() { f.s.beforeMailRender = nil })
 	audited := func(action string) int {
 		list, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Action: action})
 		n := 0
@@ -470,7 +470,7 @@ func TestMailRequestRunsToItsEnd(t *testing.T) {
 	release := func(waited chan struct{}) {
 		select {
 		case <-waited:
-			time.Sleep(nginxRequestTimeout + 300*time.Millisecond)
+			time.Sleep(time.Duration(nginxRequestTimeout.Load()) + 300*time.Millisecond)
 		case <-time.After(10 * time.Second):
 			t.Error("the request did not reach the render")
 		}
@@ -813,9 +813,7 @@ func TestMailFollowsCertBounded(t *testing.T) {
 		t.Errorf("the render of a client that left did not run: %d renders", renders()-before)
 	}
 
-	was := nginxRequestTimeout
-	nginxRequestTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { nginxRequestTimeout = was })
+	shortenNginxRequest(t, 300*time.Millisecond)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	f.agent.SetBefore(func(p string, body []byte) {

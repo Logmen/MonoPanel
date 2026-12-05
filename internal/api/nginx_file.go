@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -34,8 +35,13 @@ import (
 // request of the API makes, the putting back of the previous version after
 // it included: the reload's wait for a master that does not take it is
 // 15 s and more (agent.NginxKeptConfig), and an agent that hangs must not
-// hold the change's lock for ever.
-var nginxRequestTimeout = 5 * time.Minute
+// hold the change's lock for ever. Atomic: a test shortens it while a
+// change of an earlier request of the same test may still run to its end.
+var nginxRequestTimeout = func() *atomic.Int64 {
+	var d atomic.Int64
+	d.Store(int64(5 * time.Minute))
+	return &d
+}()
 
 // nginxRequestContext is the context a request's change of nginx's
 // configuration runs on once its locks are held: its own, bounded by
@@ -44,7 +50,7 @@ var nginxRequestTimeout = 5 * time.Minute
 // the previous version would not go back, and the master would refuse
 // every later reload.
 func nginxRequestContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), nginxRequestTimeout)
+	return context.WithTimeout(context.WithoutCancel(ctx), time.Duration(nginxRequestTimeout.Load()))
 }
 
 // readNginxFile is what a file of nginx's configuration holds now on the
