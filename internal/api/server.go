@@ -125,6 +125,12 @@ type Server struct {
 	// the site log tree (selinuxSiteLogsRule): the start-up refresh, the
 	// hourly retry and every site.apply on a host where it is missing.
 	siteLogsRuleMu sync.Mutex
+	// quicPortOK is set once SELinux is known to let nginx bind udp/443 for
+	// HTTP/3 (ensureQUICPort); quicPortMu lets one call at a time look and
+	// label: the start-up refresh, and every apply of a site with HTTP/3
+	// until then.
+	quicPortOK atomic.Bool
+	quicPortMu sync.Mutex
 	// webmailMu orders what names the webmail's site — the mail settings'
 	// Webmail, set by the webmail job and taken away with the site
 	// (forgetWebmail) — with the server block that publishes it on its port

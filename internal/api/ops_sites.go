@@ -1300,6 +1300,15 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 			return s.siteFail(ctx, site, err)
 		}
 	}
+	// A site that serves HTTP/3 has nginx bind udp/443, which SELinux lets
+	// it only as http_port_t: the label first, before anything is written —
+	// a QUIC listen the master cannot bind has it refuse the reload, and
+	// every reload after while the block stays (selinux_quic.go).
+	if s.servesHTTP3(ctx, site) {
+		if err := s.quicPortReady(ctx, jc.Logf); err != nil {
+			return s.siteFail(ctx, site, err)
+		}
+	}
 
 	jc.Progress(10, "directories and permissions")
 	if err := s.siteTree(ctx, jc, l, user); err != nil {

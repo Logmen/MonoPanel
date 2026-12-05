@@ -334,6 +334,10 @@ func (s *Server) startupRefresh(ctx context.Context) {
 		}
 		f(ctx)
 	}
+	// SELinux's label for udp/443 where sites have HTTP/3, before anything
+	// reloads nginx: without it the master refuses every configuration that
+	// has a QUIC listen, and an older panel may have left one on disk.
+	step(s.refreshSELinuxQUIC)
 	// The sites' server blocks and the mail server for a host whose IPv6
 	// went off or came back since the last start, before anything checks
 	// nginx's configuration: where the kernel has no IPv6, every check fails
