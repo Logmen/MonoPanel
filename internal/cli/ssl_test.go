@@ -265,6 +265,36 @@ func TestSSLShowBelowMinimum(t *testing.T) {
 	if !strings.Contains(out, "ECDSA P-256 (below the minimum)") {
 		t.Errorf("list:\n%s", out)
 	}
+
+	// Within the 30 days before its end the ordinary renewal takes it, at
+	// the key of its next order, whether the early renewal is on or off:
+	// show says that (as the doctor's "renew within 30 days"), and asks
+	// for no mp ssl renew.
+	soon := time.Now().Add(10 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	for _, early := range []bool{true, false} {
+		c := map[string]any{"id": 4, "name": "s.example.com", "names": []string{"s.example.com"}, "kind": "acme", "status": "valid", "auto_renew": true,
+			"key_type": "rsa3072", "leaf_key": "rsa2048", "below_minimum": true, "early_renewal": early, "renews_soon": true, "not_after": soon, "used_by_sites": []string{}}
+		newFakeAPI(t, map[string]fakeResp{"GET /certificates/4": {body: c}, "GET /certificates": {body: []any{c}}})
+		out, err := mp(t, "", "ssl", "show", "4")
+		if err != nil {
+			t.Fatal(err)
+		}
+		flat := strings.Join(strings.Fields(out), " ")
+		if !strings.Contains(flat, "RSA-2048 — below the minimum (ECDSA P-384 / RSA-3072): renews within 30 days with RSA-3072") || strings.Contains(flat, "ahead of time") || strings.Contains(flat, "mp ssl renew") {
+			t.Errorf("show within 30 days (early renewal %v):\n%s", early, out)
+		}
+		was := i18n.RU()
+		i18n.Set("ru")
+		newFakeAPI(t, map[string]fakeResp{"GET /certificates/4": {body: c}, "GET /certificates": {body: []any{c}}})
+		out, err = mp(t, "", "ssl", "show", "4")
+		i18n.Set(map[bool]string{true: "ru", false: "en"}[was])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if flat := strings.Join(strings.Fields(out), " "); !strings.Contains(flat, "ниже минимума (ECDSA P-384 / RSA-3072): продлится в ближайшие 30 дней с ключом RSA-3072") {
+			t.Errorf("show within 30 days in Russian (early renewal %v):\n%s", early, out)
+		}
+	}
 }
 
 // mp ssl policy shows the policy; --pq and --early-renew change only what
@@ -322,6 +352,7 @@ func TestSSLPolicy(t *testing.T) {
 		map[string]any{"name": "imap", "state": "unavailable", "reason": "fips", "detail": "the kernel is in FIPS mode, where X25519 and its hybrids are not allowed"},
 		map[string]any{"name": "ssh", "state": "off", "reason": "own", "group": "mlkem768x25519-sha256", "detail": "the server's own list offers mlkem768x25519-sha256"},
 		map[string]any{"name": "ssh", "state": "refused", "reason": "pending", "detail": "sshd offers no hybrid key exchange yet"},
+		map[string]any{"name": "ssh", "state": "refused", "reason": "not_reloaded", "detail": "sshd was not reloaded after the panel took its key exchange list back, and offers that list until it is: files applied but reload failed: Job for sshd.service failed"},
 		map[string]any{"name": "ssh", "state": "refused", "detail": "sshd -t: /etc/ssh/sshd_config.d/30-monopanel-kex.conf line 2: Bad key exchange"},
 	}}
 	i18n.Set("ru")
@@ -332,18 +363,19 @@ func TestSSLPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"nginx работает с OpenSSL, с которой был запущен", "не перезапускайте nginx, пока она не устранена", "криптополитика FIPS:OSPP: X25519 и гибриды с ним там не разрешены", "ядро в режиме FIPS",
-		"сервер сам предлагает mlkem768x25519-sha256", "sshd пока не предлагает гибридного обмена ключами", "Bad key exchange"} {
+		"сервер сам предлагает mlkem768x25519-sha256", "sshd пока не предлагает гибридного обмена ключами", "sshd не перезагружен после того, как панель убрала свой список обмена ключами", "Bad key exchange"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("Russian lacks %q:\n%s", want, out)
 		}
 	}
-	for _, english := range []string{"runs with the OpenSSL", "refuses its configuration", "the crypto policy is", "the kernel is in", "own list offers", "offers no hybrid"} {
+	for _, english := range []string{"runs with the OpenSSL", "refuses its configuration", "the crypto policy is", "the kernel is in", "own list offers", "offers no hybrid", "was not reloaded"} {
 		if strings.Contains(out, english) {
 			t.Errorf("English %q in Russian:\n%s", english, out)
 		}
 	}
 	newFakeAPI(t, map[string]fakeResp{"GET /ssl/policy": {body: reasons}})
-	if out, err = mp(t, "", "ssl", "policy"); err != nil || !strings.Contains(out, "the server's own list offers mlkem768x25519-sha256") || !strings.Contains(out, "the crypto policy is FIPS:OSPP") || !strings.Contains(out, "(/usr/lib64/libssl.so.3.2.2; OpenSSL 3.5.1 is on disk)") {
+	if out, err = mp(t, "", "ssl", "policy"); err != nil || !strings.Contains(out, "the server's own list offers mlkem768x25519-sha256") || !strings.Contains(out, "the crypto policy is FIPS:OSPP") || !strings.Contains(out, "(/usr/lib64/libssl.so.3.2.2; OpenSSL 3.5.1 is on disk)") ||
+		!strings.Contains(out, "sshd was not reloaded after the panel took its key exchange list back") {
 		t.Errorf("English: %v\n%s", err, out)
 	}
 

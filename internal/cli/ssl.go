@@ -90,8 +90,10 @@ func keyTypeText(k string) string { return acme.KeyTypeText(k) }
 
 // certKeyText is a certificate's key for mp ssl show and list: the key its
 // certificate has (the record's type when its file was not read), and, when
-// that is below the minimum, what becomes of it — the panel replaces an
-// ACME one ahead of time, an imported one waits for a stronger import.
+// that is below the minimum, what becomes of it — the ordinary renewal
+// replaces an ACME one within 30 days of its end, the panel replaces one
+// further from it ahead of time, an imported one waits for a stronger
+// import.
 func certKeyText(c *store.Certificate, long bool) string {
 	key := c.LeafKey
 	if key == "" {
@@ -104,6 +106,8 @@ func certKeyText(c *store.Certificate, long bool) string {
 	switch {
 	case !long:
 		return text + T(" (ниже минимума)", " (below the minimum)")
+	case c.RenewsSoon:
+		return text + fmt.Sprintf(T(" — ниже минимума (%s): продлится в ближайшие 30 дней с ключом %s", " — below the minimum (%s): renews within 30 days with %s"), acme.Minimum, keyTypeText(c.KeyType))
 	case c.EarlyRenewal:
 		return text + fmt.Sprintf(T(" — ниже минимума (%s): панель перевыпустит его досрочно", " — below the minimum (%s): the panel reissues it ahead of time"), acme.Minimum)
 	case c.Kind == store.CertKindACME:

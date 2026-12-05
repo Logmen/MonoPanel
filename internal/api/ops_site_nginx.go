@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -82,14 +83,34 @@ func siteChanged(err error) bool {
 	return errors.As(err, &ae) && (strings.HasPrefix(ae.Message, "files applied but") || strings.HasPrefix(ae.Message, "paths removed but"))
 }
 
+// siteCustomWriteTimeout bounds a write of a site's custom directives with
+// the putting back of the previous version after it: the reload's wait for
+// a master that does not take it is 15 s or more (agent.NginxKeptConfig),
+// and an agent that hangs must not hold the site's lock for ever.
+var siteCustomWriteTimeout = 5 * time.Minute
+
+// agentNoAnswer says whether err is the agent client's own — the call ran
+// out of time or was cancelled, the agent could not be reached or went
+// away in the middle — rather than an answer of the agent: what the agent
+// did with the call then is not known.
+func agentNoAnswer(err error) bool {
+	var ae *agent.Error
+	return errors.As(err, &ae) && ae.Status == 0
+}
+
 // siteCustomNotTaken is the answer to a write of a site's custom directives
 // (asked; "" for their removal) that nginx did not take. One that changed
 // the file has the previous version put back, with nginx -t and a reload,
 // so that what the file holds is what nginx serves; the answer says what
 // came of that. The panel never says a version was restored that was not:
 // directives an administrator believes gone, which nginx refuses, would
-// have every later reload of nginx refused, and its next start fail.
+// have every later reload of nginx refused, and its next start fail. A
+// write the agent gave no answer to may have changed the file or not: the
+// answer says that, and nothing is put back blindly.
 func (s *Server) siteCustomNotTaken(ctx context.Context, cur *apitypes.SiteNginx, asked, origin string, err error) error {
+	if agentNoAnswer(err) {
+		return huma.Error502BadGateway("the agent gave no answer to the write of the directives (" + err.Error() + "): whether the file changed and nginx took it is not known; the site's nginx settings show what the file holds now")
+	}
 	if !siteChanged(err) {
 		if asked == "" {
 			return huma.Error422UnprocessableEntity(err.Error()) // nothing was removed
@@ -107,6 +128,8 @@ func (s *Server) siteCustomNotTaken(ctx context.Context, cur *apitypes.SiteNginx
 		return huma.Error422UnprocessableEntity(what + " (previous version restored; nginx's error log says why): " + err.Error())
 	case siteChanged(rerr):
 		return huma.Error422UnprocessableEntity(what + "; the previous version is back in place, but nginx did not take that reload either (nginx's error log says why): " + err.Error() + "; " + rerr.Error())
+	case agentNoAnswer(rerr):
+		return huma.Error422UnprocessableEntity(what + ", and the agent gave no answer to putting the previous version back: which version the file holds now is not known (the site's nginx settings show it): " + err.Error() + "; " + rerr.Error())
 	}
 	return huma.Error422UnprocessableEntity(what + ", and putting the previous version back failed: " + stays + ": " + err.Error() + "; " + rerr.Error())
 }
@@ -160,6 +183,15 @@ func (s *Server) registerSiteNginx() {
 		if err != nil {
 			return nil, err
 		}
+		// From here on the change runs to its end whatever the client does.
+		// A reload that the master does not take is waited for 15 s and
+		// more; a client that leaves inside that wait (a page reloaded, a
+		// tab closed, Ctrl-C) would cancel the agent's call, whose wait then
+		// ends as if nginx took it, and the previous version would not go
+		// back: directives the master refuses would stay in custom.conf, and
+		// every later reload of nginx would be refused.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), siteCustomWriteTimeout)
+		defer cancel()
 		content := strings.ReplaceAll(in.Body.Custom, "\r\n", "\n")
 		origin := "site:" + site.Domain + ":custom"
 		if strings.TrimSpace(content) == "" {

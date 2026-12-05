@@ -165,7 +165,11 @@ sites            id, user_id, domain, aliases(json), mode(fpm|apache), php_versi
                  fpm_pm(ondemand|dynamic|static), fpm_max_children, php_ini(json), disable_functions(json),
                  allow_exec(bool), static_by_nginx(bool), cert_id, status(active|suspended|disabled)
 certificates     id, user_id, kind(acme|custom|selfsigned), names(json), acme_account_id, dns_provider_id,
-                 not_before, not_after, key_type(ec384|rsa3072|rsa4096; imported ones: the key as it is), auto_renew, last_error
+                 not_before, not_after, key_type, auto_renew, last_error
+                 key_type: ACME records from before 0.9.16 keep ec256|rsa2048 (each order moves the
+                 key up to ec384|rsa3072); records 0.9.16 creates store the type ordered,
+                 ec384|rsa3072|rsa4096; an imported ACME certificate the type the panel orders next for
+                 its key's family; an imported custom certificate its own key
 acme_accounts    id, directory_url, email, key(enc), registered_at
 dns_providers    id, user_id, type(cloudflare|route53|hetzner|rfc2136|...), credentials(enc)
 ip_addresses     id, ip, iface, is_default, note
