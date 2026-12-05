@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -621,9 +622,10 @@ func TestMailListenOverlappingSwitchesFollowTheStoredSetting(t *testing.T) {
 
 // firewalld: a switch to localhost only closes the mail ports the panel
 // opened there — recorded when it opened them — and no other: one an
-// administrator had open before stays, as does SSH's; public opens them
-// again. An older panel's openings (no record) stay too, and the status
-// says how to close them.
+// administrator had open before stays, and the status says how to close
+// it, as does SSH's; public opens them again. An earlier panel's openings
+// become the panel's at the first start of this version
+// (TestMailFirewalldAdoptsEarlierOpenings).
 func TestMailListenFirewalld(t *testing.T) {
 	f := mailListenFixture(t)
 	fw := newFakeFirewalld(true, "22/tcp", "993/tcp")
@@ -706,6 +708,140 @@ func TestMailListenFirewalld(t *testing.T) {
 	}
 	if rt, perm := fw.state("465/tcp"); rt || perm {
 		t.Error("465 not closed")
+	}
+}
+
+// A host whose mail an earlier version installed: firewalld lets the mail
+// ports in — for good, or at runtime alone —, and no record says whose they
+// are. The first start of this version makes those this configuration opens
+// the panel's, so that a switch to localhost only closes them; 110, which
+// it does not open with POP3 off, stays the administrator's and the status
+// warns of it; public opens and records them again. Once: a later start
+// adopts nothing, whatever is open then.
+func TestMailFirewalldAdoptsEarlierOpenings(t *testing.T) {
+	f := mailListenFixture(t)
+	if _, err := f.s.changeMailConfig(f.ctx, func(c *mailConfig) { c.POP3 = false }); err != nil {
+		t.Fatal(err)
+	}
+	fw := newFakeFirewalld(true, "22/tcp", "25/tcp", "587/tcp", "143/tcp", "993/tcp", "110/tcp")
+	fw.set("465/tcp", false, true)  // for good, not loaded yet
+	fw.set("4190/tcp", true, false) // at runtime alone
+	f.agent.ToolHook = fw.hook
+	// What an earlier version left: no record, no mark.
+	for _, k := range []string{settingMailFirewalld, settingMailFirewalldAdopted} {
+		if err := f.db.DeleteSetting(f.ctx, k); err != nil && !errors.Is(err, store.ErrNotFound) {
+			t.Fatal(err)
+		}
+	}
+	logs := &logBuffer{}
+	f.s.log = slog.New(slog.NewTextHandler(logs, nil))
+
+	f.s.startupRefresh(f.ctx)
+	own := f.s.mailFirewalldPorts(f.ctx)
+	slices.Sort(own)
+	if want := []string{"143/tcp", "25/tcp", "4190/tcp", "465/tcp", "587/tcp", "993/tcp"}; !slices.Equal(own, want) {
+		t.Fatalf("adopted %v, want %v", own, want)
+	}
+	if !strings.Contains(logs.String(), "the mail ports an earlier version of the panel opened are the panel's now") {
+		t.Errorf("the adoption is not logged:\n%s", logs.String())
+	}
+
+	if status, raw := f.putListen("local"); status != http.StatusOK {
+		t.Fatalf("PUT listen local: %d %s", status, raw)
+	}
+	for _, p := range own {
+		if rt, perm := fw.state(p); rt || perm {
+			t.Errorf("the adopted %s stays open on localhost only (runtime %v, permanent %v)", p, rt, perm)
+		}
+	}
+	for _, p := range []string{"110/tcp", "22/tcp"} {
+		if rt, perm := fw.state(p); !rt || !perm {
+			t.Errorf("%s, not the panel's, was closed", p)
+		}
+	}
+	var st struct {
+		Warnings []string `json:"warnings"`
+	}
+	f.call(http.MethodGet, "/mail", nil, http.StatusOK, &st)
+	if !slices.ContainsFunc(st.Warnings, func(w string) bool { return strings.Contains(w, "firewalld lets the mail ports 110/tcp in,") }) {
+		t.Errorf("no warning of the administrator's 110: %v", st.Warnings)
+	}
+
+	if status, raw := f.putListen("public"); status != http.StatusOK {
+		t.Fatalf("PUT listen public: %d %s", status, raw)
+	}
+	for _, p := range []string{"25/tcp", "587/tcp", "465/tcp", "4190/tcp"} {
+		if rt, perm := fw.state(p); !rt || !perm {
+			t.Errorf("%s not open again for public", p)
+		}
+	}
+	if got := f.s.mailFirewalldPorts(f.ctx); len(got) != len(own) {
+		t.Errorf("not recorded again: %v", got)
+	}
+
+	// Once: with the record gone and another port open, a later start
+	// adopts nothing.
+	if err := f.db.DeleteSetting(f.ctx, settingMailFirewalld); err != nil {
+		t.Fatal(err)
+	}
+	f.s.adoptMailFirewalld(f.ctx)
+	if got := f.s.mailFirewalldPorts(f.ctx); len(got) != 0 {
+		t.Errorf("adopted again: %v", got)
+	}
+}
+
+// Nothing to adopt: a record this version wrote, a host without the
+// panel's mail — both decided for good —, and no firewalld running, which
+// the next start looks at again.
+func TestMailFirewalldAdoptsNothing(t *testing.T) {
+	fresh := func(f *siteFixture, fw *fakeFirewalld) {
+		f.agent.ToolHook = fw.hook
+		for _, k := range []string{settingMailFirewalld, settingMailFirewalldAdopted} {
+			if err := f.db.DeleteSetting(f.ctx, k); err != nil && !errors.Is(err, store.ErrNotFound) {
+				t.Fatal(err)
+			}
+		}
+	}
+	adopted := func(f *siteFixture) string {
+		v, _ := f.db.GetSetting(f.ctx, settingMailFirewalldAdopted)
+		return v
+	}
+
+	f := mailListenFixture(t)
+	fw := newFakeFirewalld(true, "22/tcp", "587/tcp", "993/tcp")
+	fresh(f, fw)
+	if err := f.db.SetSetting(f.ctx, settingMailFirewalld, "465/tcp"); err != nil {
+		t.Fatal(err)
+	}
+	f.s.adoptMailFirewalld(f.ctx)
+	if got := f.s.mailFirewalldPorts(f.ctx); !slices.Equal(got, []string{"465/tcp"}) || adopted(f) == "" {
+		t.Errorf("over a record: %v, marked %q", got, adopted(f))
+	}
+
+	stopped := newFakeFirewalld(false, "22/tcp", "587/tcp")
+	fresh(f, stopped)
+	f.s.adoptMailFirewalld(f.ctx)
+	if got := f.s.mailFirewalldPorts(f.ctx); len(got) != 0 || adopted(f) != "" {
+		t.Errorf("without firewalld: %v, marked %q", got, adopted(f))
+	}
+	stopped.mu.Lock()
+	stopped.running = true
+	stopped.mu.Unlock()
+	f.s.adoptMailFirewalld(f.ctx)
+	if got := f.s.mailFirewalldPorts(f.ctx); !slices.Equal(got, []string{"587/tcp"}) || adopted(f) == "" {
+		t.Errorf("once firewalld runs: %v, marked %q", got, adopted(f))
+	}
+
+	// Without the panel's mail firewalld is not even asked.
+	g := newSiteFixture(t)
+	fresh(g, newFakeFirewalld(true, "22/tcp", "587/tcp"))
+	n := len(g.agent.Tools())
+	g.s.adoptMailFirewalld(g.ctx)
+	if got := g.s.mailFirewalldPorts(g.ctx); len(got) != 0 || adopted(g) == "" {
+		t.Errorf("without the panel's mail: %v, marked %q", got, adopted(g))
+	}
+	for _, r := range g.agent.Tools()[n:] {
+		t.Errorf("without the panel's mail: %s %q", r.Name, r.Args)
 	}
 }
 

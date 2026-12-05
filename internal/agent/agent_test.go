@@ -167,6 +167,11 @@ func TestPathAllowed(t *testing.T) {
 		"/etc/nginx/conf.d/custom.conf":     false,
 		"/etc/passwd":                       false,
 		"/etc/monopanel/../shadow":          false,
+		// The aliases run commands and write files for the mail they get:
+		// a missing /etc/aliases is the agent's to make, with content of its
+		// own (newaliases, aliasesRun), never config/apply's.
+		"/etc/aliases":    false,
+		"/etc/aliases.db": false,
 		// The API's own data directory: it writes there itself.
 		"/var/lib/monopanel/certs/x/fullchain.pem": false,
 		// Units go through /v1/units/*, never config/apply.

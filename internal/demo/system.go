@@ -336,12 +336,29 @@ func (a *Agent) tool(_ context.Context, req *agent.ToolRequest) (*agent.ToolResp
 		return okOut("2.3.21 (47349e2482)\n")
 	case "postqueue":
 		return okOut("")
+	case "newaliases":
+		a.newaliases()
+		return okOut("")
 	case "doveadm":
 		return okOut("Quota name Type    Value Limit %\nUser quota STORAGE 1824 2097152 0\n")
 	case "systemctl":
 		return okOut("")
 	}
 	return okOut("")
+}
+
+// newaliases makes /etc/aliases where it is missing, as the agent does
+// (Ubuntu's postfix, installed without a configuration of its own, makes
+// none), and the alias database of it, so that the doctor's "mail aliases"
+// finds both.
+func (a *Agent) newaliases() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.st.Files["/etc/aliases"]; !ok {
+		a.put("/etc/aliases", "# See man 5 aliases for format\npostmaster:    root\n", 0o644)
+	}
+	a.mkdirs("/etc")
+	a.st.Files["/etc/aliases.db"] = &vfile{Content: "", Mode: 0o644, ModTime: time.Now()}
 }
 
 // mysql answers the statements whose output the panel reads and remembers

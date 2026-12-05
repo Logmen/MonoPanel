@@ -297,7 +297,13 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 			jc.Logf("warning: could not add postfix to the opendkim group: %v", err)
 		}
 	}
-	s.agent.Tool(ctx, &agent.ToolRequest{Name: "newaliases", TimeoutSeconds: 30}) //nolint:errcheck // /etc/aliases пересобирается на всякий случай
+	// /etc/aliases and its database, which main.cf reads: Debian's and
+	// Ubuntu's postfix makes no /etc/aliases (the agent does, mailAliases).
+	// A failure does not stop the install — the virtual domains do not
+	// need the aliases —, but it is said: local mail waits until it works.
+	if _, err := s.mailAliases(ctx, c, true, jc.Logf); err != nil {
+		jc.Logf("warning: %v", err)
+	}
 
 	jc.Progress(55, "certificate")
 	// What the install found and decided goes in, over the settings as they
@@ -641,6 +647,11 @@ func (s *Server) jobMailApply(ctx context.Context, jc *jobs.Context) error {
 	// — also when only the webmail's block failed (mailWebmailError), whose
 	// error is the job's then.
 	c := s.loadMailConfig(ctx)
+	// A missing /etc/aliases or alias database (mp doctor's "mail
+	// aliases") is made again.
+	if _, err := s.mailAliases(ctx, c, false, jc.Logf); err != nil {
+		jc.Logf("warning: %v", err)
+	}
 	if !c.ListenPending {
 		return rerr
 	}

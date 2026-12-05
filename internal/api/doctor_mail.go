@@ -25,11 +25,11 @@ func mailUnits(c mailConfig) []string {
 	return units
 }
 
-// mailDoctorChecks are the doctor's "mail" and "webmail" lines while the mail
-// server is installed. Before them the doctor said nothing of the mail server
-// but its policy: a postfix that no longer listened on 587, a self-signed
-// certificate or a webmail whose port did not answer showed in mp mail status
-// alone.
+// mailDoctorChecks are the doctor's "mail", "mail aliases" and "webmail"
+// lines while the mail server is installed. Before them the doctor said
+// nothing of the mail server but its policy: a postfix that no longer
+// listened on 587, a self-signed certificate or a webmail whose port did not
+// answer showed in mp mail status alone.
 func (s *Server) mailDoctorChecks(ctx context.Context) []apitypes.Check {
 	c := s.loadMailConfig(ctx)
 	if !c.Installed {
@@ -41,6 +41,9 @@ func (s *Server) mailDoctorChecks(ctx context.Context) []apitypes.Check {
 	}
 	probes := s.probePorts(ports)
 	out := []apitypes.Check{s.mailCheck(ctx, c, probes)}
+	if a := s.mailAliasesCheck(ctx, c); a != nil {
+		out = append(out, *a)
+	}
 	if c.Webmail != "" {
 		out = append(out, s.webmailCheck(ctx, c, probes))
 	}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -176,6 +177,16 @@ func TestPrepareAndServe(t *testing.T) {
 	}
 	if pq["post-quantum nginx"] != "ok" || pq["post-quantum ssh"] != "ok" || pq["post-quantum panel"] != "ok" || pq["certificate minimum"] != "" {
 		t.Fatalf("the doctor's key exchange lines: %v", pq)
+	}
+	// The pretend server's /etc/aliases, made by the mail install's
+	// newaliases as the agent makes it.
+	for _, c := range doc.Checks {
+		if c.Name == "mail aliases" && c.Status != "ok" {
+			t.Fatalf("the doctor's mail aliases: %s %s", c.Status, c.Detail)
+		}
+	}
+	if !slices.ContainsFunc(doc.Checks, func(c struct{ Name, Status, Detail string }) bool { return c.Name == "mail aliases" }) {
+		t.Fatal("the doctor has no mail aliases line")
 	}
 	res, err = http.Post(base+"/api/v1/system/update/apply", "application/json", strings.NewReader("{}"))
 	if err != nil {
