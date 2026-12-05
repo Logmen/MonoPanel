@@ -46,7 +46,7 @@ func extCallIndex(calls []agenttest.Call, path string, holds ...string) int {
 func TestPHPExtensionModuleGone(t *testing.T) {
 	f := newSiteFixture(t)
 	mods, so := "/etc/php/8.4/mods-available", "/usr/lib/php/20240924"
-	f.agent.DirEntries[mods] = []string{"opcache.ini", "memcache.ini", "imagick.ini", "custom.ini", "tuning.ini"}
+	f.agent.DirEntries[mods] = []string{"opcache.ini", "memcache.ini", "imagick.ini", "custom.ini", "tuning.ini", "odd.ini"}
 	f.agent.DirEntries["/etc/php/8.4/fpm/conf.d"] = []string{"10-opcache.ini", "20-memcache.ini", "20-imagick.ini", "30-custom.ini"}
 	f.agent.Stat[so+"/opcache.so"] = false
 	f.agent.Stat[so+"/imagick.so"] = false
@@ -54,6 +54,7 @@ func TestPHPExtensionModuleGone(t *testing.T) {
 	f.agent.ReadFile[mods+"/memcache.ini"] = "; configuration for php memcache module\n; priority=20\nextension=memcache.so\n"
 	f.agent.ReadFile[mods+"/custom.ini"] = "extension = \"xcustom\" ; a local build\n"
 	f.agent.ReadFile[mods+"/tuning.ini"] = "memory_limit = 256M\n" // settings alone: nothing to miss
+	f.agent.ReadFile[mods+"/odd.ini"] = "extension=xodd\n"         // named otherwise, and gone
 	f.agent.PackageFiles = map[string][]string{"php8.4-memcache": {so + "/memcache.so"}}
 
 	var out apitypes.PHPExtensions
@@ -61,6 +62,9 @@ func TestPHPExtensionModuleGone(t *testing.T) {
 	got := extByName(out.Extensions)
 	if e := got["memcache"]; e.Installed || !e.Enabled || e.Missing != so+"/memcache.so" || e.Package != "php8.4-memcache" {
 		t.Fatalf("memcache without its module: %+v", e)
+	}
+	if e := got["odd"]; e.Installed || e.Missing != so+"/xodd.so" {
+		t.Errorf("odd.ini loads xodd, which is gone: %+v", e)
 	}
 	for _, name := range []string{"opcache", "imagick", "custom", "tuning", "sodium"} {
 		if e := got[name]; !e.Installed || e.Missing != "" {
@@ -220,8 +224,9 @@ func TestPHPExtensionModuleGoneEL(t *testing.T) {
 	withOSRelease(t, "ID=almalinux\nVERSION_ID=9.6\nID_LIKE=\"rhel centos fedora\"\n")
 	f := newSiteFixture(t)
 	dir, so := "/etc/opt/remi/php84/php.d", "/opt/remi/php84/root/usr/lib64/php/modules"
-	f.agent.DirEntries[dir] = []string{"10-opcache.ini", "40-memcache.ini", "50-redis.ini", "99-monopanel.ini"}
+	f.agent.DirEntries[dir] = []string{"10-opcache.ini", "20-bcmath.ini", "40-memcache.ini", "50-redis.ini", "99-monopanel.ini"}
 	f.agent.ReadFile[dir+"/10-opcache.ini"] = "zend_extension=opcache\n"
+	f.agent.ReadFile[dir+"/20-bcmath.ini"] = "; Enable bcmath extension module\nextension=bcmath\n"
 	f.agent.ReadFile[dir+"/40-memcache.ini"] = "; Enable memcache extension module\nextension=memcache.so\n"
 	f.agent.ReadFile[dir+"/50-redis.ini"] = "; extension = redis.so ; switched off in MonoPanel\n"
 	f.agent.Stat[so+"/opcache.so"] = false
@@ -238,6 +243,11 @@ func TestPHPExtensionModuleGoneEL(t *testing.T) {
 	}
 	if e := got["opcache"]; !e.Installed || !e.Enabled {
 		t.Fatalf("opcache: %+v", e)
+	}
+	// Remi's own inis name the module without ".so": the file that is gone,
+	// and that PHP's "Unable to load" names, is bcmath.so.
+	if e := got["bcmath"]; e.Installed || e.Missing != so+"/bcmath.so" || e.Package != "php84-php-bcmath" {
+		t.Fatalf("bcmath without its module: %+v", e)
 	}
 	before := len(f.agent.Calls())
 	var after apitypes.PHPExtensions

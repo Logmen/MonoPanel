@@ -1038,9 +1038,12 @@ func (s *Server) migrateSite(ctx context.Context, jc *jobs.Context, u *store.Use
 		if s.valkeyLayout(ctx) == nil {
 			site.SessionStore = ""
 			jc.Logf("%s: PHP sessions switch to files: there is no Valkey here (mp stack install valkey, mp valkey add sessions, mp site set --sessions valkey)", site.Domain)
-		} else if on, _ := s.redisEnabled(ctx, site.PHPVersion); !on {
+		} else if why, err := s.redisNotLoaded(ctx, site.PHPVersion); err != nil || why != "" {
+			if err != nil {
+				why = "cannot be checked (" + err.Error() + ")"
+			}
 			site.SessionStore = ""
-			jc.Logf("%s: PHP sessions switch to files: PHP %s has the redis extension disabled here (mp php ext enable %s redis, then mp site set %s --sessions valkey)", site.Domain, site.PHPVersion, site.PHPVersion, site.Domain)
+			jc.Logf("%s: PHP sessions switch to files: here the redis extension of PHP %s %s (mp php ext enable %s redis, then mp site set %s --sessions valkey)", site.Domain, site.PHPVersion, why, site.PHPVersion, site.Domain)
 		}
 	}
 	if site.Preset == presetBitrix && site.FPMMaxChildren <= 0 {

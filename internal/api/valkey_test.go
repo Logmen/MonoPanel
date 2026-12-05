@@ -189,14 +189,22 @@ func TestValkeyInstances(t *testing.T) {
 func TestSiteSessionsInValkey(t *testing.T) {
 	f := newSiteFixture(t)
 	f.createSite(map[string]any{"domain": "example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
-	patch := func(where string, status int) {
+	patch := func(where string, status int, detail ...string) {
 		t.Helper()
+		if status != http.StatusAccepted {
+			var problem struct{ Detail string }
+			f.call(http.MethodPatch, "/sites/example.com", map[string]any{"session_store": where}, status, &problem)
+			for _, d := range detail {
+				if !strings.Contains(problem.Detail, d) {
+					t.Errorf("the refusal %q lacks %q", problem.Detail, d)
+				}
+			}
+			return
+		}
 		var res apitypes.SiteWithJob
 		f.call(http.MethodPatch, "/sites/example.com", map[string]any{"session_store": where}, status, &res)
-		if status == http.StatusAccepted {
-			if job := f.waitJob(res.JobID); job.Status != store.JobDone {
-				t.Fatalf("apply: %s %s", job.Status, job.Error)
-			}
+		if job := f.waitJob(res.JobID); job.Status != store.JobDone {
+			t.Fatalf("apply: %s %s", job.Status, job.Error)
 		}
 	}
 	patch("valkey", http.StatusUnprocessableEntity) // no sessions instance
@@ -205,14 +213,14 @@ func TestSiteSessionsInValkey(t *testing.T) {
 	f.call(http.MethodPut, "/users/alex/valkey/sessions", map[string]any{}, http.StatusCreated, nil)
 	f.agent.DirEntries["/etc/php/8.4/mods-available"] = []string{"opcache.ini", "redis.ini"}
 	f.agent.DirEntries["/etc/php/8.4/fpm/conf.d"] = []string{"10-opcache.ini"}
-	patch("valkey", http.StatusUnprocessableEntity) // redis extension off
+	patch("valkey", http.StatusUnprocessableEntity, "the redis extension of PHP 8.4 is off: mp php ext enable 8.4 redis")
 
 	// Switched on with its module gone (php8.4-redis removed without
 	// purge): php-fpm does not load it, sessions in Valkey would fail.
 	f.agent.DirEntries["/etc/php/8.4/fpm/conf.d"] = []string{"10-opcache.ini", "20-redis.ini"}
 	f.agent.Stat["/usr/lib/php/20240924/opcache.so"] = false
 	f.agent.ReadFile["/etc/php/8.4/mods-available/redis.ini"] = "extension=redis.so\n"
-	patch("valkey", http.StatusUnprocessableEntity)
+	patch("valkey", http.StatusUnprocessableEntity, "the redis extension of PHP 8.4 is switched on, but its module /usr/lib/php/20240924/redis.so is not there: mp php ext enable 8.4 redis")
 
 	f.agent.Stat["/usr/lib/php/20240924/redis.so"] = false
 	patch("valkey", http.StatusAccepted)
@@ -345,6 +353,23 @@ func TestMigrationBringsValkeyInstances(t *testing.T) {
 	noRedis.installValkey(t)
 	if site, list := migrate(noRedis); site.SessionStore != "" || len(list) != 2 {
 		t.Fatalf("without the redis extension: sessions=%q instances=%d", site.SessionStore, len(list))
+	}
+	if log := noRedis.lastJobLog("migrate.run"); !strings.Contains(log, "here the redis extension of PHP 8.4 is off (mp php ext enable 8.4 redis") {
+		t.Errorf("the job's log:\n%s", log)
+	}
+
+	// Switched on here, its module gone with php8.4-redis: the log says so,
+	// not that it is off.
+	gone := newSiteFixture(t)
+	gone.installValkey(t)
+	redisOn(gone)
+	gone.agent.Stat["/usr/lib/php/20240924/opcache.so"] = false
+	gone.agent.ReadFile["/etc/php/8.4/mods-available/redis.ini"] = "extension=redis.so\n"
+	if site, _ := migrate(gone); site.SessionStore != "" {
+		t.Fatalf("redis without its module: sessions=%q", site.SessionStore)
+	}
+	if log := gone.lastJobLog("migrate.run"); !strings.Contains(log, "here the redis extension of PHP 8.4 is switched on, but its module /usr/lib/php/20240924/redis.so is not there (mp php ext enable 8.4 redis") {
+		t.Errorf("the job's log:\n%s", log)
 	}
 
 	noValkey := newSiteFixture(t)

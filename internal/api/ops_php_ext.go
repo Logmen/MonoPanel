@@ -141,15 +141,14 @@ func (s *Server) missingModules(ctx context.Context, layout *osprofile.PHPLayout
 		return nil
 	}
 	cands := make(map[string][]string, len(inis))
+	shown := map[string]string{}
 	var paths []string
 	for _, ini := range inis {
 		values := ini.values
 		if !ini.read {
 			values = []string{ini.name + ".so"}
 		}
-		for _, v := range values {
-			cands[ini.name] = append(cands[ini.name], modulePaths(layout.ExtensionDir, v)...)
-		}
+		cands[ini.name] = moduleCandidates(layout.ExtensionDir, values, ini.name, shown)
 		paths = append(paths, cands[ini.name]...)
 	}
 	exists, ok := s.statExisting(ctx, paths)
@@ -166,7 +165,7 @@ func (s *Server) missingModules(ctx context.Context, layout *osprofile.PHPLayout
 			reread = append(reread, ini)
 			continue
 		}
-		missing[ini.name] = cands[ini.name][0]
+		missing[ini.name] = shown[ini.name]
 	}
 	if len(reread) == 0 {
 		return missing
@@ -179,9 +178,8 @@ func (s *Server) missingModules(ctx context.Context, layout *osprofile.PHPLayout
 		if err != nil || f.Missing {
 			continue // not known what it loads
 		}
-		for _, v := range extLineValues(f.Content) {
-			cands[ini.name] = append(cands[ini.name], modulePaths(layout.ExtensionDir, v)...)
-		}
+		delete(shown, ini.name)
+		cands[ini.name] = moduleCandidates(layout.ExtensionDir, extLineValues(f.Content), ini.name, shown)
 		paths = append(paths, cands[ini.name]...)
 	}
 	if exists, ok = s.statExisting(ctx, paths); !ok {
@@ -189,7 +187,7 @@ func (s *Server) missingModules(ctx context.Context, layout *osprofile.PHPLayout
 	}
 	for _, ini := range reread {
 		if c := cands[ini.name]; len(c) > 0 && !slices.ContainsFunc(c, func(p string) bool { return exists[p] }) {
-			missing[ini.name] = c[0]
+			missing[ini.name] = shown[ini.name]
 		}
 	}
 	return missing
@@ -212,6 +210,26 @@ func (s *Server) statExisting(ctx context.Context, paths []string) (map[string]b
 		}
 	}
 	return exists, true
+}
+
+// moduleCandidates are the files PHP tries for the values of an ini's
+// extension lines. shown gets, for the ini's name, the one a missing module
+// is told by: the first value's last try, the name with ".so" added — what
+// went away with the package, as PHP's own "Unable to load" names it
+// (Remi's extension=mysqli loads mysqli.so, not a file called mysqli).
+func moduleCandidates(dir string, values []string, name string, shown map[string]string) []string {
+	var out []string
+	for _, v := range values {
+		ps := modulePaths(dir, v)
+		if len(ps) == 0 {
+			continue
+		}
+		if _, ok := shown[name]; !ok {
+			shown[name] = ps[len(ps)-1]
+		}
+		out = append(out, ps...)
+	}
+	return out
 }
 
 // modulePaths are the files PHP tries for an extension line's value: a
