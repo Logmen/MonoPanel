@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -178,7 +179,29 @@ const fpmControlPending = "pending"
 // is false when the file sets one already.
 func fpmControl(conf string) (out string, changed bool) {
 	lines := strings.Split(conf, "\n")
-	section, global := "", -1
+	found := false
+	global := fpmGlobalSettings(lines, func(key, _ string) bool {
+		found = strings.EqualFold(key, "process_control_timeout")
+		return !found
+	})
+	if found {
+		return conf, false
+	}
+	add := []string{
+		"; MonoPanel: a reload lets the requests that run finish, for up to " + fpmControlTimeout + " (php-fpm's default 0 cuts them).",
+		"process_control_timeout = " + fpmControlTimeout,
+	}
+	return strings.Join(slices.Insert(lines, global+1, add...), "\n"), true
+}
+
+// fpmGlobalSettings walks the lines of a php-fpm.conf and calls setting
+// with the key and the raw value of every setting of the master's — before
+// any section, or in [global], not in a pool's —, in order, for as long as
+// it answers true. It answers the line of the first [global] section, -1
+// when there is none (or the walk stopped before it).
+func fpmGlobalSettings(lines []string, setting func(key, value string) bool) (global int) {
+	section := ""
+	global = -1
 	for i, raw := range lines {
 		s := strings.Trim(raw, " \t")
 		if s == "" || s[0] == ';' || s[0] == '#' {
@@ -196,15 +219,59 @@ func fpmControl(conf string) (out string, changed bool) {
 		if section != "" && section != "global" {
 			continue
 		}
-		if key, _, ok := strings.Cut(s, "="); ok && strings.EqualFold(strings.Trim(key, " \t"), "process_control_timeout") {
-			return conf, false
+		if key, value, ok := strings.Cut(s, "="); ok && !setting(strings.Trim(key, " \t"), value) {
+			break
 		}
 	}
-	add := []string{
-		"; MonoPanel: a reload lets the requests that run finish, for up to " + fpmControlTimeout + " (php-fpm's default 0 cuts them).",
-		"process_control_timeout = " + fpmControlTimeout,
+	return global
+}
+
+// fpmControlTimeoutOf is the process_control_timeout a php-fpm master
+// reads from its php-fpm.conf conf: the last line of the master's that
+// sets it (a later line overrides, as in any ini file), in seconds or with
+// php-fpm's suffix s, m, h or d; php-fpm's own 0 when no line sets it. ok
+// is false for a value php-fpm would refuse or the panel cannot tell (an
+// environment variable, which php-fpm expands).
+func fpmControlTimeoutOf(conf string) (d time.Duration, ok bool) {
+	value, set := "", false
+	fpmGlobalSettings(strings.Split(conf, "\n"), func(key, v string) bool {
+		if strings.EqualFold(key, "process_control_timeout") {
+			value, set = v, true
+		}
+		return true
+	})
+	if !set {
+		return 0, true
 	}
-	return strings.Join(slices.Insert(lines, global+1, add...), "\n"), true
+	value = strings.Trim(value, " \t\r")
+	if q := value[:min(len(value), 1)]; q == `"` || q == "'" {
+		end := strings.Index(value[1:], q)
+		if end < 0 {
+			return 0, false
+		}
+		value = value[1 : end+1]
+	} else if before, _, cut := strings.Cut(value, ";"); cut {
+		value = before
+	}
+	value = strings.Trim(value, " \t")
+	unit := time.Second
+	if value != "" {
+		switch value[len(value)-1] {
+		case 's':
+			value = value[:len(value)-1]
+		case 'm':
+			unit, value = time.Minute, value[:len(value)-1]
+		case 'h':
+			unit, value = time.Hour, value[:len(value)-1]
+		case 'd':
+			unit, value = 24*time.Hour, value[:len(value)-1]
+		}
+	}
+	n, err := strconv.Atoi(strings.TrimRight(value, " \t"))
+	if err != nil || n < 0 || n > 366*24*3600 {
+		return 0, false
+	}
+	return time.Duration(n) * unit, true
 }
 
 // fpmControlConf is the branch's php-fpm.conf with the panel's

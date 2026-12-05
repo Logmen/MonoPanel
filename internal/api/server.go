@@ -81,6 +81,13 @@ type Server struct {
 	// is what tests with a fake agent want.
 	poolSocketWait time.Duration
 	nginxWait      time.Duration
+	// fpmReexecMargin is how long past its process_control_timeout a
+	// reloaded php-fpm's master may take to execute its new binary and
+	// start on it, fpmReexecCap the longest the stack upgrade waits for
+	// that, and fpmReexecSettle how long the master has to stay up on the
+	// binary in place before its reload counts as taken (settleFPM). Zero
+	// margin and settle skip those waits, as tests with a fake agent want.
+	fpmReexecMargin, fpmReexecCap, fpmReexecSettle time.Duration
 	// poolReleaseWait is how long an apply waits for another master to let
 	// go of a site's pool socket (freePoolSocket); zero in tests, which set
 	// their own.
@@ -320,6 +327,7 @@ type Server struct {
 func (s *Server) SetReadinessWaits(poolSocket, nginx time.Duration) {
 	s.poolSocketWait, s.nginxWait, s.apacheWait = poolSocket, nginx, nginx
 	s.poolReleaseWait = min(s.poolReleaseWait, poolSocket)
+	s.fpmReexecMargin, s.fpmReexecSettle = min(s.fpmReexecMargin, poolSocket), min(s.fpmReexecSettle, poolSocket)
 	s.mailPolicyWait = min(s.mailPolicyWait, nginx)
 }
 
@@ -396,6 +404,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	// pools listen and the removed ones stop.
 	s.poolSocketWait, s.nginxWait, s.apacheWait = 40*time.Second, 15*time.Second, apacheWaitDefault
 	s.poolReleaseWait = poolReleaseWaitDefault
+	s.fpmReexecMargin, s.fpmReexecCap, s.fpmReexecSettle = fpmReexecMarginDefault, fpmReexecCapDefault, fpmReexecSettleDefault
 	s.poolListens = unixListening
 	s.fpmFirstWait, s.countPoolRequests = fpmControlWait, poolRequests
 	s.mailPolicyWait, s.mailPolicyUpdateStep = 200*time.Millisecond, 5*time.Second

@@ -74,9 +74,10 @@ func printUpdatesHint(comps []apitypes.StackComponent, daily func() *apitypes.St
 				"%s runs a binary an upgrade replaced: mp stack upgrade db restarts the server after mysqld --validate-config (the sites lose their databases meanwhile)\n"), name)
 		case comp == "php":
 			// php-fpm's master executes the new binary on a reload, which
-			// lets the requests that run finish first.
-			fmt.Printf(T("%s работает на бинарнике, который заменило обновление: mp stack upgrade php перезагрузит его после php-fpm -t, не обрывая запросов\n",
-				"%s runs a binary an upgrade replaced: mp stack upgrade php reloads it after php-fpm -t, cutting no requests\n"), name)
+			// lets the requests that run finish first — for as long as
+			// process_control_timeout lets them.
+			fmt.Printf(T("%s работает на бинарнике, который заменило обновление: mp stack upgrade php перезагрузит его после php-fpm -t — мастер перейдёт на новый бинарник, дав выполняющимся запросам закончиться (до process_control_timeout)\n",
+				"%s runs a binary an upgrade replaced: mp stack upgrade php reloads it after php-fpm -t — its master takes up the new binary once the running requests have finished (for up to process_control_timeout)\n"), name)
 		case comp != "":
 			fmt.Printf(T("%s работает на бинарнике, который заменило обновление: mp stack upgrade %s перезапустит его после проверки конфигурации\n",
 				"%s runs a binary an upgrade replaced: mp stack upgrade %s restarts it after checking the configuration\n"), name, comp)

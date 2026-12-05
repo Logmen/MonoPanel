@@ -556,8 +556,10 @@ func TestEveryReloadOfAPendingBranchWaits(t *testing.T) {
 				t.Fatalf("php: %s %s", job.Status, job.Error)
 			}
 		})
-		// The restart after a reload that left it there waits for
-		// nothing more.
+		// The restart after a reload that left it there — for longer
+		// than the branch's process_control_timeout — waits for nothing
+		// more.
+		f.agent.ReadFile["/etc/php/8.4/fpm/php-fpm.conf"] = fpmConfWithControl("1s")
 		setFPMMark(t, f, "8.4", fpmControlPending)
 		load := &poolLoad{n: 1, busy: -1}
 		f.s.countPoolRequests = load.count

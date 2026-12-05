@@ -117,7 +117,10 @@ mp stack upgrade [nginx|php|apache|db|all]   # upgrade the panel's packages from
                                      # the upgrade with the new one (nginx -t, php-fpm -t, apache2 -t, mysqld --validate-config),
                                      # then the services reload or restart — a php-fpm its package restarted during the upgrade is
                                      # not restarted a second time, the others reload (the master takes up the new binary once the
-                                     # requests that run finished) and restart only when the reload did not get them there; a
+                                     # requests that run finished, for up to the branch's process_control_timeout) and restart only
+                                     # when the reload took them down or did not get them there within process_control_timeout and
+                                     # 10 s more; where that wait is over 2 min such a master is not restarted (it may be letting a
+                                     # long request finish), and the job warns; a
                                      # failed check leaves the service as it was (unless its package's restart already took it
                                      # down: it stays down, the job says so), nothing is rolled back; a restart after which the service did not come up the job names as such:
                                      # "<unit> was restarted but did not come up"; while the move to the accounts' Apaches has not

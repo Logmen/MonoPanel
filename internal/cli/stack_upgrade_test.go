@@ -38,7 +38,7 @@ func TestStackUpgradeCommands(t *testing.T) {
 	for _, want := range []string{"UPDATE", "→ 1.30.7-1~noble (nginx.org)", "→ 8.4.7-7-1.noble", "updates wait: mp stack upgrade (nginx, PHP, Apache), or the daily upgrade at 04:00 installs them\n", "mp stack upgrade db (the server restarts)",
 		"2 of 2 running · on a replaced binary", "apache runs a binary an upgrade replaced: mp stack upgrade apache restarts it after checking the configuration\n",
 		"fail2ban runs a binary an upgrade replaced: the new version takes effect after systemctl restart fail2ban.service\n",
-		"php-8.4 runs a binary an upgrade replaced: mp stack upgrade php reloads it after php-fpm -t, cutting no requests\n"} {
+		"php-8.4 runs a binary an upgrade replaced: mp stack upgrade php reloads it after php-fpm -t — its master takes up the new binary once the running requests have finished (for up to process_control_timeout)\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("stack list lacks %q:\n%s", want, out)
 		}
