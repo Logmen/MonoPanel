@@ -439,6 +439,55 @@ func TestMailListenFirewalldFailure(t *testing.T) {
 	}
 }
 
+// nginx refusing the webmail's block on its port fails the render past
+// postfix's and dovecot's files: the answer is nginx's, and the switch of
+// listen in the same change goes on all the same — postfix and dovecot
+// start again on the loopback, the switch is done. mp mail apply, with
+// nginx refusing the block still, finishes a switch left pending as well.
+func TestMailListenPastTheWebmailBlock(t *testing.T) {
+	f, _, home := newWebmailFixture(t)
+	installedWebmail(t, f, home, map[string]any{"port": 2096})
+	f.s.loopback6 = func() bool { return true }
+	f.call(http.MethodPost, "/mail/domains", map[string]any{"name": "shop.example.com", "user": "alex", "send_only": true}, http.StatusCreated, nil)
+	block := f.s.webmailConfPath()
+	old, _ := f.agent.File(block)
+	f.hostFiles(map[string][]byte{block: []byte(old)})
+	f.refuseNginx(applying(":8444 ssl"))
+
+	n := len(f.agent.ServiceActions())
+	f.detail(http.MethodPut, "/mail/settings", map[string]any{"listen": "local", "webmail_port": 8444}, http.StatusUnprocessableEntity)
+	if !restarted(f, n, postfixService) || !restarted(f, n, dovecotService) {
+		t.Errorf("the switch stopped at the webmail's block: %v", f.agent.ServiceActions()[n:])
+	}
+	if c := f.s.loadMailConfig(f.ctx); !c.local() || c.ListenPending {
+		t.Errorf("after the switch past the refused block: %+v", c)
+	}
+	if main, _ := f.agent.File("/etc/postfix/main.cf"); !strings.Contains(main, "inet_interfaces = loopback-only") {
+		t.Error("main.cf not on the loopback")
+	}
+
+	// A switch left pending (its restart failed) is finished by mp mail
+	// apply while nginx keeps refusing the block: the job fails with
+	// nginx's answer, the daemons start again.
+	if _, err := f.s.changeMailConfig(f.ctx, func(c *mailConfig) { c.Listen, c.ListenPending, c.WebmailPort = "", true, 8444 }); err != nil {
+		t.Fatal(err)
+	}
+	n = len(f.agent.ServiceActions())
+	var ref struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodPost, "/mail/apply", nil, http.StatusAccepted, &ref)
+	if job := f.waitJob(ref.JobID); job.Status != store.JobFailed || !strings.Contains(job.Error, "webmail's server block") {
+		t.Fatalf("mail apply with nginx refusing the block: %s %s", job.Status, job.Error)
+	}
+	if !restarted(f, n, postfixService) || !restarted(f, n, dovecotService) {
+		t.Errorf("mp mail apply did not finish the switch past the block: %v", f.agent.ServiceActions()[n:])
+	}
+	if c := f.s.loadMailConfig(f.ctx); c.ListenPending {
+		t.Errorf("still pending: %+v", c)
+	}
+}
+
 // The switch to localhost only is checked where the setting is saved, and
 // a row that would receive mail is checked where it is written, under the
 // same lock (changeMailListen, whileMailReceives).

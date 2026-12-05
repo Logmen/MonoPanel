@@ -631,23 +631,24 @@ func (s *Server) orderMailCertificate(ctx context.Context, jc *jobs.Context, c m
 // nothing changed — an administrator asks for it exactly when something looks
 // off.
 func (s *Server) jobMailApply(ctx context.Context, jc *jobs.Context) error {
-	if err := s.applyMailConfig(ctx, jc.Logf, true); err != nil {
-		return err
+	rerr := s.applyMailConfig(ctx, jc.Logf, true)
+	if rerr != nil && !mailConfigApplied(rerr) {
+		return rerr
 	}
 	// A switch of listen whose render, restart or firewalld step failed
 	// (ListenPending) is finished here: the setting is saved, postfix and
-	// dovecot start again on it, the panel's firewall and firewalld follow.
+	// dovecot start again on it, the panel's firewall and firewalld follow
+	// — also when only the webmail's block failed (mailWebmailError), whose
+	// error is the job's then.
 	c := s.loadMailConfig(ctx)
 	if !c.ListenPending {
-		return nil
+		return rerr
 	}
 	jc.Logf("finishing the switch of listen (%s): postfix and dovecot start again", c.listenMode())
-	if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
-		if _, err := s.applyFirewall(ctx); err != nil {
-			jc.Logf("warning: firewall reload failed: %v", err)
-		}
+	if err := s.mailListenCatchUp(ctx, c, jc.Logf); err != nil {
+		return err
 	}
-	return s.mailListenMoved(ctx, c, jc.Logf)
+	return rerr
 }
 
 // mailStatus is the payload of GET /mail.

@@ -248,6 +248,13 @@ func (s *Server) registerMail() {
 			ctx, cancel, err = s.applyMailRequest(ctx)
 			defer cancel()
 			if err != nil {
+				// The webmail's block alone failed: postfix and dovecot
+				// follow a switch of listen all the same.
+				if c.ListenPending && mailConfigApplied(err) {
+					if merr := s.mailListenCatchUp(ctx, c, s.mailLogf); merr != nil {
+						s.log.Warn("mail: the switch of listen did not finish", "err", merr)
+					}
+				}
 				return nil, mailApplyError(err)
 			}
 			if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
@@ -1166,6 +1173,19 @@ func (s *Server) mailListenMoved(ctx context.Context, c mailConfig, logf func(st
 	}
 	s.mailListenSettled(ctx, c)
 	return nil
+}
+
+// mailListenCatchUp is mailListenMoved where the panel's firewall has not
+// been loaded for the setting yet — a render that failed before it, a
+// switch finished by mp mail apply: the nftables table first, then the
+// daemons and firewalld.
+func (s *Server) mailListenCatchUp(ctx context.Context, c mailConfig, logf func(string, ...any)) error {
+	if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
+		if _, err := s.applyFirewall(ctx); err != nil {
+			logf("warning: firewall reload failed: %v", err)
+		}
+	}
+	return s.mailListenMoved(ctx, c, logf)
 }
 
 // mailFirewalldFollow brings a running firewalld to the setting listen:

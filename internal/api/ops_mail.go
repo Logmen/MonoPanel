@@ -525,6 +525,25 @@ func (s *Server) applyMailRequest(ctx context.Context) (context.Context, context
 	return rest, cancel, err
 }
 
+// mailWebmailError is a render's failure past the mail server's own
+// configuration: the webmail's server block on its port, which nginx
+// serves (applyWebmailPort). Postfix's and dovecot's files are in place by
+// then, so what follows them — a switch of listen (mailListenMoved) — goes
+// on; nginx refusing the block, or broken for another reason, does not
+// hold the mail server back. The error is the block's, status included.
+type mailWebmailError struct{ err error }
+
+func (e mailWebmailError) Error() string { return e.err.Error() }
+func (e mailWebmailError) Unwrap() error { return e.err }
+
+// mailConfigApplied says whether a render that failed (applyMailConfig,
+// applyMailRequest) had written the mail server's own configuration all
+// the same: only the webmail's block failed.
+func mailConfigApplied(err error) bool {
+	var we mailWebmailError
+	return errors.As(err, &we)
+}
+
 // mailApplyError is a request's answer to an applyMailRequest that failed.
 // One whose outcome the panel knows — nginx did not take the webmail's
 // block on its port, and what the file holds now is known (422,
@@ -769,7 +788,7 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	logf("mail: %d files written, %d unchanged, TLS: %s", len(written)+len(data.Written), len(apply.Unchanged)+len(data.Unchanged), kind)
 	s.mailPolicyInPlace(ctx)
 	if err := s.applyWebmailPort(ctx, logf, c, certPath, keyPath); err != nil {
-		return err
+		return mailWebmailError{err}
 	}
 	// The daemons present the certificate of now: the webmail follows it.
 	s.webmailFollowsCertificate(ctx)
