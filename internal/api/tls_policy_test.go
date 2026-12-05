@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"path"
 	"slices"
 	"sort"
 	"strings"
 	"testing"
 
+	"monopanel/internal/agent"
 	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/render"
@@ -108,9 +110,17 @@ func TestNginxGroupsPerHost(t *testing.T) {
 	if strings.Count(on, "ssl_ecdh_curve") != 1 {
 		t.Errorf("one directive: %q", on)
 	}
+	// The classical tuple keeps what the library's list had beyond the
+	// three every client has: P-521 and X448, optional, last.
+	if tuples[1] != "X25519:prime256v1:secp384r1:?secp521r1:?X448" {
+		t.Errorf("the classical tuple: %q", tuples[1])
+	}
 	off := nginxGroupsConf(caps, false)
-	if groupsOf(off) != "X25519:prime256v1:secp384r1" || strings.Contains(off, "MLKEM") {
+	if groupsOf(off) != "X25519:prime256v1:secp384r1:?secp521r1:?X448" || strings.Contains(off, "MLKEM") {
 		t.Errorf("PQ off: %q", off)
+	}
+	if d := strings.Split(tlsGroupsDovecotPQ, "/"); len(d) != 2 || d[1] != tuples[1] {
+		t.Errorf("dovecot's classical tuple differs from nginx's: %q", tlsGroupsDovecotPQ)
 	}
 	for _, conf := range []string{on, off} {
 		if err := confcheck.Check(file, []byte(conf)); err != nil {
@@ -199,17 +209,23 @@ func TestMailTemplatesGroups(t *testing.T) {
 
 const el9Kex = "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group14-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512"
 
-// sshd: a list only where the server offers no hybrid by itself (EL 9's
-// crypto policy), the hybrids this OpenSSH knows first and every algorithm
-// the server allows after them; nothing on Ubuntu, Debian and EL 10,
-// nothing in FIPS mode or before OpenSSH 8.5, and a list the panel wrote is
-// taken back (its comment alone) when the switch goes off or the server
-// gets a hybrid of its own. Every file passes the agent's check.
+// sshd: a list only where sshd's list is the crypto policy's and has no
+// hybrid (EL 9), the hybrids this OpenSSH knows first and every algorithm
+// of the policy after them; nothing on Ubuntu, Debian and EL 10, nothing in
+// FIPS mode or before OpenSSH 8.5, and a list the panel wrote is taken back
+// (its comment alone) when the switch goes off or the policy gets a hybrid
+// of its own. An administrator's own KexAlgorithms is never overridden: one
+// that sorts between the panel's file and EL's 50-redhat.conf (allowing a
+// legacy algorithm, or leaving some out) keeps the panel's file away, and
+// one that sorts before it has the panel's file taken back. Every file
+// passes the agent's check.
 func TestSSHKexPlan(t *testing.T) {
 	el9 := tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: strings.Split(el9Kex, ",")}
 	el9Effective := strings.Split(el9Kex, ",")
 	ours := strings.Split("mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,"+el9Kex, ",")
 	u2204 := strings.Split("curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,sntrup761x25519-sha512@openssh.com,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256", ",")
+	legacyCP := append(slices.Clone(el9Effective), "diffie-hellman-group14-sha1")
+	narrowCP := []string{"ecdh-sha2-nistp384", "diffie-hellman-group16-sha512"}
 	for _, tc := range []struct {
 		name      string
 		caps      tlsCaps
@@ -225,6 +241,8 @@ func TestSSHKexPlan(t *testing.T) {
 		{name: "el9 off", caps: el9, effective: ours, pq: false, written: true, write: true},
 		{name: "el9 off, never written", caps: el9, effective: el9Effective, pq: false},
 		{name: "el9 policy with a hybrid", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: append([]string{"mlkem768x25519-sha256"}, el9Effective...)}, effective: ours, pq: true, written: true, write: true},
+		{name: "el9 policy changed while written", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: []string{"curve25519-sha256", "ecdh-sha2-nistp384"}}, effective: ours, pq: true, written: true, write: true, list: "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,ecdh-sha2-nistp384"},
+		{name: "el9 OpenSSH 9.9 after a list of 9.8's", caps: el9, effective: append([]string{"sntrup761x25519-sha512@openssh.com"}, el9Effective...), pq: true, written: true, write: true, list: strings.Join(ours, ",")},
 		{name: "el10", caps: tlsCaps{OpenSSH: "9.9p1-12.el10", CPSSHKex: append([]string{"mlkem768x25519-sha256", "sntrup761x25519-sha512"}, el9Effective...)}, effective: append([]string{"mlkem768x25519-sha256", "sntrup761x25519-sha512"}, el9Effective...), pq: true},
 		{name: "ubuntu 26.04", caps: tlsCaps{OpenSSH: "1:10.2p1-2ubuntu3"}, effective: append([]string{"mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"}, el9Effective...), pq: true},
 		{name: "ubuntu 24.04", caps: tlsCaps{OpenSSH: "1:9.6p1-3ubuntu13.14"}, effective: append([]string{"sntrup761x25519-sha512@openssh.com"}, el9Effective...), pq: true},
@@ -232,9 +250,23 @@ func TestSSHKexPlan(t *testing.T) {
 		{name: "debian 11", caps: tlsCaps{OpenSSH: "1:8.4p1-5+deb11u3"}, effective: el9Effective, pq: true, why: "knows no hybrid"},
 		{name: "fips", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", FIPS: true, CPSSHKex: el9Effective}, effective: el9Effective, pq: true, why: "FIPS"},
 		{name: "fips after a list", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", FIPS: true, CPSSHKex: el9Effective}, effective: ours, pq: true, written: true, write: true, why: "FIPS"},
-		{name: "legacy policy", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: append(slices.Clone(el9Effective), "diffie-hellman-group14-sha1")}, effective: el9Effective, pq: true, why: "diffie-hellman-group14-sha1"},
-		{name: "no classical every client has", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: []string{"ecdh-sha2-nistp384", "diffie-hellman-group16-sha512"}}, effective: el9Effective, pq: true, why: "neither curve25519-sha256 nor ecdh-sha2-nistp256"},
+		{name: "legacy policy", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: legacyCP}, effective: legacyCP, pq: true, why: "diffie-hellman-group14-sha1"},
+		{name: "legacy policy after a list", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: legacyCP}, effective: ours, pq: true, written: true, write: true, why: "diffie-hellman-group14-sha1"},
+		{name: "no classical every client has", caps: tlsCaps{OpenSSH: "9.9p1-7.el9", CPSSHKex: narrowCP}, effective: narrowCP, pq: true, why: "neither curve25519-sha256 nor ecdh-sha2-nistp256"},
 		{name: "sshd -T empty", caps: tlsCaps{OpenSSH: "1:8.9p1-3ubuntu0.13"}, effective: nil, pq: true, why: "named no key exchange"},
+		// 40-legacy.conf of an administrator's sorts before 50-redhat.conf
+		// and allows a SHA-1 group for an old SFTP client: the panel's file
+		// would sort before it and lock that client out.
+		{name: "el9 administrator allows more", caps: el9, effective: append(slices.Clone(el9Effective), "diffie-hellman-group14-sha1"), pq: true, why: "not the crypto policy's"},
+		// ...or narrows it: the panel's file would bring the rest back.
+		{name: "el9 administrator allows less", caps: el9, effective: []string{"curve25519-sha256"}, pq: true, why: "not the crypto policy's"},
+		// A drop-in that sorts before the panel's took over after it was
+		// written: sshd ignores the panel's file, which is taken back.
+		{name: "el9 an earlier drop-in after a list", caps: el9, effective: []string{"curve25519-sha256", "ecdh-sha2-nistp256"}, pq: true, written: true, write: true, why: "sorts before 30-monopanel-kex.conf"},
+		// Ubuntu 22.04 behind a hardened list of an administrator's that
+		// has no hybrid: it stays as the administrator wrote it.
+		{name: "22.04 hardened", caps: tlsCaps{OpenSSH: "1:8.9p1-3ubuntu0.13"}, effective: []string{"curve25519-sha256", "ecdh-sha2-nistp256"}, pq: true, why: "this OpenSSH offers one by default"},
+		{name: "22.04 hardened, a list of an earlier build", caps: tlsCaps{OpenSSH: "1:8.9p1-3ubuntu0.13"}, effective: []string{"sntrup761x25519-sha512@openssh.com", "curve25519-sha256", "ecdh-sha2-nistp256"}, pq: true, written: true, write: true, why: "this OpenSSH offers one by default"},
 	} {
 		content, write, why := sshKexPlan(tc.caps, tc.effective, tc.pq, tc.written)
 		if write != tc.write || (tc.why == "") != (why == "") || !strings.Contains(why, tc.why) {
@@ -264,11 +296,73 @@ func TestSSHKexPlan(t *testing.T) {
 			}
 		}
 	}
-	// 22.04 behind a hardened list of an administrator's that has no
-	// hybrid: the hybrid goes first, the rest stays.
-	content, write, _ := sshKexPlan(tlsCaps{OpenSSH: "1:8.9p1-3ubuntu0.13"}, []string{"curve25519-sha256", "ecdh-sha2-nistp256"}, true, false)
-	if !write || !strings.Contains(content, "KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,ecdh-sha2-nistp256\n") {
-		t.Errorf("22.04 hardened: %q", content)
+}
+
+// EL 9 end to end: the start of the API writes the panel's list on top of
+// the crypto policy's, checked by sshd -t before a reload of sshd; with the
+// list in effect nothing changes at the next start; a drop-in of an
+// administrator's that sorts before the panel's file and sets its own list
+// has the panel's file taken back, and from then on the panel leaves sshd
+// alone — the doctor says why, as "ok".
+func TestSSHKexOnEL9(t *testing.T) {
+	withOSRelease(t, "ID=rocky\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=9.7\nPRETTY_NAME=\"Rocky Linux 9.7 (Blue Onyx)\"\n")
+	f := newSiteFixture(t)
+	if err := os.WriteFile(f.s.cryptoPolicySSH, []byte("Ciphers aes256-gcm@openssh.com\nGSSAPIKexAlgorithms gss-curve25519-sha256-\nKexAlgorithms "+el9Kex+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.tlsHost(map[string]string{"openssl-libs": "1:3.5.1-4.el9_7", "openssh-server": "9.9p1-7.el9", "nginx": "1:1.28.0-1.el9.ngx"}, "kexalgorithms "+el9Kex+"\n")
+	ours := "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com," + el9Kex
+	f.s.refreshTLSPolicy(f.ctx)
+	got, _ := f.agent.File(sshKexDropIn)
+	if !strings.Contains(got, "\nKexAlgorithms "+ours+"\n") {
+		t.Fatalf("EL 9 without the list:\n%s", got)
+	}
+	set := f.agent.ConfigSets()
+	last := set[len(set)-1]
+	if !slices.ContainsFunc(last.Validate, func(v []string) bool { return slices.Equal(v, []string{"/usr/sbin/sshd", "-t"}) }) || !slices.ContainsFunc(last.Reload, func(u string) bool { return strings.HasPrefix(u, "sshd") }) || len(last.Restart) != 0 {
+		t.Errorf("sshd -t and a reload, no restart: %+v", last)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingSSHDKex); v != "written" {
+		t.Fatalf("not recorded: %q", v)
+	}
+	f.tlsHost(f.agent.PackageVersions, "kexalgorithms "+ours+"\n")
+	f.s.refreshTLSPolicy(f.ctx)
+	if got2, _ := f.agent.File(sshKexDropIn); got2 != got {
+		t.Errorf("the list changed with the list in effect:\n%s", got2)
+	}
+	if e := endpointOf(f.tlsPolicyNow(), "ssh"); e.State != "active" || e.Group != "mlkem768x25519-sha256" || e.Detail != sshKexDropIn {
+		t.Errorf("ssh: %+v", e)
+	}
+
+	// 20-admin.conf of an administrator's sorts before the panel's file.
+	f.tlsHost(f.agent.PackageVersions, "kexalgorithms curve25519-sha256,ecdh-sha2-nistp256\n")
+	f.s.refreshTLSPolicy(f.ctx)
+	got, _ = f.agent.File(sshKexDropIn)
+	if strings.Contains(got, "KexAlgorithms") || !strings.HasPrefix(got, "# Generated by MonoPanel") {
+		t.Fatalf("not taken back:\n%s", got)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingSSHDKex); v != "" {
+		t.Errorf("still recorded: %q", v)
+	}
+	sshdSets := func() int {
+		n := 0
+		for _, set := range f.agent.ConfigSets() {
+			if slices.ContainsFunc(set.Files, func(fs agent.FileSpec) bool { return fs.Path == sshKexDropIn }) {
+				n++
+			}
+		}
+		return n
+	}
+	before := sshdSets()
+	f.s.refreshTLSPolicy(f.ctx)
+	if n := sshdSets(); n != before {
+		t.Errorf("%d writes of the sshd drop-in after the panel let go", n-before)
+	}
+	if e := endpointOf(f.tlsPolicyNow(), "ssh"); e.State != "unavailable" || e.Reason != "policy" || !strings.Contains(e.Detail, "an administrator's KexAlgorithms") {
+		t.Errorf("ssh: %+v", e)
+	}
+	if got := f.doctorCheck("post-quantum ssh"); !strings.HasPrefix(got, "ok: unavailable: an administrator's KexAlgorithms") {
+		t.Errorf("doctor: %q", got)
 	}
 }
 
@@ -405,7 +499,7 @@ func TestTLSPolicySwitch(t *testing.T) {
 		t.Fatalf("tls.apply off: %s %s\n%s", job.Status, job.Error, job.Log)
 	}
 	got, _ = f.agent.File(conf)
-	if !strings.Contains(got, "ssl_ecdh_curve X25519:prime256v1:secp384r1;") || strings.Contains(got, "MLKEM") {
+	if !strings.Contains(got, "ssl_ecdh_curve X25519:prime256v1:secp384r1:?secp521r1:?X448;") || strings.Contains(got, "MLKEM") {
 		t.Fatalf("off:\n%s", got)
 	}
 	p := f.tlsPolicyNow()
@@ -447,6 +541,89 @@ func TestTLSPolicySwitch(t *testing.T) {
 	f.loginAs("irina", "irina-password-1")
 	f.call(http.MethodGet, "/ssl/policy", nil, http.StatusForbidden, nil)
 	f.call(http.MethodPut, "/ssl/policy", map[string]any{"post_quantum": false}, http.StatusForbidden, nil)
+}
+
+// A host that can no longer take the panel's list — FIPS mode turned on
+// after the upgrade, where OpenSSL refuses X25519 and with it nginx -t, a
+// reload and the next boot — gets the groups file's comment alone, checked
+// by nginx -t like any other; after that nothing is written again, and a
+// host that never had the list (OpenSSL 3.0, toolkit) gets no file at all.
+func TestNginxGroupsTakenBackInFIPS(t *testing.T) {
+	f := newSiteFixture(t)
+	f.tlsHost(map[string]string{"libssl3t64": "3.5.4-1~deb13u1", "openssh-server": "1:10.0p1-7", "nginx": "1.28.0-1~trixie"},
+		"kexalgorithms mlkem768x25519-sha256,curve25519-sha256\n")
+	conf := path.Join("/etc/nginx", "monopanel", "http.d", nginxGroupsName)
+	nginxSets := func() int {
+		n := 0
+		for _, set := range f.agent.ConfigSets() {
+			for _, file := range set.Files {
+				if file.Path == conf {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	f.s.refreshTLSPolicy(f.ctx)
+	if got, _ := f.agent.File(conf); !strings.Contains(got, "ssl_ecdh_curve "+tlsGroupsPQ+";") {
+		t.Fatalf("on:\n%s", got)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingTLSNginxGroups); v != "written" {
+		t.Fatalf("the list is not recorded: %q", v)
+	}
+	if err := os.WriteFile(f.s.fipsFile, []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := nginxSets()
+	f.s.refreshTLSPolicy(f.ctx)
+	got, _ := f.agent.File(conf)
+	if strings.Contains(got, "ssl_ecdh_curve") || !strings.HasPrefix(got, "# Generated by MonoPanel") || nginxSets() != before+1 {
+		t.Fatalf("FIPS after a list (%d sets):\n%s", nginxSets()-before, got)
+	}
+	if err := confcheck.Check(conf, []byte(got)); err != nil {
+		t.Errorf("the agent refuses the comment: %v", err)
+	}
+	set := f.agent.ConfigSets()
+	last := set[len(set)-1]
+	if !slices.ContainsFunc(last.Validate, func(v []string) bool { return len(v) > 1 && v[0] == "/usr/sbin/nginx" && v[1] == "-t" }) {
+		t.Errorf("no nginx -t before the reload: %+v", last)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingTLSNginxGroups); v != "" {
+		t.Errorf("still recorded as written: %q", v)
+	}
+	if e := endpointOf(f.tlsPolicyNow(), "nginx"); e.State != "unavailable" || e.Reason != "fips" {
+		t.Errorf("FIPS: %+v", e)
+	}
+	f.s.refreshTLSPolicy(f.ctx)
+	if n := nginxSets(); n != before+1 {
+		t.Errorf("the comment written again: %d sets", n-before)
+	}
+}
+
+// Without nginx the policy writes nothing for it — not even on a host
+// whose OpenSSL has ML-KEM.
+func TestNginxGroupsWithoutNginx(t *testing.T) {
+	f := newSiteFixture(t)
+	f.tlsHost(map[string]string{"libssl3t64": "3.5.4-1~deb13u1", "openssh-server": "1:10.0p1-7"},
+		"kexalgorithms mlkem768x25519-sha256,curve25519-sha256\n")
+	f.agent.MissingPackages = map[string]bool{"nginx": true}
+	conf := path.Join("/etc/nginx", "monopanel", "http.d", nginxGroupsName)
+	f.s.refreshTLSPolicy(f.ctx)
+	var ch apitypes.TLSPolicyChange
+	f.call(http.MethodPut, "/ssl/policy", map[string]any{"post_quantum": true}, http.StatusOK, &ch)
+	if job := f.waitJob(ch.JobID); job.Status != store.JobDone {
+		t.Fatalf("tls.apply: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	for _, set := range f.agent.ConfigSets() {
+		for _, file := range set.Files {
+			if file.Path == conf {
+				t.Errorf("nginx's groups written without nginx: %+v", set)
+			}
+		}
+	}
+	if e := endpointOf(f.tlsPolicyNow(), "nginx"); e.State != "not_installed" {
+		t.Errorf("nginx: %+v", e)
+	}
 }
 
 // The doctor measures what an active endpoint negotiates with a client

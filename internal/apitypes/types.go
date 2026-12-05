@@ -250,9 +250,10 @@ type TLSPolicy struct {
 	Minimum      string        `json:"minimum" doc:"The certificate minimum (read-only)"`
 	Endpoints    []TLSEndpoint `json:"endpoints"`
 	// The certificates whose key is below the minimum: all of them, the
-	// ACME ones the panel renews ahead of time (of which EarlyFailed failed
-	// last time and wait a week), the imported ones that only a stronger
-	// import replaces.
+	// ACME ones the panel renews ahead of time (of which EarlyFailed were
+	// not renewed on the last try — a name that did not point here, or an
+	// order that failed — and wait a week), the imported ones that only a
+	// stronger import replaces.
 	BelowMinimum         int `json:"below_minimum"`
 	WaitingEarlyRenewal  int `json:"waiting_early_renewal"`
 	EarlyFailed          int `json:"early_failed"`

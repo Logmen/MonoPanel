@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"monopanel/internal/i18n"
 )
 
 // The certificates of the toolkit report: a wildcard that also carries the
@@ -271,7 +273,7 @@ func TestSSLShowBelowMinimum(t *testing.T) {
 func TestSSLPolicy(t *testing.T) {
 	policy := map[string]any{"post_quantum": true, "early_renewal": true, "minimum": "ECDSA P-384 / RSA-3072",
 		"endpoints": []any{
-			map[string]any{"name": "nginx", "state": "unavailable", "reason": "openssl", "version": "3.0.13", "detail": "OpenSSL 3.0.13 has no ML-KEM"},
+			map[string]any{"name": "nginx", "state": "unavailable", "reason": "openssl", "version": "3.0.13", "upgrade": "Ubuntu 26.04", "detail": "OpenSSL 3.0.13 has no ML-KEM"},
 			map[string]any{"name": "panel", "state": "active", "group": "X25519MLKEM768", "detail": "Go crypto/tls"},
 			map[string]any{"name": "ssh", "state": "active", "group": "sntrup761x25519-sha512"},
 		},
@@ -286,10 +288,25 @@ func TestSSLPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"post-quantum key exchange: on", "X25519MLKEM768", "unavailable", "OpenSSL 3.0.13 has no ML-KEM", "sntrup761x25519-sha512",
-		"certificate minimum: ECDSA P-384 / RSA-3072", "below the minimum: 3 (renewed early by the panel: 2, of which failed last time: 1; imported: 1)"} {
+		"certificate minimum: ECDSA P-384 / RSA-3072", "below the minimum: 3 (renewed early by the panel: 2, of which wait a week after the last try: 1; imported: 1)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("policy lacks %q:\n%s", want, out)
 		}
+	}
+	f.none(t, "PUT", "/ssl/policy")
+
+	// In Russian the reason of an unavailable endpoint is Russian too: the
+	// API's English sentence does not land in a Russian table.
+	was := i18n.RU()
+	i18n.Set("ru")
+	f = newFakeAPI(t, routes)
+	out, err = mp(t, "", "ssl", "policy")
+	i18n.Set(map[bool]string{true: "ru", false: "en"}[was])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "в OpenSSL 3.0.13 нет ML-KEM (он есть с OpenSSL 3.5); появится с Ubuntu 26.04") || strings.Contains(out, "has no ML-KEM") || !strings.Contains(out, "Go crypto/tls") {
+		t.Errorf("policy in Russian:\n%s", out)
 	}
 	f.none(t, "PUT", "/ssl/policy")
 

@@ -137,8 +137,9 @@ func (s *Server) tlsPolicy(ctx context.Context) apitypes.TLSPolicy {
 }
 
 // certMinimumCounts counts the certificates below the minimum: all, those
-// the early renewal replaces (and of them, those whose last order failed),
-// and the imported ones.
+// the early renewal replaces (and of them, those whose last try ordered
+// nothing: a name that did not point here, or a failed order), and the
+// imported ones.
 func certMinimumCounts(certs []*store.Certificate) (below, waiting, failed, imported int) {
 	for _, c := range certs {
 		if !c.BelowMinimum {
@@ -266,12 +267,12 @@ func (s *Server) sshEndpoint(ctx context.Context, c tlsCaps, pq bool) apitypes.T
 	case why != "":
 		e.State, e.Reason, e.Detail = "unavailable", "policy", why
 	default:
+		// The panel's list is wanted and not in effect: sshd -t refused
+		// it, or no start has applied it yet.
 		e.State = "refused"
-		e.Detail = "sshd offers no hybrid key exchange"
+		e.Detail = "sshd offers no hybrid key exchange yet"
 		if v, _ := s.db.GetSetting(ctx, settingTLSSSHDError); v != "" {
 			e.Detail = v
-		} else if written == "written" {
-			e.Detail += ": a drop-in sorting before " + sshKexDropIn + " may set KexAlgorithms"
 		}
 	}
 	return e
@@ -490,7 +491,9 @@ func (s *Server) tlsDoctorChecks(ctx context.Context) []apitypes.Check {
 			if waiting > 0 {
 				p := fmt.Sprintf("%d renewed ahead of time by the panel, a few a day", waiting)
 				if failed > 0 {
-					p += fmt.Sprintf(" (%d failed last time and wait a week: mp ssl list)", failed)
+					// A name that does not point here yet, or an order that
+					// failed: mp ssl list has each one's reason.
+					p += fmt.Sprintf(" (%d not renewed on the last try, which waits a week: mp ssl list says why)", failed)
 				}
 				parts = append(parts, p)
 			}

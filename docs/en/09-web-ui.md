@@ -246,8 +246,9 @@ All the server's certificates on one administrator's page. The first card is "Ke
 and certificate minimum" (`mp ssl policy`): the switches of post-quantum key exchange and of
 the early renewal of weak certificates, and a badge per service — nginx (sites,
 phpMyAdmin, webmail), SMTP, IMAP/POP3, the panel's port, SSH: "X25519MLKEM768" (the hybrid
-first), "off", "unavailable: OpenSSL 3.0.13, comes with Ubuntu 26.04", "not installed" or
-"refused" (the badge's tooltip and `mp doctor` say more); below the badges are the minimum
+first), "off", "unavailable: OpenSSL 3.0.13, comes with Ubuntu 26.04", "unavailable: the
+server's own sshd settings" (an administrator's `KexAlgorithms`, which the panel leaves
+alone), "not installed" or "refused" (the badge's tooltip and `mp doctor` say more); below the badges are the minimum
 of ECDSA P-384 / RSA-3072 and how many certificates are below it. Switching post-quantum
 key exchange runs a job whose log shows on the page. Then comes the panel's own
 certificate: self-signed, issued over ACME (HTTP-01 or DNS-01, an ECDSA P-384, RSA-3072 or

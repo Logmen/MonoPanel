@@ -381,47 +381,57 @@ func TestPickEarly(t *testing.T) {
 	for _, x := range pickEarly(certs, now) {
 		ids = append(ids, x.ID)
 	}
-	if !slices.Equal(ids, []int64{2, 8, 10}) {
-		t.Errorf("picked %v, want [2 8 10]", ids)
+	if !slices.Equal(ids, []int64{2, 8, 10, 1}) {
+		t.Errorf("picked %v, want [2 8 10 1]", ids)
+	}
+}
+
+// finishedEarlyJobs waits until want cert.issue jobs have finished and
+// says how many of them failed.
+func (f *siteFixture) finishedEarlyJobs(want int) (finished, failed int) {
+	f.t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		jobs, _ := f.db.ListJobs(f.ctx, 100, "")
+		finished, failed = 0, 0
+		for _, j := range jobs {
+			if j.Type == "cert.issue" && (j.Status == store.JobDone || j.Status == store.JobFailed) {
+				finished++
+				if j.Status == store.JobFailed {
+					failed++
+				}
+			}
+		}
+		if finished >= want {
+			return finished, failed
+		}
+		if time.Now().After(deadline) {
+			f.t.Fatalf("%d early jobs finished, want %d", finished, want)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
 // The pace holds across the loop's runs and the API's restarts: a batch
-// every 11 hours at most, the time kept in the store; switched off, none.
-// An early job orders nothing for a name that does not point here: the
-// certificate stays as it is, valid, and waits a week.
+// of three every 11 hours at most, the time kept in the store; one whose
+// order failed waits a week; switched off, none. The records renew over
+// DNS-01 with a provider that is not there: each job fails before any
+// order, as a CA's refusal would.
 func TestEarlyRenewalPace(t *testing.T) {
 	f := newSiteFixture(t)
-	f.s.SetLookup(func(context.Context, string) ([]string, error) { return []string{"203.0.113.9"}, nil })
 	for i := range 5 {
-		f.acmeRecord("e"+itoa(int64(i))+".example.com", ecKey(t, elliptic.P256()), time.Duration(60+i)*24*time.Hour, "ec384")
+		c := f.acmeRecord("e"+itoa(int64(i))+".example.com", ecKey(t, elliptic.P256()), time.Duration(60+i)*24*time.Hour, "ec384")
+		c.DNSProvider = "gone"
+		if err := f.db.UpsertCertificate(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
 	}
 	strong := f.acmeRecord("strong.example.com", ecKey(t, elliptic.P384()), 50*24*time.Hour, "ec384")
 	now := time.Now()
-	waitEarly := func(want int) {
-		t.Helper()
-		deadline := time.Now().Add(20 * time.Second)
-		for {
-			jobs, _ := f.db.ListJobs(f.ctx, 100, "")
-			n := 0
-			for _, j := range jobs {
-				if j.Type == "cert.issue" && (j.Status == store.JobDone || j.Status == store.JobFailed) {
-					n++
-				}
-			}
-			if n >= want {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%d early jobs finished, want %d", n, want)
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
 	if n := f.s.renewEarly(f.ctx, now); n != 3 {
 		t.Fatalf("first batch: %d", n)
 	}
-	waitEarly(3)
+	f.finishedEarlyJobs(3)
 	if n := f.s.renewEarly(f.ctx, now.Add(time.Hour)); n != 0 {
 		t.Fatalf("an hour later: %d", n)
 	}
@@ -431,7 +441,7 @@ func TestEarlyRenewalPace(t *testing.T) {
 	certs, _ := f.db.ListCertificates(f.ctx)
 	failed := 0
 	for _, c := range certs {
-		if strings.Contains(c.LastError, "early renewal waits") {
+		if strings.Contains(c.LastError, "DNS provider gone") {
 			failed++
 			if c.Status != store.CertValid {
 				t.Errorf("%s: %s after a failed early renewal", c.Name, c.Status)
@@ -445,7 +455,7 @@ func TestEarlyRenewalPace(t *testing.T) {
 	if n := f.s.renewEarly(f.ctx, now.Add(12*time.Hour)); n != 2 {
 		t.Fatalf("the second batch: %d", n)
 	}
-	waitEarly(5)
+	f.finishedEarlyJobs(5)
 	if n := f.s.renewEarly(f.ctx, now.Add(24*time.Hour)); n != 0 {
 		t.Fatalf("a day on, all waiting after a failure: %d", n)
 	}
@@ -463,6 +473,140 @@ func TestEarlyRenewalPace(t *testing.T) {
 		if c.Name != "strong.example.com" && (c.LeafKey != "ec256" || !c.BelowMinimum || c.EarlyRenewal) {
 			t.Errorf("list with the early renewal off: %+v", c)
 		}
+	}
+}
+
+// waitHost makes the fixture's host 198.51.100.7 and 2001:db8::7, and
+// answers DNS for the names the early renewal tests use.
+func (f *siteFixture) waitHost() {
+	f.s.SetHostIPs(func() []string { return []string{"198.51.100.7"} })
+	f.s.SetHostIPv6s(func() []string { return []string{"2001:db8::7"} })
+	f.s.SetLookup(func(_ context.Context, name string) ([]string, error) {
+		switch name {
+		case "here.example.com":
+			return []string{"198.51.100.7"}, nil
+		case "v6.example.com": // AAAA of this host only, written out long
+			return []string{"2001:db8:0:0:0:0:0:7"}, nil
+		case "cf.example.com":
+			return []string{"104.16.1.1"}, nil
+		case "gone.example.com":
+			return nil, errNXDOMAIN
+		}
+		return []string{"203.0.113.9"}, nil
+	})
+}
+
+// An early renewal over HTTP-01 waits while a name does not point here (a
+// site moved here before its DNS, or one whose DNS moved away; a name that
+// does not resolve; a wildcard, DNS-01 only): no job is made for it — the
+// CA would refuse the order, and a failed job would stand in the jobs list
+// and the doctor every week for nothing — it waits a week, valid, and its
+// place in the batch goes to the next one. A name with an AAAA record of
+// this host points here; one behind Cloudflare's proxy goes ahead.
+func TestEarlyRenewalWaitsForDNS(t *testing.T) {
+	f := newSiteFixture(t)
+	f.waitHost()
+	for name, want := range map[string]string{
+		"here.example.com": "", "v6.example.com": "", "cf.example.com": "",
+		"away.example.com":   "away.example.com does not point to this host (203.0.113.9, not 198.51.100.7, 2001:db8::7)",
+		"gone.example.com":   "gone.example.com does not resolve",
+		"*.wild.example.com": "is a wildcard: it renews through DNS-01 only",
+	} {
+		if got := f.s.earlyDNSWait(f.ctx, &store.Certificate{Name: name, Names: []string{name}}); (want == "") != (got == "") || !strings.Contains(got, want) {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+	if got := f.s.earlyDNSWait(f.ctx, &store.Certificate{Name: "here.example.com", Names: []string{"here.example.com", "away.example.com"}}); !strings.Contains(got, "away.example.com does not point") {
+		t.Errorf("one name of two away: %q", got)
+	}
+	if got := f.s.earlyDNSWait(f.ctx, &store.Certificate{Name: "away.example.com", Names: []string{"away.example.com"}, DNSProvider: "cf"}); got != "" {
+		t.Errorf("DNS-01 need not point here: %q", got)
+	}
+
+	day := 24 * time.Hour
+	var waiting []*store.Certificate
+	for i, name := range []string{"away.example.com", "gone.example.com", "*.wild.example.com"} {
+		waiting = append(waiting, f.acmeRecord(name, ecKey(t, elliptic.P256()), time.Duration(60+i)*day, "ec384"))
+	}
+	dns01 := f.acmeRecord("dns01.example.com", ecKey(t, elliptic.P256()), 70*day, "ec384")
+	dns01.DNSProvider = "gone"
+	if err := f.db.UpsertCertificate(f.ctx, dns01); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if n := f.s.renewEarly(f.ctx, now); n != 1 {
+		t.Fatalf("queued %d, want only the DNS-01 one", n)
+	}
+	jobs, _ := f.db.ListJobs(f.ctx, 100, "")
+	if len(jobs) != 1 || !strings.Contains(string(jobs[0].Payload), `"cert_id":`+itoa(dns01.ID)) {
+		t.Errorf("jobs: %+v", jobs)
+	}
+	for _, w := range waiting {
+		c, _ := f.db.GetCertificate(f.ctx, w.ID)
+		if c.Status != store.CertValid || !strings.HasPrefix(c.LastError, earlyWaitPrefix) || c.LastAttempt == nil {
+			t.Errorf("%s: %s %q", c.Name, c.Status, c.LastError)
+		}
+	}
+	// They wait a week: the next batches pass them over.
+	f.finishedEarlyJobs(1)
+	if n := f.s.renewEarly(f.ctx, now.Add(12*time.Hour)); n != 0 {
+		t.Errorf("12 hours on: %d", n)
+	}
+	if got := f.doctorCheck("certificate minimum"); got != "warn: 4 below ECDSA P-384 / RSA-3072: 4 renewed ahead of time by the panel, a few a day (4 not renewed on the last try, which waits a week: mp ssl list says why)" {
+		t.Errorf("doctor: %q", got)
+	}
+}
+
+// A run of the early renewal looks up the names of earlyRenewDNSChecks
+// certificates at most: a host with many whose DNS moved away, or whose
+// resolver does not answer, is not held up; the rest come in the next run.
+func TestEarlyRenewalDNSChecksCapped(t *testing.T) {
+	f := newSiteFixture(t)
+	f.waitHost()
+	lookups := 0
+	f.s.SetLookup(func(context.Context, string) ([]string, error) { lookups++; return []string{"203.0.113.9"}, nil })
+	for i := range earlyRenewDNSChecks + 2 {
+		f.acmeRecord("away"+itoa(int64(i))+".example.com", ecKey(t, elliptic.P256()), time.Duration(60+i)*24*time.Hour, "ec384")
+	}
+	now := time.Now()
+	if n := f.s.renewEarly(f.ctx, now); n != 0 || lookups != earlyRenewDNSChecks {
+		t.Fatalf("queued %d after %d lookups, want 0 after %d", n, lookups, earlyRenewDNSChecks)
+	}
+	// Nothing was queued: the next run is not held back by the gap, and
+	// looks up the two that are left.
+	if n := f.s.renewEarly(f.ctx, now.Add(time.Minute)); n != 0 || lookups != earlyRenewDNSChecks+2 {
+		t.Fatalf("the next run: queued %d, %d lookups", n, lookups)
+	}
+	if jobs, _ := f.db.ListJobs(f.ctx, 100, ""); len(jobs) != 0 {
+		t.Errorf("%d jobs", len(jobs))
+	}
+}
+
+// An early job that finds a name no longer pointing here when it runs
+// (queued hours before) orders nothing and is done, not failed: the
+// certificate stays valid and waits a week, and the doctor's jobs line
+// stays ok — the early renewal is optional, nothing went wrong.
+func TestEarlyJobWaitsWithoutFailing(t *testing.T) {
+	f := newSiteFixture(t)
+	f.waitHost()
+	c := f.acmeRecord("away.example.com", ecKey(t, elliptic.P256()), 60*24*time.Hour, "ec384")
+	job, err := f.s.jobs.Enqueue(f.ctx, "cert.issue", certIssuePayload{CertID: c.ID, Early: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := f.waitJob(job.ID)
+	if done.Status != store.JobDone || !strings.Contains(done.Log, "early renewal waits: away.example.com does not point to this host") {
+		t.Fatalf("%s %s\n%s", done.Status, done.Error, done.Log)
+	}
+	got, _ := f.db.GetCertificate(f.ctx, c.ID)
+	if got.Status != store.CertValid || !strings.HasPrefix(got.LastError, earlyWaitPrefix) || got.CertPath != c.CertPath {
+		t.Errorf("after the wait: %+v", got)
+	}
+	if line := f.doctorCheck("jobs"); !strings.HasPrefix(line, "ok") {
+		t.Errorf("doctor jobs: %q", line)
+	}
+	if line := f.doctorCheck("certificate minimum"); !strings.Contains(line, "1 not renewed on the last try, which waits a week") {
+		t.Errorf("doctor: %q", line)
 	}
 }
 

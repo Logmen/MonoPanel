@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"monopanel/internal/apitypes"
+	"monopanel/internal/i18n"
 	"monopanel/internal/termsafe"
 )
 
@@ -57,6 +58,33 @@ func tlsEndpointText(name string) string {
 	return name
 }
 
+// tlsDetailText is an endpoint's detail in the terminal's language. The
+// API's sentence is English; for an endpoint the host's versions keep from
+// the hybrid, its reason, version and upgrade say the same, and the Russian
+// text is made of them (as the Web UI does). A refusal or an
+// administrator's setting is the service's own words: those stay.
+func tlsDetailText(e apitypes.TLSEndpoint) string {
+	if e.State != "unavailable" || !i18n.RU() {
+		return e.Detail
+	}
+	switch e.Reason {
+	case "openssl":
+		if e.Upgrade != "" {
+			return fmt.Sprintf(T("в OpenSSL %s нет ML-KEM (он есть с OpenSSL 3.5); появится с %s", "OpenSSL %s has no ML-KEM (OpenSSL 3.5 brings it); it comes with %s"), e.Version, e.Upgrade)
+		}
+		return fmt.Sprintf(T("в OpenSSL %s нет ML-KEM (он есть с OpenSSL 3.5)", "OpenSSL %s has no ML-KEM (OpenSSL 3.5 brings it)"), e.Version)
+	case "postfix":
+		return fmt.Sprintf(T("Postfix %s ищет группы по NID и не может назвать гибрид (умеет Postfix 3.10)", "Postfix %s looks groups up by NID and cannot name a hybrid one (Postfix 3.10 can)"), e.Version)
+	case "openssh":
+		return fmt.Sprintf(T("OpenSSH %s не знает гибридного обмена ключами (sntrup761x25519 — с 8.5, mlkem768x25519 — с 9.9)", "OpenSSH %s knows no hybrid key exchange (8.5 brings sntrup761x25519, 9.9 mlkem768x25519)"), e.Version)
+	case "fips":
+		return T("ядро в режиме FIPS: X25519 и гибриды с ним там не разрешены", "the kernel is in FIPS mode, where X25519 and its hybrids are not allowed")
+	case "policy":
+		return T("так настроен sshd на сервере: ", "the server's sshd settings: ") + e.Detail
+	}
+	return e.Detail
+}
+
 // printTLSPolicy is mp ssl policy without --json.
 func printTLSPolicy(p *apitypes.TLSPolicy) {
 	onOff := func(v bool) string {
@@ -68,7 +96,7 @@ func printTLSPolicy(p *apitypes.TLSPolicy) {
 	fmt.Printf(T("постквантовый обмен ключами: %s\n", "post-quantum key exchange: %s\n"), onOff(p.PostQuantum))
 	rows := make([][]string, 0, len(p.Endpoints))
 	for _, e := range p.Endpoints {
-		rows = append(rows, []string{tlsEndpointText(e.Name), tlsStateText(e), e.Group, termsafe.Line(e.Detail)})
+		rows = append(rows, []string{tlsEndpointText(e.Name), tlsStateText(e), e.Group, termsafe.Line(tlsDetailText(e))})
 	}
 	table([]string{T("СЛУЖБА", "ENDPOINT"), T("СОСТОЯНИЕ", "STATE"), T("ГРУППА", "GROUP"), T("ПОДРОБНО", "DETAIL")}, rows)
 	fmt.Printf(T("\nминимум для сертификатов: %s\n", "\ncertificate minimum: %s\n"), p.Minimum)
@@ -77,8 +105,8 @@ func printTLSPolicy(p *apitypes.TLSPolicy) {
 		fmt.Println(T("все сертификаты не слабее минимума", "every certificate meets the minimum"))
 		return
 	}
-	fmt.Printf(T("ниже минимума: %d (досрочно продлит панель: %d, из них не удалось в прошлый раз: %d; импортированных: %d)\n",
-		"below the minimum: %d (renewed early by the panel: %d, of which failed last time: %d; imported: %d)\n"),
+	fmt.Printf(T("ниже минимума: %d (досрочно продлит панель: %d, из них ждут неделю после прошлой попытки: %d; импортированных: %d)\n",
+		"below the minimum: %d (renewed early by the panel: %d, of which wait a week after the last try: %d; imported: %d)\n"),
 		p.BelowMinimum, p.WaitingEarlyRenewal, p.EarlyFailed, p.ImportedBelowMinimum)
 }
 

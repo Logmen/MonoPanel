@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,6 +43,9 @@ const (
 	// a while (a site moved here before its DNS), and each try would cost
 	// one of the CA's five authorization failures an hour for it.
 	earlyRenewBackoff = 7 * 24 * time.Hour
+	// earlyRenewDNSChecks caps the certificates whose names are looked up
+	// per run of the early renewal (earlyDNSWait).
+	earlyRenewDNSChecks = 4 * earlyRenewPerBatch
 )
 
 // earlyRenewalOn says whether the renewal loop replaces certificates below
@@ -86,11 +90,12 @@ func renewsItself(c *store.Certificate) bool {
 	return c.Kind == store.CertKindACME && c.AutoRenew
 }
 
-// pickEarly chooses the next batch of the early renewal from decorated
+// pickEarly lists the candidates of the early renewal from decorated
 // certificates: ACME ones that renew themselves, valid, below the minimum,
 // not yet in the 30 days before expiry (the ordinary renewal takes those, at
-// the new key type), and not after a failure of the last week; the oldest
-// first, at most earlyRenewPerBatch.
+// the new key type), and not after a try of the last week that ordered
+// nothing (a name that did not point here, a failed order); the oldest
+// first. renewEarly takes earlyRenewPerBatch of them.
 func pickEarly(certs []*store.Certificate, now time.Time) []*store.Certificate {
 	var out []*store.Certificate
 	for _, c := range certs {
@@ -103,13 +108,18 @@ func pickEarly(certs []*store.Certificate, now time.Time) []*store.Certificate {
 		}
 	}
 	slices.SortStableFunc(out, func(a, b *store.Certificate) int { return a.NotAfter.Compare(*b.NotAfter) })
-	return out[:min(len(out), earlyRenewPerBatch)]
+	return out
 }
 
 // renewEarly queues the next batch of the early renewal, when it is on and
-// the last batch is earlyRenewGap ago. The jobs check again when they run
+// the last batch is earlyRenewGap ago. A certificate whose HTTP-01 names do
+// not point here gets no job — the order could only fail, and a failed job
+// would stand in the jobs list and the doctor for nothing — it waits a week
+// (earlyWait), and its place in the batch goes to the next one. At most
+// earlyRenewDNSChecks certificates are looked up per run: a host whose DNS
+// does not answer is not held up by it. The jobs check again when they run
 // (jobCertIssue) and order nothing for a certificate that meanwhile meets
-// the minimum.
+// the minimum or whose names moved away.
 func (s *Server) renewEarly(ctx context.Context, now time.Time) int {
 	if !s.earlyRenewalOn(ctx) {
 		return 0
@@ -125,8 +135,19 @@ func (s *Server) renewEarly(ctx context.Context, now time.Time) int {
 		return 0
 	}
 	s.decorateCertKeys(ctx, certs)
-	queued := 0
+	queued, checked := 0, 0
 	for _, c := range pickEarly(certs, now) {
+		if queued == earlyRenewPerBatch || checked == earlyRenewDNSChecks {
+			break
+		}
+		if c.DNSProvider == "" {
+			checked++
+			if why := s.earlyDNSWait(ctx, c); why != "" {
+				s.earlyWait(ctx, c, why)
+				s.log.Info("early renewal waits", "cert", c.Name, "why", why)
+				continue
+			}
+		}
 		key := fmt.Sprintf("early:%d:%s", c.ID, now.UTC().Format("2006-01-02"))
 		if _, err := s.jobs.Enqueue(ctx, "cert.issue", certIssuePayload{CertID: c.ID, Early: true}, jobs.WithLockKey("cert:"+c.Name), jobs.WithRequestedBy("scheduler"), jobs.WithIdempotencyKey(key)); err != nil {
 			s.log.Error("enqueue early renewal", "cert", c.Name, "err", err)
@@ -141,6 +162,75 @@ func (s *Server) renewEarly(ctx context.Context, now time.Time) int {
 		}
 	}
 	return queued
+}
+
+// earlyWaitPrefix starts the last error of a certificate whose early
+// renewal waits: nothing was ordered, the current certificate is served.
+const earlyWaitPrefix = "early renewal waits: "
+
+// earlyDNSWait says why an early renewal over HTTP-01 has to wait, "" when
+// it need not: a wildcard (DNS-01 only), or a name that does not resolve or
+// does not point to this host — a site moved here before its DNS, or one
+// whose DNS moved away. The CA would refuse the order and count it among
+// the name's few authorization failures an hour, and the early renewal is
+// optional: the ordinary one 30 days before the end still comes. A name
+// behind Cloudflare's proxy goes ahead (the job says what HTTP-01 needs
+// then), as a name with an AAAA record of this host does.
+func (s *Server) earlyDNSWait(ctx context.Context, c *store.Certificate) string {
+	if c.DNSProvider != "" {
+		return ""
+	}
+	if wildcardName(c.Names) {
+		return c.Name + " is a wildcard: it renews through DNS-01 only; add a DNS provider and order it with it: " + reorderHint(c.Name, c.Names)
+	}
+	own := s.ownAddrs()
+	for _, n := range c.Names {
+		addrs, err := s.lookup(ctx, n)
+		if err != nil {
+			return fmt.Sprintf("%s does not resolve (%v)", n, err)
+		}
+		if !pointsToAny(addrs, own) && !behindCloudflare(addrs) {
+			return fmt.Sprintf("%s does not point to this host (%s, not %s)", n, strings.Join(addrs, ", "), strings.Join(own, ", "))
+		}
+	}
+	return ""
+}
+
+// ownAddrs are the host's addresses a name may point to: IPv4 and global
+// IPv6.
+func (s *Server) ownAddrs() []string {
+	return append(slices.Clone(s.hostIPs()), s.hostIPv6s()...)
+}
+
+// pointsToAny says whether one of the resolved addresses is one of own,
+// compared as addresses (2001:db8::7 is 2001:db8:0:0::7).
+func pointsToAny(addrs, own []string) bool {
+	for _, a := range addrs {
+		pa, err := netip.ParseAddr(a)
+		if err != nil {
+			continue
+		}
+		for _, o := range own {
+			if po, err := netip.ParseAddr(o); err == nil && po.Unmap() == pa.Unmap() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// earlyWait keeps an early renewal that waits: the certificate stays as it
+// is (valid while its files are), and the reason and the time of the try
+// make the next batches pass it over for a week (pickEarly) and the
+// ordinary renewal for its back-off. Nothing failed: no job fails for it.
+func (s *Server) earlyWait(ctx context.Context, c *store.Certificate, why string) {
+	status := store.CertError
+	if c.CertPath != "" && c.NotAfter != nil && time.Now().Before(*c.NotAfter) {
+		status = store.CertValid
+	}
+	if err := s.db.SetCertificateStatus(context.WithoutCancel(ctx), c.ID, status, earlyWaitPrefix+why); err != nil {
+		s.log.Warn("early renewal: the wait is not saved", "cert", c.Name, "err", err)
+	}
 }
 
 // orderKeyTypeOf is the key type an existing record orders with next (its

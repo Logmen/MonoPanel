@@ -241,7 +241,8 @@
   function epText(e: any): string {
     switch (e.state) {
       case 'active': return t('ssl.epActive', { group: e.group });
-      case 'off': return e.group ? t('ssl.epOffOwn', { group: e.group }) : t('ssl.epOff');
+      // Only sshd offers a hybrid of its own with the switch off; the group of nginx or IMAP when off is the classical list.
+      case 'off': return e.name === 'ssh' && e.group ? t('ssl.epOffOwn', { group: e.group }) : t('ssl.epOff');
       case 'not_installed': return t('ssl.epNotInstalled');
       case 'refused': return t('ssl.epRefused');
       case 'unavailable':
@@ -249,6 +250,7 @@
         if (e.reason === 'postfix') return t('ssl.epNoPostfix', { version: e.version });
         if (e.reason === 'openssh') return t('ssl.epNoOpenSSH', { version: e.version });
         if (e.reason === 'fips') return t('ssl.epFips');
+        if (e.reason === 'policy') return t('ssl.epPolicy');
         return t('ssl.epUnavailable');
     }
     return e.state;
