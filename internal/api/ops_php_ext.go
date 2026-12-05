@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -60,7 +61,8 @@ func (s *Server) phpLayoutFor(ctx context.Context, version string) (*store.PHPVe
 // content of its conf.d — phpquery answers from Debian's own registry and goes
 // on listing a module after phpdismod removed it from the SAPI. On EL the
 // branch's php.d is the whole story: one ini per extension, on when its
-// extension= line is live.
+// extension= line is live. Either way an extension is installed when the
+// module its ini loads is there (missingModules), not the ini alone.
 func (s *Server) phpModules(ctx context.Context, version string) ([]apitypes.PHPExtension, error) {
 	if s.profile.Family() == osprofile.FamilyRHEL {
 		return s.phpModulesEL(ctx, version)
@@ -80,18 +82,258 @@ func (s *Server) phpModules(ctx context.Context, version string) ([]apitypes.PHP
 			enabled[name] = true
 		}
 	}
-	out := make([]apitypes.PHPExtension, 0, len(dir.Entries))
+	layout := osprofile.PHP(s.profile, version)
+	var inis []extIni
 	for _, e := range dir.Entries {
 		if e.IsDir || !strings.HasSuffix(e.Name, ".ini") {
 			continue
 		}
-		name := strings.TrimSuffix(e.Name, ".ini")
-		out = append(out, apitypes.PHPExtension{Name: name, Enabled: enabled[name], Critical: criticalExtensions[name], Installed: true})
+		inis = append(inis, extIni{name: strings.TrimSuffix(e.Name, ".ini"), path: "/etc/php/" + version + "/mods-available/" + e.Name})
 	}
-	out = withBuiltInExtensions(out, osprofile.PHP(s.profile, version))
+	missing := s.missingModules(ctx, layout, inis)
+	out := make([]apitypes.PHPExtension, 0, len(inis))
+	for _, ini := range inis {
+		out = append(out, extensionOf(layout, ini.name, enabled[ini.name], missing[ini.name]))
+	}
+	out = withBuiltInExtensions(out, layout)
 	out = s.withOfferedExtensions(out, version)
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// extensionOf is an extension that has an ini; missing is the module file
+// it loads when that is not there. Such an extension is not installed: a
+// package removed without its configuration (apt-get remove, not purge)
+// leaves the ini behind, and switching it on would only have php-fpm log
+// "Unable to load dynamic library". Its Package is the likeliest package
+// that brings the module back (resolveExtPackages asks the repositories).
+func extensionOf(layout *osprofile.PHPLayout, name string, enabled bool, missing string) apitypes.PHPExtension {
+	e := apitypes.PHPExtension{Name: name, Enabled: enabled, Critical: criticalExtensions[name], Installed: missing == ""}
+	if missing != "" && layout != nil {
+		e.Missing = missing
+		if pkgs := layout.ExtensionPackages(name); len(pkgs) > 0 {
+			e.Package = pkgs[0]
+		}
+	}
+	return e
+}
+
+// extIni is the ini of an extension: name is the extension, values what
+// its extension lines load when the file was read already (EL's list), read
+// false when it was not — Debian's are named after their module:
+// memcache.ini loads memcache.so.
+type extIni struct {
+	name, path string
+	values     []string
+	read       bool
+}
+
+// missingModules tells, of the extensions whose ini files are given, those
+// whose module is not in the branch's extension_dir, and the file PHP would
+// look for. One stat of the agent answers for all of them; an ini not read
+// yet whose module is not found under its own name is read then for the
+// name its extension line gives. Nothing is reported when nothing can be told: the
+// layout knows no extension_dir, the agent cannot stat, or no module of the
+// branch is found at all — an extension_dir other than the one the layout
+// expects, where every extension would pass for missing.
+func (s *Server) missingModules(ctx context.Context, layout *osprofile.PHPLayout, inis []extIni) map[string]string {
+	if layout == nil || layout.ExtensionDir == "" || len(inis) == 0 {
+		return nil
+	}
+	cands := make(map[string][]string, len(inis))
+	shown := map[string]string{}
+	var paths []string
+	for _, ini := range inis {
+		values := ini.values
+		if !ini.read {
+			values = []string{ini.name + ".so"}
+		}
+		cands[ini.name] = moduleCandidates(layout.ExtensionDir, values, ini.name, shown)
+		paths = append(paths, cands[ini.name]...)
+	}
+	exists, ok := s.statExisting(ctx, paths)
+	if !ok || len(exists) == 0 {
+		return nil
+	}
+	missing := map[string]string{}
+	var reread []extIni
+	for _, ini := range inis {
+		if len(cands[ini.name]) == 0 || slices.ContainsFunc(cands[ini.name], func(p string) bool { return exists[p] }) {
+			continue // no extension line (settings alone), a path PHP resolves elsewhere, or there
+		}
+		if !ini.read {
+			reread = append(reread, ini)
+			continue
+		}
+		missing[ini.name] = shown[ini.name]
+	}
+	if len(reread) == 0 {
+		return missing
+	}
+	// Debian: the ini names its module otherwise, or it is gone.
+	cands = map[string][]string{}
+	paths = nil
+	for _, ini := range reread {
+		f, err := s.agent.ReadFile(ctx, ini.path, 64*1024)
+		if err != nil || f.Missing {
+			continue // not known what it loads
+		}
+		delete(shown, ini.name)
+		cands[ini.name] = moduleCandidates(layout.ExtensionDir, extLineValues(f.Content), ini.name, shown)
+		paths = append(paths, cands[ini.name]...)
+	}
+	if exists, ok = s.statExisting(ctx, paths); !ok {
+		return missing
+	}
+	for _, ini := range reread {
+		if c := cands[ini.name]; len(c) > 0 && !slices.ContainsFunc(c, func(p string) bool { return exists[p] }) {
+			missing[ini.name] = shown[ini.name]
+		}
+	}
+	return missing
+}
+
+// statExisting asks the agent which of the paths exist.
+func (s *Server) statExisting(ctx context.Context, paths []string) (map[string]bool, bool) {
+	exists := map[string]bool{}
+	if len(paths) == 0 {
+		return exists, true
+	}
+	res, err := s.agent.Stat(ctx, paths...)
+	if err != nil {
+		s.log.Warn("php: cannot stat the extension modules", "err", err)
+		return nil, false
+	}
+	for _, e := range res.Entries {
+		if e.Exists {
+			exists[e.Path] = true
+		}
+	}
+	return exists, true
+}
+
+// moduleCandidates are the files PHP tries for the values of an ini's
+// extension lines. shown gets, for the ini's name, the one a missing module
+// is told by: the first value's last try, the name with ".so" added — what
+// went away with the package, as PHP's own "Unable to load" names it
+// (Remi's extension=mysqli loads mysqli.so, not a file called mysqli).
+func moduleCandidates(dir string, values []string, name string, shown map[string]string) []string {
+	var out []string
+	for _, v := range values {
+		ps := modulePaths(dir, v)
+		if len(ps) == 0 {
+			continue
+		}
+		if _, ok := shown[name]; !ok {
+			shown[name] = ps[len(ps)-1]
+		}
+		out = append(out, ps...)
+	}
+	return out
+}
+
+// modulePaths are the files PHP tries for an extension line's value: a
+// name is looked up in extension_dir as it is and with ".so" added, an
+// absolute path taken as it is. A relative path is resolved against the
+// working directory of whatever loads it: nothing to tell.
+func modulePaths(dir, value string) []string {
+	switch {
+	case value == "":
+		return nil
+	case strings.HasPrefix(value, "/"):
+		return []string{path.Clean(value)}
+	case strings.Contains(value, "/"):
+		return nil
+	}
+	p := path.Join(dir, value)
+	if strings.HasSuffix(value, ".so") {
+		return []string{p}
+	}
+	return []string{p, p + ".so"}
+}
+
+// extLineValues are what an ini's extension lines load: the live ones, or,
+// in an ini switched off (each line commented out, as EL's toggle does), the
+// ones that would.
+func extLineValues(content string) []string {
+	var live, off []string
+	for _, line := range strings.Split(content, "\n") {
+		m := extLineRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		v := extDirectiveValue(m[3])
+		if v == "" {
+			continue
+		}
+		if m[2] == "" {
+			live = append(live, v)
+		} else {
+			off = append(off, v)
+		}
+	}
+	if len(live) > 0 {
+		return live
+	}
+	return off
+}
+
+// extDirectiveValue is the value of "extension = memcache.so ; a comment":
+// quoted, or up to the comment.
+func extDirectiveValue(directive string) string {
+	_, v, ok := strings.Cut(directive, "=")
+	if !ok {
+		return ""
+	}
+	v = strings.TrimSpace(v)
+	if v != "" && (v[0] == '"' || v[0] == '\'') {
+		if end := strings.IndexByte(v[1:], v[0]); end >= 0 {
+			return v[1 : 1+end]
+		}
+		return ""
+	}
+	if i := strings.IndexByte(v, ';'); i >= 0 {
+		v = v[:i]
+	}
+	return strings.TrimSpace(v)
+}
+
+// resolveExtPackages settles which package brings back the module of each
+// extension whose module is missing: the first of ExtensionPackages that the
+// repositories carry, none when they carry none of them — then switching it
+// on is refused. Unasked (the repositories did not answer), the likeliest
+// name stays: the install says.
+func (s *Server) resolveExtPackages(ctx context.Context, layout *osprofile.PHPLayout, list []apitypes.PHPExtension) {
+	var ask []string
+	for _, e := range list {
+		if e.Missing != "" && !e.BuiltIn {
+			for _, pkg := range layout.ExtensionPackages(e.Name) {
+				if !slices.Contains(ask, pkg) {
+					ask = append(ask, pkg)
+				}
+			}
+		}
+	}
+	if len(ask) == 0 {
+		return
+	}
+	res, err := s.agent.Pkg(ctx, "available", ask...)
+	if err != nil {
+		s.log.Warn("php: cannot ask the repositories for the packages of missing extension modules", "err", err)
+		return
+	}
+	for i, e := range list {
+		if e.Missing == "" || e.BuiltIn {
+			continue
+		}
+		list[i].Package = ""
+		for _, pkg := range layout.ExtensionPackages(e.Name) {
+			if _, ok := res.Available[pkg]; ok {
+				list[i].Package = pkg
+				break
+			}
+		}
+	}
 }
 
 // withBuiltInExtensions marks what the branch has compiled in
@@ -158,6 +400,7 @@ func (s *Server) registerPHPExtensions() {
 		if err != nil {
 			return nil, err
 		}
+		s.resolveExtPackages(ctx, osprofile.PHP(s.profile, in.Version), mods)
 		return &phpExtOutput{Body: apitypes.PHPExtensions{Version: row.Version, Extensions: mods}}, nil
 	})
 
@@ -208,9 +451,23 @@ func (s *Server) registerPHPExtensions() {
 				return nil, huma.Error409Conflict("PHP sessions of " + strings.Join(using, ", ") + " depend on redis: switch them to files first (mp site set <domain> --sessions files)")
 			}
 		}
-		if !ext.Installed {
-			if !in.Body.Enabled {
-				return nil, huma.Error422UnprocessableEntity(in.Body.Name + " is not installed, nothing to switch off")
+		switch {
+		case ext.Installed:
+		case !in.Body.Enabled && ext.Enabled:
+			// Switched on with its module gone: switching it off is what
+			// stops php-fpm from looking for the module.
+		case !in.Body.Enabled:
+			return nil, huma.Error422UnprocessableEntity(in.Body.Name + " is not installed, nothing to switch off")
+		default:
+			if ext.Missing != "" {
+				// Its ini is there and its module is not: the package that
+				// brings the module goes in first, the way an extension
+				// nobody installed does. None of the repositories': switching
+				// on an ini that cannot load would pass for an extension on.
+				s.resolveExtPackages(ctx, layout, mods)
+				if ext.Package == "" {
+					return nil, huma.Error422UnprocessableEntity(missingModuleRefusal(layout, ext))
+				}
 			}
 			// The package brings the ini along (and on Debian enables it).
 			// Its scripts do not restart the branch's php-fpm on Debian
@@ -226,6 +483,11 @@ func (s *Server) registerPHPExtensions() {
 				return nil, huma.Error502BadGateway(s.extInstallFailed(ctx, layout, ext.Package, keep, err))
 			}
 			s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "php.extension.install", Target: in.Version + ":" + in.Body.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"package": ext.Package}})
+			if ext.Missing != "" {
+				if msg := s.moduleStillMissing(ctx, layout, ext); msg != "" {
+					return nil, huma.Error422UnprocessableEntity(msg)
+				}
+			}
 		}
 
 		if s.profile.Family() == osprofile.FamilyRHEL {
@@ -262,8 +524,48 @@ func (s *Server) registerPHPExtensions() {
 		if err != nil {
 			return nil, err
 		}
+		s.resolveExtPackages(ctx, layout, mods)
 		return &phpExtOutput{Body: apitypes.PHPExtensions{Version: in.Version, Extensions: mods}}, nil
 	})
+}
+
+// missingModuleRefusal says why an extension whose module is gone is not
+// switched on: no package of the repositories brings the module back.
+func missingModuleRefusal(layout *osprofile.PHPLayout, ext *apitypes.PHPExtension) string {
+	msg := fmt.Sprintf("%s: its module %s is not there, and no package of the repositories brings it for PHP %s (none of %s): switched on, its ini would only have php-fpm log \"Unable to load dynamic library\"; put the module back first", ext.Name, ext.Missing, layout.Version, strings.Join(layout.ExtensionPackages(ext.Name), ", "))
+	if ext.Enabled {
+		msg += fmt.Sprintf(", or switch the extension off: mp php ext disable %s %s", layout.Version, ext.Name)
+	}
+	return msg
+}
+
+// moduleStillMissing tells, after the package of an extension whose module
+// was gone went in, whether the module is there now; when it is not —
+// the package was installed already and its file removed since, or it does
+// not ship that module — the extension is not switched on, and the message
+// says how to put the file back. The branch is reloaded all the same: the
+// run kept its php-fpm running (keepFPM), and what else the package brought
+// and enabled loads with the reload, as with its restart before.
+func (s *Server) moduleStillMissing(ctx context.Context, layout *osprofile.PHPLayout, ext *apitypes.PHPExtension) string {
+	mods, err := s.phpModules(ctx, layout.Version)
+	if err != nil {
+		return ""
+	}
+	for _, m := range mods {
+		if m.Name != ext.Name || m.Missing == "" {
+			continue
+		}
+		reinstall := "apt-get install --reinstall " + ext.Package
+		if s.profile.Family() == osprofile.FamilyRHEL {
+			reinstall = "dnf reinstall " + ext.Package
+		}
+		msg := fmt.Sprintf("%s is installed, and the module of %s, %s, is still not there: the extension stays as it was. When the package was installed before, its files were removed since: %s puts them back", ext.Package, ext.Name, m.Missing, reinstall)
+		if _, rerr := s.guardedService(ctx, s.infof, layout.FPMService, "reload-or-restart"); rerr != nil {
+			msg += fmt.Sprintf("; the reload of %s after the install failed: %v", layout.FPMService, rerr)
+		}
+		return msg
+	}
+	return ""
 }
 
 // extInstallFailed says why an extension's package did not install. A run
@@ -305,6 +607,8 @@ func (s *Server) phpModulesEL(ctx context.Context, version string) ([]apitypes.P
 		return nil, huma.Error502BadGateway(err.Error())
 	}
 	out := make([]apitypes.PHPExtension, 0, len(dir.Entries))
+	var inis []extIni
+	on := map[string]bool{}
 	for _, e := range dir.Entries {
 		if e.IsDir || !strings.HasSuffix(e.Name, ".ini") {
 			continue
@@ -318,8 +622,10 @@ func (s *Server) phpModulesEL(ctx context.Context, version string) ([]apitypes.P
 		}
 		// A file that cannot be read stays in the list, switched off: what
 		// it holds is not known.
+		file := path.Join(layout.IniDirs[0], e.Name)
 		enabled, lines := false, true
-		if f, err := s.agent.ReadFile(ctx, path.Join(layout.IniDirs[0], e.Name), 64*1024); err == nil {
+		ini := extIni{name: name, path: file}
+		if f, err := s.agent.ReadFile(ctx, file, 64*1024); err == nil {
 			lines = false
 			for _, line := range strings.Split(f.Content, "\n") {
 				if m := extLineRe.FindStringSubmatch(line); m != nil {
@@ -327,13 +633,19 @@ func (s *Server) phpModulesEL(ctx context.Context, version string) ([]apitypes.P
 					enabled = enabled || m[2] == ""
 				}
 			}
+			ini.values, ini.read = extLineValues(f.Content), true
 		}
 		if !lines {
 			continue
 		}
-		out = append(out, apitypes.PHPExtension{Name: name, Enabled: enabled, Critical: criticalExtensions[name], Installed: true})
+		inis = append(inis, ini)
+		on[name] = enabled
 	}
-	out = withBuiltInExtensions(out, osprofile.PHP(s.profile, version))
+	missing := s.missingModules(ctx, layout, inis)
+	for _, ini := range inis {
+		out = append(out, extensionOf(layout, ini.name, on[ini.name], missing[ini.name]))
+	}
+	out = withBuiltInExtensions(out, layout)
 	out = s.withOfferedExtensions(out, version)
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
@@ -382,4 +694,56 @@ func (s *Server) phpToggleEL(ctx context.Context, layout *osprofile.PHPLayout, n
 		return huma.Error502BadGateway(err.Error())
 	}
 	return nil
+}
+
+// phpExtModulesCheck is the doctor's word on the extensions switched on
+// whose module is not there, per branch: php-fpm logs "Unable to load
+// dynamic library" for each at every start and runs the sites without it.
+// What it reads is what the extension list reads — the branch's inis, and
+// one stat of the agent for the modules —, no PHP is started for it. One a
+// typical site cannot do without fails the check.
+func (s *Server) phpExtModulesCheck(ctx context.Context) *apitypes.Check {
+	versions, err := s.db.ListPHPVersions(ctx)
+	if err != nil {
+		return nil
+	}
+	var gone []string
+	checked, status := 0, "warn"
+	for _, v := range versions {
+		l := phpLayout(s, v.Version)
+		if v.Status != store.PHPInstalled || l == nil {
+			continue
+		}
+		mods, err := s.phpModules(ctx, v.Version)
+		if err != nil {
+			continue
+		}
+		checked++
+		var broken []apitypes.PHPExtension
+		for _, m := range mods {
+			if m.Enabled && m.Missing != "" && !m.BuiltIn {
+				broken = append(broken, m)
+			}
+		}
+		s.resolveExtPackages(ctx, l, broken)
+		for _, m := range broken {
+			fix := fmt.Sprintf("mp php ext enable %s %s installs %s", v.Version, m.Name, m.Package)
+			if m.Package == "" {
+				fix = fmt.Sprintf("no package of the repositories brings it: put the module back, or mp php ext disable %s %s", v.Version, m.Name)
+			}
+			if m.Critical {
+				status = "fail"
+			}
+			gone = append(gone, fmt.Sprintf("PHP %s %s (%s is not there; %s)", v.Version, m.Name, m.Missing, fix))
+		}
+	}
+	if checked == 0 {
+		return nil
+	}
+	if len(gone) > 0 {
+		c := check("php extensions", status, "switched on without their module, php-fpm cannot load them and logs \"Unable to load dynamic library\" at every start: "+strings.Join(gone, "; "))
+		return &c
+	}
+	c := check("php extensions", "ok", "the module of every extension switched on is there")
+	return &c
 }

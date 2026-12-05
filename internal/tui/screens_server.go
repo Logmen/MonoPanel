@@ -82,28 +82,54 @@ func phpExtScreen(m *model, version string) screen {
 			if e.Enabled {
 				state, tn = T("включено", "enabled"), toneOK
 			}
-			if !e.Installed {
-				state, note = T("не установлено", "not installed"), T("включение поставит ", "enabling installs ")+e.Package
-			}
 			if e.Critical {
 				note = T("нужно типовому сайту", "needed by a typical site")
 			}
-			if e.BuiltIn {
+			install := T("включение поставит ", "enabling installs ") + e.Package
+			switch {
+			case e.BuiltIn:
 				note = T("встроено в PHP, не переключается", "built into PHP, cannot be switched")
+			case e.Missing != "" && e.Enabled:
+				// Switched on, and php-fpm cannot load it: its package was
+				// removed and left the ini.
+				state, tn, note = T("включено, нет модуля", "enabled, module missing"), toneWarn, fmt.Sprintf(T("нет %s; %s", "%s is not there; %s"), e.Missing, install)
+				if e.Package == "" {
+					note = fmt.Sprintf(T("нет %s, и ни один пакет его не даёт: выключите", "%s is not there, and no package brings it: switch it off"), e.Missing)
+				}
+			case e.Missing != "" && e.Package == "":
+				state, note = T("нет модуля", "module missing"), fmt.Sprintf(T("нет %s, и ни один пакет его не даёт", "%s is not there, and no package brings it"), e.Missing)
+			case !e.Installed:
+				state, note = T("не установлено", "not installed"), install
 			}
 			res.rows = append(res.rows, row{cells: []string{e.Name, state, note}, tones: []tone{toneNone, tn, toneMuted},
-				vals: map[string]string{"name": e.Name, "enabled": tf(e.Enabled), "critical": tf(e.Critical), "builtin": tf(e.BuiltIn)}})
+				vals: map[string]string{"name": e.Name, "enabled": tf(e.Enabled), "critical": tf(e.Critical), "builtin": tf(e.BuiltIn), "can-enable": tf(phpExtCanEnable(e))}})
 		}
 		return res, nil
 	}
 	vn := []string{"version", "name"}
 	// What PHP has compiled in has no switch: neither action is offered.
+	// One switched on whose module is gone is enabled again, which installs
+	// its package; with no package to install, only switched off.
 	s.acts = []*act{
-		{path: "php ext enable", key: "e", args: vn, quick: true, when: func(v map[string]string) bool { return v["enabled"] != "true" && v["builtin"] != "true" }},
-		{path: "php ext disable", key: "e", args: vn, when: func(v map[string]string) bool { return v["enabled"] == "true" && v["builtin"] != "true" }},
+		{path: "php ext enable", key: "e", args: vn, quick: true, when: func(v map[string]string) bool {
+			return v["builtin"] != "true" && v["can-enable"] == "true"
+		}},
+		{path: "php ext disable", key: "e", args: vn, when: func(v map[string]string) bool {
+			return v["enabled"] == "true" && v["builtin"] != "true" && v["can-enable"] != "true"
+		}},
 		{path: "php ext list", args: []string{"version"}, quick: true},
 	}
 	return s
+}
+
+// phpExtCanEnable tells whether mp php ext enable does something for an
+// extension: one switched off, or one switched on whose module is gone
+// and that a package brings back.
+func phpExtCanEnable(e apitypes.PHPExtension) bool {
+	if e.Missing != "" {
+		return e.Package != ""
+	}
+	return !e.Enabled
 }
 
 func phpIniScreen(m *model) screen {

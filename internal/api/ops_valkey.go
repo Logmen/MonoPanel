@@ -102,25 +102,35 @@ func (s *Server) checkSessionStore(ctx context.Context, site *store.Site) error 
 	} else if err != nil {
 		return err
 	}
-	if on, err := s.redisEnabled(ctx, site.PHPVersion); err != nil || on {
+	why, err := s.redisNotLoaded(ctx, site.PHPVersion)
+	if err != nil || why == "" {
 		return err
 	}
-	return fmt.Errorf("the redis extension of PHP %s is off: mp php ext enable %s redis", site.PHPVersion, site.PHPVersion)
+	return fmt.Errorf("the redis extension of PHP %s %s: mp php ext enable %s redis", site.PHPVersion, why, site.PHPVersion)
 }
 
-// redisEnabled tells whether php-fpm of a branch loads the redis extension,
-// which PHP needs to keep sessions in Valkey.
-func (s *Server) redisEnabled(ctx context.Context, version string) (bool, error) {
+// redisNotLoaded tells why php-fpm of a branch does not load the redis
+// extension, which PHP needs to keep sessions in Valkey, and nothing when it
+// does: switched on, with its module there. Switched on with its module
+// gone (its package removed without purge) is told apart from off — the
+// list shows it so, and enabling it installs the package.
+func (s *Server) redisNotLoaded(ctx context.Context, version string) (string, error) {
 	mods, err := s.phpModules(ctx, version)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	for _, m := range mods {
-		if m.Name == "redis" && m.Enabled {
-			return true, nil
+		switch {
+		case m.Name != "redis" || !m.Enabled:
+		case m.Installed:
+			return "", nil
+		case m.Missing != "":
+			return "is switched on, but its module " + m.Missing + " is not there", nil
+		default:
+			return "is switched on, but its module is not there", nil
 		}
 	}
-	return false, nil
+	return "is off", nil
 }
 
 // valkeySessionSites names the sites of an account that keep PHP sessions in

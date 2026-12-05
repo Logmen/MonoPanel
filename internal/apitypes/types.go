@@ -1024,13 +1024,22 @@ type UpdateApplyRequest struct {
 // PHPExtension is one module of a branch: it exists (a package installed it)
 // and is either loaded by php-fpm or switched off.
 type PHPExtension struct {
-	Name     string `json:"name"`
-	Enabled  bool   `json:"enabled"`
-	Critical bool   `json:"critical,omitempty" doc:"A typical site stops working without it"`
-	// Installed is false for an extension the branch's repository offers but
-	// nobody installed yet; switching it on installs Package first.
+	Name string `json:"name"`
+	// Enabled is the switch: php-fpm's conf.d links the ini (Debian), its
+	// extension line is live (EL). An extension enabled and not installed
+	// is one whose module is gone: php-fpm cannot load it.
+	Enabled  bool `json:"enabled"`
+	Critical bool `json:"critical,omitempty" doc:"A typical site stops working without it"`
+	// Installed means the module is there: false for an extension the
+	// branch's repository offers but nobody installed yet, and for one whose
+	// ini is there and its module not (Missing); switching it on installs
+	// Package first.
 	Installed bool   `json:"installed"`
 	Package   string `json:"package,omitempty"`
+	// Missing is the module file the extension's ini loads, which is not
+	// there: its package was removed and left the ini (apt-get remove
+	// without purge), or the file was deleted.
+	Missing string `json:"missing,omitempty" doc:"The module file the extension's ini loads and that is not there (its package was removed and left the ini): php-fpm cannot load it; switching the extension on installs package first, and with no package it is refused"`
 	// BuiltIn is compiled into PHP itself (opcache from 8.5): always on,
 	// there is nothing to switch.
 	BuiltIn bool `json:"built_in,omitempty" doc:"Compiled into PHP (opcache from 8.5): always on, it cannot be switched on or off"`

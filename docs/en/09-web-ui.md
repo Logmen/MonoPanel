@@ -133,10 +133,12 @@ installed branch shows the version of its FPM package as installed now (the Exte
 page shows the same, and an upgrade of the package past the panel shows there too) and
 expands into its list of extensions, which can be switched on and off;
 the dashed ones are in the repository but not installed — a click installs the package
-and enables the extension. Below are the PHP settings for all sites: every site inherits
-these values, a CMS preset sets what it needs, and a value set on the site itself wins
-over everything. "Several at once" edits them as a list of `key=value` lines: the pools
-of all sites are rebuilt once, not once per key.
+and enables the extension. A yellow one is switched on while its module is not there (its
+package was removed and left the ini; php-fpm cannot load it): a click installs the package
+again, and one no package brings can only be switched off. Below are the PHP settings for
+all sites: every site inherits these values, a CMS preset sets what it needs, and a value
+set on the site itself wins over everything. "Several at once" edits them as a list of
+`key=value` lines: the pools of all sites are rebuilt once, not once per key.
 
 ## Extensions
 

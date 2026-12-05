@@ -55,3 +55,27 @@ func TestPretendMailListensWhereConfigured(t *testing.T) {
 		t.Fatal("dovecot on the loopback still answers outside")
 	}
 }
+
+// A PHP extension's package puts its module in the branch's extension_dir
+// and takes it away again: the panel lists an extension as installed when
+// its module is there, so the demo's would all pass for missing without it.
+func TestPretendPHPPackageBringsItsModule(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	a := NewAgent(cfg, "", nil)
+	ctx := context.Background()
+	so := "/usr/lib/php/20240924/memcache.so"
+	if _, err := a.pkg(ctx, &agent.PkgRequest{Action: "install", Packages: []string{"php8.4-memcache"}}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := a.stat(ctx, &agent.StatRequest{Paths: []string{so, "/usr/lib/php/20240924/pdo_mysql.so"}})
+	if err != nil || !st.Entries[0].Exists || st.Entries[1].Exists {
+		t.Fatalf("after the install: %+v %v", st, err)
+	}
+	if _, err := a.pkg(ctx, &agent.PkgRequest{Action: "remove", Packages: []string{"php8.4-memcache"}}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := a.stat(ctx, &agent.StatRequest{Paths: []string{so}}); st.Entries[0].Exists {
+		t.Fatal("the module stays after the package's removal")
+	}
+}

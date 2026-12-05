@@ -638,9 +638,10 @@ func pkgFailure(err error) string {
 	return oneLine(err.Error(), 400)
 }
 
-// phpModuleNames are the extensions a branch has an ini file for, installed
-// with it or with another package: Debian's mods-available, the branch's
-// php.d of Remi ("20-xsl.ini").
+// phpModuleNames are the extensions a branch has, installed with it or with
+// another package: an ini file in Debian's mods-available or the branch's
+// php.d of Remi ("20-xsl.ini"), and its module there (not the ini a package
+// removed without purge left behind).
 func (s *Server) phpModuleNames(ctx context.Context, layout *osprofile.PHPLayout) map[string]bool {
 	el := s.profile.Family() == osprofile.FamilyRHEL
 	dir := "/etc/php/" + layout.Version + "/mods-available"
@@ -655,15 +656,23 @@ func (s *Server) phpModuleNames(ctx context.Context, layout *osprofile.PHPLayout
 		return nil
 	}
 	names := map[string]bool{}
+	var inis []extIni
 	for _, e := range res.Entries {
 		name, ok := strings.CutSuffix(e.Name, ".ini")
 		if !ok || e.IsDir {
 			continue
 		}
+		file := path.Join(dir, e.Name)
 		if _, rest, cut := strings.Cut(name, "-"); el && cut {
 			name = rest
 		}
 		names[name] = true
+		// Unread: the module of its name is looked for, and the ini read
+		// only when that is not there.
+		inis = append(inis, extIni{name: name, path: file})
+	}
+	for name := range s.missingModules(ctx, layout, inis) {
+		delete(names, name)
 	}
 	return names
 }

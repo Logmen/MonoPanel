@@ -2,6 +2,7 @@ package osprofile
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -36,6 +37,12 @@ type PHPLayout struct {
 	// 8.5; on Debian and Ubuntu sodium from 7.3, on Remi sockets from 8.5).
 	// The extension list shows them on and refuses to switch them.
 	BuiltInExtensions []string `json:"built_in_extensions,omitempty"`
+	// ExtensionDir is the directory the branch's PHP loads shared modules
+	// from, its extension_dir: an ini's extension=memcache.so loads
+	// <ExtensionDir>/memcache.so. A package removed without its
+	// configuration (apt-get remove, not purge) takes the module away and
+	// leaves the ini, so an extension "is there" when its module is.
+	ExtensionDir string `json:"extension_dir,omitempty"`
 	// RepoPackages are the packages of the repository itself (used to detect
 	// whether the version is installed): the FPM package.
 	FPMPackage string `json:"fpm_package"`
@@ -97,6 +104,14 @@ func ValidPHPVersion(v string) bool {
 var phpCoreExt = []string{"mysql", "mbstring", "intl", "gd", "curl", "zip", "xml", "soap", "bcmath", "opcache", "readline", "sqlite3"}
 var phpExtraExt = []string{"gmp", "imagick", "redis", "apcu", "igbinary", "memcached", "memcache", "xsl", "ldap", "imap", "mcrypt", "sodium"}
 
+// zendModuleAPI is each branch's ZEND_MODULE_API_NO, which names its
+// extension_dir in Debian's packaging of PHP (Sury's and the distributions'
+// own): /usr/lib/php/20230831 is PHP 8.3's.
+var zendModuleAPI = map[string]string{
+	"5.6": "20131226", "7.0": "20151012", "7.1": "20160303", "7.2": "20170718", "7.3": "20180731", "7.4": "20190902",
+	"8.0": "20200930", "8.1": "20210902", "8.2": "20220829", "8.3": "20230831", "8.4": "20240924", "8.5": "20250925",
+}
+
 func suryLayout(v string) PHPLayout {
 	base := "/etc/php/" + v
 	l := PHPLayout{
@@ -110,6 +125,9 @@ func suryLayout(v string) PHPLayout {
 		CLIIniDir:  base + "/cli/conf.d",
 		CLIBinary:  "/usr/bin/php" + v,
 		FPMPackage: "php" + v + "-fpm",
+	}
+	if api := zendModuleAPI[v]; api != "" {
+		l.ExtensionDir = "/usr/lib/php/" + api
 	}
 	l.FPMCheckArgv = []string{l.FPMBinary, "-t", "-y", l.FPMConf}
 	l.CorePackages = []string{"php" + v + "-fpm", "php" + v + "-cli"}
@@ -161,15 +179,16 @@ func remiLayout(v string) PHPLayout {
 	conf := "/etc/opt/remi/" + short
 	l := PHPLayout{
 		Version: v, Source: PHPSourceRemi,
-		FPMBinary:  root + "/usr/sbin/php-fpm",
-		FPMService: short + "-php-fpm.service",
-		FPMConfDir: conf,
-		FPMConf:    conf + "/php-fpm.conf",
-		PoolDir:    conf + "/php-fpm.d",
-		IniDirs:    []string{conf + "/php.d"},
-		CLIIniDir:  conf + "/php.d",
-		CLIBinary:  root + "/usr/bin/php",
-		FPMPackage: short + "-php-fpm",
+		FPMBinary:    root + "/usr/sbin/php-fpm",
+		FPMService:   short + "-php-fpm.service",
+		FPMConfDir:   conf,
+		FPMConf:      conf + "/php-fpm.conf",
+		PoolDir:      conf + "/php-fpm.d",
+		IniDirs:      []string{conf + "/php.d"},
+		CLIIniDir:    conf + "/php.d",
+		CLIBinary:    root + "/usr/bin/php",
+		FPMPackage:   short + "-php-fpm",
+		ExtensionDir: root + "/usr/lib64/php/modules",
 	}
 	l.FPMCheckArgv = []string{l.FPMBinary, "-t", "-y", l.FPMConf}
 	l.CorePackages = []string{short + "-php-fpm", short + "-php-cli", short + "-php-mysqlnd", short + "-php-mbstring", short + "-php-intl", short + "-php-gd", short + "-php-pecl-zip", short + "-php-xml", short + "-php-soap", short + "-php-bcmath", short + "-php-opcache", short + "-php-pdo", short + "-php-process"}
@@ -181,6 +200,65 @@ func remiLayout(v string) PHPLayout {
 		l.BuiltInExtensions = []string{"opcache", "sockets"}
 	}
 	return l
+}
+
+// suryExtPackage names the package of an extension that does not come in
+// a php<v>-<extension> of its own: several modules in one package, the rest
+// of PHP's own in php<v>-common.
+var suryExtPackage = map[string]string{
+	"mysqlnd": "mysql", "mysqli": "mysql", "pdo_mysql": "mysql",
+	"dom": "xml", "simplexml": "xml", "xmlreader": "xml", "xmlwriter": "xml", "xsl": "xml", "wddx": "xml",
+	"pdo_sqlite": "sqlite3", "pdo_pgsql": "pgsql", "pdo_odbc": "odbc", "pdo_dblib": "sybase", "pdo_firebird": "interbase",
+	"calendar": "common", "ctype": "common", "exif": "common", "ffi": "common", "fileinfo": "common", "ftp": "common",
+	"gettext": "common", "iconv": "common", "pdo": "common", "phar": "common", "posix": "common", "shmop": "common",
+	"sockets": "common", "sysvmsg": "common", "sysvsem": "common", "sysvshm": "common", "tokenizer": "common",
+}
+
+// remiExtPackage is the same for Remi's php<XY>-php-<package>.
+var remiExtPackage = map[string]string{
+	"mysqlnd": "mysqlnd", "mysqli": "mysqlnd", "pdo_mysql": "mysqlnd",
+	"dom": "xml", "simplexml": "xml", "xmlreader": "xml", "xmlwriter": "xml", "xsl": "xml", "wddx": "xml",
+	"pdo": "pdo", "pdo_sqlite": "pdo", "sqlite3": "pdo",
+	"posix": "process", "shmop": "process", "sysvmsg": "process", "sysvsem": "process", "sysvshm": "process", "pcntl": "process",
+	"pdo_pgsql": "pgsql", "pdo_odbc": "odbc", "pdo_dblib": "pdo-dblib", "pdo_firebird": "pdo-firebird",
+	"bz2": "common", "calendar": "common", "ctype": "common", "curl": "common", "exif": "common", "fileinfo": "common",
+	"ftp": "common", "gettext": "common", "iconv": "common", "phar": "common", "sockets": "common", "tokenizer": "common",
+}
+
+// ExtensionPackages names the packages that may bring an extension's
+// module, the likeliest first: the one that ships it among several, the
+// branch's own package of that name (Remi's PECL builds are
+// php<XY>-php-pecl-redis6 and such), then the usual names. Which of them
+// the repositories carry the caller asks them.
+func (l *PHPLayout) ExtensionPackages(ext string) []string {
+	var out []string
+	add := func(pkg string) {
+		if !slices.Contains(out, pkg) {
+			out = append(out, pkg)
+		}
+	}
+	switch l.Source {
+	case PHPSourceSury:
+		prefix := "php" + l.Version + "-"
+		if pkg, ok := suryExtPackage[ext]; ok {
+			add(prefix + pkg)
+		}
+		add(prefix + ext)
+	case PHPSourceRemi:
+		prefix := "php" + strings.ReplaceAll(l.Version, ".", "") + "-php-"
+		if pkg, ok := remiExtPackage[ext]; ok {
+			add(prefix + pkg)
+		}
+		for _, pkg := range append(append([]string{}, l.CorePackages...), l.ExtraPackages...) {
+			name := strings.TrimPrefix(strings.TrimPrefix(pkg, prefix), "pecl-")
+			if strings.HasPrefix(pkg, prefix) && strings.TrimRight(name, "0123456789") == ext {
+				add(pkg)
+			}
+		}
+		add(prefix + ext)
+		add(prefix + "pecl-" + ext)
+	}
+	return out
 }
 
 // PHP returns the layout of a version for a profile (nil for unsupported OS).
