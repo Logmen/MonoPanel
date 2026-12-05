@@ -194,6 +194,12 @@ deploy() {
 	fi
 	scp -q "$root/scripts/testbed/bootstrap.sh" "$vm:/tmp/bootstrap.sh"
 	mid_sync_funcs | ssh "$vm" 'cat >/tmp/tb-midsync.sh'
+	# A machine just rolled back boots into apt-daily and unattended-upgrades
+	# with months of updates (their timers missed their time): the panel's
+	# package runs wait ten minutes for the dpkg lock and no longer, which an
+	# old snapshot's unattended-upgrades outlasts. The deploy waits for them
+	# first, as the upgrade stage does (apt_idle).
+	[ "$family" != deb ] || apt_idle "$vm"
 	# Let's Encrypt allows five certificates per name a week and every reset
 	# would ask for a new one: a certificate issued once is kept here and
 	# put back on the rebuilt VM while it is good for another month.
