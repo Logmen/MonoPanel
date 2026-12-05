@@ -207,7 +207,14 @@ func TestSiteSessionsInValkey(t *testing.T) {
 	f.agent.DirEntries["/etc/php/8.4/fpm/conf.d"] = []string{"10-opcache.ini"}
 	patch("valkey", http.StatusUnprocessableEntity) // redis extension off
 
+	// Switched on with its module gone (php8.4-redis removed without
+	// purge): php-fpm does not load it, sessions in Valkey would fail.
 	f.agent.DirEntries["/etc/php/8.4/fpm/conf.d"] = []string{"10-opcache.ini", "20-redis.ini"}
+	f.agent.Stat["/usr/lib/php/20240924/opcache.so"] = false
+	f.agent.ReadFile["/etc/php/8.4/mods-available/redis.ini"] = "extension=redis.so\n"
+	patch("valkey", http.StatusUnprocessableEntity)
+
+	f.agent.Stat["/usr/lib/php/20240924/redis.so"] = false
 	patch("valkey", http.StatusAccepted)
 	pool, _ := f.agent.File("/etc/php/8.4/fpm/pool.d/example.com.conf")
 	if !strings.Contains(pool, "php_value[session.save_handler] = redis") || !strings.Contains(pool, `php_value[session.save_path] = "unix:///run/monopanel-valkey/alex-sessions/valkey.sock"`) {

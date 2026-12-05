@@ -146,6 +146,9 @@ type Agent struct {
 	// InstallFails makes "install" fail with the given output when the
 	// request names the package: a dependency no enabled repository carries.
 	InstallFails map[string]string
+	// PackageFiles are the files a package brings: an "install" that names
+	// it makes Stat find them (a PHP extension's module).
+	PackageFiles map[string][]string
 	// PkgFails makes these actions of the package manager fail with the
 	// given output ("update-index": a repository apt cannot read), as the
 	// agent fails a run: its message names the run, apt's text is the
@@ -940,6 +943,9 @@ func (a *Agent) respond(path string, body []byte) any {
 			for _, p := range req.Packages {
 				delete(a.MissingTools, p)
 				delete(a.NotInstalled, p)
+				for _, f := range a.PackageFiles[p] {
+					a.Stat[f] = false
+				}
 			}
 		}
 		out, ok := a.PkgOutput[req.Action]

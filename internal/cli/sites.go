@@ -449,19 +449,7 @@ func phpExtCmd() *cobra.Command {
 		}
 		rows := make([][]string, 0, len(st.Extensions))
 		for _, e := range st.Extensions {
-			state, note := T("выключено", "disabled"), ""
-			if e.Enabled {
-				state = T("включено", "enabled")
-			}
-			if !e.Installed {
-				state, note = T("не установлено", "not installed"), T("включение поставит ", "enabling installs ")+e.Package
-			}
-			if e.Critical {
-				note = T("нужен типовому сайту", "needed by a typical site")
-			}
-			if e.BuiltIn {
-				note = T("встроено в PHP, не переключается", "built into PHP, cannot be switched")
-			}
+			state, note := phpExtState(e)
 			rows = append(rows, []string{e.Name, state, note})
 		}
 		table([]string{T("РАСШИРЕНИЕ", "EXTENSION"), T("СОСТОЯНИЕ", "STATE"), ""}, rows)
@@ -501,6 +489,35 @@ func phpExtCmd() *cobra.Command {
 		}})
 	}
 	return c
+}
+
+// phpExtState is an extension's state and note in mp php ext list. One that
+// is switched on while its module is gone (its package removed without its
+// ini) is named so: php-fpm cannot load it, and enabling it installs the
+// package first.
+func phpExtState(e apitypes.PHPExtension) (state, note string) {
+	state = T("выключено", "disabled")
+	if e.Enabled {
+		state = T("включено", "enabled")
+	}
+	if e.Critical {
+		note = T("нужен типовому сайту", "needed by a typical site")
+	}
+	install := T("включение поставит ", "enabling installs ") + e.Package
+	switch {
+	case e.BuiltIn:
+		note = T("встроено в PHP, не переключается", "built into PHP, cannot be switched")
+	case e.Missing != "" && e.Package == "":
+		state, note = T("нет модуля", "module missing"), fmt.Sprintf(T("нет %s, и ни один пакет репозиториев его не даёт", "%s is not there, and no package of the repositories brings it"), e.Missing)
+		if e.Enabled {
+			state, note = T("включено, нет модуля", "enabled, module missing"), note+T(": mp php ext disable выключит", ": mp php ext disable switches it off")
+		}
+	case e.Missing != "" && e.Enabled:
+		state, note = T("включено, нет модуля", "enabled, module missing"), fmt.Sprintf(T("нет %s; %s", "%s is not there; %s"), e.Missing, install)
+	case !e.Installed:
+		state, note = T("не установлено", "not installed"), install
+	}
+	return state, note
 }
 
 // siteTLSCmd orders a certificate for a site's names and switches it to HTTPS.

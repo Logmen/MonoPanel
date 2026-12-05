@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"monopanel/internal/agent"
+	"monopanel/internal/osprofile"
 )
 
 // Versions are the ones an Ubuntu 24.04 testbed server reported, so the
@@ -203,6 +204,7 @@ func (a *Agent) pkg(_ context.Context, req *agent.PkgRequest) (*agent.PkgRespons
 				}
 				for _, mod := range modulesOf(m[2]) {
 					a.phpModule(m[1], mod, false, false)
+					a.phpModuleFile(m[1], mod, false)
 				}
 			}
 		}
@@ -239,8 +241,25 @@ func (a *Agent) installPackage(p, version string) {
 		}
 		for _, mod := range modulesOf(m[2]) {
 			a.phpModule(ver, mod, true, true)
+			a.phpModuleFile(ver, mod, true)
 		}
 	}
+}
+
+// phpModuleFile puts a module's shared object in the branch's extension_dir
+// or takes it away, as its package does: the panel takes an extension for
+// installed when its module is there. The caller holds mu.
+func (a *Agent) phpModuleFile(ver, mod string, exists bool) {
+	l := osprofile.PHP(Profile(), ver)
+	if l == nil || l.ExtensionDir == "" {
+		return
+	}
+	so := l.ExtensionDir + "/" + mod + ".so"
+	if !exists {
+		delete(a.st.Files, so)
+		return
+	}
+	a.put(so, "\x7fELF", 0o644)
 }
 
 // phpModule makes a module exist (mods-available) and switches it on or off

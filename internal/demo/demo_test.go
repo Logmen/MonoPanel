@@ -188,6 +188,31 @@ func TestPrepareAndServe(t *testing.T) {
 	if !slices.ContainsFunc(doc.Checks, func(c struct{ Name, Status, Detail string }) bool { return c.Name == "mail aliases" }) {
 		t.Fatal("the doctor has no mail aliases line")
 	}
+	// The pretend packages put their modules where PHP loads them from: the
+	// extensions the seed switched on are installed, and the doctor finds
+	// none whose module is gone.
+	if !slices.ContainsFunc(doc.Checks, func(c struct{ Name, Status, Detail string }) bool {
+		return c.Name == "php extensions" && c.Status == "ok"
+	}) {
+		t.Fatalf("the doctor's php extensions: %+v", doc.Checks)
+	}
+	var exts struct {
+		Extensions []struct {
+			Name      string `json:"name"`
+			Enabled   bool   `json:"enabled"`
+			Installed bool   `json:"installed"`
+		} `json:"extensions"`
+	}
+	get("/api/v1/php/versions/8.4/extensions", &exts)
+	if !slices.ContainsFunc(exts.Extensions, func(e struct {
+		Name      string `json:"name"`
+		Enabled   bool   `json:"enabled"`
+		Installed bool   `json:"installed"`
+	}) bool {
+		return e.Name == "redis" && e.Enabled && e.Installed
+	}) {
+		t.Fatalf("redis on 8.4 in the demo: %+v", exts.Extensions)
+	}
 	res, err = http.Post(base+"/api/v1/system/update/apply", "application/json", strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)

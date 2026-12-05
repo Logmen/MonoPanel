@@ -95,7 +95,10 @@ mp php ext list <version> | enable <version> <extension> | disable <version> <ex
                                      # sodium from 7.3 on Debian and Ubuntu (there is no phpX.Y-sodium package there), sockets
                                      # from 8.5 on EL — always on, not switched; enable of one not installed installs its package —
                                      # on Debian and Ubuntu the package does not restart the branch's running php-fpm —, then the
-                                     # branch's php-fpm reloads
+                                     # branch's php-fpm reloads; installed means the module is there: an ini whose package was
+                                     # removed without purge is "not installed" ("enabled, module missing" when switched on),
+                                     # enable installs the package and checks the module, refused when no repository has one;
+                                     # mp doctor (php extensions) names such ones switched on
 mp php ini [set key=value … | unset key …]   # PHP settings for all sites
 
 mp stack list                        # apache shows "N of M running": an Apache per account with sites in that mode; UPDATE —

@@ -1,6 +1,7 @@
 package osprofile
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -49,4 +50,48 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// Every branch has its extension_dir, where its modules are looked for: a
+// branch without one would have no extension found missing.
+func TestPHPExtensionDir(t *testing.T) {
+	for _, v := range phpAllVersions {
+		if l := suryLayout(v); !strings.HasPrefix(l.ExtensionDir, "/usr/lib/php/") || len(l.ExtensionDir) != len("/usr/lib/php/20230831") {
+			t.Errorf("sury %s: %q", v, l.ExtensionDir)
+		}
+	}
+	if l := suryLayout("8.3"); l.ExtensionDir != "/usr/lib/php/20230831" {
+		t.Errorf("sury 8.3: %q", l.ExtensionDir)
+	}
+	if l := suryLayout("8.5"); l.ExtensionDir != "/usr/lib/php/20250925" {
+		t.Errorf("sury 8.5: %q", l.ExtensionDir)
+	}
+	if l := remiLayout("8.3"); l.ExtensionDir != "/opt/remi/php83/root/usr/lib64/php/modules" {
+		t.Errorf("remi 8.3: %q", l.ExtensionDir)
+	}
+}
+
+// The packages asked for an extension whose module is gone: the one that
+// ships it among several first.
+func TestPHPExtensionPackages(t *testing.T) {
+	sury, remi := suryLayout("8.3"), remiLayout("8.4")
+	for _, c := range []struct {
+		l    PHPLayout
+		ext  string
+		want []string
+	}{
+		{sury, "memcache", []string{"php8.3-memcache"}},
+		{sury, "mysqli", []string{"php8.3-mysql", "php8.3-mysqli"}},
+		{sury, "pdo_sqlite", []string{"php8.3-sqlite3", "php8.3-pdo_sqlite"}},
+		{sury, "xsl", []string{"php8.3-xml", "php8.3-xsl"}},
+		{sury, "ctype", []string{"php8.3-common", "php8.3-ctype"}},
+		{remi, "memcache", []string{"php84-php-pecl-memcache", "php84-php-memcache"}},
+		{remi, "redis", []string{"php84-php-pecl-redis6", "php84-php-redis", "php84-php-pecl-redis"}},
+		{remi, "pdo_mysql", []string{"php84-php-mysqlnd", "php84-php-pdo_mysql", "php84-php-pecl-pdo_mysql"}},
+		{remi, "zip", []string{"php84-php-pecl-zip", "php84-php-zip"}},
+	} {
+		if got := c.l.ExtensionPackages(c.ext); !slices.Equal(got, c.want) {
+			t.Errorf("%s %s: %v, want %v", c.l.Source, c.ext, got, c.want)
+		}
+	}
 }

@@ -109,14 +109,15 @@ func (s *Server) checkSessionStore(ctx context.Context, site *store.Site) error 
 }
 
 // redisEnabled tells whether php-fpm of a branch loads the redis extension,
-// which PHP needs to keep sessions in Valkey.
+// which PHP needs to keep sessions in Valkey: switched on, and its module
+// there.
 func (s *Server) redisEnabled(ctx context.Context, version string) (bool, error) {
 	mods, err := s.phpModules(ctx, version)
 	if err != nil {
 		return false, err
 	}
 	for _, m := range mods {
-		if m.Name == "redis" && m.Enabled {
+		if m.Name == "redis" && m.Enabled && m.Installed {
 			return true, nil
 		}
 	}

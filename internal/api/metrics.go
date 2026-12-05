@@ -654,6 +654,9 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	if c := s.phpCLICheck(actx); c != nil {
 		add(*c)
 	}
+	if c := s.phpExtModulesCheck(actx); c != nil {
+		add(*c)
+	}
 	// The vendor packages' updates, the pools CVE-2026-129291 needs, the
 	// kernel modules (doctor_upgrade.go).
 	for _, c := range s.upgradeChecks(actx) {

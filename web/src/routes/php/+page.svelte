@@ -128,6 +128,22 @@
   function submitGlobal(e: Event) { e.preventDefault(); const k = gKey.trim(); if (k && gValue.trim()) saveGlobal({ [k]: gValue.trim() }); }
 
   const installedNow = (version: string, name: string) => { const e = exts[version]?.find((x) => x.name === name); if (e && !e.installed) load(); };
+  // An extension switched on whose module is gone (its package was removed and
+  // left the ini) is enabled again, which installs the package; with no package
+  // to install it can only be switched off. One switched off and without a
+  // package has no action.
+  const extCanEnable = (e: any) => (e.missing ? !!e.package : !e.enabled);
+  function extClick(version: string, e: any) {
+    if (extCanEnable(e)) setExt(version, e.name, true);
+    else if (e.enabled) ask = askExt(version, e);
+  }
+  function extTitle(e: any): string {
+    if (e.built_in) return t('php.extBuiltInTitle');
+    if (e.missing) return e.package ? t('php.extMissingTitle', { module: e.missing, package: e.package }) : t('php.extMissingNoPackageTitle', { module: e.missing });
+    if (!e.installed) return t('php.extInstallTitle', { package: e.package });
+    if (e.critical) return t('php.extCriticalTitle');
+    return e.enabled ? t('php.extDisableTitle') : t('php.extEnableTitle');
+  }
   async function setExt(version: string, name: string, enabled: boolean) {
     extBusy = version + name;
     try {
@@ -163,7 +179,7 @@
             {#if p?.status === 'installed'}
               <button class="inline-flex items-center gap-1 hover:text-ink transition-colors" onclick={() => toggleExt(a.version)}>
                 <Icon name="chevron" size={13} class="transition-transform {openExt === a.version ? 'rotate-90' : ''}" />
-                {exts[a.version] ? t('php.extOf', { enabled: exts[a.version].filter((e) => e.enabled).length, installed: exts[a.version].filter((e) => e.installed).length }) : tn('php.packages', p.extensions?.length ?? 0)}
+                {exts[a.version] ? t('php.extOf', { enabled: exts[a.version].filter((e) => e.enabled && e.installed).length, installed: exts[a.version].filter((e) => e.installed).length }) : tn('php.packages', p.extensions?.length ?? 0)}
               </button>
             {/if}
           </td>
@@ -183,12 +199,12 @@
                   {#each exts[a.version] as e}
                     <!-- What PHP has compiled in (opcache from 8.5) has no switch. -->
                     <button
-                      class="tag {e.enabled ? 'tag-ok' : 'tag-muted'} {e.built_in ? 'cursor-default' : 'cursor-pointer'} transition-opacity {extBusy === a.version + e.name ? 'opacity-50' : ''} {e.installed ? '' : 'border-dashed opacity-70'}"
-                      disabled={!!extBusy || e.built_in}
-                      title={e.built_in ? t('php.extBuiltInTitle') : !e.installed ? t('php.extInstallTitle', { package: e.package }) : e.critical ? t('php.extCriticalTitle') : e.enabled ? t('php.extDisableTitle') : t('php.extEnableTitle')}
-                      onclick={() => (e.enabled ? (ask = askExt(a.version, e)) : setExt(a.version, e.name, true))}
+                      class="tag {e.enabled && e.missing ? 'tag-warn' : e.enabled ? 'tag-ok' : 'tag-muted'} {e.built_in ? 'cursor-default' : 'cursor-pointer'} transition-opacity {extBusy === a.version + e.name ? 'opacity-50' : ''} {e.installed ? '' : 'border-dashed opacity-70'}"
+                      disabled={!!extBusy || e.built_in || (!extCanEnable(e) && !e.enabled)}
+                      title={extTitle(e)}
+                      onclick={() => extClick(a.version, e)}
                     >
-                      <Icon name={e.enabled ? 'check' : e.installed ? 'x' : 'plus'} size={11} />
+                      <Icon name={e.enabled && e.missing ? 'alert' : e.enabled ? 'check' : e.installed ? 'x' : 'plus'} size={11} />
                       {e.name}{#if e.critical}<span class="opacity-60">*</span>{/if}
                     </button>
                   {/each}

@@ -61,8 +61,12 @@ func TestPHPExtrasInstallInOneRun(t *testing.T) {
 		// nothing are those of them nothing provides either.
 		other, nothing []string
 		iniDir, ini    string
-		provided       []string // the job log's "provided by" line
-		skipped        string   // its "not available" line
+		// more are other inis of the directory, modules the modules there
+		// and content what ini holds.
+		more, modules []string
+		content       string
+		provided      []string // the job log's "provided by" line
+		skipped       string   // its "not available" line
 	}{
 		{name: "all carried", release: deb12},
 		{name: "provided by packages to come", release: "ID=ubuntu\nVERSION_ID=24.04\nVERSION_CODENAME=noble\n",
@@ -75,6 +79,13 @@ func TestPHPExtrasInstallInOneRun(t *testing.T) {
 			other: []string{"php83-php-pecl-memcache", "php83-php-sodium"}, nothing: []string{"php83-php-pecl-memcache", "php83-php-sodium"},
 			iniDir: "/etc/opt/remi/php83/php.d", ini: "20-sodium.ini",
 			provided: []string{"php83-php-sodium"}, skipped: "php83-php-pecl-memcache"},
+		// apt-get remove left memcache.ini behind (state rc), its module
+		// went: nothing provides memcache.
+		{name: "an ini a removed package left", release: deb12,
+			other: []string{"php8.3-memcache"}, nothing: []string{"php8.3-memcache"},
+			iniDir: "/etc/php/8.3/mods-available", ini: "memcache.ini", content: "extension=memcache.so\n",
+			more: []string{"opcache.ini"}, modules: []string{"/usr/lib/php/20230831/opcache.so"},
+			skipped: "php8.3-memcache"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			withOSRelease(t, c.release)
@@ -88,7 +99,11 @@ func TestPHPExtrasInstallInOneRun(t *testing.T) {
 				f.agent.InstallFails[p] = "E: Unable to locate package " + p
 			}
 			if c.iniDir != "" {
-				f.agent.DirEntries[c.iniDir] = []string{c.ini, "README"}
+				f.agent.DirEntries[c.iniDir] = append([]string{c.ini, "README"}, c.more...)
+				f.agent.ReadFile[c.iniDir+"/"+c.ini] = c.content
+			}
+			for _, m := range c.modules {
+				f.agent.Stat[m] = false
 			}
 			job := f.installPHP("8.3")
 			if job.Status != store.JobDone {
