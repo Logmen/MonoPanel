@@ -99,11 +99,22 @@ func (s *Server) planPHPMod(c *toolCall) (*toolPlan, error) {
 	return &toolPlan{args: c.args}, nil
 }
 
-// planSSHD: sshd -T prints the effective configuration, the firewall reads
-// the ports from it (internal/api/ops_firewall.go). -f, -o, -D, -d are a
+// planSSHD: sshd -T prints the effective configuration: the firewall reads
+// the ports from it (internal/api/ops_firewall.go), the doctor the key
+// exchange (internal/api/tls_policy.go). -f, -o, -D, -d are a
 // root sshd of the caller's configuration.
 func (s *Server) planSSHD(c *toolCall) (*toolPlan, error) {
-	return exactShapes(c, []string{"-T"})
+	plan, err := exactShapes(c, []string{"-T"})
+	if err != nil {
+		return nil, err
+	}
+	// sshd -T needs the privilege separation directory as sshd -t does
+	// (prepareValidator). Where ssh is socket activated (Ubuntu 24.04 and
+	// later) ssh.service, which makes it, runs only from the first
+	// connection on: after a boot or an upgrade of openssh-server the
+	// doctor's key exchange line would report the directory instead.
+	plan.prepare = s.prepareSSHDRunDir
+	return plan, nil
 }
 
 var journalUnitRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@:\\-]*\.(service|socket|device|mount|automount|swap|target|path|timer|slice|scope)$`)

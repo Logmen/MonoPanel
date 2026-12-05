@@ -134,3 +134,44 @@ func TestPrepareValidatorMakesSshdRunDir(t *testing.T) {
 		t.Fatal("a symlink in place of the directory was accepted")
 	}
 }
+
+// sshd -T, the doctor's key exchange line and the firewall's ports, gets the
+// directory before it runs as sshd -t does: on Ubuntu 24.04 after an upgrade
+// of openssh-server ssh.service waits for the first connection, and sshd -T
+// reported the missing directory. Only when the plan runs, and not on EL.
+func TestSSHDDumpMakesSshdRunDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sshd")
+	old := sshdRunDir
+	sshdRunDir = dir
+	t.Cleanup(func() { sshdRunDir = old })
+
+	el, err := policyServer(t, alma9).planTool(&toolCall{name: "sshd", mode: modeTool, args: []string{"-T"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if el.prepare != nil {
+		if err := el.prepare(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("EL made %s: %v", dir, err)
+	}
+	plan, err := policyServer(t, debian13).planTool(&toolCall{name: "sshd", mode: modeTool, args: []string{"-T"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("planning sshd -T made %s already: %v", dir, err)
+	}
+	if plan.prepare == nil {
+		t.Fatal("sshd -T on Debian prepares nothing")
+	}
+	if err := plan.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("sshd -T: %s = %v, %v; want a 0755 directory", dir, fi, err)
+	}
+}

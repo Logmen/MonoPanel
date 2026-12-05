@@ -61,7 +61,18 @@ var sshdRunDir = "/run/sshd"
 // whether ssh happens to be running. EL's sshd uses /usr/share/empty.sshd,
 // which the package ships.
 func (s *Server) prepareValidator(argv []string) error {
-	if s.profile == nil || s.profile.Family() != osprofile.FamilyDebian || !equalArgs(argv, []string{"/usr/sbin/sshd", "-t"}) {
+	if !equalArgs(argv, []string{"/usr/sbin/sshd", "-t"}) {
+		return nil
+	}
+	return s.prepareSSHDRunDir()
+}
+
+// prepareSSHDRunDir makes sshd's privilege separation directory on Debian
+// and Ubuntu as ssh.service would (root, 0755), for sshd -t and sshd -T:
+// without it they report the missing directory, not the configuration.
+// Nothing on EL, where the package ships the directory sshd uses.
+func (s *Server) prepareSSHDRunDir() error {
+	if s.profile == nil || s.profile.Family() != osprofile.FamilyDebian {
 		return nil
 	}
 	fi, err := os.Lstat(sshdRunDir)
