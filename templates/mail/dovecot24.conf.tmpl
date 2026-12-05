@@ -6,7 +6,7 @@ dovecot_config_version = 2.4.0
 dovecot_storage_version = 2.4.0
 
 protocols = imap{{ if .POP3 }} pop3{{ end }} lmtp sieve
-listen = *, ::
+listen = {{ with .Listen }}{{ . }}{{ else }}*, ::{{ end }}
 log_path = syslog
 auth_mechanisms = plain login
 auth_allow_cleartext = no

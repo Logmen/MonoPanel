@@ -1382,3 +1382,102 @@ func TestMigrationDropsIniValuesOfTheWrongKind(t *testing.T) {
 		t.Fatalf("the site's php_ini: %+v %v", site, err)
 	}
 }
+
+// A target whose mail listens on localhost only takes the send-only domains
+// of a move and not the ones that receive mail: the plan shows each as a
+// conflict, with the way out, and the run does not start — nothing outside
+// could deliver their mail there. A source that changed since the plan is
+// checked again by the import: the receiving domain stays behind with its
+// mailboxes and aliases, refused with the same words, the send-only one
+// comes.
+func TestMigrationOnLocalhostOnlyTakesSendOnlyDomains(t *testing.T) {
+	f := newMigrationTarget(t)
+	if _, err := f.s.changeMailConfig(f.ctx, func(c *mailConfig) { c.Listen = mailListenLocal }); err != nil {
+		t.Fatal(err)
+	}
+	src := newFakeMonoPanel(t)
+	sendOnly := func(b *apitypes.MigrationBundle) *apitypes.MigrationBundle {
+		b.MailDomains = append(b.MailDomains, &store.MailDomain{ID: 8, Name: "send.example.org", Active: true, SendOnly: true})
+		return b
+	}
+	src.plan, src.state = sendOnly(evilBundle(t, false, false)), sendOnly(evilBundle(t, false, true))
+	var plan apitypes.MigrationPlan
+	f.call(http.MethodPost, "/migrate/plan", src.request(), http.StatusOK, &plan)
+	const refusal = "the domain receives mail, but mail listens on localhost only here"
+	found := false
+	for _, c := range plan.Conflicts {
+		if c.Kind == "mail" && c.Target == "send.example.org" {
+			t.Errorf("a send-only domain is a conflict: %+v", c)
+		}
+		if c.Kind == "mail" && c.Target == "evil.example.org" && strings.Contains(c.Text, refusal) && strings.Contains(c.Fix, "mp mail settings --listen public") {
+			found = true
+		}
+	}
+	if !found || plan.OK {
+		t.Fatalf("the plan does not show the receiving domain on localhost only: %+v", plan.Conflicts)
+	}
+	if status, raw, _ := f.send(http.MethodPost, "/migrate/run", src.request()); status != http.StatusConflict || !strings.Contains(raw, refusal) {
+		t.Fatalf("the run started over a receiving domain: %d %s", status, raw)
+	}
+
+	// The plan saw only the send-only domain; the source has the
+	// receiving one again by the time the import runs.
+	src.plan = sendOnly(evilBundle(t, false, false))
+	src.plan.MailDomains, src.plan.Mailboxes, src.plan.MailAliases = src.plan.MailDomains[1:], nil, nil
+	var ref struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodPost, "/migrate/run", src.request(), http.StatusAccepted, &ref)
+	job := f.waitJob(ref.JobID)
+	if d, err := f.db.GetMailDomain(f.ctx, "send.example.org"); err != nil || !d.SendOnly {
+		t.Errorf("send-only domain: %+v %v (%s)", d, err, job.Log)
+	}
+	if d, err := f.db.GetMailDomain(f.ctx, "evil.example.org"); err == nil {
+		t.Errorf("a receiving domain came to a mail server on localhost only: %+v", d)
+	}
+	if boxes, _ := f.db.ListMailboxes(f.ctx, 0, 0); len(boxes) != 0 {
+		t.Errorf("mailboxes came: %v", boxes)
+	}
+	if !strings.Contains(job.Log, "refused: mail evil.example.org: "+refusal) {
+		t.Errorf("the job does not say why:\n%s", job.Log)
+	}
+}
+
+// Mail switched to localhost only while a move runs, after its checks: the
+// receiving domain is checked again with its row (whileMailReceives) and
+// stays behind, its mailboxes with it.
+func TestMigrationMeetsASwitchToLocalhost(t *testing.T) {
+	f := newMigrationTarget(t)
+	src := newFakeMonoPanel(t)
+	src.plan, src.state = evilBundle(t, false, false), evilBundle(t, false, true)
+	var once sync.Once
+	f.agent.SetBefore(func(path string, _ []byte) {
+		// The account's Unix user: the import has checked the bundle by
+		// then, and the mail comes last.
+		if path == "/v1/user/ensure" {
+			once.Do(func() {
+				if _, err := f.s.changeMailConfig(f.ctx, func(c *mailConfig) { c.Listen = mailListenLocal }); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	})
+	var ref struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodPost, "/migrate/run", src.request(), http.StatusAccepted, &ref)
+	job := f.waitJob(ref.JobID)
+	f.agent.SetBefore(nil)
+	if !f.s.loadMailConfig(f.ctx).local() {
+		t.Fatalf("the switch did not happen during the move:\n%s", job.Log)
+	}
+	if d, err := f.db.GetMailDomain(f.ctx, "evil.example.org"); err == nil {
+		t.Errorf("a receiving domain came after the switch to localhost only: %+v", d)
+	}
+	if boxes, _ := f.db.ListMailboxes(f.ctx, 0, 0); len(boxes) != 0 {
+		t.Errorf("mailboxes came: %v", boxes)
+	}
+	if !strings.Contains(job.Log, "mail domain evil.example.org: "+mailLocalRefusal) {
+		t.Errorf("the job does not say why:\n%s", job.Log)
+	}
+}

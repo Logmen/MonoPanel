@@ -225,7 +225,9 @@ func (s *Server) loadStoredFirewall(ctx context.Context, extraPorts ...int) erro
 func (s *Server) firewallServicePorts(ctx context.Context) []apitypes.ServicePort {
 	out := []apitypes.ServicePort{}
 	c := s.loadMailConfig(ctx)
-	mail := mailPortsFor(c)
+	// None while mail listens on localhost only (mailOutsidePorts): a
+	// switch to it closes the panel's own mail openings with the next load.
+	mail := mailOutsidePorts(c)
 	sort.Ints(mail)
 	for _, p := range mail {
 		out = append(out, apitypes.ServicePort{Service: "mail", Port: p, Proto: "tcp"})

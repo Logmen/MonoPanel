@@ -240,9 +240,10 @@ mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr
                                      # что allow с источником пропускает целиком; часть — можно, status называет такой allow
                                      # начиная с 0.9.14 id правила не выдаётся повторно (и id правил, удалённых раньше, — по журналу аудита)
 
-mp mail install [--hostname …] [--no-pop3] | status | apply   # подробно — 06-mail.md
+mp mail install [--hostname …] [--no-pop3] [--listen public|local] | status | apply   # подробно — 06-mail.md
 mp mail settings [--hostname …] [--max-size МБ] [--pop3 true|false] [--port25 true|false] [--dkim true|false]   # --dkim true после установки без DKIM: затем ещё раз mp mail install (06 §12)
-                 [--rbl …] [--webmail-port 2096]
+                 [--rbl …] [--webmail-port 2096] [--listen public|local]   # без флагов — показать настройки, ничего не отправляя
+                                     # --listen local — только 127.0.0.1 и ::1, когда все домены «только отправка» (06 §8)
 mp mail domain list | add <домен> --user <login> [--send-only] [--lenient] [--no-dkim] | dkim <домен> | dns <домен> | rm <домен>
 mp mail domain set <домен> [--active true|false] [--send-only true|false] [--lenient true|false]
 mp mail box list [--domain …] | add <ящик> [--password …|--password-stdin] [--name …] [--quota 1024] | rm <ящик> [--purge]

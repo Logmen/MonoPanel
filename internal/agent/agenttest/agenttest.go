@@ -183,6 +183,11 @@ type Agent struct {
 	// inactive). A paths/remove that reloads one fails the same way after
 	// the removal ("paths removed but reload of <unit> failed").
 	RestartFails map[string]string
+	// ServiceFails makes a service call fail with the output (502), keyed
+	// by unit and action as ServiceActions lists them ("dovecot.service
+	// restart"): one daemon that does not start again while the rest of
+	// the calls go on.
+	ServiceFails map[string]string
 	// LibSSLDeleted answers the status of nginx with the OpenSSL library its
 	// master has loaded from a file an upgrade replaced (agent.Status).
 	LibSSLDeleted map[string]string
@@ -317,6 +322,7 @@ func Start(t *testing.T) *Agent {
 		siteLogs:     map[string]map[string]bool{},
 		unixUsers:    map[string]bool{},
 		Fail:         map[string]string{},
+		ServiceFails: map[string]string{},
 		Stat:         map[string]bool{},
 		StatLinks:    map[string]string{},
 		ReadFile:     map[string]string{},
@@ -844,6 +850,9 @@ func (a *Agent) respond(path string, body []byte) any {
 		// only report their state.
 		if err := agent.CheckService(unit, req.Action); err != nil {
 			return err
+		}
+		if out, ok := a.ServiceFails[unit+" "+req.Action]; ok {
+			return &agent.Error{Status: http.StatusBadGateway, Message: out, Output: out}
 		}
 		if strings.HasSuffix(unit, ".mount") {
 			return a.mountService(unit, req.Action)

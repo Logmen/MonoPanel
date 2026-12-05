@@ -384,6 +384,12 @@ type Postfix struct {
 	// tls_ffdhe_auto_groups) where the panel sets them; nil writes nothing
 	// and Postfix keeps its own defaults.
 	TLSGroups *PostfixGroups
+	// LoopbackOnly binds smtpd to the loopback addresses alone
+	// (inet_interfaces = loopback-only: 127.0.0.1, and ::1 where the host
+	// has it — Postfix takes the addresses the loopback interface carries):
+	// the mail setting listen=local. Sendmail and pickup do not listen at
+	// all and keep working; false is every address, as before the setting.
+	LoopbackOnly bool
 }
 
 // PostfixGroups are Postfix's key exchange groups. Both parameters are
@@ -423,6 +429,12 @@ type Dovecot struct {
 	// CurveList is ssl_curve_list (the key exchange groups); "" writes
 	// none and dovecot takes the library's defaults.
 	CurveList string
+	// Listen is dovecot's listen: "" is every address ("*, ::", as before
+	// the mail setting listen), the setting listen=local names the
+	// loopback addresses the host has ("127.0.0.1, ::1", or "127.0.0.1"
+	// where it has no IPv6 — dovecot fails to start on an address it
+	// cannot bind).
+	Listen string
 }
 
 // OpenDKIM feeds mail/opendkim.conf.tmpl.

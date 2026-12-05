@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"monopanel/internal/apitypes"
 	"monopanel/internal/store"
@@ -51,6 +52,9 @@ func mailCmd() *cobra.Command {
 			}
 		}
 		fmt.Println(T("Порты:    слушают", "Ports:    listening"), strings.Join(open, " "))
+		if st.Listen == "local" {
+			fmt.Println(T("          только на localhost (mp mail settings --listen)", "          on localhost only (mp mail settings --listen)"))
+		}
 		if len(closed) > 0 {
 			fmt.Println(T("          не отвечают", "          not responding"), strings.Join(closed, " "))
 		}
@@ -72,6 +76,9 @@ func mailCmd() *cobra.Command {
 	var install apitypes.MailInstallRequest
 	var noPOP3 bool
 	inst := &cobra.Command{Use: "install", Short: T("установить postfix, dovecot и opendkim", "install postfix, dovecot and opendkim"), RunE: func(cmd *cobra.Command, _ []string) error {
+		if err := checkListen(install.Listen); err != nil {
+			return err
+		}
 		cl, err := newClient()
 		if err != nil {
 			return err
@@ -88,6 +95,7 @@ func mailCmd() *cobra.Command {
 	}}
 	inst.Flags().StringVar(&install.Hostname, "hostname", "", T("имя почтового сервера (MX и имя в сертификате); по умолчанию FQDN хоста", "mail server hostname (MX and the name in the certificate); defaults to the host's FQDN"))
 	inst.Flags().BoolVar(&noPOP3, "no-pop3", false, T("не включать POP3", "do not enable POP3"))
+	inst.Flags().StringVar(&install.Listen, "listen", "", listenHelp())
 
 	apply := &cobra.Command{Use: "apply", Short: T("перегенерировать конфигурацию postfix и dovecot", "regenerate the postfix and dovecot configuration"), RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := newClient()
@@ -104,10 +112,30 @@ func mailCmd() *cobra.Command {
 	var set apitypes.MailSettingsRequest
 	var pop3, dkim, port25 string
 	var rbl []string
-	settings := &cobra.Command{Use: "settings", Short: T("изменить настройки сервера", "change the server settings"), RunE: func(cmd *cobra.Command, _ []string) error {
+	settings := &cobra.Command{Use: "settings", Short: T("показать или изменить настройки сервера", "show or change the server settings"), RunE: func(cmd *cobra.Command, _ []string) error {
+		if err := checkListen(set.Listen); err != nil {
+			return err
+		}
 		cl, err := newClient()
 		if err != nil {
 			return err
+		}
+		// Without a flag there is nothing to change: the settings are
+		// shown, as mp firewall status shows its own, and nothing is sent
+		// (an empty PUT would render and reload the mail configuration
+		// and answer "settings saved").
+		changed := false
+		cmd.LocalNonPersistentFlags().VisitAll(func(f *pflag.Flag) { changed = changed || f.Changed })
+		if !changed {
+			st, err := cl.MailStatus(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if g.json {
+				return printJSON(st)
+			}
+			printMailSettings(st)
+			return nil
 		}
 		for flag, dst := range map[string]**bool{"pop3": &set.POP3, "dkim": &set.DKIM, "port25": &set.Port25} {
 			raw := map[string]string{"pop3": pop3, "dkim": dkim, "port25": port25}[flag]
@@ -130,7 +158,7 @@ func mailCmd() *cobra.Command {
 		if g.json {
 			return printJSON(st)
 		}
-		fmt.Printf(T("настройки сохранены: %s, POP3 %v, DKIM %v, порт 25 %v\n", "settings saved: %s, POP3 %v, DKIM %v, port 25 %v\n"), st.Hostname, st.POP3, st.DKIM, st.Port25)
+		fmt.Printf(T("настройки сохранены: %s, POP3 %v, DKIM %v, порт 25 %v, %s\n", "settings saved: %s, POP3 %v, DKIM %v, port 25 %v, %s\n"), st.Hostname, st.POP3, st.DKIM, st.Port25, listenText(st.Listen))
 		return nil
 	}}
 	settings.Flags().StringVar(&set.Hostname, "hostname", "", T("имя почтового сервера", "mail server hostname"))
@@ -139,6 +167,7 @@ func mailCmd() *cobra.Command {
 	settings.Flags().StringVar(&dkim, "dkim", "", T("true|false — подписывать письма", "true|false — sign messages"))
 	settings.Flags().StringVar(&port25, "port25", "", T("true|false — принимать почту на 25 порту", "true|false — accept mail on port 25"))
 	settings.Flags().StringSliceVar(&rbl, "rbl", nil, T("чёрные списки для входящих (пустое значение очищает)", "blocklists for incoming mail (an empty value clears them)"))
+	settings.Flags().StringVar(&set.Listen, "listen", "", listenHelp())
 	var webmailPort int
 	settings.Flags().IntVar(&webmailPort, "webmail-port", 0, T("порт для вебпочты на имени почтового сервера (0 — выключить)", "webmail port on the mail server's hostname (0 turns it off)"))
 	settingsRunE := settings.RunE
@@ -151,6 +180,63 @@ func mailCmd() *cobra.Command {
 
 	c.AddCommand(status, inst, apply, settings, mailDomainCmd(), mailboxCmd(), mailAliasCmd(), webmailCmd())
 	return c
+}
+
+// listenHelp is the help of --listen, the same for the install and the
+// settings.
+func listenHelp() string {
+	return T("public|local — слушать на всех адресах или только на 127.0.0.1 и ::1 (для сервера, домены которого только отправляют почту: сайты шлют через sendmail и 127.0.0.1:25, порты почты в файрволе не открываются)",
+		"public|local — listen on every address or on 127.0.0.1 and ::1 only (for a server whose domains only send: the sites send through sendmail and 127.0.0.1:25, no mail port is opened in the firewall)")
+}
+
+// checkListen refuses a --listen the API does not know before anything is
+// sent.
+func checkListen(v string) error {
+	if v != "" && v != "public" && v != "local" {
+		return &exitError{code: 2, msg: "--listen" + T(": нужно public или local", ": must be public or local")}
+	}
+	return nil
+}
+
+// listenText says where mail listens, for the terminal.
+func listenText(v string) string {
+	if v == "local" {
+		return T("только localhost", "localhost only")
+	}
+	return T("на всех адресах", "every address")
+}
+
+// printMailSettings is mp mail settings without a flag: the server-wide
+// settings as they are, each with the flag that changes it.
+func printMailSettings(st *apitypes.MailStatus) {
+	if !st.Installed {
+		fmt.Println(T("Почтовый сервер не установлен: mp mail install --hostname mail.example.com", "The mail server is not installed: mp mail install --hostname mail.example.com"))
+	}
+	rbl := strings.Join(st.RBL, ", ")
+	if rbl == "" {
+		rbl = "—"
+	}
+	webmail := T("нет (только по домену сайта)", "none (on the site's own domain only)")
+	if st.WebmailPort > 0 {
+		webmail = strconv.Itoa(st.WebmailPort)
+	}
+	listen := listenText(st.Listen)
+	if st.Listen == "local" {
+		listen += T(" — порты почты на 127.0.0.1 и ::1, в файрволе не открыты", " — mail ports on 127.0.0.1 and ::1, not opened in the firewall")
+	}
+	rows := [][2]string{
+		{"--hostname", st.Hostname},
+		{"--listen", st.Listen + " (" + listen + ")"},
+		{"--pop3", strconv.FormatBool(st.POP3)},
+		{"--dkim", strconv.FormatBool(st.DKIM)},
+		{"--port25", strconv.FormatBool(st.Port25)},
+		{"--max-size", fmt.Sprintf(T("%d МБ", "%d MB"), st.MaxSizeMB)},
+		{"--rbl", rbl},
+		{"--webmail-port", webmail},
+	}
+	for _, r := range rows {
+		fmt.Printf("%-15s %s\n", r[0], r[1])
+	}
 }
 
 // mailName is a domain or an address the way the panel keeps it — lower case,

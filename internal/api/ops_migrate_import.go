@@ -1088,7 +1088,18 @@ func (s *Server) migrateMail(ctx context.Context, jc *jobs.Context, src migrateS
 		} else if d.DKIMSelector != "" {
 			jc.Logf("mail %s arrives without its DKIM key, so its mail is not signed: mp mail domain dkim %s", d.Name, d.Name)
 		}
-		if err := s.db.CreateMailDomain(ctx, row); err != nil {
+		// A domain received here comes only while mail listens on every
+		// address: vetMail refused it on localhost only, and a switch to it
+		// since is checked with the row (whileMailReceives); its mailboxes
+		// and aliases stay behind with it.
+		create := func() error { return s.db.CreateMailDomain(ctx, row) }
+		var err error
+		if row.SendOnly {
+			err = create()
+		} else {
+			err = s.whileMailReceives(ctx, create)
+		}
+		if err != nil {
 			jc.Logf("mail domain %s: %v", d.Name, err)
 			failed++
 			continue

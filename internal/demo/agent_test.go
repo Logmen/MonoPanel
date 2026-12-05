@@ -33,3 +33,25 @@ func TestPretendConfigApplyTryReload(t *testing.T) {
 		t.Error("a unit the policy refuses")
 	}
 }
+
+// The pretend mail server answers on the host's address as the real one
+// would: not on the ports of a daemon the panel's configuration binds to
+// the loopback (the mail setting listen=local), so that the doctor and the
+// mail page of the demo say what they say on a real host.
+func TestPretendMailListensWhereConfigured(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	a := NewAgent(cfg, "", nil)
+	a.st.Packages["postfix"] = "3.8.6"
+	if !a.reach("192.0.2.10", 25) || !a.reach("192.0.2.10", 993) {
+		t.Fatal("every address: the mail ports answer outside")
+	}
+	a.put("/etc/postfix/main.cf", "myhostname = mail.example.com\ninet_interfaces = loopback-only\ninet_protocols = all\n", 0o644)
+	if a.reach("192.0.2.10", 25) || a.reach("192.0.2.10", 587) || !a.reach("192.0.2.10", 993) {
+		t.Fatal("postfix on the loopback, dovecot on every address")
+	}
+	a.put("/etc/dovecot/dovecot.conf", "protocols = imap pop3 lmtp sieve\nlisten = 127.0.0.1, ::1\n", 0o644)
+	if a.reach("192.0.2.10", 993) || a.reach("192.0.2.10", 4190) {
+		t.Fatal("dovecot on the loopback still answers outside")
+	}
+}

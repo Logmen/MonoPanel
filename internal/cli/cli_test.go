@@ -2023,3 +2023,58 @@ func TestMailDKIMSaysWhetherAKeyWasReplaced(t *testing.T) {
 		t.Errorf("a rotation: %v\n%s", err, out)
 	}
 }
+
+// mp mail settings without a flag shows the settings and sends no PUT (an
+// empty one would render the mail configuration again and answer "settings
+// saved"); --listen goes to the settings and to the install, and a value
+// the API does not know is refused before anything is sent.
+func TestMailSettingsShowAndListen(t *testing.T) {
+	status := map[string]any{"installed": true, "hostname": "mail.example.com", "listen": "local", "pop3": false, "dkim": true, "port25": true, "max_size_mb": 50, "rbl": []any{"zen.spamhaus.org"}}
+	routes := map[string]fakeResp{
+		"GET /mail":          {body: status},
+		"PUT /mail/settings": {body: status},
+		"POST /mail/install": {status: 202, body: map[string]any{"job_id": 9}},
+	}
+	f := newFakeAPI(t, routes)
+	out, err := mp(t, "", "mail", "settings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.none(t, http.MethodPut, "/mail/settings")
+	f.call(t, http.MethodGet, "/mail")
+	for _, want := range []string{"--hostname", "mail.example.com", "--listen", "local", "--pop3", "false", "zen.spamhaus.org"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("mp mail settings without flags does not show %q:\n%s", want, out)
+		}
+	}
+	// --json: the settings as the API has them, still without a PUT.
+	f = newFakeAPI(t, routes)
+	if out, err := mp(t, "", "--json", "mail", "settings"); err != nil || !strings.Contains(out, `"listen": "local"`) {
+		t.Errorf("mp --json mail settings: %v\n%s", err, out)
+	}
+	f.none(t, http.MethodPut, "/mail/settings")
+
+	f = newFakeAPI(t, routes)
+	if out, err := mp(t, "", "mail", "settings", "--listen", "local"); err != nil || !strings.Contains(out, "localhost only") {
+		t.Errorf("mp mail settings --listen local: %v\n%s", err, out)
+	}
+	wantBody(t, f.call(t, http.MethodPut, "/mail/settings"), map[string]any{"listen": "local"})
+
+	f = newFakeAPI(t, routes)
+	if _, err := mp(t, "", "mail", "install", "--listen", "local", "--no-wait"); err != nil {
+		t.Errorf("mp mail install --listen local: %v", err)
+	}
+	wantBody(t, f.call(t, http.MethodPost, "/mail/install"), map[string]any{"listen": "local"})
+
+	f = newFakeAPI(t, routes)
+	for _, args := range [][]string{{"mail", "settings", "--listen", "loopback"}, {"mail", "install", "--listen", "all"}} {
+		if _, err := mp(t, "", args...); exitCode(err) != 2 {
+			t.Errorf("mp %s: %v, want exit code 2", strings.Join(args, " "), err)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.calls) != 0 {
+		t.Errorf("a refused --listen still sent %v", f.calls)
+	}
+}

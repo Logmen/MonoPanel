@@ -93,6 +93,74 @@ type mailConfig struct {
 	// MapType is the postfix lookup table type: hash, or lmdb where postfix
 	// is built without Berkeley DB (EL 10).
 	MapType string `json:"map_type,omitempty"`
+	// Listen is where postfix and dovecot listen: mailListenLocal on the
+	// loopback addresses alone, "" (public) on every address. Empty is
+	// public, so the settings of a host that never chose stay as they were,
+	// byte for byte, and so do the files rendered from them.
+	Listen string `json:"listen,omitempty"`
+	// ListenPending: listen changed, and postfix and dovecot have not
+	// started again on it yet, or firewalld has not followed it
+	// (mailListenMoved). A switch whose render, restart or firewalld step
+	// failed is finished by the next change of the settings, mp mail apply
+	// or an install, not only by a switch again — the setting saved
+	// already says where it is going.
+	ListenPending bool `json:"listen_pending,omitempty"`
+}
+
+// The values of the mail setting listen (apitypes.MailSettingsRequest).
+const (
+	mailListenPublic = "public"
+	mailListenLocal  = "local"
+)
+
+// local says whether mail listens on the loopback addresses alone: the
+// sites' mail goes out through sendmail and 127.0.0.1:25, and nothing of
+// the mail server is reachable from outside — a host whose domains are all
+// send-only needs no more.
+func (c mailConfig) local() bool { return c.Listen == mailListenLocal }
+
+// listenMode is the setting as the API names it.
+func (c mailConfig) listenMode() string {
+	if c.local() {
+		return mailListenLocal
+	}
+	return mailListenPublic
+}
+
+// mailLocalRefusal is the answer to a mailbox, an alias or a domain that
+// receives mail while mail listens on localhost only: nothing outside could
+// deliver its mail.
+const mailLocalRefusal = "mail listens on localhost only: mp mail settings --listen public first"
+
+// mailListenUnfinished is the warning of a switch of listen that has not
+// started postfix and dovecot again on it, or not brought firewalld along
+// (ListenPending).
+const mailListenUnfinished = "the switch of mp mail settings --listen did not finish: postfix and dovecot may still listen as before, or firewalld not follow; mp mail apply finishes it"
+
+// dovecotListen is dovecot's listen for the settings: "" (the template's
+// every address) when public, the loopback addresses the host has when
+// local — ::1 only where the host can bind it: dovecot does not start on an
+// address it cannot bind, while postfix takes what the loopback interface
+// carries by itself (inet_interfaces = loopback-only).
+func (s *Server) dovecotListen(c mailConfig) string {
+	if !c.local() {
+		return ""
+	}
+	if s.loopback6 != nil && s.loopback6() {
+		return "127.0.0.1, ::1"
+	}
+	return "127.0.0.1"
+}
+
+// hasLoopback6 says whether this host can bind ::1: not where IPv6 is
+// switched off (ipv6.disable=1, or disable_ipv6 on lo).
+func hasLoopback6() bool {
+	l, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		return false
+	}
+	l.Close() //nolint:errcheck // a probe: nothing to close but the socket
+	return true
 }
 
 func (c mailConfig) mapType() string {
@@ -457,6 +525,25 @@ func (s *Server) applyMailRequest(ctx context.Context) (context.Context, context
 	return rest, cancel, err
 }
 
+// mailWebmailError is a render's failure past the mail server's own
+// configuration: the webmail's server block on its port, which nginx
+// serves (applyWebmailPort). Postfix's and dovecot's files are in place by
+// then, so what follows them — a switch of listen (mailListenMoved) — goes
+// on; nginx refusing the block, or broken for another reason, does not
+// hold the mail server back. The error is the block's, status included.
+type mailWebmailError struct{ err error }
+
+func (e mailWebmailError) Error() string { return e.err.Error() }
+func (e mailWebmailError) Unwrap() error { return e.err }
+
+// mailConfigApplied says whether a render that failed (applyMailConfig,
+// applyMailRequest) had written the mail server's own configuration all
+// the same: only the webmail's block failed.
+func mailConfigApplied(err error) bool {
+	var we mailWebmailError
+	return errors.As(err, &we)
+}
+
 // mailApplyError is a request's answer to an applyMailRequest that failed.
 // One whose outcome the panel knows — nginx did not take the webmail's
 // block on its port, and what the file holds now is known (422,
@@ -610,6 +697,7 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 		MessageSizeBytes: int64(c.MaxSizeMB) * 1024 * 1024, VmailUID: c.VmailUID, VmailGID: c.VmailGID,
 		TLS: tls, CertPath: certPath, KeyPath: keyPath, RBL: c.RBL, Milters: s.mailMilters(c),
 		CompatLevel: compat, MapType: c.mapType(), CacheType: cacheType, CA: ca, TLSProtocols: tlsProtocols, TLSGroups: pfGroups,
+		LoopbackOnly: c.local(),
 	})
 	if err != nil {
 		return err
@@ -621,17 +709,14 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	if err != nil {
 		return err
 	}
-	doveTemplate := "mail/dovecot.conf.tmpl"
-	if dovecot24(c) {
-		doveTemplate = "mail/dovecot24.conf.tmpl"
-	}
+	doveTemplate := dovecotTemplate(c)
 	var apply *agent.ApplyConfigSetResponse
 	var written []string // across both tries: opendkim's restart below looks at the first one too
 	for {
 		dove, err := s.render.Render(doveTemplate, render.Dovecot{
 			Hostname: c.Hostname, MailBase: mailBase, UsersFile: dovecotUsers, VmailUser: vmailUser,
 			VmailUID: c.VmailUID, VmailGID: c.VmailGID, TLS: tls, CertPath: certPath, KeyPath: keyPath,
-			POP3: c.POP3, Postmaster: "postmaster@" + c.Hostname, CurveList: curveList,
+			POP3: c.POP3, Postmaster: "postmaster@" + c.Hostname, CurveList: curveList, Listen: s.dovecotListen(c),
 		})
 		if err != nil {
 			return err
@@ -703,7 +788,7 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	logf("mail: %d files written, %d unchanged, TLS: %s", len(written)+len(data.Written), len(apply.Unchanged)+len(data.Unchanged), kind)
 	s.mailPolicyInPlace(ctx)
 	if err := s.applyWebmailPort(ctx, logf, c, certPath, keyPath); err != nil {
-		return err
+		return mailWebmailError{err}
 	}
 	// The daemons present the certificate of now: the webmail follows it.
 	s.webmailFollowsCertificate(ctx)
@@ -1106,6 +1191,10 @@ type probeResult struct {
 	// outside address — postfix still bound to loopback after the install
 	// stub, for one. Clients cannot reach such a listener.
 	LocalOnly bool
+	// Outside: the port answers on the host's own outside address. Neither
+	// this nor LocalOnly is set where the host has no outside address to
+	// try.
+	Outside bool
 }
 
 // plaintextPorts are the ones that greet a client in the clear; only there is
@@ -1127,9 +1216,9 @@ func (s *Server) probePorts(ports []int) map[int]probeResult {
 		go func(port int) {
 			defer wg.Done()
 			open, banner := s.probe(port, plaintextPorts[port])
-			local := open && outside != "" && !s.reach(outside, port)
+			reached := open && outside != "" && s.reach(outside, port)
 			mu.Lock()
-			out[port] = probeResult{Open: open, Banner: banner, LocalOnly: local}
+			out[port] = probeResult{Open: open, Banner: banner, LocalOnly: open && outside != "" && !reached, Outside: reached}
 			mu.Unlock()
 		}(port)
 	}
@@ -1140,6 +1229,16 @@ func (s *Server) probePorts(ports []int) map[int]probeResult {
 // dovecot24 says whether the installed dovecot reads the 2.4 configuration
 // syntax: Debian 13 and Ubuntu 26.04 ship it, and it is not compatible with
 // 2.3 — settings are renamed, blocks are named, quota and sieve changed.
+// dovecotTemplate is the template dovecot.conf is rendered from on this
+// host: the 2.4 syntax has one of its own (and an override of its own,
+// under that name in the templates' override directory).
+func dovecotTemplate(c mailConfig) string {
+	if dovecot24(c) {
+		return "mail/dovecot24.conf.tmpl"
+	}
+	return "mail/dovecot.conf.tmpl"
+}
+
 func dovecot24(c mailConfig) bool {
 	m := dovecotVersionRe.FindStringSubmatch(c.DovecotVersion)
 	if m == nil {
@@ -1305,16 +1404,38 @@ func (s *Server) mailDomainFor(ctx context.Context, name string) (*store.MailDom
 // passed in: the status page has already asked every port once.
 func (s *Server) mailWarnings(ctx context.Context, c mailConfig, tls string, probes map[int]probeResult) []string {
 	var out []string
-	if tls == store.CertKindSelfSigned {
-		out = append(out, "self-signed certificate: mail clients will complain; issue a certificate for "+c.Hostname)
-	} else if tls == "none" {
-		out = append(out, "no certificate: submission (587/465) is off, since passwords would travel in plain text")
+	// On localhost only no mail client connects and no mail arrives from
+	// outside: the certificate and port 25 are nobody's concern there, as
+	// in the doctor (mailCheck), and a certificate for a name whose mail
+	// another server takes is one ACME may not even issue.
+	if !c.local() {
+		if tls == store.CertKindSelfSigned {
+			out = append(out, "self-signed certificate: mail clients will complain; issue a certificate for "+c.Hostname)
+		} else if tls == "none" {
+			out = append(out, "no certificate: submission (587/465) is off, since passwords would travel in plain text")
+		}
+		if !c.Port25 {
+			out = append(out, "accepting mail on port 25 is off: no mail will arrive from outside")
+		}
 	}
-	if !c.Port25 {
-		out = append(out, "accepting mail on port 25 is off: no mail will arrive from outside")
+	if c.Installed && c.ListenPending {
+		out = append(out, mailListenUnfinished)
 	}
 	if missing := missingMailPorts(c, probes); len(missing) > 0 {
 		out = append(out, "ports not listening: "+strings.Join(missing, ", ")+"; see journalctl -u postfix -u dovecot")
+	}
+	if outside := outsideMailPorts(c, probes); len(outside) > 0 {
+		out = append(out, "the settings say localhost only, yet "+strings.Join(outside, ", ")+" answer on "+s.outsideIP()+": mp service restart postfix and mp service restart dovecot")
+	}
+	// Localhost only, and firewalld still lets mail in: an older panel
+	// opened the ports without recording them (settingMailFirewalld), or
+	// an administrator did. Nothing answers there from outside; closing is
+	// the administrator's to decide.
+	if c.local() {
+		if open := s.firewalldMailOpen(ctx); len(open) > 0 {
+			args := "--remove-port=" + strings.Join(open, " --remove-port=")
+			out = append(out, "firewalld lets the mail ports "+strings.Join(open, " ")+" in, though mail listens on localhost only: firewall-cmd --permanent "+args+" and firewall-cmd "+args+" close them")
+		}
 	}
 	if c.DKIM && s.secrets == nil {
 		out = append(out, "the panel's encryption key is unavailable: DKIM keys cannot be read")

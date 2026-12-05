@@ -246,9 +246,10 @@ mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr
                                      # allow with a source lets in whole; a part is fine, and status names that allow
                                      # from 0.9.14 on, a rule id is never given again (nor, going by the audit log, one of a rule deleted before)
 
-mp mail install [--hostname …] [--no-pop3] | status | apply   # details in 06-mail.md
+mp mail install [--hostname …] [--no-pop3] [--listen public|local] | status | apply   # details in 06-mail.md
 mp mail settings [--hostname …] [--max-size MB] [--pop3 true|false] [--port25 true|false] [--dkim true|false]   # --dkim true after an install without DKIM: then mp mail install again (06 §12)
-                 [--rbl …] [--webmail-port 2096]
+                 [--rbl …] [--webmail-port 2096] [--listen public|local]   # without flags: show the settings, nothing is sent
+                                     # --listen local: 127.0.0.1 and ::1 only, when every domain is send-only (06 §8)
 mp mail domain list | add <domain> --user <login> [--send-only] [--lenient] [--no-dkim] | dkim <domain> | dns <domain> | rm <domain>
 mp mail domain set <domain> [--active true|false] [--send-only true|false] [--lenient true|false]
 mp mail box list [--domain …] | add <mailbox> [--password …|--password-stdin] [--name …] [--quota 1024] | rm <mailbox> [--purge]

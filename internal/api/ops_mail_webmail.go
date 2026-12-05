@@ -194,15 +194,11 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	}
 
 	jc.Progress(80, "configuration")
-	certKind := ""
-	if _, _, kind, _ := s.mailTLS(ctx, c); kind != "" {
-		certKind = kind
-	}
-	verified := certKind == store.CertKindACME || certKind == store.CertKindCustom
-	host := c.Hostname
-	if !verified {
-		host = "localhost"
-	}
+	// The server the webmail signs in to (webmailServer): localhost too
+	// while mail listens on localhost only — the name points at an address
+	// nothing of the mail server answers on then.
+	host := s.webmailServer(ctx, c)
+	verified := host != "localhost"
 	desKey := kept.desKey
 	if desKey == "" {
 		token, err := auth.NewToken(18)
@@ -1105,6 +1101,9 @@ func (s *Server) webmailJobSince(ctx context.Context, since time.Time) bool {
 // unchecked while it has the self-signed fallback (an expired or removed
 // certificate counts as none).
 func (s *Server) webmailServer(ctx context.Context, c mailConfig) string {
+	if c.local() {
+		return "localhost"
+	}
 	if _, _, kind, _ := s.mailTLS(ctx, c); kind == store.CertKindACME || kind == store.CertKindCustom {
 		return c.Hostname
 	}
@@ -1114,7 +1113,8 @@ func (s *Server) webmailServer(ctx context.Context, c mailConfig) string {
 // webmailFollowsCertificate queues the webmail job when the certificate of
 // the mail server's name changed kind since the webmail was set up — an
 // ACME certificate issued for a name that had the self-signed one, or one
-// that expired or went: config.inc.php names the server and checks its
+// that expired or went — or mail moved to localhost only or back
+// (webmailServer): config.inc.php names the server and checks its
 // certificate, or names localhost and does not, and only the webmail job
 // writes it. Left as it was, the webmail refused every login (a checked
 // self-signed certificate) or checked nothing it could. It runs after every
@@ -1146,8 +1146,13 @@ func (s *Server) webmailFollowsCertificate(ctx context.Context) {
 		return
 	}
 	why := "the mail server's certificate is the self-signed one now"
-	if want != "localhost" {
-		why = "the mail server's name has a certificate now"
+	switch {
+	case c.local():
+		// The certificate may be the same: the webmail goes to localhost
+		// because nothing of the mail server answers on its name now.
+		why = "mail listens on localhost only now"
+	case want != "localhost":
+		why = "the mail server's name has a certificate, and mail listens on every address"
 	}
 	if err := s.rerunWebmail(ctx, c, "system", why); err != nil {
 		s.log.Warn("mail: the webmail was not set up for the mail server's certificate; mp mail webmail "+c.Webmail+" does it", "err", err)
