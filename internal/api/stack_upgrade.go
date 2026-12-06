@@ -591,14 +591,20 @@ func (s *Server) upgradePrecheck(ctx context.Context, ts []upgradeTarget, st *up
 // upgradeAndSettle upgrades the targets' packages that have an update and
 // settles what runs them.
 func (s *Server) upgradeAndSettle(ctx context.Context, jc *jobs.Context, comp string, ts []upgradeTarget, st *upgradeState, run *apitypes.StackUpgradeRun) error {
+	if comp == osprofile.UpgradePHP {
+		// A branch an earlier run kept running, whose end the panel did
+		// not see, first: this upgrade may find nothing more to do for it.
+		s.settleKeptFPMWith(ctx, jc.Logf)
+	}
 	before := map[string]systemd.Status{}
 	for _, u := range s.upgradeUnits(ctx, comp, ts) {
 		if res, err := s.agent.Service(ctx, u, "status"); err == nil {
 			before[u] = res.Status
 		}
 	}
-	var pkgs, kept []string
+	var pkgs, kept, keep []string
 	var ups []apitypes.PackageUpgrade
+	var pkgRun string
 	changed := map[string]bool{}
 	for _, t := range ts {
 		up := st.byName[t.name]
@@ -616,8 +622,9 @@ func (s *Server) upgradeAndSettle(ctx context.Context, jc *jobs.Context, comp st
 	if len(pkgs) > 0 {
 		jc.Logf("%s: upgrading %s", comp, strings.Join(pkgs, " "))
 		// The branches whose packages change keep their php-fpm running
-		// through the run: settlePHP reloads them after it.
-		var keep []string
+		// through the run: settlePHP reloads them after it — or, should
+		// the run's answer be lost, settleKeptFPM once the run is over
+		// (settingFPMKept, recorded before the run).
 		if comp == osprofile.UpgradePHP {
 			for _, t := range ts {
 				if changed[t.name] {
@@ -626,9 +633,11 @@ func (s *Server) upgradeAndSettle(ctx context.Context, jc *jobs.Context, comp st
 			}
 			keep = s.keepFPM(keep...)
 		}
-		res, err := s.agent.PkgKeepingFPM(ctx, "upgrade", keep, pkgs...)
+		pkgRun = agent.NewPkgRun()
+		s.fpmKeptBegin(ctx, pkgRun, keep)
+		res, err := s.agent.PkgKeepingFPMAs(ctx, pkgRun, "upgrade", keep, pkgs...)
 		if err != nil {
-			return s.upgradeRunFailed(ctx, jc, ts, st, before, pkgs, keep, err)
+			return s.upgradeRunFailed(ctx, jc, ts, st, before, pkgs, keep, pkgRun, err)
 		}
 		logTail(jc, res.Output, 4)
 		for _, p := range ups {
@@ -649,7 +658,11 @@ func (s *Server) upgradeAndSettle(ctx context.Context, jc *jobs.Context, comp st
 	case osprofile.UpgradeNginx:
 		err = s.settleNginx(ctx, jc, before, upgraded)
 	case osprofile.UpgradePHP:
-		err = s.settlePHP(ctx, jc, ts, before, changed)
+		var settled []string
+		settled, err = s.settlePHP(ctx, jc, ts, before, changed)
+		// A branch whose settle failed stays recorded: the job says why,
+		// and the next try reloads it once that is fixed.
+		s.fpmKeptDone(ctx, pkgRun, settled...)
 	case osprofile.UpgradeApache:
 		err = s.settleApache(ctx, jc, before, upgraded)
 	case osprofile.UpgradeDB:
@@ -681,15 +694,18 @@ func (s *Server) upgradeAndSettle(ctx context.Context, jc *jobs.Context, comp st
 // and the next upgrade finds nothing to do). A branch none of whose
 // packages changed runs on as it was. Whether the run is over the agent's
 // answer tells (pkgRunOver): when it went away, or the job's time ran out,
-// the run may still go on, and nothing is reloaded under it.
-func (s *Server) upgradeRunFailed(ctx context.Context, jc *jobs.Context, ts []upgradeTarget, st *upgradeState, before map[string]systemd.Status, pkgs, keep []string, err error) error {
+// the run may still go on, and nothing is reloaded under it — the branches
+// stay recorded (settingFPMKept), and are reloaded once the run is over
+// (settleKeptFPM).
+func (s *Server) upgradeRunFailed(ctx context.Context, jc *jobs.Context, ts []upgradeTarget, st *upgradeState, before map[string]systemd.Status, pkgs, keep []string, pkgRun string, err error) error {
 	if len(keep) == 0 {
 		return fmt.Errorf("%w (the panel restarted no service; a package's own scripts may have stopped or restarted one)", err)
 	}
 	var settle []upgradeTarget
 	var settled, ran []string
 	changed := map[string]bool{}
-	if pkgRunOver(err) {
+	over := pkgRunOver(err)
+	if over {
 		q, qerr := s.agent.Pkg(ctx, "query", pkgs...)
 		for _, t := range ts {
 			up := st.byName[t.name] // the run kept every branch it changed
@@ -723,15 +739,22 @@ func (s *Server) upgradeRunFailed(ctx context.Context, jc *jobs.Context, ts []up
 		why = append(why, "the panel restarted no service")
 	}
 	why = append(why, "a package's own scripts may have stopped or restarted one")
-	if len(ran) > 0 {
+	switch {
+	case len(ran) > 0 && !over:
+		why = append(why, "the php-fpm of PHP "+strings.Join(ran, ", ")+" was kept running through the run, which may go on still: the panel reloads it once the run is over (within the hour, at its next start or with the next mp stack upgrade php)")
+	case len(ran) > 0:
 		why = append(why, "the php-fpm of PHP "+strings.Join(ran, ", ")+" was kept running through the run and runs on as it was")
+		// Nothing of theirs changed: nothing to bring them onto.
+		s.fpmKeptDone(ctx, pkgRun, ran...)
 	}
 	if len(settled) == 0 {
 		return fmt.Errorf("%w (%s)", err, strings.Join(why, "; "))
 	}
 	jc.Logf("php: the run failed after it changed packages of PHP %s: bringing the php-fpm it kept running onto them", strings.Join(settled, ", "))
 	why = append(why, "the run changed packages of PHP "+strings.Join(settled, ", ")+" before it failed, and the panel brought the php-fpm it kept running onto them (the job's log says how)")
-	if serr := s.settlePHP(ctx, jc, settle, before, changed); serr != nil {
+	done, serr := s.settlePHP(ctx, jc, settle, before, changed)
+	s.fpmKeptDone(ctx, pkgRun, done...)
+	if serr != nil {
 		return fmt.Errorf("%w (%s); %v", err, strings.Join(why, "; "), serr)
 	}
 	return fmt.Errorf("%w (%s)", err, strings.Join(why, "; "))
@@ -874,8 +897,9 @@ func (s *Server) waitOldMaster(ctx context.Context, unit string, now systemd.Sta
 // started during the upgrade (restartedSince) runs the new php-fpm and every
 // extension of the run already — apt unpacks all the packages of one run
 // before it configures php-fpm, and rpm's trigger comes after the whole
-// transaction. The others are reloaded (settleFPM).
-func (s *Server) settlePHP(ctx context.Context, jc *jobs.Context, ts []upgradeTarget, before map[string]systemd.Status, changed map[string]bool) error {
+// transaction. The others are reloaded (settleFPM). settled are the
+// branches it brought onto the upgrade, or found nothing to do for.
+func (s *Server) settlePHP(ctx context.Context, jc *jobs.Context, ts []upgradeTarget, before map[string]systemd.Status, changed map[string]bool) (settled []string, err error) {
 	var errs []string
 	for _, t := range ts {
 		l := phpLayout(s, t.php)
@@ -904,17 +928,18 @@ func (s *Server) settlePHP(ctx context.Context, jc *jobs.Context, ts []upgradeTa
 				continue
 			}
 		default:
-			if err := s.settleFPM(ctx, jc, t.php, l, now); err != nil {
+			if err := s.settleFPM(ctx, jc.Logf, t.php, l, now); err != nil {
 				errs = append(errs, fmt.Sprintf("PHP %s: %v", t.php, err))
 				continue
 			}
 		}
 		s.recordPHPPackage(ctx, t.php, l.FPMPackage)
+		settled = append(settled, t.php)
 	}
 	if len(errs) > 0 {
-		return errors.New(strings.Join(errs, "; "))
+		return settled, errors.New(strings.Join(errs, "; "))
 	}
-	return nil
+	return settled, nil
 }
 
 // settleFPM brings a branch's php-fpm onto the new PHP after php-fpm -t
@@ -942,20 +967,20 @@ func (s *Server) settlePHP(ctx context.Context, jc *jobs.Context, ts []upgradeTa
 // names it until its master runs the new binary. One the package's own
 // restart took down is started again. A pending branch's reload waits for
 // the requests first (guardedApply).
-func (s *Server) settleFPM(ctx context.Context, jc *jobs.Context, version string, l *osprofile.PHPLayout, now systemd.Status) error {
+func (s *Server) settleFPM(ctx context.Context, logf func(string, ...any), version string, l *osprofile.PHPLayout, now systemd.Status) error {
 	unit, check := l.FPMService, strings.Join(l.FPMCheckArgv, " ")
 	restart := func(step settleAct, why string) error {
-		if _, err := s.guardedApply(ctx, jc.Logf, &agent.ApplyConfigSetRequest{Validate: [][]string{l.FPMCheckArgv}, Restart: []string{unit}, Force: true, Origin: "php:" + version}); err != nil {
+		if _, err := s.guardedApply(ctx, logf, &agent.ApplyConfigSetRequest{Validate: [][]string{l.FPMCheckArgv}, Restart: []string{unit}, Force: true, Origin: "php:" + version}); err != nil {
 			return fmt.Errorf("%s with the new php-fpm: %w; %s", check, err, s.settleFailure(ctx, unit, now, err, "php-fpm was not restarted and runs on as it was", step))
 		}
-		jc.Logf("%s: php-fpm -t passed with the new PHP %s; %s", unit, version, why)
+		logf("%s: php-fpm -t passed with the new PHP %s; %s", unit, version, why)
 		return s.upgradedUnitRuns(ctx, unit)
 	}
 	if now.ActiveState != "active" {
 		return restart(stepStart, "started again: it stopped during the upgrade")
 	}
 	wait, control, patient := s.fpmReexecWait(ctx, l)
-	if _, err := s.guardedApply(ctx, jc.Logf, &agent.ApplyConfigSetRequest{Validate: [][]string{l.FPMCheckArgv}, Reload: []string{unit}, Force: true, Origin: "php:" + version}); err != nil {
+	if _, err := s.guardedApply(ctx, logf, &agent.ApplyConfigSetRequest{Validate: [][]string{l.FPMCheckArgv}, Reload: []string{unit}, Force: true, Origin: "php:" + version}); err != nil {
 		return fmt.Errorf("%s with the new php-fpm: %w; %s", check, err, s.settleFailure(ctx, unit, now, err, "php-fpm was not reloaded and runs on as it was", stepReload))
 	}
 	after := s.waitFPMReexec(ctx, unit, now, wait)
@@ -963,18 +988,18 @@ func (s *Server) settleFPM(ctx context.Context, jc *jobs.Context, version string
 	case after.ActiveState != "active":
 		return restart(stepRestartAfterReload, fmt.Sprintf("restarted: the reload left it %s", after.ActiveState))
 	case after.BinaryReplaced && patient:
-		jc.Logf("warning: %s: its master still runs the replaced binary %s after the reload, letting the requests that run finish (process_control_timeout %s); not restarted: it executes the new php-fpm once they are over, and mp doctor names it until it has", unit, wait, control)
+		logf("warning: %s: its master still runs the replaced binary %s after the reload, letting the requests that run finish (process_control_timeout %s); not restarted: it executes the new php-fpm once they are over, and mp doctor names it until it has", unit, wait, control)
 		return nil
 	case after.BinaryReplaced:
 		return restart(stepRestartAfterReload, fmt.Sprintf("restarted: its master still ran the replaced binary %s after the reload (process_control_timeout %s)", wait, control))
 	case restartedSince(now, after):
-		jc.Logf("%s: php-fpm -t passed with the new PHP %s; reloaded, but the new master stopped and systemd started php-fpm again, which cut the requests that ran (journalctl -u %s)", unit, version, unit)
+		logf("%s: php-fpm -t passed with the new PHP %s; reloaded, but the new master stopped and systemd started php-fpm again, which cut the requests that ran (journalctl -u %s)", unit, version, unit)
 	case now.BinaryReplaced:
-		jc.Logf("%s: php-fpm -t passed with the new PHP %s; reloaded: its master let the requests that ran finish (process_control_timeout %s) and runs the new php-fpm", unit, version, control)
+		logf("%s: php-fpm -t passed with the new PHP %s; reloaded: its master let the requests that ran finish (process_control_timeout %s) and runs the new php-fpm", unit, version, control)
 	default:
 		// The master ran the binary in place already: nothing shows when
 		// it executes it anew.
-		jc.Logf("%s: php-fpm -t passed with the new PHP %s; reloaded: its master executes php-fpm anew once the requests that run have finished (process_control_timeout %s)", unit, version, control)
+		logf("%s: php-fpm -t passed with the new PHP %s; reloaded: its master executes php-fpm anew once the requests that run have finished (process_control_timeout %s)", unit, version, control)
 	}
 	return s.upgradedUnitRuns(ctx, unit)
 }

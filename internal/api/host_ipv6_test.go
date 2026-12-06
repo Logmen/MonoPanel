@@ -262,8 +262,11 @@ func TestIPv6FollowOffAndBack(t *testing.T) {
 	}
 }
 
-// A follow whose check of nginx fails leaves the state as it was: the mail
-// server is not touched, and the next start tries again.
+// A follow whose check of nginx fails leaves the sites' state as it was —
+// the next start tries again, and the sites wait for it — and the mail
+// server follows all the same: renderMail takes the host's state of now,
+// and dovecot, which failed at boot on listen = *, ::, is not left down
+// for a site's block. The doctor names the part behind, the nginx files.
 func TestIPv6FollowThatFailsIsTriedAgain(t *testing.T) {
 	f := ipv6Host(t)
 	f.s.SetIPv6(func() bool { return false })
@@ -272,18 +275,33 @@ func TestIPv6FollowThatFailsIsTriedAgain(t *testing.T) {
 	acts := len(f.agent.ServiceActions())
 	f.s.followIPv6(f.ctx)
 	if _, err := f.db.GetSetting(f.ctx, settingIPv6Rendered); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("a follow that failed was remembered: %v", err)
+		t.Errorf("a follow whose nginx part failed was remembered for the sites: %v", err)
 	}
-	if restarted(f, acts, dovecotService) {
-		t.Error("the mail server followed a change whose nginx part failed")
+	if !restarted(f, acts, dovecotService) || !restarted(f, acts, postfixService) {
+		t.Errorf("the mail server did not follow a change whose nginx part failed: %v", f.agent.ServiceActions()[acts:])
 	}
-	if c := f.s.ipv6Check(f.ctx); c == nil || c.Status != "warn" || !strings.Contains(c.Detail, "not rendered without it yet") {
-		t.Errorf("doctor after a failed follow: %+v", c)
+	if dove, _ := f.agent.File("/etc/dovecot/dovecot.conf"); !strings.Contains(dove, "\nlisten = *\n") {
+		t.Errorf("dovecot with IPv6 off:\n%s", dove)
 	}
+	if v, _ := f.db.GetSetting(f.ctx, settingIPv6MailRendered); v != "off" {
+		t.Errorf("mail state %q, want off", v)
+	}
+	if c := f.s.ipv6Check(f.ctx); c == nil || c.Status != "warn" || !strings.Contains(c.Detail, "the sites' nginx files are not rendered without it yet") || strings.Contains(c.Detail, "mail server") {
+		t.Errorf("doctor after a failed follow of nginx: %+v", c)
+	}
+	f.s.refreshSiteConfigs(f.ctx)
+	if v, _ := f.db.GetSetting(f.ctx, settingSitesRendered); v != "" {
+		t.Errorf("the sites were compared before their blocks followed the change (version %q)", v)
+	}
+
 	f.agent.CheckFails = nil
+	acts = len(f.agent.ServiceActions())
 	f.s.followIPv6(f.ctx)
 	if v, _ := f.db.GetSetting(f.ctx, settingIPv6Rendered); v != "off" {
 		t.Errorf("state %q after the next start, want off", v)
+	}
+	if restarted(f, acts, dovecotService) || restarted(f, acts, postfixService) {
+		t.Errorf("the mail server, followed already, started again: %v", f.agent.ServiceActions()[acts:])
 	}
 }
 
@@ -388,7 +406,9 @@ func TestDoctorIPv6Line(t *testing.T) {
 	f.createSite(map[string]any{"domain": "six.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
 	f.s.SetIPv6(func() bool { return false })
 	f.s.SetHostIPv6s(func() []string { return nil })
-	if c := f.s.ipv6Check(f.ctx); c == nil || c.Status != "warn" || !strings.Contains(c.Detail, "not rendered without it yet") {
+	// No mail server of the panel here: the line names the sites' files
+	// alone.
+	if c := f.s.ipv6Check(f.ctx); c == nil || c.Status != "warn" || !strings.Contains(c.Detail, "the sites' nginx files are not rendered without it yet") {
 		t.Errorf("off, rendered for on: %+v", c)
 	}
 	if err := f.db.SetSetting(f.ctx, settingIPv6Rendered, "off"); err != nil {
@@ -456,25 +476,94 @@ func TestStartupRefreshFollowsIPv6First(t *testing.T) {
 }
 
 // A follow whose mail part fails — dovecot does not start again on its new
-// configuration — leaves the state as it was, as one whose nginx part
-// fails: the next start renders the mail server again.
+// configuration, say for an override that names listen = *, :: — leaves
+// the mail's state as it was, and the next start renders the mail server
+// again; the sites' blocks followed, and are remembered so: the sites are
+// compared with the templates at this start already, the next start does
+// not render them again, and the doctor names the mail server alone.
 func TestIPv6FollowWhoseMailFailsIsTriedAgain(t *testing.T) {
 	f := ipv6Host(t)
 	f.s.SetIPv6(func() bool { return false })
 	f.s.SetHostIPv6s(func() []string { return nil })
 	f.agent.ServiceFails[dovecotService+" restart"] = "Job for dovecot.service failed"
 	f.s.followIPv6(f.ctx)
-	if _, err := f.db.GetSetting(f.ctx, settingIPv6Rendered); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("a follow whose mail part failed was remembered: %v", err)
+	if v, _ := f.db.GetSetting(f.ctx, settingIPv6Rendered); v != "off" {
+		t.Errorf("the sites' state %q, want off", v)
 	}
+	if v, _ := f.db.GetSetting(f.ctx, settingIPv6MailRendered); v == "off" {
+		t.Error("a follow whose mail part failed was remembered for the mail")
+	}
+	if c := siteConf(f, "live.example.com"); strings.Contains(c, "listen [") {
+		t.Errorf("the live site with IPv6 off:\n%s", c)
+	}
+	if c := f.s.ipv6Check(f.ctx); c == nil || c.Status != "warn" || !strings.Contains(c.Detail, "the mail server is not rendered without it yet") || strings.Contains(c.Detail, "nginx files") {
+		t.Errorf("doctor after a failed follow of the mail: %+v", c)
+	}
+	f.s.refreshSiteConfigs(f.ctx)
+	if v, _ := f.db.GetSetting(f.ctx, settingSitesRendered); v == "" {
+		t.Error("the sites were not compared once their blocks followed the change")
+	}
+
 	delete(f.agent.ServiceFails, dovecotService+" restart")
-	acts := len(f.agent.ServiceActions())
+	sets, acts := len(f.agent.ConfigSets()), len(f.agent.ServiceActions())
 	f.s.followIPv6(f.ctx)
 	if !restarted(f, acts, dovecotService) {
 		t.Errorf("the next start did not start dovecot again: %v", f.agent.ServiceActions()[acts:])
 	}
+	if got := setsOf(f, sets, "host:ipv6"); len(got) > 0 {
+		t.Errorf("the sites' blocks, followed already, were rendered again: %+v", got)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingIPv6MailRendered); v != "off" {
+		t.Errorf("mail state %q after the next start, want off", v)
+	}
+	if c := f.s.ipv6Check(f.ctx); c == nil || strings.Contains(c.Detail, "not rendered") {
+		t.Errorf("doctor once both followed: %+v", c)
+	}
+}
+
+// A build of 0.9.16 before the mail had a state of its own wrote one for
+// both, host.ipv6_rendered (the testbed's hosts): it stands for the mail
+// too until the mail's own is written. Off and rendered for off, nothing
+// is done again; IPv6 back with the mail part failing, the mail stays
+// rendered for off — not taken for on by the sites' state that moved on —,
+// and the next start renders it again.
+func TestIPv6StateOfAnEarlierBuild(t *testing.T) {
+	f := ipv6Host(t)
+	f.s.SetIPv6(func() bool { return false })
+	f.s.SetHostIPv6s(func() []string { return nil })
+	f.s.followIPv6(f.ctx)
+	if err := f.db.DeleteSetting(f.ctx, settingIPv6MailRendered); err != nil {
+		t.Fatal(err)
+	}
 	if v, _ := f.db.GetSetting(f.ctx, settingIPv6Rendered); v != "off" {
-		t.Errorf("state %q after the next start, want off", v)
+		t.Fatalf("state %q, want off", v)
+	}
+	sets, acts := len(f.agent.ConfigSets()), len(f.agent.ServiceActions())
+	f.s.followIPv6(f.ctx)
+	if len(f.agent.ConfigSets()) != sets || len(f.agent.ServiceActions()) != acts {
+		t.Errorf("a host rendered for off by the earlier build rendered again: %+v %v", f.agent.ConfigSets()[sets:], f.agent.ServiceActions()[acts:])
+	}
+	if c := f.s.ipv6Check(f.ctx); c == nil || strings.Contains(c.Detail, "not rendered") {
+		t.Errorf("doctor on the earlier build's state: %+v", c)
+	}
+
+	f.s.SetIPv6(func() bool { return true })
+	f.agent.ServiceFails[dovecotService+" restart"] = "Job for dovecot.service failed"
+	f.s.followIPv6(f.ctx)
+	if v, _ := f.db.GetSetting(f.ctx, settingIPv6Rendered); v != "on" {
+		t.Errorf("the sites' state %q, want on", v)
+	}
+	if c := f.s.ipv6Check(f.ctx); c == nil || !strings.Contains(c.Detail, "the mail server is rendered without it still") {
+		t.Errorf("doctor with the mail behind: %+v", c)
+	}
+	delete(f.agent.ServiceFails, dovecotService+" restart")
+	acts = len(f.agent.ServiceActions())
+	f.s.followIPv6(f.ctx)
+	if !restarted(f, acts, dovecotService) {
+		t.Errorf("the next start did not render the mail server again: %v", f.agent.ServiceActions()[acts:])
+	}
+	if c := f.s.ipv6Check(f.ctx); c != nil {
+		t.Errorf("doctor once both followed: %+v", c)
 	}
 }
 

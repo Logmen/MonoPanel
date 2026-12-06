@@ -85,10 +85,19 @@ func (s *Server) siteIPv6(site *store.Site) string {
 }
 
 // settingIPv6Rendered is the IPv6 state ("on", "off") the start-up refresh
-// last rendered the sites' nginx files and the mail server for. None is
-// "on": every panel before rendered them for a host with IPv6, so a host
-// that has it renders nothing again at the first start of this version.
+// last rendered the sites' nginx files for. None is "on": every panel
+// before rendered them for a host with IPv6, so a host that has it renders
+// nothing again at the first start of this version.
 const settingIPv6Rendered = "host.ipv6_rendered"
+
+// settingIPv6MailRendered is the same of the mail server: each part is
+// remembered once it went through, so that a part that keeps failing —
+// dovecot that cannot start for a reason of its own, an administrator's
+// nginx file with an IPv6 listen — holds back neither the other nor what
+// waits for the sites' files (refreshSiteConfigs). None is what
+// settingIPv6Rendered says: a build of this version before the split
+// remembered both parts in that one (ipv6MailRendered).
+const settingIPv6MailRendered = "host.ipv6_mail_rendered"
 
 func ipv6Word(on bool) string {
 	if on {
@@ -97,7 +106,7 @@ func ipv6Word(on bool) string {
 	return "off"
 }
 
-// ipv6Rendered is the stored state (settingIPv6Rendered).
+// ipv6Rendered is the sites' stored state (settingIPv6Rendered).
 func (s *Server) ipv6Rendered(ctx context.Context) string {
 	if v, _ := s.db.GetSetting(ctx, settingIPv6Rendered); v == "off" {
 		return v
@@ -105,9 +114,36 @@ func (s *Server) ipv6Rendered(ctx context.Context) string {
 	return "on"
 }
 
-// ipv6Followed tells whether the files are rendered for the host's IPv6
-// state of now: followIPv6 went through, or there was nothing to follow.
-func (s *Server) ipv6Followed(ctx context.Context) bool {
+// ipv6MailRendered is the mail server's stored state
+// (settingIPv6MailRendered), the sites' while it has none. followIPv6
+// writes it before it changes the sites' (keepIPv6MailState), so that it
+// never reads the sites' state of after a change.
+func (s *Server) ipv6MailRendered(ctx context.Context) string {
+	v, err := s.db.GetSetting(ctx, settingIPv6MailRendered)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return s.ipv6Rendered(ctx)
+	case v == "off":
+		return v
+	}
+	return "on"
+}
+
+// keepIPv6MailState writes the mail server's state as it reads now where
+// it is read from the sites' (ipv6MailRendered), before followIPv6 changes
+// the sites': the mail's would change with it, the mail server not
+// rendered for it.
+func (s *Server) keepIPv6MailState(ctx context.Context) error {
+	if _, err := s.db.GetSetting(ctx, settingIPv6MailRendered); !errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	return s.db.SetSetting(ctx, settingIPv6MailRendered, s.ipv6Rendered(ctx))
+}
+
+// ipv6SitesFollowed tells whether the sites' nginx files are rendered for
+// the host's IPv6 state of now: followIPv6 went through for them, or there
+// was nothing to follow.
+func (s *Server) ipv6SitesFollowed(ctx context.Context) bool {
 	return s.ipv6Rendered(ctx) == ipv6Word(s.ipv6On())
 }
 
@@ -115,32 +151,45 @@ func (s *Server) ipv6Followed(ctx context.Context) bool {
 // state since the panel last rendered for it: a reboot with ipv6.disable=1,
 // or back without it. The sites' nginx files and the mail server are
 // rendered for the state of now, a nginx that failed at boot on them is
-// started, postfix and dovecot start again on their addresses, and the state
-// is remembered; IPv6 back, the refresh's last step catches up with the
-// addresses that come later (followIPv6Addrs). A step that fails leaves the
-// state as it was: the next start tries again. Nothing changed, nothing is
-// done.
+// started, postfix and dovecot start again on their addresses, and each
+// part's state is remembered once it went through; IPv6 back, the
+// refresh's last step catches up with the addresses that come later
+// (followIPv6Addrs). A part that fails leaves its state as it was: the
+// next start tries it again, and the other part goes on — the mail server
+// is rendered for the host's state of now whatever the sites' files are,
+// and the sites' follow does not wait for a mail server that cannot start.
+// Nothing changed, nothing is done.
 func (s *Server) followIPv6(ctx context.Context) {
-	if s.ipv6Followed(ctx) {
+	on := s.ipv6On()
+	sites, mail := s.ipv6Rendered(ctx) != ipv6Word(on), s.ipv6MailRendered(ctx) != ipv6Word(on)
+	if !sites && !mail {
 		return
 	}
-	on := s.ipv6On()
-	if on {
+	switch {
+	case !sites:
+		s.log.Info("IPv6 change: the mail server did not follow it at an earlier start; rendering it again", "ipv6", ipv6Word(on))
+	case on:
 		s.log.Info("IPv6 is on again on this host: the sites' IPv6 listens come back, and the mail server listens on IPv6 too")
-	} else {
+	default:
 		s.log.Warn("IPv6 is off on this host (ipv6.disable=1, or disable_ipv6 on every interface): the sites' nginx files are rendered without their IPv6 listens, which nginx cannot bind, and the mail server listens on IPv4 alone; each site keeps its IPv6 address for when it is back")
 	}
-	back, err := s.followIPv6Nginx(ctx, on)
-	if err != nil {
-		s.log.Warn("IPv6 change: the sites' nginx files are not rendered for it; the next start tries again", "ipv6", ipv6Word(on), "err", err)
-		return
+	var back []string
+	if sites {
+		var err error
+		if err = s.keepIPv6MailState(ctx); err != nil {
+			s.log.Warn("IPv6 change: the mail server's state is not kept apart from the sites'; the sites' nginx files wait for the next start", "err", err)
+		} else if back, err = s.followIPv6Nginx(ctx, on); err != nil {
+			s.log.Warn("IPv6 change: the sites' nginx files are not rendered for it; the next start tries again", "ipv6", ipv6Word(on), "err", err)
+		} else if err := s.db.SetSetting(ctx, settingIPv6Rendered, ipv6Word(on)); err != nil {
+			s.log.Warn("IPv6 change: the sites' nginx files are not remembered as rendered for it; the next start renders them again", "err", err)
+		}
 	}
-	if err := s.followIPv6Mail(ctx, on, back); err != nil {
-		s.log.Warn("IPv6 change: the mail server did not follow it; the next start tries again (mp mail apply meanwhile)", "ipv6", ipv6Word(on), "err", err)
-		return
-	}
-	if err := s.db.SetSetting(ctx, settingIPv6Rendered, ipv6Word(on)); err != nil {
-		s.log.Warn("IPv6 change: not remembered; the next start renders for it again", "err", err)
+	if mail {
+		if err := s.followIPv6Mail(ctx, on, back); err != nil {
+			s.log.Warn("IPv6 change: the mail server did not follow it; the next start tries again (mp mail apply meanwhile)", "ipv6", ipv6Word(on), "err", err)
+		} else if err := s.db.SetSetting(ctx, settingIPv6MailRendered, ipv6Word(on)); err != nil {
+			s.log.Warn("IPv6 change: the mail server is not remembered as rendered for it; the next start renders it again", "err", err)
+		}
 	}
 }
 
@@ -400,20 +449,35 @@ func (s *Server) siteNginxConf(domain string) string {
 	return path.Join(s.profile.Web().NginxConfDir, "monopanel", "sites", domain+".conf")
 }
 
-// ipv6Check is the doctor's "ipv6" line on a host whose IPv6 is off, or that
-// was rendered for another state than it has now: nothing on a host with
+// ipv6Check is the doctor's "ipv6" line on a host whose IPv6 is off, or
+// whose sites' nginx files or mail server were rendered for another state
+// than it has now — the line names the part behind: nothing on a host with
 // IPv6 rendered for it.
 func (s *Server) ipv6Check(ctx context.Context) *apitypes.Check {
 	const name = "ipv6"
-	on, rendered := s.ipv6On(), s.ipv6Rendered(ctx)
+	on := s.ipv6On()
+	want := ipv6Word(on)
+	nginx := s.ipv6Rendered(ctx) != want
+	// A mail server the panel has not installed is no part behind.
+	mail := s.ipv6MailRendered(ctx) != want && s.loadMailConfig(ctx).Installed
+	behind, them, daemons := "", "them", ""
 	switch {
-	case on && rendered == "on":
+	case nginx && mail:
+		behind, daemons = "the sites' nginx files and the mail server are", "nginx and dovecot"
+	case nginx:
+		behind, daemons = "the sites' nginx files are", "nginx"
+	case mail:
+		behind, them, daemons = "the mail server is", "it", "dovecot"
+	}
+	const why = "systemctl restart monopanel-api; journalctl -u monopanel-api says why the last start did not"
+	switch {
+	case on && behind == "":
 		return nil
 	case on:
-		c := check(name, "warn", "IPv6 is on again on this host, but the sites' nginx files and the mail server are rendered without it still: they follow at the panel's next start (systemctl restart monopanel-api)")
+		c := check(name, "warn", "IPv6 is on again on this host, but "+behind+" rendered without it still: the panel's next start renders "+them+" ("+why+")")
 		return &c
-	case rendered == "on":
-		c := check(name, "warn", "IPv6 is off on this host (ipv6.disable=1, or disable_ipv6 on every interface), and the sites' nginx files and the mail server are not rendered without it yet: nginx and dovecot may not start on its addresses; the panel's start renders them (systemctl restart monopanel-api; journalctl -u monopanel-api says why the last one did not)")
+	case behind != "":
+		c := check(name, "warn", "IPv6 is off on this host (ipv6.disable=1, or disable_ipv6 on every interface), and "+behind+" not rendered without it yet: "+daemons+" may not start on its addresses; the panel's next start renders "+them+" ("+why+")")
 		return &c
 	}
 	sites, err := s.db.ListSites(ctx, 0)

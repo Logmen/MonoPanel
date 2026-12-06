@@ -626,6 +626,19 @@ func TestClientPointsAtTheRunWhenTheAgentGoesAway(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "goes on to its end in "+pkgUnit(run)) || !strings.Contains(err.Error(), "journalctl -u "+pkgUnit(run)) || !strings.Contains(err.Error(), "upgrade nginx") {
 		t.Fatalf("the agent gone during an upgrade: %v", err)
 	}
+	// A run the caller named (to find it again after a lost answer) goes
+	// by that name.
+	named := NewPkgRun()
+	_, err = c.PkgKeepingFPMAs(ctx, named, "install", []string{"8.4"}, "php8.4-redis")
+	mu.Lock()
+	run = runs[len(runs)-1]
+	mu.Unlock()
+	if !runIDRe.MatchString(named) || run != named || PkgRunUnit(named) != pkgUnit(named) {
+		t.Fatalf("the run named %q went as %q (unit %q)", named, run, PkgRunUnit(named))
+	}
+	if err == nil || !strings.Contains(err.Error(), "journalctl -u "+PkgRunUnit(named)) {
+		t.Fatalf("the agent gone during a run the caller named: %v", err)
+	}
 	if _, err := c.Tool(ctx, &ToolRequest{Name: "dnf", Args: []string{"-y", "install", "--enablerepo=crb", "opendkim"}}); err == nil || !strings.Contains(err.Error(), "journalctl -u monopanel-pkg-") {
 		t.Fatalf("the agent gone during dnf install: %v", err)
 	}

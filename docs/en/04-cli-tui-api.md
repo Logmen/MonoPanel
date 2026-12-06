@@ -133,7 +133,10 @@ mp stack upgrade [nginx|php|apache|db|all]   # upgrade the panel's packages from
                                      # down: it stays down, the job says so), nothing is rolled back; a service that is down after
                                      # the panel's reload or restart the job names with what the panel did: "<unit> was reloaded
                                      # and is failed now", "<unit> was restarted but did not come up", "<unit> was restarted after
-                                     # a failed reload …"; while the move to the accounts' Apaches has not
+                                     # a failed reload …"; when the answer of the run of apt is lost (the agent or the API restarted in
+                                     # the middle of it), the panel reloads the branches it kept running once the run is over: at
+                                     # the API's start, hourly, or with the next mp stack upgrade php; while the move to the
+                                     # accounts' Apaches has not
                                      # finished, also apache2ctl -t of the shared apache2.service before the upgrade (Apache is not
                                      # upgraded when that fails) and its restart after it (graceful when its binary is unchanged);
                                      # it never runs at the same time as the panel update (the job that comes second waits in the

@@ -1166,17 +1166,25 @@ func (s *Server) mailLogf(format string, args ...any) {
 // and each follows the setting as it is stored when its turn comes, not as
 // its request saved it: the later one's firewalld steps would undo the
 // other's — mail refused from outside while the setting says public, and
-// nothing pending to tell.
+// nothing pending to tell. A switch that comes before the start-up refresh
+// adopted an earlier version's openings in firewalld adopts them first
+// (adoptMailFirewalldLocked): closing by a record not written yet, it
+// would close none of them, and the adoption after it would find them open
+// on localhost only.
 func (s *Server) mailListenMoved(ctx context.Context, c mailConfig, logf func(string, ...any)) error {
 	s.mailListenMoveMu.Lock()
 	defer s.mailListenMoveMu.Unlock()
-	if cur, err := s.readMailConfig(ctx); err == nil {
+	cur, err := s.readMailConfig(ctx)
+	if err == nil {
 		c = cur
 	}
 	for _, unit := range []string{postfixService, dovecotService} {
 		if _, err := s.agent.Service(ctx, unit, "restart"); err != nil {
 			return fmt.Errorf("the mail settings are saved, but %s did not start again on them: %v; mp service restart %s, then mp mail apply finishes the switch", unit, err, strings.TrimSuffix(unit, ".service"))
 		}
+	}
+	if err == nil {
+		s.adoptMailFirewalldLocked(ctx, cur)
 	}
 	if err := s.mailFirewalldFollow(ctx, logf, c); err != nil {
 		return fmt.Errorf("the mail settings are saved, but firewalld did not follow them: %v; mp mail apply tries again", err)

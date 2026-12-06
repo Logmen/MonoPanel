@@ -182,9 +182,12 @@ const settingMailFirewalldAdopted = "mail.firewalld_adopted"
 // status keeps warning of it on localhost only. Without firewalld running,
 // or with a query of it that fails, the next start looks again; without the panel's mail, or with a record,
 // there is nothing to adopt, and an opening made later is the panel's own,
-// recorded as it is made, or the administrator's. A switch of listen that
-// a request starts meanwhile waits for it (mailListenMoveMu): it would
-// close by a record not written yet.
+// recorded as it is made, or the administrator's. What changes firewalld's
+// mail ports before the start-up refresh gets here adopts first, by the
+// same rule (adoptMailFirewalldLocked): a switch of listen, which would
+// close by a record not written yet, and an install of mail, which would
+// write a record of its own openings alone; a switch that a request starts
+// meanwhile waits for this one (mailListenMoveMu).
 func (s *Server) adoptMailFirewalld(ctx context.Context) {
 	if v, _ := s.db.GetSetting(ctx, settingMailFirewalldAdopted); v != "" {
 		return
@@ -195,8 +198,22 @@ func (s *Server) adoptMailFirewalld(ctx context.Context) {
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return
 	}
+	s.adoptMailFirewalldLocked(ctx, c)
+}
+
+// adoptMailFirewalldLocked is adoptMailFirewalld under mailListenMoveMu for
+// c, the panel's mail as it is before the caller opens or closes anything
+// of it in firewalld: nothing once the adoption is done. Mail on localhost
+// only with no switch pending gets the ports it adopts closed right away:
+// the switch that would close them went by while the adoption could not be
+// decided — firewalld not running then, or not answering —, and none comes
+// after it; a switch pending closes them itself (mailFirewalldFollow).
+func (s *Server) adoptMailFirewalldLocked(ctx context.Context, c mailConfig) {
+	if v, _ := s.db.GetSetting(ctx, settingMailFirewalldAdopted); v != "" {
+		return
+	}
 	adopted := []string{}
-	_, err = s.db.GetSetting(ctx, settingMailFirewalld)
+	_, err := s.db.GetSetting(ctx, settingMailFirewalld)
 	switch {
 	case !c.Installed || err == nil:
 	case !errors.Is(err, store.ErrNotFound):
@@ -229,8 +246,14 @@ func (s *Server) adoptMailFirewalld(ctx context.Context) {
 	if err := s.db.SetSetting(ctx, settingMailFirewalldAdopted, "1"); err != nil {
 		s.log.Warn("firewalld: the adoption of the mail ports is not marked done; the next start looks again", "err", err)
 	}
-	if len(adopted) > 0 {
-		s.log.Info("firewalld: the mail ports an earlier version of the panel opened are the panel's now, closed again when mail switches to localhost only (mp mail settings --listen local)", "ports", strings.Join(adopted, " "))
+	if len(adopted) == 0 {
+		return
+	}
+	s.log.Info("firewalld: the mail ports an earlier version of the panel opened are the panel's now, closed again when mail switches to localhost only (mp mail settings --listen local)", "ports", strings.Join(adopted, " "))
+	if c.local() && !c.ListenPending {
+		// A failure is logged by it, the record kept; mp mail status
+		// names the ports open and the commands that close them.
+		_ = s.firewalldCloseMail(ctx, func(format string, args ...any) { s.log.Info(fmt.Sprintf(format, args...)) })
 	}
 }
 

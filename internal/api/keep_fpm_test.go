@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -49,6 +51,9 @@ func TestStackUpgradeKeepsTheChangedBranchesRunning(t *testing.T) {
 	if line := "php8.3-fpm.service: php-fpm -t passed with the new PHP 8.3; reloaded: its master executes php-fpm anew once the requests that run have finished"; !strings.Contains(full.Log, line) {
 		t.Errorf("the job's log lacks %q:\n%s", line, full.Log)
 	}
+	if kept := keptBranches(f); len(kept) > 0 {
+		t.Errorf("left to settle after a run that answered: %v", kept)
+	}
 
 	// Both branches, and php-common with the newest.
 	f.agent.SetUpgrades(map[string]osprofile.Candidate{"php8.3-fpm": {Version: "8.3.30-1"}, "php8.4-fpm": {Version: "8.4.28-1"}, "php-common": {Version: "2:97"}})
@@ -86,6 +91,8 @@ func TestStackUpgradeBringsTheKeptBranchesOntoWhatAFailedRunChanged(t *testing.T
 		queryFails          bool
 		reloaded            []string
 		says, saysNot, logs []string
+		// gone: the answer is lost, and the branches stay to settle
+		gone bool
 	}{
 		{name: "an extension configured, then php-fpm failed",
 			run: func(f *siteFixture) {
@@ -111,8 +118,9 @@ func TestStackUpgradeBringsTheKeptBranchesOntoWhatAFailedRunChanged(t *testing.T
 				f.agent.SetPackageVersion("php8.3-redis", "6.3.0-2")
 				panic(http.ErrAbortHandler)
 			},
-			says:    []string{"the agent went away", "the panel restarted no service", "the php-fpm of PHP 8.3, 8.4 was kept running through the run and runs on as it was"},
-			saysNot: []string{"the run changed packages"}},
+			gone:    true,
+			says:    []string{"the agent went away", "the panel restarted no service", "the php-fpm of PHP 8.3, 8.4 was kept running through the run, which may go on still: the panel reloads it once the run is over"},
+			saysNot: []string{"the run changed packages", "runs on as it was"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newSiteFixture(t)
@@ -167,6 +175,179 @@ func TestStackUpgradeBringsTheKeptBranchesOntoWhatAFailedRunChanged(t *testing.T
 					t.Errorf("the job's log lacks %q:\n%s", w, full.Log)
 				}
 			}
+			// Only a run whose end the panel did not see leaves its
+			// branches to settle later.
+			if kept := keptBranches(f); c.gone != slices.Equal(kept, []string{"8.3", "8.4"}) || !c.gone && len(kept) > 0 {
+				t.Errorf("left to settle: %v", kept)
+			}
+		})
+	}
+}
+
+// keptBranches are the branches left to settle (settingFPMKept), sorted.
+func keptBranches(f *siteFixture) []string {
+	f.t.Helper()
+	kept, err := f.s.fpmKept(f.ctx)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var out []string
+	for v := range kept {
+		out = append(out, v)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// lostUpgrade has the stack upgrade of PHP lose the answer of its run —
+// the agent restarted in the middle — after the run upgraded php8.3-redis
+// and php8.4-fpm, as the detached run goes on to do: it answers the run's
+// name, which the panel recorded with the branches before the call.
+func lostUpgrade(t *testing.T, f *siteFixture) string {
+	t.Helper()
+	f.installedPHP("8.3")
+	f.agent.PackageVersions = map[string]string{"php8.3-fpm": "8.3.29-1", "php8.3-redis": "6.3.0-1", "php8.4-fpm": "8.4.27-1"}
+	f.agent.SetUpgrades(map[string]osprofile.Candidate{"php8.3-redis": {Version: "6.3.0-2"}, "php8.4-fpm": {Version: "8.4.28-1"}})
+	var run string
+	f.agent.SetBefore(func(p string, body []byte) {
+		var req agent.PkgRequest
+		if p != "/v1/pkg" || json.Unmarshal(body, &req) != nil || req.Action != "upgrade" {
+			return
+		}
+		run = req.Run
+		kept, _ := f.s.fpmKept(f.ctx)
+		if kept["8.3"] != req.Run || kept["8.4"] != req.Run {
+			t.Errorf("not recorded before the run %s: %v", req.Run, kept)
+		}
+		f.agent.SetPackageVersion("php8.3-redis", "6.3.0-2")
+		f.agent.SetPackageVersion("php8.4-fpm", "8.4.28-1")
+		f.agent.SetUpgrades(nil)
+		panic(http.ErrAbortHandler)
+	})
+	job := f.stackJob(t, http.MethodPost, "/stack/upgrade", map[string]any{"component": "php"})
+	f.agent.SetBefore(nil)
+	if job.Status != store.JobFailed || !strings.Contains(job.Error, "the agent went away") {
+		t.Fatalf("%s %s", job.Status, job.Error)
+	}
+	if run == "" {
+		t.Fatal("no run")
+	}
+	return run
+}
+
+// fpmReloads are the reloads of php-fpm (php-fpm -t, then the reload) the
+// trace from call from on has, as "8.3".
+func fpmReloads(f *siteFixture, from int) []string {
+	var out []string
+	for _, l := range upgradeTrace(f, from) {
+		var v string
+		if _, err := fmt.Sscanf(l, "check /usr/sbin/php-fpm%s", &v); err == nil && strings.HasSuffix(l, " reload php"+v+"-fpm.service") {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// An upgrade whose answer is lost leaves its run going detached, with the
+// panel's policy-rc.d holding the branches' php-fpm, and the new modules
+// on disk that nothing loads: a second upgrade finds nothing to do, and
+// the binary in place says nothing either. The branches stay recorded,
+// and are reloaded — php-fpm -t, then the reload, as after a run that
+// answered — once the run is over: not while its unit still goes on. A
+// branch whose php-fpm does not run starts on the new modules as it is;
+// one whose check fails stays for the next try.
+func TestKeptBranchesAreReloadedOnceTheLostRunIsOver(t *testing.T) {
+	f := newSiteFixture(t)
+	run := lostUpgrade(t, f)
+	if kept := keptBranches(f); !slices.Equal(kept, []string{"8.3", "8.4"}) {
+		t.Fatalf("left to settle after the lost answer: %v", kept)
+	}
+
+	unit := agent.PkgRunUnit(run)
+	f.agent.SetActiveState(unit, "activating")
+	from := len(f.agent.Calls())
+	f.s.settleKeptFPM(f.ctx)
+	if got := fpmReloads(f, from); len(got) > 0 {
+		t.Errorf("reloaded under a run that still goes on: %v", got)
+	}
+	if kept := keptBranches(f); !slices.Equal(kept, []string{"8.3", "8.4"}) {
+		t.Errorf("left to settle while the run goes on: %v", kept)
+	}
+
+	f.agent.SetActiveState(unit, "")
+	f.agent.CheckFails = map[string]string{"/usr/sbin/php-fpm8.4": "ERROR: failed to open configuration file"}
+	from = len(f.agent.Calls())
+	f.s.settleKeptFPM(f.ctx)
+	// 8.4's set fails at its check, which reloads nothing.
+	if got := fpmReloads(f, from); !slices.Equal(got, []string{"8.3", "8.4"}) {
+		t.Errorf("reloaded once the run was over: %v", got)
+	}
+	if kept := keptBranches(f); !slices.Equal(kept, []string{"8.4"}) {
+		t.Errorf("left to settle: %v, want the branch whose check failed", kept)
+	}
+
+	f.agent.CheckFails = nil
+	f.agent.SetActiveState("php8.4-fpm.service", "inactive")
+	from = len(f.agent.Calls())
+	f.s.settleKeptFPM(f.ctx)
+	if got := upgradeTrace(f, from); len(got) > 0 {
+		t.Errorf("a php-fpm that does not run was acted on: %v", got)
+	}
+	if kept := keptBranches(f); len(kept) > 0 {
+		t.Errorf("left to settle: %v", kept)
+	}
+}
+
+// The record names each branch with the run that kept it last: the end of
+// an earlier run clears none a later one keeps now, whose own end is still
+// to come; an empty record is no setting.
+func TestFPMKeptRecordKeepsALaterRun(t *testing.T) {
+	f := newSiteFixture(t)
+	first, second := agent.NewPkgRun(), agent.NewPkgRun()
+	f.s.fpmKeptBegin(f.ctx, first, []string{"8.3", "8.4"})
+	f.s.fpmKeptBegin(f.ctx, second, []string{"8.4"})
+	f.s.fpmKeptDone(f.ctx, first, "8.3", "8.4")
+	if kept, _ := f.s.fpmKept(f.ctx); len(kept) != 1 || kept["8.4"] != second {
+		t.Fatalf("after the first run's end: %v", kept)
+	}
+	f.s.fpmKeptDone(f.ctx, second, "8.4")
+	if _, err := f.db.GetSetting(f.ctx, settingFPMKept); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("an empty record stays: %v", err)
+	}
+}
+
+// What a lost answer left to settle is settled where nothing waits for the
+// panel: at its next start — the API itself restarted in the middle of the
+// run, say —, within the hour after it (retryMoves), and by the next
+// upgrade of PHP, which finds nothing more to upgrade.
+func TestKeptBranchesAreSettledLater(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		settle func(f *siteFixture)
+	}{
+		{"the next start", func(f *siteFixture) { f.s.startupRefresh(f.ctx) }},
+		{"within the hour", func(f *siteFixture) { f.s.refreshed.Store(true); f.s.retryMoves(f.ctx) }},
+		{"the next upgrade", func(f *siteFixture) {
+			from := len(f.agent.Calls())
+			job := f.stackJob(t, http.MethodPost, "/stack/upgrade", map[string]any{"component": "php"})
+			if job.Status != store.JobDone {
+				t.Fatalf("the next upgrade: %s %s", job.Status, job.Error)
+			}
+			if got := pkgChanges(f, from); len(got) > 0 {
+				t.Errorf("the next upgrade ran %v", got)
+			}
+			if got := fpmReloads(f, from); !slices.Equal(got, []string{"8.3", "8.4"}) {
+				t.Errorf("the next upgrade reloaded %v", got)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newSiteFixture(t)
+			lostUpgrade(t, f)
+			c.settle(f)
+			if kept := keptBranches(f); len(kept) > 0 {
+				t.Errorf("left to settle: %v", kept)
+			}
 		})
 	}
 }
@@ -184,6 +365,9 @@ func TestPHPExtensionInstallKeepsTheBranchRunning(t *testing.T) {
 	}
 	if act := f.agent.UnitAction("php8.4-fpm.service"); act != "reload-or-restart" {
 		t.Fatalf("php-fpm after the install: %q", act)
+	}
+	if kept := keptBranches(f); len(kept) > 0 {
+		t.Errorf("left to settle after the reload: %v", kept)
 	}
 }
 
@@ -210,6 +394,9 @@ func TestStackUpgradeELLeavesAFailedRun(t *testing.T) {
 	trace := upgradeTrace(f, from)
 	if last := trace[len(trace)-1]; !strings.HasPrefix(last, "pkg upgrade ") || strings.Contains(last, "keep-fpm") {
 		t.Errorf("after the run:\n%s", strings.Join(trace, "\n"))
+	}
+	if _, err := f.db.GetSetting(f.ctx, settingFPMKept); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a run that kept nothing recorded branches to settle: %v", err)
 	}
 }
 
@@ -270,8 +457,9 @@ func TestPHPExtensionInstallThatFailedReloadsWhatWentIn(t *testing.T) {
 	}{
 		{name: "the package in", in: true, reloaded: true, says: "php8.4-memcache is installed all the same: php8.4-fpm.service was reloaded, which loads it"},
 		{name: "the package not in", saysNot: "installed all the same"},
-		// the run may still go on: nothing is reloaded under it
-		{name: "the agent gone in the middle", in: true, gone: true, says: "the agent went away", saysNot: "installed all the same"},
+		// the run may still go on: nothing is reloaded under it, and the
+		// branch is left to settle once it is over
+		{name: "the agent gone in the middle", in: true, gone: true, says: "PHP 8.4's php-fpm, which it keeps running, is reloaded once it is over", saysNot: "installed all the same"},
 		{name: "EL", el: true, in: true, saysNot: "installed all the same"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -320,6 +508,24 @@ func TestPHPExtensionInstallThatFailedReloadsWhatWentIn(t *testing.T) {
 			}
 			if !c.gone && !strings.Contains(out.Detail, failed) || c.says != "" && !strings.Contains(out.Detail, c.says) || c.saysNot != "" && strings.Contains(out.Detail, c.saysNot) {
 				t.Errorf("the error: %s", out.Detail)
+			}
+			if c.gone && !strings.Contains(out.Detail, "the agent went away") {
+				t.Errorf("the error: %s", out.Detail)
+			}
+			if kept := keptBranches(f); c.gone != slices.Equal(kept, []string{"8.4"}) || !c.gone && len(kept) > 0 {
+				t.Errorf("left to settle: %v", kept)
+			}
+			if !c.gone {
+				return
+			}
+			f.agent.SetBefore(nil)
+			from := len(f.agent.Calls())
+			f.s.settleKeptFPM(f.ctx)
+			if got := fpmReloads(f, from); !slices.Equal(got, []string{"8.4"}) {
+				t.Errorf("reloaded once the run was over: %v", got)
+			}
+			if kept := keptBranches(f); len(kept) > 0 {
+				t.Errorf("left to settle after the reload: %v", kept)
 			}
 		})
 	}

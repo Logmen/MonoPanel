@@ -222,7 +222,7 @@ func (s *Server) refreshSiteConfigs(ctx context.Context) {
 	// of a template, and their applies, each checking nginx with the other
 	// blocks as they are, would fail one after another where the kernel has
 	// no IPv6: they wait until the change is followed (followIPv6).
-	if !s.ipv6Followed(ctx) {
+	if !s.ipv6SitesFollowed(ctx) {
 		s.log.Warn("sites against the templates: not compared while the sites' nginx files are rendered for another IPv6 state than the host has; the next start compares them")
 		return
 	}

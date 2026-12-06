@@ -177,6 +177,11 @@ type Server struct {
 	// (mailListenMoved). Taken under no other mail lock; it holds agent
 	// calls of seconds.
 	mailListenMoveMu sync.Mutex
+	// fpmKeptMu holds the record of the PHP branches a run of the package
+	// manager keeps running (settingFPMKept) across its read and write,
+	// and across settleKeptFPM's reloads: a run that keeps one of them is
+	// not recorded, and so does not start, in the middle of its reload.
+	fpmKeptMu sync.Mutex
 	// firewallMu lets one load of the panel's firewall table run at a time,
 	// from its read of the stored rules to its last step: a rule change
 	// holds it across its lockout guard, the load of the set it makes and
