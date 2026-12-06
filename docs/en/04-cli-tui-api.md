@@ -35,7 +35,7 @@ mp doctor                            # diagnostics (restic's sandbox, the shared
 mp whoami                            # who you are to the panel: account, role, how you are authenticated, token, 2FA
 mp version
 mp update                            # what is installed and what is available; after a rollback, that the package database lists the version already
-mp update check | apply [--version v0.9.15] [--force-templates]   # apply installs a version whose install rolled back once more as well;
+mp update check | apply [--version v0.9.16] [--force-templates]   # apply installs a version whose install rolled back once more as well;
                                      # a template override that does not fit the new version stops the install
                                      # (its binary checks templates_dir before the install); --force-templates installs anyway
 mp update settings [--repo owner/name] [--channel stable|beta] [--check-hours 24] [--auto-apply] [--api …]

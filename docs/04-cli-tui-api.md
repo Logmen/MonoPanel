@@ -35,7 +35,7 @@ mp doctor                            # диагностика (в т.ч. пес�
 mp whoami                            # кто вы для панели: аккаунт, роль, способ входа, токен, 2FA
 mp version
 mp update                            # что стоит и что вышло; после отката — что версия уже числится в базе пакетов
-mp update check | apply [--version v0.9.15] [--force-templates]   # apply ставит заново и версию, чья установка откатилась;
+mp update check | apply [--version v0.9.16] [--force-templates]   # apply ставит заново и версию, чья установка откатилась;
                                      # переопределение шаблона, которое к новой версии не подходит, останавливает установку
                                      # (её бинарник проверяет templates_dir до установки); --force-templates — поставить всё равно
 mp update settings [--repo owner/name] [--channel stable|beta] [--check-hours 24] [--auto-apply] [--api …]
