@@ -191,18 +191,16 @@ func keptBranches(f *siteFixture) []string {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	var out []string
-	for v := range kept {
-		out = append(out, v)
-	}
-	slices.Sort(out)
-	return out
+	return keptVersions(kept)
 }
 
 // lostUpgrade has the stack upgrade of PHP lose the answer of its run —
 // the agent restarted in the middle — after the run upgraded php8.3-redis
 // and php8.4-fpm, as the detached run goes on to do: it answers the run's
-// name, which the panel recorded with the branches before the call.
+// name, which the panel recorded with the branches before the call. The
+// hourly settle comes while the request waits in the agent for its turn —
+// no unit of the run yet —, and leaves the branches alone and recorded:
+// the run is still the job's.
 func lostUpgrade(t *testing.T, f *siteFixture) string {
 	t.Helper()
 	f.installedPHP("8.3")
@@ -216,8 +214,16 @@ func lostUpgrade(t *testing.T, f *siteFixture) string {
 		}
 		run = req.Run
 		kept, _ := f.s.fpmKept(f.ctx)
-		if kept["8.3"] != req.Run || kept["8.4"] != req.Run {
+		if !slices.Equal(kept[req.Run], []string{"8.3", "8.4"}) {
 			t.Errorf("not recorded before the run %s: %v", req.Run, kept)
+		}
+		from := len(f.agent.Calls())
+		f.s.settleKeptFPM(f.ctx)
+		if got := fpmReloads(f, from); len(got) > 0 {
+			t.Errorf("reloaded while the run waits for its turn: %v", got)
+		}
+		if kept, _ := f.s.fpmKept(f.ctx); !slices.Equal(kept[req.Run], []string{"8.3", "8.4"}) {
+			t.Errorf("cleared while the run waits for its turn: %v", kept)
 		}
 		f.agent.SetPackageVersion("php8.3-redis", "6.3.0-2")
 		f.agent.SetPackageVersion("php8.4-fpm", "8.4.28-1")
@@ -274,7 +280,19 @@ func TestKeptBranchesAreReloadedOnceTheLostRunIsOver(t *testing.T) {
 		t.Errorf("left to settle while the run goes on: %v", kept)
 	}
 
+	// A status that does not answer decides nothing either.
 	f.agent.SetActiveState(unit, "")
+	f.agent.ServiceFails[unit+" status"] = "Failed to connect to bus"
+	from = len(f.agent.Calls())
+	f.s.settleKeptFPM(f.ctx)
+	delete(f.agent.ServiceFails, unit+" status")
+	if got := fpmReloads(f, from); len(got) > 0 {
+		t.Errorf("reloaded with the run's status unknown: %v", got)
+	}
+	if kept := keptBranches(f); !slices.Equal(kept, []string{"8.3", "8.4"}) {
+		t.Errorf("left to settle with the run's status unknown: %v", kept)
+	}
+
 	f.agent.CheckFails = map[string]string{"/usr/sbin/php-fpm8.4": "ERROR: failed to open configuration file"}
 	from = len(f.agent.Calls())
 	f.s.settleKeptFPM(f.ctx)
@@ -298,21 +316,104 @@ func TestKeptBranchesAreReloadedOnceTheLostRunIsOver(t *testing.T) {
 	}
 }
 
-// The record names each branch with the run that kept it last: the end of
-// an earlier run clears none a later one keeps now, whose own end is still
+// The record keeps each run with its own branches: the end of one run
+// clears none of another's, earlier or later, whose own end may still be
 // to come; an empty record is no setting.
-func TestFPMKeptRecordKeepsALaterRun(t *testing.T) {
+func TestFPMKeptRecordKeepsEveryRun(t *testing.T) {
 	f := newSiteFixture(t)
 	first, second := agent.NewPkgRun(), agent.NewPkgRun()
-	f.s.fpmKeptBegin(f.ctx, first, []string{"8.3", "8.4"})
-	f.s.fpmKeptBegin(f.ctx, second, []string{"8.4"})
+	f.s.fpmKeptBegin(f.ctx, first, []string{"8.4", "8.3"})()
+	f.s.fpmKeptBegin(f.ctx, second, []string{"8.4"})()
+	f.s.fpmKeptDone(f.ctx, second, "8.4")
+	if kept, _ := f.s.fpmKept(f.ctx); len(kept) != 1 || !slices.Equal(kept[first], []string{"8.3", "8.4"}) {
+		t.Fatalf("after the later run's end: %v", kept)
+	}
+	f.s.fpmKeptBegin(f.ctx, second, []string{"8.4"})()
 	f.s.fpmKeptDone(f.ctx, first, "8.3", "8.4")
-	if kept, _ := f.s.fpmKept(f.ctx); len(kept) != 1 || kept["8.4"] != second {
-		t.Fatalf("after the first run's end: %v", kept)
+	if kept, _ := f.s.fpmKept(f.ctx); len(kept) != 1 || !slices.Equal(kept[second], []string{"8.4"}) {
+		t.Fatalf("after the earlier run's end: %v", kept)
 	}
 	f.s.fpmKeptDone(f.ctx, second, "8.4")
 	if _, err := f.db.GetSetting(f.ctx, settingFPMKept); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("an empty record stays: %v", err)
+	}
+}
+
+// A later run that keeps a branch an earlier one, whose answer was lost,
+// still goes on with: the agent runs it after that one, and the settle
+// reloads nothing while either goes on — not while the later request waits
+// in the agent for its turn with no unit yet, nor after it answered and
+// was settled, while the earlier run still goes on —, then every branch
+// once both are over.
+func TestKeptBranchesWaitForEveryRun(t *testing.T) {
+	f := newSiteFixture(t)
+	first := lostUpgrade(t, f)
+	unit := agent.PkgRunUnit(first)
+	f.agent.SetActiveState(unit, "active")
+	f.agent.DirEntries["/etc/php/8.4/mods-available"] = []string{"opcache.ini"}
+	f.agent.DirEntries["/etc/php/8.4/fpm/conf.d"] = []string{"10-opcache.ini"}
+	var later string
+	f.agent.SetBefore(func(p string, body []byte) {
+		var req agent.PkgRequest
+		if p != "/v1/pkg" || json.Unmarshal(body, &req) != nil || req.Action != "install" {
+			return
+		}
+		later = req.Run
+		from := len(f.agent.Calls())
+		f.s.settleKeptFPM(f.ctx)
+		if got := fpmReloads(f, from); len(got) > 0 {
+			t.Errorf("reloaded while the earlier run goes on and the later one waits for it: %v", got)
+		}
+		if kept, _ := f.s.fpmKept(f.ctx); !slices.Equal(kept[first], []string{"8.3", "8.4"}) || !slices.Equal(kept[req.Run], []string{"8.4"}) {
+			t.Errorf("the record while both runs go on: %v", kept)
+		}
+	})
+	f.call(http.MethodPost, "/php/versions/8.4/extensions", map[string]any{"name": "memcache", "enabled": true}, http.StatusOK, nil)
+	f.agent.SetBefore(nil)
+	if later == "" || later == first {
+		t.Fatalf("the extension's run: %q", later)
+	}
+	if kept, _ := f.s.fpmKept(f.ctx); len(kept) != 1 || !slices.Equal(kept[first], []string{"8.3", "8.4"}) {
+		t.Fatalf("after the later run was settled: %v", kept)
+	}
+
+	// A later run this process no longer holds and whose unit is gone —
+	// its request cancelled in the agent before its turn, the API
+	// restarted — is no reason to reload either.
+	f.s.fpmKeptBegin(f.ctx, agent.NewPkgRun(), []string{"8.4"})()
+	from := len(f.agent.Calls())
+	f.s.settleKeptFPM(f.ctx)
+	if got := fpmReloads(f, from); len(got) > 0 {
+		t.Errorf("reloaded while the earlier run goes on: %v", got)
+	}
+	if kept := keptBranches(f); !slices.Equal(kept, []string{"8.3", "8.4"}) {
+		t.Errorf("left to settle while the earlier run goes on: %v", kept)
+	}
+
+	f.agent.SetActiveState(unit, "")
+	from = len(f.agent.Calls())
+	f.s.settleKeptFPM(f.ctx)
+	if got := fpmReloads(f, from); !slices.Equal(got, []string{"8.3", "8.4"}) {
+		t.Errorf("reloaded once every run was over: %v", got)
+	}
+	if _, err := f.db.GetSetting(f.ctx, settingFPMKept); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("left to settle: %v", err)
+	}
+
+	// Nor while a run that keeps another branch goes on: the agent runs
+	// them one after another, and the record cannot tell which of them
+	// replaces what.
+	other, mine := agent.NewPkgRun(), agent.NewPkgRun()
+	f.s.fpmKeptBegin(f.ctx, other, []string{"8.3"})()
+	f.s.fpmKeptBegin(f.ctx, mine, []string{"8.4"})()
+	f.agent.SetActiveState(agent.PkgRunUnit(other), "activating")
+	from = len(f.agent.Calls())
+	f.s.settleKeptFPM(f.ctx)
+	if got := fpmReloads(f, from); len(got) > 0 {
+		t.Errorf("reloaded while a run of another branch goes on: %v", got)
+	}
+	if kept := keptBranches(f); !slices.Equal(kept, []string{"8.3", "8.4"}) {
+		t.Errorf("left to settle while a run of another branch goes on: %v", kept)
 	}
 }
 
@@ -493,6 +594,17 @@ func TestPHPExtensionInstallThatFailedReloadsWhatWentIn(t *testing.T) {
 				f.agent.SetBefore(func(p string, body []byte) {
 					var req agent.PkgRequest
 					if p == "/v1/pkg" && json.Unmarshal(body, &req) == nil && req.Action == "install" {
+						// The hourly settle while the request waits in
+						// the agent, no unit of its run yet: the run is
+						// still the request's.
+						from := len(f.agent.Calls())
+						f.s.settleKeptFPM(f.ctx)
+						if got := fpmReloads(f, from); len(got) > 0 {
+							t.Errorf("reloaded while the run waits for its turn: %v", got)
+						}
+						if kept, _ := f.s.fpmKept(f.ctx); !slices.Equal(kept[req.Run], []string{"8.4"}) {
+							t.Errorf("the record while the run waits for its turn: %v", kept)
+						}
 						panic(http.ErrAbortHandler)
 					}
 				})

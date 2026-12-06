@@ -484,11 +484,14 @@ func (s *Server) registerPHPExtensions() {
 			// The branch is recorded before the run: should its answer be
 			// lost — the agent or the API restarted in the middle —, the
 			// panel reloads the branch once the run is over
-			// (settleKeptFPM).
+			// (settleKeptFPM). Until this request is through with the
+			// run, its reload below included, no settle reloads the
+			// branch.
 			ctx = context.WithoutCancel(ctx)
 			keep := s.keepFPM(in.Version)
 			run := agent.NewPkgRun()
-			s.fpmKeptBegin(ctx, run, keep)
+			release := s.fpmKeptBegin(ctx, run, keep)
+			defer release()
 			if _, err := s.agent.PkgKeepingFPMAs(ctx, run, "install", keep, ext.Package); err != nil {
 				return nil, huma.Error502BadGateway(s.extInstallFailed(ctx, layout, ext.Package, keep, run, err))
 			}

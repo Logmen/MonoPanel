@@ -633,8 +633,11 @@ func (s *Server) upgradeAndSettle(ctx context.Context, jc *jobs.Context, comp st
 			}
 			keep = s.keepFPM(keep...)
 		}
+		// The run is this job's until it returns, its branches settled or
+		// left to settleKeptFPM: no settle reloads them meanwhile.
 		pkgRun = agent.NewPkgRun()
-		s.fpmKeptBegin(ctx, pkgRun, keep)
+		release := s.fpmKeptBegin(ctx, pkgRun, keep)
+		defer release()
 		res, err := s.agent.PkgKeepingFPMAs(ctx, pkgRun, "upgrade", keep, pkgs...)
 		if err != nil {
 			return s.upgradeRunFailed(ctx, jc, ts, st, before, pkgs, keep, pkgRun, err)

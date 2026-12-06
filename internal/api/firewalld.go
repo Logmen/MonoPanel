@@ -187,7 +187,10 @@ const settingMailFirewalldAdopted = "mail.firewalld_adopted"
 // same rule (adoptMailFirewalldLocked): a switch of listen, which would
 // close by a record not written yet, and an install of mail, which would
 // write a record of its own openings alone; a switch that a request starts
-// meanwhile waits for this one (mailListenMoveMu).
+// meanwhile waits for this one (mailListenMoveMu). A change of the mail
+// settings that sets listen, POP3 or port 25 adopts before it is saved, by
+// the ports the mail opened until then: a switch to localhost only that
+// turns POP3 off as well would leave 110 and 995 out of the record.
 func (s *Server) adoptMailFirewalld(ctx context.Context) {
 	if v, _ := s.db.GetSetting(ctx, settingMailFirewalldAdopted); v != "" {
 		return

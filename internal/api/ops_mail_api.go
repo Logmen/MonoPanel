@@ -212,6 +212,16 @@ func (s *Server) registerMail() {
 			}
 		}
 		renamed, since := false, time.Now()
+		// A change of the mail ports' set before the start-up refresh got
+		// to the adoption of an earlier version's openings in firewalld
+		// has it decided first, by the mail as it is before the change
+		// (adoptMailFirewalld): the adoption goes by the ports this mail
+		// opens, and after a switch to localhost only that turns POP3 or
+		// port 25 off as well, theirs would stay out of the record the
+		// switch closes by, open for good.
+		if b.Listen != "" || b.POP3 != nil || b.Port25 != nil {
+			s.adoptMailFirewalld(ctx)
+		}
 		// Localhost only while mail is received here would strand it: the
 		// answer names what is in the way (changeMailListen).
 		c, err := s.changeMailListen(ctx, b.Listen, func(cur *mailConfig) {
