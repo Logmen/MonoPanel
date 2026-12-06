@@ -186,6 +186,9 @@ func TestPHPExtensionModuleStillMissing(t *testing.T) {
 	if act := f.agent.UnitAction("php8.4-fpm.service"); act != "reload-or-restart" {
 		t.Errorf("the branch is reloaded after the run that kept it: %q", act)
 	}
+	if kept := keptBranches(f); len(kept) > 0 {
+		t.Errorf("left to settle after the reload: %v", kept)
+	}
 
 	// Switched on as well, a module a typical site needs fails the doctor.
 	f.agent.DirEntries["/etc/php/8.4/fpm/conf.d"] = []string{"10-opcache.ini", "20-mysqli.ini"}

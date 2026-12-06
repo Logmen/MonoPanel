@@ -42,6 +42,9 @@ import (
 // pkgUnitPrefix names the runs' units: monopanel-pkg-<run>.service.
 const pkgUnitPrefix = "monopanel-pkg-"
 
+// PkgUnitPrefix is pkgUnitPrefix, for the agent's doubles.
+const PkgUnitPrefix = pkgUnitPrefix
+
 // pkgUnitPattern matches the units of all runs.
 const pkgUnitPattern = pkgUnitPrefix + "*.service"
 
@@ -84,6 +87,14 @@ func newRunID() string {
 
 // pkgUnit is the unit of the run.
 func pkgUnit(run string) string { return pkgUnitPrefix + run + ".service" }
+
+// NewPkgRun names a run of the package manager for a caller that must find
+// it again (Client.PkgKeepingFPMAs).
+func NewPkgRun() string { return newRunID() }
+
+// PkgRunUnit is the unit of a run NewPkgRun named, whose status (Service)
+// tells whether the run still goes on.
+func PkgRunUnit(run string) string { return pkgUnit(run) }
 
 // pkgChanges tells the actions of /v1/pkg that change the system and run in
 // a unit of their own; query, available and candidates only read, as the

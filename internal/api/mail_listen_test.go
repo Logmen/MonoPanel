@@ -910,6 +910,288 @@ func TestMailFirewalldAdoptionWaitsOnFailedQuery(t *testing.T) {
 	}
 }
 
+// earlierMailFirewalld is what an earlier version left of mail in
+// firewalld: the ports it opened, no record of them, no adoption.
+func earlierMailFirewalld(t *testing.T, f *siteFixture, running bool, ports ...string) *fakeFirewalld {
+	t.Helper()
+	fw := newFakeFirewalld(running, ports...)
+	f.agent.ToolHook = fw.hook
+	for _, k := range []string{settingMailFirewalld, settingMailFirewalldAdopted} {
+		if err := f.db.DeleteSetting(f.ctx, k); err != nil && !errors.Is(err, store.ErrNotFound) {
+			t.Fatal(err)
+		}
+	}
+	return fw
+}
+
+// A switch to localhost only right after the update, before the start-up
+// refresh got to the adoption: the switch adopts first, so the ports the
+// earlier version opened close with it — rather than stay out of a record
+// it closes by, then be adopted as open with nothing left to close them.
+// The adoption the start-up refresh comes to after it, and the next start,
+// change nothing.
+func TestMailFirewalldSwitchBeforeTheAdoption(t *testing.T) {
+	f := mailListenFixture(t)
+	earlier := []string{"25/tcp", "587/tcp", "465/tcp", "143/tcp", "993/tcp", "4190/tcp"}
+	fw := earlierMailFirewalld(t, f, true, append([]string{"22/tcp"}, earlier...)...)
+
+	if status, raw := f.putListen("local"); status != http.StatusOK {
+		t.Fatalf("PUT listen local: %d %s", status, raw)
+	}
+	closed := func(when string) {
+		t.Helper()
+		for _, p := range earlier {
+			if rt, perm := fw.state(p); rt || perm {
+				t.Errorf("%s: %s stays open (runtime %v, permanent %v)", when, p, rt, perm)
+			}
+		}
+		if rt, perm := fw.state("22/tcp"); !rt || !perm {
+			t.Errorf("%s: SSH's port was closed", when)
+		}
+		if own := f.s.mailFirewalldPorts(f.ctx); len(own) != 0 {
+			t.Errorf("%s: a record of ports closed: %v", when, own)
+		}
+		if c := f.s.loadMailConfig(f.ctx); !c.local() || c.ListenPending {
+			t.Errorf("%s: %+v", when, c)
+		}
+	}
+	closed("after the switch")
+	if v, _ := f.db.GetSetting(f.ctx, settingMailFirewalldAdopted); v == "" {
+		t.Error("the switch did not mark the adoption done")
+	}
+
+	tools := len(f.agent.Tools())
+	f.s.adoptMailFirewalld(f.ctx)
+	f.s.startupRefresh(f.ctx)
+	closed("after the start-up refresh")
+	for _, c := range firewallCalls(f, tools) {
+		if strings.Contains(c, "--add-port") || strings.Contains(c, "--remove-port") {
+			t.Errorf("a start after the switch changed firewalld: %s", c)
+		}
+	}
+}
+
+// The same switch turning POP3 and port 25 off in the one request: the
+// adoption goes by the mail as it was before the request, which opened
+// 110, 995 and 25 as well, so they close with the rest — rather than stay
+// out of the record, open on localhost only for good.
+func TestMailFirewalldSwitchBeforeTheAdoptionTurningPortsOff(t *testing.T) {
+	f := mailListenFixture(t)
+	if _, err := f.s.changeMailConfig(f.ctx, func(c *mailConfig) { c.POP3, c.Port25 = true, true }); err != nil {
+		t.Fatal(err)
+	}
+	earlier := []string{"25/tcp", "110/tcp", "143/tcp", "465/tcp", "587/tcp", "993/tcp", "995/tcp", "4190/tcp"}
+	fw := earlierMailFirewalld(t, f, true, append([]string{"22/tcp"}, earlier...)...)
+	status, raw, err := f.send(http.MethodPut, "/mail/settings", map[string]any{"listen": "local", "pop3": false, "port25": false})
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("PUT listen local, POP3 and port 25 off: %d %s %v", status, raw, err)
+	}
+	closed := func(when string) {
+		t.Helper()
+		for _, p := range earlier {
+			if rt, perm := fw.state(p); rt || perm {
+				t.Errorf("%s: %s stays open (runtime %v, permanent %v)", when, p, rt, perm)
+			}
+		}
+		if rt, perm := fw.state("22/tcp"); !rt || !perm {
+			t.Errorf("%s: SSH's port was closed", when)
+		}
+		if own := f.s.mailFirewalldPorts(f.ctx); len(own) != 0 {
+			t.Errorf("%s: a record of ports closed: %v", when, own)
+		}
+	}
+	closed("after the switch")
+	if c := f.s.loadMailConfig(f.ctx); !c.local() || c.ListenPending || c.POP3 || c.Port25 {
+		t.Errorf("after the switch: %+v", c)
+	}
+	f.s.startupRefresh(f.ctx)
+	closed("after the start-up refresh")
+
+	// Public, a change that turns POP3 off before the adoption leaves its
+	// ports the panel's all the same: the next switch closes them.
+	g := mailListenFixture(t)
+	if _, err := g.s.changeMailConfig(g.ctx, func(c *mailConfig) { c.POP3 = true }); err != nil {
+		t.Fatal(err)
+	}
+	earlierMailFirewalld(t, g, true, "22/tcp", "587/tcp", "110/tcp", "995/tcp")
+	if status, raw, err := g.send(http.MethodPut, "/mail/settings", map[string]any{"pop3": false}); err != nil || status != http.StatusOK {
+		t.Fatalf("PUT POP3 off: %d %s %v", status, raw, err)
+	}
+	own := g.s.mailFirewalldPorts(g.ctx)
+	slices.Sort(own)
+	if want := []string{"110/tcp", "587/tcp", "995/tcp"}; !slices.Equal(own, want) {
+		t.Errorf("adopted %v, want %v", own, want)
+	}
+}
+
+// A switch to localhost only that is left pending — firewalld did not run
+// when it was asked for, and postfix did not start again on it — finds the
+// earlier version's ports adopted at the next start, open: the daemons may
+// still listen outside, and the switch, once mp mail apply finishes it,
+// closes them itself (mailFirewalldFollow), as it does with a record.
+func TestMailFirewalldAdoptionLeavesAPendingSwitchItsClose(t *testing.T) {
+	f := mailListenFixture(t)
+	earlier := []string{"25/tcp", "587/tcp", "993/tcp"}
+	fw := earlierMailFirewalld(t, f, false, append([]string{"22/tcp"}, earlier...)...)
+	f.agent.ServiceFails[postfixService+" restart"] = "Job for postfix.service failed"
+	status, raw := f.putListen("local")
+	delete(f.agent.ServiceFails, postfixService+" restart")
+	if status != http.StatusBadGateway || !strings.Contains(raw, "mp mail apply finishes the switch") {
+		t.Fatalf("PUT listen local, postfix failing: %d %s", status, raw)
+	}
+	if c := f.s.loadMailConfig(f.ctx); !c.local() || !c.ListenPending {
+		t.Fatalf("the switch is not pending: %+v", c)
+	}
+	fw.mu.Lock()
+	fw.running = true
+	fw.mu.Unlock()
+	f.s.adoptMailFirewalld(f.ctx)
+	for _, p := range earlier {
+		if rt, perm := fw.state(p); !rt || !perm {
+			t.Errorf("the adoption closed %s before the pending switch moved the daemons", p)
+		}
+	}
+	own := f.s.mailFirewalldPorts(f.ctx)
+	slices.Sort(own)
+	if want := []string{"25/tcp", "587/tcp", "993/tcp"}; !slices.Equal(own, want) {
+		t.Fatalf("adopted %v, want %v", own, want)
+	}
+
+	var ref struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodPost, "/mail/apply", nil, http.StatusAccepted, &ref)
+	if job := f.waitJob(ref.JobID); job.Status != store.JobDone {
+		t.Fatalf("mail apply: %s %s", job.Status, job.Error)
+	}
+	for _, p := range earlier {
+		if rt, perm := fw.state(p); rt || perm {
+			t.Errorf("%s stays open after the switch finished", p)
+		}
+	}
+	if own := f.s.mailFirewalldPorts(f.ctx); len(own) != 0 {
+		t.Errorf("a record of ports closed: %v", own)
+	}
+	if c := f.s.loadMailConfig(f.ctx); !c.local() || c.ListenPending {
+		t.Errorf("after mp mail apply: %+v", c)
+	}
+}
+
+// A switch to localhost only while firewalld did not run cannot adopt: it
+// settles with nothing to close. The adoption at a start where firewalld
+// runs finds mail on localhost only, nothing pending, and closes what it
+// adopts right away: no switch is left to do it.
+func TestMailFirewalldAdoptionOnLocalCloses(t *testing.T) {
+	f := mailListenFixture(t)
+	earlier := []string{"25/tcp", "587/tcp", "993/tcp"}
+	fw := earlierMailFirewalld(t, f, false, append([]string{"22/tcp"}, earlier...)...)
+	if status, raw := f.putListen("local"); status != http.StatusOK {
+		t.Fatalf("PUT listen local: %d %s", status, raw)
+	}
+	if c := f.s.loadMailConfig(f.ctx); !c.local() || c.ListenPending {
+		t.Fatalf("the switch without firewalld: %+v", c)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingMailFirewalldAdopted); v != "" {
+		t.Fatalf("adopted without firewalld: %q", v)
+	}
+	fw.mu.Lock()
+	fw.running = true
+	fw.mu.Unlock()
+	logs := &logBuffer{}
+	f.s.log = slog.New(slog.NewTextHandler(logs, nil))
+	f.s.adoptMailFirewalld(f.ctx)
+	for _, p := range earlier {
+		if rt, perm := fw.state(p); rt || perm {
+			t.Errorf("the adopted %s stays open on localhost only (runtime %v, permanent %v)", p, rt, perm)
+		}
+	}
+	if rt, perm := fw.state("22/tcp"); !rt || !perm {
+		t.Error("SSH's port was closed")
+	}
+	if own := f.s.mailFirewalldPorts(f.ctx); len(own) != 0 {
+		t.Errorf("a record of ports closed: %v", own)
+	}
+	if v, _ := f.db.GetSetting(f.ctx, settingMailFirewalldAdopted); v == "" {
+		t.Error("not marked done")
+	}
+	if !strings.Contains(logs.String(), "firewalld: closed 587/tcp 993/tcp 25/tcp, mail listens on localhost only") {
+		t.Errorf("the closing is not logged:\n%s", logs.String())
+	}
+
+	// Public, the adoption closes nothing: the ports are the panel's for
+	// the next switch.
+	g := mailListenFixture(t)
+	gw := earlierMailFirewalld(t, g, true, "22/tcp", "587/tcp")
+	g.s.adoptMailFirewalld(g.ctx)
+	if rt, perm := gw.state("587/tcp"); !rt || !perm {
+		t.Error("the adoption closed a port of mail on every address")
+	}
+	if own := g.s.mailFirewalldPorts(g.ctx); !slices.Equal(own, []string{"587/tcp"}) {
+		t.Errorf("adopted %v", own)
+	}
+}
+
+// An install of mail before the start-up refresh got to the adoption
+// decides it first, by the panel's mail as it was before the install: a
+// first install adopts nothing — every mail port open is the
+// administrator's, even with the install opening none of its own (no
+// record) —, and an install again over an earlier version's mail adopts
+// what that one opened before it adds and records its own.
+func TestMailFirewalldInstallBeforeTheAdoption(t *testing.T) {
+	all := []string{"22/tcp", "25/tcp", "110/tcp", "143/tcp", "465/tcp", "587/tcp", "993/tcp", "995/tcp", "4190/tcp"}
+	t.Run("first install", func(t *testing.T) {
+		f := newSiteFixture(t)
+		fw := earlierMailFirewalld(t, f, true, all...)
+		f.s.SetPortProbe(func(int, bool) (bool, string) { return true, "220 mail.example.com ESMTP" })
+		if job := f.installMail(map[string]any{"hostname": "mail.example.com"}); job.Status != store.JobDone {
+			t.Fatalf("install: %s %s", job.Status, job.Error)
+		}
+		if own := f.s.mailFirewalldPorts(f.ctx); len(own) != 0 {
+			t.Errorf("the administrator's ports recorded as the panel's: %v", own)
+		}
+		if v, _ := f.db.GetSetting(f.ctx, settingMailFirewalldAdopted); v == "" {
+			t.Error("the install did not decide the adoption")
+		}
+		f.s.adoptMailFirewalld(f.ctx)
+		if own := f.s.mailFirewalldPorts(f.ctx); len(own) != 0 {
+			t.Errorf("the start-up refresh after the install adopted %v", own)
+		}
+		f.s.loopback6 = func() bool { return true }
+		if status, raw := f.putListen("local"); status != http.StatusOK {
+			t.Fatalf("PUT listen local: %d %s", status, raw)
+		}
+		for _, p := range all {
+			if rt, perm := fw.state(p); !rt || !perm {
+				t.Errorf("the administrator's %s was closed", p)
+			}
+		}
+	})
+	t.Run("install again", func(t *testing.T) {
+		f := mailListenFixture(t)
+		if _, err := f.s.changeMailConfig(f.ctx, func(c *mailConfig) { c.POP3 = false }); err != nil {
+			t.Fatal(err)
+		}
+		earlier := []string{"25/tcp", "143/tcp", "465/tcp", "587/tcp", "993/tcp", "4190/tcp"}
+		fw := earlierMailFirewalld(t, f, true, append([]string{"22/tcp"}, earlier...)...)
+		if job := f.installMail(map[string]any{"pop3": true}); job.Status != store.JobDone {
+			t.Fatalf("install again: %s %s", job.Status, job.Error)
+		}
+		own := f.s.mailFirewalldPorts(f.ctx)
+		slices.Sort(own)
+		if want := []string{"110/tcp", "143/tcp", "25/tcp", "4190/tcp", "465/tcp", "587/tcp", "993/tcp", "995/tcp"}; !slices.Equal(own, want) {
+			t.Fatalf("recorded %v, want %v", own, want)
+		}
+		if status, raw := f.putListen("local"); status != http.StatusOK {
+			t.Fatalf("PUT listen local: %d %s", status, raw)
+		}
+		for _, p := range own {
+			if rt, perm := fw.state(p); rt || perm {
+				t.Errorf("%s stays open on localhost only", p)
+			}
+		}
+	})
+}
+
 // mp mail install --listen local: the ports answer on the loopback alone,
 // and the install passes; dovecot starts again on the panel's
 // configuration, firewalld opens no mail port, and the settings say local.

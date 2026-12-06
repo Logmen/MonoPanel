@@ -889,6 +889,16 @@ func (a *Agent) respond(path string, body []byte) any {
 		if strings.Contains(unit, "@") {
 			return a.instanceService(unit, req.Action)
 		}
+		// Like systemd: a run of the package manager's transient unit is
+		// gone once it ended, unless a test says it still goes on
+		// (ActiveState).
+		if strings.HasPrefix(unit, agent.PkgUnitPrefix) {
+			st := systemd.Status{Unit: unit, LoadState: "not-found", ActiveState: "inactive", SubState: "dead"}
+			if v, ok := a.ActiveState[unit]; ok {
+				st.LoadState, st.ActiveState, st.SubState = "loaded", v, "start"
+			}
+			return agent.ServiceResponse{Status: st}
+		}
 		if (unit == mailpolicy.SocketUnitUnix || unit == mailpolicy.SocketUnitInet) && a.MailPolicyGone {
 			switch {
 			case req.Action == "restart" && a.units[mailpolicy.Unit] != "stop":

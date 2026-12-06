@@ -134,9 +134,18 @@ func (c *Client) PkgKeepingFPM(ctx context.Context, action string, keepFPM []str
 	return c.pkg(ctx, &PkgRequest{Action: action, Packages: packages, KeepFPM: keepFPM})
 }
 
+// PkgKeepingFPMAs is PkgKeepingFPM in the run the caller named (NewPkgRun):
+// a caller that keeps a php-fpm running through the run records the name
+// before the call, so that when the answer is lost — the agent or the
+// caller restarted in the middle — it can still tell by the run's unit
+// (PkgRunUnit) when the run is over, and reload the branch then.
+func (c *Client) PkgKeepingFPMAs(ctx context.Context, run, action string, keepFPM []string, packages ...string) (*PkgResponse, error) {
+	return c.pkg(ctx, &PkgRequest{Action: action, Packages: packages, KeepFPM: keepFPM, Run: run})
+}
+
 func (c *Client) pkg(ctx context.Context, req *PkgRequest) (*PkgResponse, error) {
 	action, packages := req.Action, req.Packages
-	if pkgChanges(action) {
+	if pkgChanges(action) && req.Run == "" {
 		req.Run = newRunID()
 	}
 	var r PkgResponse

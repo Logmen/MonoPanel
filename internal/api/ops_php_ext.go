@@ -451,6 +451,10 @@ func (s *Server) registerPHPExtensions() {
 				return nil, huma.Error409Conflict("PHP sessions of " + strings.Join(using, ", ") + " depend on redis: switch them to files first (mp site set <domain> --sessions files)")
 			}
 		}
+		// The run that installs the extension's package, when it keeps the
+		// branch's php-fpm running (settingFPMKept): cleared once the
+		// reload below has loaded what it put in place.
+		var keptRun string
 		switch {
 		case ext.Installed:
 		case !in.Body.Enabled && ext.Enabled:
@@ -477,14 +481,26 @@ func (s *Server) registerPHPExtensions() {
 			// meanwhile — apt may wait minutes for the lock of an
 			// unattended upgrade —: an extension its package enabled and
 			// nothing loaded would pass for one that is on.
+			// The branch is recorded before the run: should its answer be
+			// lost — the agent or the API restarted in the middle —, the
+			// panel reloads the branch once the run is over
+			// (settleKeptFPM). Until this request is through with the
+			// run, its reload below included, no settle reloads the
+			// branch.
 			ctx = context.WithoutCancel(ctx)
 			keep := s.keepFPM(in.Version)
-			if _, err := s.agent.PkgKeepingFPM(ctx, "install", keep, ext.Package); err != nil {
-				return nil, huma.Error502BadGateway(s.extInstallFailed(ctx, layout, ext.Package, keep, err))
+			run := agent.NewPkgRun()
+			release := s.fpmKeptBegin(ctx, run, keep)
+			defer release()
+			if _, err := s.agent.PkgKeepingFPMAs(ctx, run, "install", keep, ext.Package); err != nil {
+				return nil, huma.Error502BadGateway(s.extInstallFailed(ctx, layout, ext.Package, keep, run, err))
+			}
+			if len(keep) > 0 {
+				keptRun = run
 			}
 			s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "php.extension.install", Target: in.Version + ":" + in.Body.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"package": ext.Package}})
 			if ext.Missing != "" {
-				if msg := s.moduleStillMissing(ctx, layout, ext); msg != "" {
+				if msg := s.moduleStillMissing(ctx, layout, ext, keptRun); msg != "" {
 					return nil, huma.Error422UnprocessableEntity(msg)
 				}
 			}
@@ -517,6 +533,7 @@ func (s *Server) registerPHPExtensions() {
 		if _, err := s.guardedService(ctx, s.infof, layout.FPMService, "reload-or-restart"); err != nil {
 			return nil, huma.Error502BadGateway(err.Error())
 		}
+		s.fpmKeptDone(ctx, keptRun, in.Version)
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "php.extension", Target: in.Version + ":" + in.Body.Name,
 			IP: requestInfo(ctx).IP, Details: map[string]any{"enabled": in.Body.Enabled}})
 
@@ -545,8 +562,9 @@ func missingModuleRefusal(layout *osprofile.PHPLayout, ext *apitypes.PHPExtensio
 // not ship that module — the extension is not switched on, and the message
 // says how to put the file back. The branch is reloaded all the same: the
 // run kept its php-fpm running (keepFPM), and what else the package brought
-// and enabled loads with the reload, as with its restart before.
-func (s *Server) moduleStillMissing(ctx context.Context, layout *osprofile.PHPLayout, ext *apitypes.PHPExtension) string {
+// and enabled loads with the reload, as with its restart before; the
+// branch's record of that run (keptRun, settingFPMKept) goes with it.
+func (s *Server) moduleStillMissing(ctx context.Context, layout *osprofile.PHPLayout, ext *apitypes.PHPExtension, keptRun string) string {
 	mods, err := s.phpModules(ctx, layout.Version)
 	if err != nil {
 		return ""
@@ -562,6 +580,8 @@ func (s *Server) moduleStillMissing(ctx context.Context, layout *osprofile.PHPLa
 		msg := fmt.Sprintf("%s is installed, and the module of %s, %s, is still not there: the extension stays as it was. When the package was installed before, its files were removed since: %s puts them back", ext.Package, ext.Name, m.Missing, reinstall)
 		if _, rerr := s.guardedService(ctx, s.infof, layout.FPMService, "reload-or-restart"); rerr != nil {
 			msg += fmt.Sprintf("; the reload of %s after the install failed: %v", layout.FPMService, rerr)
+		} else {
+			s.fpmKeptDone(ctx, keptRun, layout.Version)
 		}
 		return msg
 	}
@@ -573,18 +593,31 @@ func (s *Server) moduleStillMissing(ctx context.Context, layout *osprofile.PHPLa
 // package went in — on another package it brought, in a trigger — leaves
 // the extension enabled by the package's scripts and loaded by nothing: the
 // branch is reloaded all the same, as the package's restart did before.
-// Whether the run is over the agent's answer tells (pkgRunOver).
-func (s *Server) extInstallFailed(ctx context.Context, layout *osprofile.PHPLayout, pkg string, keep []string, err error) string {
+// Whether the run is over the agent's answer tells (pkgRunOver): one the
+// agent did not answer may go on still, and the branch, recorded before
+// the run (settingFPMKept), is reloaded once it is over (settleKeptFPM).
+func (s *Server) extInstallFailed(ctx context.Context, layout *osprofile.PHPLayout, pkg string, keep []string, run string, err error) string {
 	msg := fmt.Sprintf("install %s: %v", pkg, err)
-	if len(keep) == 0 || !pkgRunOver(err) {
+	switch {
+	case len(keep) == 0:
 		return msg
+	case !pkgRunOver(err):
+		return fmt.Sprintf("%s; the run may go on still (journalctl -u %s): PHP %s's php-fpm, which it keeps running, is reloaded once it is over (within the hour, or at the panel's next start)", msg, agent.PkgRunUnit(run), layout.Version)
 	}
-	if q, qerr := s.agent.Pkg(ctx, "query", pkg); qerr != nil || q.Installed[pkg] == "" {
+	q, qerr := s.agent.Pkg(ctx, "query", pkg)
+	switch {
+	case qerr != nil:
+		// Whether it went in is not known: the record stays, and the
+		// branch is reloaded later, which lets the requests finish.
+		return msg
+	case q.Installed[pkg] == "":
+		s.fpmKeptDone(ctx, run, layout.Version)
 		return msg
 	}
 	if _, rerr := s.guardedService(ctx, s.infof, layout.FPMService, "reload-or-restart"); rerr != nil {
 		return fmt.Sprintf("%s; %s is installed all the same, and the reload of %s that loads it failed: %v", msg, pkg, layout.FPMService, rerr)
 	}
+	s.fpmKeptDone(ctx, run, layout.Version)
 	return fmt.Sprintf("%s; %s is installed all the same: %s was reloaded, which loads it", msg, pkg, layout.FPMService)
 }
 

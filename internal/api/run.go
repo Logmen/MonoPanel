@@ -363,6 +363,10 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// reload after it lets them finish by itself (guardFPMReload).
 	step(s.refreshFPMControl)
 	step(s.refreshIdlePHPPools)
+	// A branch a run of the package manager kept running whose end the
+	// panel did not see — it or the agent restarted in the middle —, once
+	// the run is over: nothing else loads the modules it put in place.
+	step(s.settleKeptFPM)
 	step(s.refreshSiteLogrotate)
 	// The label rule for the site log tree before anything is made in it,
 	// then the sites switch to it, before the jails list its files.
@@ -444,4 +448,6 @@ func (s *Server) retryMoves(ctx context.Context) {
 	s.refreshMailPolicy(ctx)
 	// So is a render for the host name's place in mydestination.
 	s.followMailHostname(ctx)
+	// A branch whose run of the package manager went on after the start.
+	s.settleKeptFPM(ctx)
 }

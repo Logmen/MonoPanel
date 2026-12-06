@@ -162,6 +162,14 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 			return errors.New(why)
 		}
 	}
+	// The mail ports an earlier version opened in firewalld are decided
+	// before this install opens and records its own (adoptMailFirewalld),
+	// by the panel's mail as it is before the install: a first install
+	// adopts nothing, an install again what the earlier version opened.
+	// Once the install saved its settings, a start-up refresh that came to
+	// the adoption only then would take the administrator's openings for
+	// an earlier version's.
+	s.adoptMailFirewalld(ctx)
 	pkgs, dovecotPkg := s.mailPkgs()
 	c := s.loadMailConfig(ctx)
 	if p.Hostname != "" {
