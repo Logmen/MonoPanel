@@ -197,9 +197,13 @@ deploy() {
 	# A machine just rolled back boots into apt-daily and unattended-upgrades
 	# with months of updates (their timers missed their time): the panel's
 	# package runs wait ten minutes for the dpkg lock and no longer, which an
-	# old snapshot's unattended-upgrades outlasts. The deploy waits for them
-	# first, as the upgrade stage does (apt_idle).
-	[ "$family" != deb ] || apt_idle "$vm"
+	# old snapshot's unattended-upgrades outlasts. A wait alone right after
+	# the boot is not enough: the timers' catch-up comes seconds to minutes
+	# later (their random delay), after the wait found nothing running. The
+	# deploy stops both timers first, then waits for a run already going
+	# (apt_idle stop): nothing starts in the middle of the matrix or the
+	# stages after it on this VM, which the next reset gives its timers back.
+	[ "$family" != deb ] || apt_idle "$vm" stop
 	# Let's Encrypt allows five certificates per name a week and every reset
 	# would ask for a new one: a certificate issued once is kept here and
 	# put back on the rebuilt VM while it is good for another month.
@@ -454,15 +458,20 @@ upgrade_skip() {
 	return 1
 }
 
-# apt_idle <vm>: wait, up to ten minutes, until apt-daily's runs on a Debian
-# or Ubuntu VM are done (apt-daily.service: apt-get update, which holds the
-# lists lock; apt-daily-upgrade.service: unattended-upgrades, the dpkg
-# lock). Both are oneshot units, active or activating only while they run.
-# One still running then is said, and the caller goes on.
+# apt_idle <vm> [stop]: wait, up to ten minutes, until apt-daily's runs on a
+# Debian or Ubuntu VM are done (apt-daily.service: apt-get update, which
+# holds the lists lock; apt-daily-upgrade.service: unattended-upgrades, the
+# dpkg lock). Both are oneshot units, active or activating only while they
+# run; a start job still queued (apt-daily-upgrade waits for apt-daily)
+# counts as running. With stop, their timers are stopped first, so that no
+# run starts after the wait. One still running then is said, and the caller
+# goes on.
 apt_idle() {
+	[ "${2:-}" != stop ] || ssh -n "$1" 'systemctl stop apt-daily.timer apt-daily-upgrade.timer' || true
 	# shellcheck disable=SC2016 # expanded on the machine
 	ssh -n "$1" 'for i in $(seq 120); do
 		busy=$(systemctl is-active apt-daily.service apt-daily-upgrade.service 2>/dev/null | grep -cxE "active|activating|deactivating")
+		[ "$busy" != 0 ] || ! systemctl list-jobs --no-legend 2>/dev/null | grep -qE "apt-daily(-upgrade)?\.service" || busy=1
 		if [ "$busy" = 0 ]; then
 			[ "$i" = 1 ] || echo "apt-daily done after $(((i - 1) * 5)) s" >&2
 			exit 0
