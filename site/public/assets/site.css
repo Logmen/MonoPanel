@@ -134,7 +134,9 @@ code, pre { font-family: var(--font-mono); }
 
 /* ── Компоненты панели ──────────────────────────────────────────────────── */
 .brand { font-family: var(--font-display); letter-spacing: 0.04em; font-weight: 700; }
-.logo-mark { display: grid; place-items: center; background: var(--accent); color: var(--on-accent); font-family: var(--font-sans); font-weight: 700; clip-path: var(--cut-9); }
+.logo-mark { display: block; flex: none; }
+.logo-mark .lm-bg { fill: var(--accent); }
+.logo-mark .lm-fg { fill: var(--on-accent); }
 .page-title { font-family: var(--font-display); text-transform: uppercase; letter-spacing: 0.12em; font-weight: 700; line-height: 1.25; text-shadow: var(--text-glow); }
 
 .btn {
@@ -215,7 +217,7 @@ code, pre { font-family: var(--font-mono); }
 .top { position: sticky; top: 0; z-index: 20; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter: blur(8px); }
 .top .wrap { display: flex; align-items: center; gap: 1.5rem; height: 56px; }
 .logo { display: flex; align-items: center; gap: 0.625rem; text-decoration: none; }
-.logo .logo-mark { width: 32px; height: 32px; font-size: 14px; transition: transform 0.2s var(--ease); }
+.logo .logo-mark { width: 32px; height: 32px; transition: transform 0.2s var(--ease); }
 .logo:hover .logo-mark { transform: rotate(-6deg); }
 .logo .brand { font-size: 15px; }
 .menu { display: none; align-self: stretch; }
@@ -318,7 +320,7 @@ code, pre { font-family: var(--font-mono); }
 /* ── Подвал ─────────────────────────────────────────────────────────────── */
 .foot { margin-top: 5rem; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 70%, transparent); }
 .foot .wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; padding-top: 1.5rem; padding-bottom: 1.5rem; }
-.foot .logo .logo-mark { width: 26px; height: 26px; font-size: 12px; }
+.foot .logo .logo-mark { width: 26px; height: 26px; }
 .foot nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; font-size: 0.8125rem; }
 .foot nav a { color: var(--muted); text-decoration: none; transition: color 0.15s var(--ease); }
 .foot nav a:hover { color: var(--ink); }

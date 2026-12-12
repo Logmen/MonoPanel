@@ -151,7 +151,9 @@ body { background: transparent; }
 .page-title.font-mono { font-weight: 400; }
 .nav-item { font-family: var(--font-display); letter-spacing: 0.04em; border-left: 2px solid transparent; }
 .nav-on { border-left-color: var(--accent); text-shadow: var(--text-glow); background: linear-gradient(90deg, var(--accent-soft), transparent); }
-.logo-mark { color: var(--on-accent); clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 9px, 100% 100%, 9px 100%, 0 calc(100% - 9px)); box-shadow: none; }
+.logo-mark { display: block; flex: none; box-shadow: none; }
+.logo-mark .lm-bg { fill: var(--accent); }
+.logo-mark .lm-fg { fill: var(--on-accent); }
 
 @layer components {
   .btn { @apply inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold tracking-[0.05em] border border-line bg-surface text-accent-ink cursor-pointer select-none transition-[background-color,border-color,box-shadow,transform,color] duration-150 hover:bg-surface-2 hover:border-line-strong active:scale-[.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100; }

@@ -3,6 +3,7 @@
   import { auth, logout, theme, setTheme, type ThemeMode } from '$lib/state.svelte';
   import { t, type MsgKey } from '$lib/i18n/index.svelte';
   import Icon from './Icon.svelte';
+  import LogoMark from './LogoMark.svelte';
 
   // На узких экранах меню выезжает поверх содержимого и закрывается после
   // перехода; на широких это обычная колонка слева.
@@ -30,7 +31,7 @@
          lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:translate-x-0 lg:shadow-none"
 >
   <a href="/" class="flex items-center gap-2.5 mb-6 group">
-    <span class="logo-mark w-8 h-8 bg-accent grid place-items-center font-bold text-sm transition-transform duration-200 group-hover:rotate-[-6deg]">M</span>
+    <LogoMark class="w-8 h-8 transition-transform duration-200 group-hover:rotate-[-6deg]" />
     <span class="brand font-bold text-[15px]">MonoPanel</span>
   </a>
   <nav class="flex flex-col gap-0.5 text-sm">

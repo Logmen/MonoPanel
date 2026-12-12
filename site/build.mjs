@@ -130,6 +130,9 @@ const ORDER = ['install', 'quickstart', 'web-ui', 'features', 'update', 'web-sta
 
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+// Знак MonoPanel: квадрат 32px со срезанными углами и «MP» — тот же рисунок, что в public/favicon.svg
+// и в панели (web/src/lib/components/LogoMark.svelte). Сменился знак — поменять во всех трёх местах.
+const MARK = '<svg class="logo-mark" viewBox="0 0 32 32" aria-hidden="true"><path class="lm-bg" d="M0 0H23L32 9V32H9L0 23Z"/><path class="lm-fg" fill-rule="evenodd" d="M5.59 11.89H8.81L11.13 18.62L13.42 11.89H16.45V21.31H14.4V14.35H14.36L11.98 21.31H10.17L7.72 14.35H7.66V21.31H5.59ZM18.91 11.89H22.68Q24.06 11.89 24.87 12.08Q25.67 12.27 26.04 12.74Q26.41 13.21 26.41 14.06V15.84Q26.41 16.77 26.01 17.29Q25.61 17.81 24.75 18.03Q23.89 18.25 22.42 18.25H21.18V21.31H18.91ZM22.61 16.69Q23.5 16.69 23.86 16.48Q24.22 16.27 24.22 15.77V14.26Q24.22 13.79 23.87 13.65Q23.54 13.5 22.58 13.5H21.18V16.69Z"/></svg>';
 const icon = (name, cls = 'ic') => `<svg class="${cls}" aria-hidden="true"><use href="/assets/icons.svg#i-${name}"/></svg>`;
 const plain = (tokens = []) => tokens.map((t) => (t.tokens ? plain(t.tokens) : (t.text ?? ''))).join('');
 const warnings = [];
@@ -427,7 +430,7 @@ ${alternates(lang, active)}
 ${ld ? jsonLd(ld) + '\n' : ''}<meta name="theme-color" content="#eef3f8" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#05070c" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
-<link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml">
+<link rel="icon" href="/favicon.svg?v=3" type="image/svg+xml">
 <link rel="stylesheet" href="/assets/fonts.css">
 <link rel="stylesheet" href="/assets/site.css">
 <script>try{var t=localStorage.getItem("theme");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t}catch(e){}</script>
@@ -438,7 +441,7 @@ ${ld ? jsonLd(ld) + '\n' : ''}<meta name="theme-color" content="#eef3f8" media="
 <div class="glow"></div>
 <header class="top">
   <div class="wrap">
-    <a class="logo" href="${home}" aria-label="${t.home}"><span class="logo-mark" aria-hidden="true">M</span><span class="brand">MonoPanel</span></a>
+    <a class="logo" href="${home}" aria-label="${t.home}">${MARK}<span class="brand">MonoPanel</span></a>
     <nav class="menu" aria-label="${t.sections}">
       ${[...t.menu.map(([hash, label]) => [home + hash, label]), [docsUrl, t.docs]].map(([href, label]) => `<a class="tab${href === docsUrl ? ' tab-on' : ''}" href="${href}">${label}</a>`).join('\n      ')}
     </nav>
@@ -460,7 +463,7 @@ ${ld ? jsonLd(ld) + '\n' : ''}<meta name="theme-color" content="#eef3f8" media="
 </div>
 <footer class="foot">
   <div class="wrap">
-    <a class="logo" href="${home}" aria-label="${t.home}"><span class="logo-mark" aria-hidden="true">M</span><span class="brand">MonoPanel</span></a>
+    <a class="logo" href="${home}" aria-label="${t.home}">${MARK}<span class="brand">MonoPanel</span></a>
     <nav aria-label="${t.links}">
       <a href="${REPO}">GitHub</a>
       <a href="${REPO}/releases">${t.releases}</a>

@@ -4,6 +4,7 @@
   import { auth, loadMe, dur } from '$lib/state.svelte';
   import { t, lang, setLang } from '$lib/i18n/index.svelte';
   import Icon from './Icon.svelte';
+  import LogoMark from './LogoMark.svelte';
   let login = $state('');
   let password = $state('');
   let code = $state('');
@@ -30,7 +31,7 @@
 <main class="min-h-screen grid place-items-center px-5">
   <div class="w-full max-w-sm" in:fly={{ y: 14, duration: dur(320) }}>
     <div class="flex items-center gap-3 mb-6">
-      <span class="logo-mark w-11 h-11 bg-accent grid place-items-center font-bold text-lg">M</span>
+      <LogoMark class="w-11 h-11" />
       <div>
         <h1 class="brand text-2xl font-bold leading-none">MonoPanel</h1>
         <p class="text-muted text-xs mt-1 font-mono">{location.hostname}{auth.version ? ' · v' + auth.version : ''}</p>

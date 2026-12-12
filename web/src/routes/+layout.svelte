@@ -10,6 +10,7 @@
   import Login from '$lib/components/Login.svelte';
   import Nav from '$lib/components/Nav.svelte';
   import Icon from '$lib/components/Icon.svelte';
+  import LogoMark from '$lib/components/LogoMark.svelte';
   let { children } = $props();
   let navOpen = $state(false);
   // Язык нужен до первого рендера, иначе экран мигнёт русским перед английским.
@@ -48,7 +49,7 @@
           <Icon name="menu" size={20} />
         </button>
         <a href="/" class="flex items-center gap-2 font-semibold tracking-tight">
-          <span class="logo-mark w-7 h-7 bg-accent grid place-items-center font-bold text-xs">M</span>
+          <LogoMark class="w-7 h-7" />
           MonoPanel
         </a>
       </header>
