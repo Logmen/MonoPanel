@@ -1,8 +1,10 @@
-// Тексты блока главной, который собирает build.mjs: вопросы с ответами. Один источник на
-// страницу и на разметку FAQPage — они не разойдутся.
+// Тексты блоков главной, которые собирает build.mjs: сравнение с другими панелями и
+// вопросы с ответами. Один источник на страницу и на разметку FAQPage — они не разойдутся.
 //
 // Правила для правок:
 // - каждое утверждение должно подтверждаться README или docs/ (в скобках ниже — где именно);
+// - о чужих панелях — только то, что проверено при переносе с них (docs/07-migration.md);
+//   цен, лицензий и прочих свойств чужих продуктов здесь нет;
 // - {version}, {date} и {notes} подставляет сборка: версия из README, дата из дорожной карты.
 
 const REPO = 'https://github.com/Logmen/MonoPanel';
@@ -10,6 +12,64 @@ const REPO = 'https://github.com/Logmen/MonoPanel';
 export const HOME = {
   ru: {
     menu: 'Вопросы',
+    compare: {
+      title: 'Сравнение с другими панелями',
+      // docs/01-architecture.md §1 (класс), docs/07-migration.md §6 (что проверено при переносе).
+      lead: 'MonoPanel — панель для одного сервера, того же класса, что FASTPANEL и ISPmanager Lite. С FASTPANEL и BitrixVM она умеет забирать аккаунты, поэтому о них здесь только то, что проверено при переносе; цены, лицензии и остальные возможности — на сайтах этих продуктов.',
+      cards: [
+        {
+          label: 'Тот же класс',
+          title: 'MonoPanel и FASTPANEL',
+          // docs/07-migration.md §6 «FASTPANEL», docs/03-web-stack.md §1 (mod_php).
+          items: [
+            'Обе — панели управления хостингом для одного сервера. Раскладка сайтов совпадает: <code>/var/www/&lt;логин&gt;/data/www/&lt;домен&gt;</code>.',
+            'Бэкенд <code>php_fpm</code> становится режимом nginx → php-fpm, а <code>fcgi</code> и <code>mod_php</code> — режимом с Apache. <code>mod_php</code> в MonoPanel нет: PHP всегда работает в пуле php-fpm сайта, поэтому <code>php_value</code> в <code>.htaccess</code> заменяют настройки PHP в панели и <code>.user.ini</code>.',
+            'Переезжают: сайты с версией PHP, корнем сайта, алиасами и списками доступа, базы с прежними паролями, сертификаты, cron и пароль для SFTP.',
+            'Не переезжают: почта (пробный прогон скажет, сколько ящиков завести заново), конфиги nginx, которые создала панель, самоподписанные и просроченные сертификаты. Пароль для входа в панель задаётся заново.'
+          ]
+        },
+        {
+          label: 'Другой подход',
+          title: 'MonoPanel и BitrixVM',
+          // docs/07-migration.md §6 «BitrixVM», README «Сайты», «CMS», «Apache и расширения», «Переезд».
+          items: [
+            'BitrixVM («1С-Битрикс: Веб-окружение») — окружение под сайты на 1С-Битрикс, где все сайты принадлежат одному unix-пользователю <code>bitrix</code>. MonoPanel — панель общего назначения: аккаунт — отдельный unix-пользователь, у каждого сайта свой пул php-fpm.',
+            'Для Битрикса в MonoPanel есть пресет по правилам BitrixVM (opcache на 100 000 файлов, без open_basedir), установщик 1С-Битрикс и Sphinx для поиска.',
+            'Переезжают: основной и дополнительные сайты, базы с прежними логином и паролем, cron. Пути <code>/home/bitrix</code> в настройках, cron и ссылках link-сайтов переписываются. Читаются и старые bitrix-env 7 на CentOS 7 с MySQL 5.7.',
+            'Не переезжают: кеш Битрикса, push-сервер, memcached и msmtp окружения. memcached ставится в панели отдельно: <code>mp stack install memcached</code>.'
+          ]
+        },
+        {
+          label: 'Устройство',
+          title: 'Что есть в MonoPanel',
+          // README: вступление, «Как устроено», «Обновления», «Установка»; LICENSE.
+          items: [
+            'Открытый код под Apache-2.0: бесплатно и без лицензионных ключей.',
+            'Один статический бинарник без рантайма. Панель слушает свой порт и не зависит от системного nginx.',
+            'Изменение сначала проверяется (<code>nginx -t</code>, <code>apache2 -t</code>, <code>php-fpm -t</code>) и при ошибке откатывается целиком.',
+            'Веб-интерфейс, команды <code>mp</code> и меню в терминале работают через один REST API (OpenAPI 3.1).',
+            'Одиннадцать ОС: Debian, Ubuntu, AlmaLinux, Rocky Linux и Oracle Linux; на EL SELinux остаётся в enforcing.',
+            'Обновления с подписью ed25519 и возвратом прежней версии, если новая не отвечает.'
+          ]
+        },
+        {
+          label: 'Пока нет',
+          title: 'Чего в MonoPanel нет',
+          // README «Чего пока нет», docs/01-architecture.md §1, docs/05-roadmap.md «Этап 3»,
+          // docs/02-platform-matrix.md §2 (Apache на EL), docs/07-migration.md §6 (адаптеры).
+          items: [
+            'DNS-сервера: записи остаются у регистратора или DNS-провайдера. Панель показывает и проверяет записи для почты, а wildcard-сертификаты выпускает через API провайдера.',
+            'Управления несколькими серверами из одной панели и роли реселлера.',
+            'FTP (файлы — по SFTP и в файловом менеджере), дисковых квот и лимитов cgroup на сайт.',
+            'WAF и фильтра спама (rspamd); пересылка почты наружу идёт без SRS.',
+            'Режима с Apache на AlmaLinux, Rocky Linux и Oracle Linux: там nginx → php-fpm и прокси.',
+            'Переезда с ISPmanager, cPanel и с сервера без панели — он в планах.',
+            'Версии 1.0: сейчас {version}, до 1.0 возможны несовместимые изменения.'
+          ],
+          note: 'Если без чего-то из этого не обойтись, сейчас лучше подойдёт другая панель.'
+        }
+      ]
+    },
     faq: {
       title: 'Вопросы и ответы',
       lead: 'Коротко о главном; подробности — в документации.',
@@ -84,6 +144,58 @@ export const HOME = {
 
   en: {
     menu: 'FAQ',
+    compare: {
+      title: 'How it compares',
+      lead: 'MonoPanel is a panel for one server, in the same class as FASTPANEL and ISPmanager Lite. It can move accounts in from FASTPANEL and BitrixVM, so what is said about them here is only what that work has verified; prices, licences and their other features are on those products’ own sites.',
+      cards: [
+        {
+          label: 'Same class',
+          title: 'MonoPanel and FASTPANEL',
+          items: [
+            'Both are hosting control panels for one server. The site layout is the same: <code>/var/www/&lt;login&gt;/data/www/&lt;domain&gt;</code>.',
+            'The <code>php_fpm</code> backend becomes the nginx → php-fpm mode, and <code>fcgi</code> and <code>mod_php</code> become the mode with Apache. MonoPanel has no <code>mod_php</code>: PHP always runs in the site’s php-fpm pool, so <code>php_value</code> in <code>.htaccess</code> is replaced by the PHP settings in the panel and <code>.user.ini</code>.',
+            'What moves: sites with their PHP version, docroot, aliases and allow-lists, databases with their old passwords, certificates, cron and the SFTP password.',
+            'What does not: mail (the dry run says how many mailboxes to recreate), the nginx configs the panel generated, self-signed and expired certificates. The password for the panel itself is set anew.'
+          ]
+        },
+        {
+          label: 'A different approach',
+          title: 'MonoPanel and BitrixVM',
+          items: [
+            'BitrixVM (“1C-Bitrix: Web Environment”) is an environment for 1C-Bitrix sites in which one unix user, <code>bitrix</code>, owns every site. MonoPanel is a general-purpose panel: an account is a unix user of its own, and every site has its own php-fpm pool.',
+            'For Bitrix, MonoPanel has a preset that follows the BitrixVM rules (opcache for 100,000 files, no open_basedir), a 1C-Bitrix installer and Sphinx for search.',
+            'What moves: the main site and the additional ones, databases with the same login and password, cron. The <code>/home/bitrix</code> paths in the settings, cron and the symlinks of link sites are rewritten. Old bitrix-env 7 servers on CentOS 7 with MySQL 5.7 are read too.',
+            'What does not: the Bitrix cache, the push server, memcached and msmtp of the environment. memcached is installed in the panel separately: <code>mp stack install memcached</code>.'
+          ]
+        },
+        {
+          label: 'Design',
+          title: 'What MonoPanel has',
+          items: [
+            'Open source under Apache-2.0: free, with no licence keys.',
+            'One static binary with no runtime. The panel listens on its own port and does not depend on the system nginx.',
+            'A change is validated first (<code>nginx -t</code>, <code>apache2 -t</code>, <code>php-fpm -t</code>) and rolled back as a whole on failure.',
+            'The web UI, the <code>mp</code> commands and the terminal menu all work through one REST API (OpenAPI 3.1).',
+            'Eleven OSes: Debian, Ubuntu, AlmaLinux, Rocky Linux and Oracle Linux; on EL, SELinux stays enforcing.',
+            'Updates signed with ed25519, and the previous version comes back if the new one does not answer.'
+          ]
+        },
+        {
+          label: 'Not there yet',
+          title: 'What MonoPanel does not have',
+          items: [
+            'A DNS server: records stay with your registrar or DNS provider. The panel shows and checks the records mail needs and issues wildcard certificates through the provider’s API.',
+            'Several servers managed from one panel, and a reseller role.',
+            'FTP (files go over SFTP and the file manager), disk quotas and per-site cgroup limits.',
+            'A WAF and a spam content filter (rspamd); mail forwarded outward leaves without SRS.',
+            'The mode with Apache on AlmaLinux, Rocky Linux and Oracle Linux: those get nginx → php-fpm and the proxy mode.',
+            'Moving in from ISPmanager, cPanel or a server without a panel — that is planned.',
+            'A 1.0 release: the current version is {version}, and breaking changes are possible before 1.0.'
+          ],
+          note: 'If you cannot do without one of these, another panel is the better choice today.'
+        }
+      ]
+    },
     faq: {
       title: 'Questions and answers',
       lead: 'The short version; the details are in the documentation.',

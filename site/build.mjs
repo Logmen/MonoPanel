@@ -677,8 +677,8 @@ for (const site of sites) buildDocs(site);
 
 // ── Главная ─────────────────────────────────────────────────────────────────
 // Главная лежит в public/ готовой; сборка вписывает в её копию в dist/ то, что берётся из
-// репозитория: версию с датой релиза (<!-- build:release -->), вопросы с ответами из
-// content/home.mjs (<!-- build:sections -->) и структурированные данные.
+// репозитория: версию с датой релиза (<!-- build:release -->), блоки сравнения и вопросов
+// из content/home.mjs (<!-- build:sections -->) и структурированные данные.
 const APP = {
   ru: {
     kind: 'Панель управления веб-хостингом',
@@ -714,12 +714,28 @@ function releaseTags(L) {
 }
 
 function homeSections(lang, L) {
-  const { faq } = HOME[lang];
+  const { compare, faq } = HOME[lang];
+  const list = (items) => items.map((i) => fill(i, L)).filter(Boolean).map((i) => `<li>${i}</li>`).join('');
+  const cards = compare.cards
+    .map((c) => `<article class="card cmp"><span class="label">${c.label}</span><h3>${c.title}</h3><ul>${list(c.items)}</ul>${c.note ? `<p class="cmp-note">${c.note}</p>` : ''}</article>`)
+    .join('\n      ');
   const questions = faq.items.map((i) => ({ q: i.q, a: fill(i.a, L) })).filter((i) => i.a);
   const items = questions
     .map(({ q, a }) => `<details class="card faq-item"><summary><h3>${q}</h3>${icon('chevron', 'ic faq-ic')}</summary><p>${a}</p></details>`)
     .join('\n      ');
-  const html = `<section class="section" id="faq">
+  const html = `<section class="section" id="compare">
+    <div class="head">
+      <div>
+        <h2 class="page-title">${compare.title}</h2>
+        <p>${compare.lead}</p>
+      </div>
+    </div>
+    <div class="grid grid-2">
+      ${cards}
+    </div>
+  </section>
+
+  <section class="section" id="faq">
     <div class="head">
       <div>
         <h2 class="page-title">${faq.title}</h2>
