@@ -4,9 +4,12 @@
 // каждая страница снимается в светлой и тёмной теме: docs/img/<имя>.webp и <имя>.dark.webp
 // с русским интерфейсом и docs/en/img/ с английским для английской документации.
 //
-//   node scripts/screenshots/capture.mjs [--lang ru|en] --ssh mp-ubuntu2404 [имя...]
-//   MP_TOKEN=<токен> node scripts/screenshots/capture.mjs [--lang ru|en] <адрес> [имя...]
+//   node scripts/screenshots/capture.mjs [--out <каталог>] [--shots <файл.mjs>] [--lang ru|en] --ssh mp-ubuntu2404 [имя...]
+//   MP_TOKEN=<токен> node scripts/screenshots/capture.mjs [--out <каталог>] [--shots <файл.mjs>] [--lang ru|en] <адрес> [имя...]
 //
+// С --out снимки складываются не в документацию, а в свой каталог: русские — в него
+// самого, английские — в его подкаталог en. С --shots снимается свой список — для
+// пошаговых инструкций (как он устроен, сказано под списком SHOTS).
 // Без --lang снимаются оба языка за один прогон: снимок за снимком, сначала ru, потом en.
 // Так в обоих одни и те же токены съёмки и одно и то же состояние — то, что оставляют
 // сами снимки (вход в phpMyAdmin), появляется после страниц, где его было бы видно.
@@ -20,9 +23,13 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const argv = process.argv.slice(2);
+let out = null;
+if (argv[0] === '--out') out = argv.splice(0, 2)[1];
+let shotsFile = null;
+if (argv[0] === '--shots') shotsFile = argv.splice(0, 2)[1];
 let langs = ['ru', 'en'];
 if (argv[0] === '--lang') langs = argv.splice(0, 2)[1]?.split(',') ?? [];
 if (!langs.length || langs.some((l) => l !== 'ru' && l !== 'en')) {
@@ -33,8 +40,8 @@ let alias = null;
 if (argv[0] === '--ssh') alias = argv.splice(0, 2)[1];
 const ip = alias ? null : argv.shift();
 const only = argv;
-if (alias === undefined || (!alias && (!ip || !process.env.MP_TOKEN))) {
-  console.error('usage: node capture.mjs [--lang ru|en] --ssh <alias> [shot...] | MP_TOKEN=<token> node capture.mjs [--lang ru|en] <address> [shot...]');
+if (out === undefined || shotsFile === undefined || alias === undefined || (!alias && (!ip || !process.env.MP_TOKEN))) {
+  console.error('usage: node capture.mjs [--out <dir>] [--shots <file.mjs>] [--lang ru|en] --ssh <alias> [shot...] | MP_TOKEN=<token> node capture.mjs [--out <dir>] [--shots <file.mjs>] [--lang ru|en] <address> [shot...]');
   process.exit(2);
 }
 const ssh = (cmd) => execFileSync('ssh', ['-o', 'BatchMode=yes', alias, cmd], { encoding: 'utf8' });
@@ -56,10 +63,10 @@ function tokenFor(user) {
 const HOST = 'panel.example.com';
 const BASE = `https://${HOST}:8443`;
 const here = path.dirname(fileURLToPath(import.meta.url));
-const outDir = (lang) => path.resolve(here, lang === 'en' ? '../../docs/en/img' : '../../docs/img');
+const outDir = (lang) => (out ? path.resolve(out, lang === 'en' ? 'en' : '.') : path.resolve(here, lang === 'en' ? '../../docs/en/img' : '../../docs/img'));
 const CHROME = process.env.CHROME || 'google-chrome-stable';
-const WIDTH = 1440;
-const HEIGHT = 900;
+// Окно, формат файла и темы; свой список снимков может их поменять (export const view).
+const VIEW = { width: 1440, height: 900, format: 'webp', themes: ['light', 'dark'] };
 
 // Что снимать: адрес, необязательный шаг перед снимком (функция, которая
 // выполняется в странице с помощниками из helpers ниже), user — чьими глазами
@@ -155,6 +162,21 @@ const SHOTS = [
   { name: 'settings-update', path: '/settings', step: async ({ t, section }) => section(t('settings.updateCard')) }
 ];
 
+// Свой список снимков — --shots <файл.mjs>: модуль с export default (массив таких же
+// снимков) и, если нужно, export const view = { width, height, format: 'png',
+// themes: ['light'] }. Для пошаговых инструкций в нём есть ещё три вещи. Снимок без
+// path продолжает страницу предыдущего, не открывая её заново, — так снимается
+// цепочка шагов одного действия (имя в командной строке выбирает всю цепочку);
+// silent: true — шаг без снимка. У снимка могут быть свои width и height. А шаг
+// может обвести элемент рамкой со стрелкой (mark) и вернуть clip(элемент) — тогда в
+// файл попадает только эта область; то, что шаг вернул в dump, печатается (отладка).
+let shots = SHOTS;
+if (shotsFile) {
+  const mod = await import(pathToFileURL(path.resolve(shotsFile)).href);
+  shots = mod.default;
+  Object.assign(VIEW, mod.view);
+}
+
 // Помощники шагов: живут в странице (window.__mp), шаг получает их аргументом.
 // Подписи кнопок берутся из словарей интерфейса на языке снимка — t(ключ).
 function helpers(T) {
@@ -173,9 +195,15 @@ function helpers(T) {
   // Кнопка или другой элемент по подписи, подсказке (title) или aria-label.
   const find = (sel, label, root = document) => [...root.querySelectorAll(sel)].find((e) => text(e) === label || e.title === label || e.getAttribute('aria-label') === label);
   const click = async (sel, label, root) => (await until(() => find(sel, label, root))).click();
-  // Строка таблицы, в одной из ячеек которой ровно этот текст или первая ячейка
-  // начинается с него словом (имя репозитория, за которым его #id).
-  const row = (label) => [...document.querySelectorAll('tbody tr')].find((r) => [...r.children].some((c) => text(c) === label) || text(r.children[0] ?? r).split(' ')[0] === label);
+  // Строка таблицы, в одной из ячеек которой ровно этот текст, первая ячейка
+  // начинается с него словом (имя репозитория, за которым его #id) или в первой
+  // ячейке есть элемент ровно с этим текстом (домен, под которым его алиасы).
+  const row = (label) =>
+    [...document.querySelectorAll('tbody tr')].find(
+      (r) => [...r.children].some((c) => text(c) === label) || text(r.children[0] ?? r).split(' ')[0] === label || [...(r.children[0]?.querySelectorAll('*') ?? [])].some((e) => !e.children.length && text(e) === label)
+    );
+  // Карточка страницы, в тексте которой есть эта строка (или совпадает регулярное выражение).
+  const card = (what) => [...document.querySelectorAll('.card')].find((c) => (what instanceof RegExp ? what.test(text(c)) : text(c).includes(what)));
   // Значение поля так, как его ввёл бы человек: Svelte слушает input и change.
   function pick(el, value) {
     el.value = value;
@@ -183,13 +211,62 @@ function helpers(T) {
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
   const type = pick;
+  // Дождаться поля по селектору и ввести значение.
+  const fill = async (sel, value) => pick(await until(() => document.querySelector(sel)), value);
+  // Дождаться списка и выбрать в нём пункт по подписи, как её видит человек.
+  const choose = async (sel, label) => {
+    const el = await until(() => { const e = document.querySelector(sel); return e && [...e.options].some((o) => text(o) === label) ? e : null; });
+    pick(el, [...el.options].find((o) => text(o) === label).value);
+  };
   const top = (el, gap = 24) => window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - gap);
   // Прокрутить к карточке с таким заголовком.
   async function section(title) {
     const el = await until(() => [...document.querySelectorAll('div, span')].find((e) => e.children.length === 0 && text(e) === title));
     top(el.closest('.card') ?? el);
   }
-  return { t, sleep, until, text, find, click, row, pick, type, top, section };
+  // Красная рамка вокруг элемента и стрелка к ней — «нажмите сюда» в инструкции.
+  // arrow — с какой стороны подходит стрелка: right, left, top, bottom; false — без неё.
+  // Хвост стрелки уходит вниз (у top и bottom — вправо); flip — в другую сторону.
+  const RED = '#e5202e';
+  function mark(el, { arrow = 'right', pad = 5, flip = false } = {}) {
+    const r = el.getBoundingClientRect();
+    const b = { x: r.left + window.scrollX - pad, y: r.top + window.scrollY - pad, w: r.width + 2 * pad, h: r.height + 2 * pad };
+    const frame = document.createElement('div');
+    frame.className = '__mp-mark';
+    frame.style.cssText = `position:absolute;z-index:2147483647;pointer-events:none;box-sizing:border-box;left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px;border:3px solid ${RED};border-radius:8px`;
+    document.body.append(frame);
+    if (!arrow) return el;
+    const tip = { right: [b.x + b.w + 5, b.y + b.h / 2], left: [b.x - 5, b.y + b.h / 2], top: [b.x + b.w / 2, b.y - 5], bottom: [b.x + b.w / 2, b.y + b.h + 5] }[arrow];
+    const k = flip ? -0.5 : 0.5;
+    const away = { right: [1, k], left: [-1, k], top: [k, -1], bottom: [k, 1] }[arrow];
+    const n = Math.hypot(...away);
+    const u = [-away[0] / n, -away[1] / n]; // от хвоста к острию
+    const tail = [tip[0] - u[0] * 92, tip[1] - u[1] * 92];
+    const base = [tip[0] - u[0] * 24, tip[1] - u[1] * 24];
+    const side = [-u[1] * 11, u[0] * 11];
+    const x0 = Math.min(tip[0], tail[0]) - 16;
+    const y0 = Math.min(tip[1], tail[1]) - 16;
+    const at = ([x, y]) => `${(x - x0).toFixed(1)},${(y - y0).toFixed(1)}`;
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      `<svg class="__mp-mark" xmlns="http://www.w3.org/2000/svg" width="${Math.abs(tip[0] - tail[0]) + 32}" height="${Math.abs(tip[1] - tail[1]) + 32}" style="position:absolute;z-index:2147483647;pointer-events:none;left:${x0}px;top:${y0}px">` +
+        `<path d="M${at(tail)} L${at(base)}" stroke="${RED}" stroke-width="6" stroke-linecap="round"/>` +
+        `<path d="M${at(tip)} L${at([base[0] + side[0], base[1] + side[1]])} L${at([base[0] - side[0], base[1] - side[1]])} Z" fill="${RED}"/></svg>`
+    );
+    return el;
+  }
+  const unmark = () => document.querySelectorAll('.__mp-mark').forEach((e) => e.remove());
+  // Область снимка вокруг элементов (с полем) — шаг возвращает её: return clip(el).
+  // Стрелки mark попадают в неё целиком, даже когда выходят за элементы.
+  function clip(els, pad = 16) {
+    const box = (e, p) => { const r = e.getBoundingClientRect(); return { l: r.left - p, t: r.top - p, r: r.right + p, b: r.bottom + p }; };
+    const rs = [...[els].flat().filter(Boolean).map((e) => box(e, pad)), ...[...document.querySelectorAll('svg.__mp-mark')].map((e) => box(e, 0))];
+    const x = Math.max(0, Math.min(...rs.map((r) => r.l)) + window.scrollX);
+    const y = Math.max(0, Math.min(...rs.map((r) => r.t)) + window.scrollY);
+    const right = Math.min(Math.max(document.documentElement.scrollWidth, window.innerWidth), Math.max(...rs.map((r) => r.r)) + window.scrollX);
+    return { clip: { x, y, width: right - x, height: Math.max(...rs.map((r) => r.b)) + window.scrollY - y } };
+  }
+  return { t, sleep, until, text, find, click, row, card, pick, type, fill, choose, top, section, mark, unmark, clip };
 }
 
 // Словарь интерфейса на языке снимка из web/src/lib/i18n/msgs: в каждом файле
@@ -241,7 +318,7 @@ try {
     proxy ? `--proxy-server=${proxy}` : `--host-resolver-rules=MAP ${HOST} ${ip}`,
     '--hide-scrollbars',
     '--no-first-run',
-    `--window-size=${WIDTH},${HEIGHT}`,
+    `--window-size=${VIEW.width},${VIEW.height}`,
     'about:blank'
   ]);
   const wsUrl = await new Promise((resolve, reject) => {
@@ -283,47 +360,87 @@ try {
   // Каждый снимок — в своём контексте браузера (как окно инкогнито): заголовок
   // авторизации, тема, cookies phpMyAdmin и localStorage не протекают между снимками
   // и языками. Язык — и интерфейса панели, и Accept-Language для чужих страниц
-  // (phpMyAdmin выбирает язык по нему).
-  async function capture(shot, lang, theme) {
-    const { browserContextId } = await send('Target.createBrowserContext', proxy ? { proxyServer: proxy } : {});
-    const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
-    const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-    const s = (m, p) => send(m, p, sessionId);
-    await s('Page.enable');
-    await s('Network.enable');
-    await s('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
-    await s('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
-    await s('Emulation.setLocaleOverride', { locale: lang });
-    await s('Network.setUserAgentOverride', { userAgent, acceptLanguage: lang });
-    await s('Page.addScriptToEvaluateOnNewDocument', { source: `localStorage.setItem('lang','${lang}');localStorage.removeItem('theme');${helperSource[lang]}` });
-    if (!shot.anonymous) await s('Network.setExtraHTTPHeaders', { headers: { Authorization: `Bearer ${tokenFor(shot.user ?? '')}` } });
-    const loaded = once('Page.loadEventFired', sessionId);
-    await s('Page.navigate', { url: BASE + shot.path });
-    await loaded;
-    await sleep(2500);
+  // (phpMyAdmin выбирает язык по нему). Снимок без path продолжает страницу
+  // предыдущего того же языка и темы: она остаётся открытой, пока её продолжают.
+  const pages = new Map();
+  async function closePage(key) {
+    const page = pages.get(key);
+    if (!page) return;
+    pages.delete(key);
+    await send('Target.closeTarget', { targetId: page.targetId });
+    await send('Target.disposeBrowserContext', { browserContextId: page.browserContextId });
+  }
+  async function capture(shot, lang, theme, keep) {
+    const key = `${lang}/${theme}`;
+    const metrics = { width: shot.width ?? VIEW.width, height: shot.height ?? VIEW.height, deviceScaleFactor: 1, mobile: false };
+    if (shot.path !== undefined) {
+      await closePage(key);
+      const { browserContextId } = await send('Target.createBrowserContext', proxy ? { proxyServer: proxy } : {});
+      const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
+      const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+      pages.set(key, { browserContextId, targetId, sessionId });
+      const s = (m, p) => send(m, p, sessionId);
+      await s('Page.enable');
+      await s('Network.enable');
+      await s('Emulation.setDeviceMetricsOverride', metrics);
+      await s('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
+      await s('Emulation.setLocaleOverride', { locale: lang });
+      await s('Network.setUserAgentOverride', { userAgent, acceptLanguage: lang });
+      await s('Page.addScriptToEvaluateOnNewDocument', { source: `localStorage.setItem('lang','${lang}');localStorage.removeItem('theme');${helperSource[lang]}` });
+      if (!shot.anonymous) await s('Network.setExtraHTTPHeaders', { headers: { Authorization: `Bearer ${tokenFor(shot.user ?? '')}` } });
+      const loaded = once('Page.loadEventFired', sessionId);
+      await s('Page.navigate', { url: BASE + shot.path });
+      await loaded;
+      await sleep(2500);
+    }
+    const page = pages.get(key);
+    if (!page) throw new Error(`${shot.name}: снимок без path продолжает предыдущий, а открытой страницы нет`);
+    const s = (m, p) => send(m, p, page.sessionId);
+    if (shot.path === undefined) await s('Emulation.setDeviceMetricsOverride', metrics);
+    let clip = null;
     if (shot.step) {
-      const r = await s('Runtime.evaluate', { expression: `(${shot.step})(window.__mp)`, awaitPromise: true, returnByValue: true });
+      // Шаг, который сам уводит страницу по ссылке, обрывается вместе с ней — это не ошибка.
+      const r = await s('Runtime.evaluate', { expression: `(window.__mp.unmark(), (${shot.step})(window.__mp))`, awaitPromise: true, returnByValue: true }).catch((e) => {
+        if (!/navigated or closed|context was destroyed/i.test(e.message)) throw e;
+        return {};
+      });
       if (r.exceptionDetails) console.warn(`  ${shot.name} (${lang}): шаг перед снимком не удался: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+      else clip = r.result?.value?.clip ?? null;
+      // Для отладки своего шага: то, что он вернул в dump, печатается как есть.
+      if (r.result?.value?.dump !== undefined) console.log(typeof r.result.value.dump === 'string' ? r.result.value.dump : JSON.stringify(r.result.value.dump, null, 1));
       await sleep(shot.settle ?? 1500);
     }
-    const { data } = await s('Page.captureScreenshot', { format: 'webp', quality: 88 });
-    const file = path.join(outDir(lang), `${shot.name}${theme === 'dark' ? '.dark' : ''}.webp`);
+    if (shot.silent) {
+      if (!keep) await closePage(key);
+      return null;
+    }
+    const { data } = await s('Page.captureScreenshot', {
+      format: VIEW.format,
+      ...(VIEW.format === 'png' ? {} : { quality: 88 }),
+      ...(clip ? { clip: { ...clip, scale: 1 }, captureBeyondViewport: true } : {})
+    });
+    const file = path.join(outDir(lang), `${shot.name}${theme === 'dark' ? '.dark' : ''}.${VIEW.format}`);
     fs.writeFileSync(file, Buffer.from(data, 'base64'));
-    await send('Target.closeTarget', { targetId });
-    await send('Target.disposeBrowserContext', { browserContextId });
+    if (!keep) await closePage(key);
     return file;
   }
 
   for (const lang of langs) fs.mkdirSync(outDir(lang), { recursive: true });
-  for (const shot of SHOTS.filter((x) => !only.length || only.includes(x.name))) {
+  // Имя выбирает всю цепочку: продолжение без своего начала не снять.
+  let chain = 0;
+  const chains = shots.map((x) => (x.path !== undefined ? ++chain : chain));
+  const picked = new Set(shots.flatMap((x, i) => (only.includes(x.name) ? [chains[i]] : [])));
+  const list = shots.filter((x, i) => !only.length || picked.has(chains[i]));
+  for (const [i, shot] of list.entries()) {
     if (shot.user && !tokenFor(shot.user)) {
       console.warn(`${shot.name}: пропущен — нужен токен аккаунта ${shot.user}, снимайте с --ssh`);
       continue;
     }
+    const keep = list[i + 1] !== undefined && list[i + 1].path === undefined;
     for (const lang of langs) {
-      for (const theme of shot.themes ?? ['light', 'dark']) {
-        const file = await capture(shot, lang, theme);
-        console.log(`${path.relative(process.cwd(), file)}  ${(fs.statSync(file).size / 1024).toFixed(0)} KB`);
+      for (const theme of shot.themes ?? VIEW.themes) {
+        const file = await capture(shot, lang, theme, keep);
+        if (file) console.log(`${path.relative(process.cwd(), file)}  ${(fs.statSync(file).size / 1024).toFixed(0)} KB`);
       }
     }
   }

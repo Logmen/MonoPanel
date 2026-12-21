@@ -249,5 +249,12 @@ if ! has '"ip": "203.0.113.50"' audit --action auth.; then
 	done
 fi
 
+step "sizes"
+# Каталоги сайтов панель измеряет сама, но не чаще раза в час: без замера сейчас в
+# списке остались бы размеры, снятые при создании сайтов, до установки CMS.
+for d in example.com shop.example.com old.example.com app.example.org webmail.example.com; do
+	mp site size "$d" >/dev/null
+done
+
 step "done"
 mp status

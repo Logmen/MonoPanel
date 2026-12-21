@@ -645,6 +645,24 @@ node scripts/screenshots/capture.mjs --ssh mp-ubuntu2404 jobs       # just one
 node scripts/screenshots/capture.mjs --lang en --ssh mp-ubuntu2404  # English only
 ```
 
+Without the testbed the same is done on your own workstation: `scripts/screenshots/kvm.sh`
+(`make shots-vm ARGS=…`) creates a KVM machine through libvirt with Ubuntu 24.04 from the
+official cloud image, fills it with the same `seed.sh` and leaves the disk snapshots `clean`
+and `seeded` — going back to the filled machine takes half a minute. `kvm.sh browser` opens
+the panel in a separate Chrome window under the name panel.example.com. For step-by-step
+guides `capture.mjs` has `--out <dir>` — the screenshots go into a directory of your own
+instead of the documentation — and `--shots <file.mjs>` — a shot list of your own: chains
+of steps on one page, a red frame with an arrow at the button in question and a screenshot
+cut to an area (`capture.mjs` itself says how the list is made). The settings and the other
+commands of `kvm.sh` are at the top of the script.
+
+```bash
+scripts/screenshots/kvm.sh up        # the image, the machine mp-shots, the snapshot clean
+scripts/screenshots/kvm.sh seed      # the data, the snapshot seeded
+node scripts/screenshots/capture.mjs --out ~/shots --lang ru --ssh mp-shots sites
+scripts/screenshots/kvm.sh reset     # back to seeded
+```
+
 Next to each screenshot lies its dark variant (`<name>.dark.webp`): the documentation site
 shows the one that matches the selected theme, GitHub shows the light one. phpMyAdmin has
 no dark theme, so its screenshot is the only one.

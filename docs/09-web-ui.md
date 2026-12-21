@@ -619,6 +619,24 @@ node scripts/screenshots/capture.mjs --ssh mp-ubuntu2404 jobs       # тольк
 node scripts/screenshots/capture.mjs --lang en --ssh mp-ubuntu2404  # только английские
 ```
 
+Без площадки то же делается на своей рабочей станции: `scripts/screenshots/kvm.sh` (`make
+shots-vm ARGS=…`) создаёт в KVM через libvirt машину с Ubuntu 24.04 из официального
+облачного образа, наполняет её тем же `seed.sh` и оставляет снимки диска `clean` и
+`seeded` — к наполненной машине можно вернуться за полминуты. `kvm.sh browser` открывает
+панель в отдельном окне Chrome по имени panel.example.com. Для пошаговых инструкций у
+`capture.mjs` есть `--out <каталог>` — снимки складываются не в документацию, а в свой
+каталог — и `--shots <файл.mjs>` — свой список снимков: цепочки шагов на одной странице,
+красная рамка со стрелкой у нужной кнопки и обрезка снимка по области (как устроен
+список, сказано в самом `capture.mjs`). Настройки и остальные команды `kvm.sh` — в начале
+скрипта.
+
+```bash
+scripts/screenshots/kvm.sh up        # образ, машина mp-shots, снимок clean
+scripts/screenshots/kvm.sh seed      # наполнение, снимок seeded
+node scripts/screenshots/capture.mjs --out ~/shots --lang ru --ssh mp-shots sites
+scripts/screenshots/kvm.sh reset     # вернуть seeded
+```
+
 Рядом с каждым снимком лежит тёмный вариант (`<имя>.dark.webp`): на сайте документации
 показывается тот, что совпадает с выбранной темой, на GitHub — светлый. У phpMyAdmin
 тёмной темы нет, и его снимок один.
