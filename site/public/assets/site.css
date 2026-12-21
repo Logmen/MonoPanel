@@ -317,6 +317,29 @@ code, pre { font-family: var(--font-mono); }
 .os { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .os .tag { font-size: 12px; padding: 0.25rem 0.625rem; }
 
+/* Сравнение с другими панелями и вопросы с ответами — блоки из content/home.mjs. */
+.cmp { padding: 1.125rem; }
+.cmp h3 { margin-bottom: 0.75rem; font-family: var(--font-display); font-size: 1rem; letter-spacing: 0.04em; }
+.cmp ul { display: grid; gap: 0.5rem; }
+.cmp li { position: relative; padding-left: 1rem; color: var(--muted); font-size: 0.875rem; line-height: 1.5; }
+.cmp li::before { content: ""; position: absolute; left: 0; top: 0.5rem; width: 5px; height: 5px; background: var(--accent); }
+.cmp li code, .faq-item p code { color: var(--ink); font-size: 0.8125rem; overflow-wrap: anywhere; }
+.cmp-note { margin-top: 0.875rem; padding-top: 0.75rem; border-top: 1px solid var(--line); }
+
+.faq { display: grid; gap: 0.5rem; }
+.faq-item { padding: 0; }
+.faq-item:hover, .faq-item[open] { border-color: var(--line-strong); }
+.faq-item summary { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.875rem 1.125rem; cursor: pointer; list-style: none; }
+.faq-item summary::-webkit-details-marker { display: none; }
+/* Срезанный угол карточки режет кольцо фокуса снаружи, поэтому оно внутри. */
+.faq-item summary:focus-visible { outline-offset: -3px; }
+.faq-item h3 { font-family: var(--font-display); font-size: 0.9375rem; letter-spacing: 0.03em; }
+.faq-item summary:hover h3, .faq-item[open] h3 { color: var(--accent-ink); }
+.faq-ic { color: var(--muted); transform: rotate(90deg); transition: transform 0.2s var(--ease); }
+.faq-item[open] .faq-ic { transform: rotate(-90deg); }
+.faq-item > p { max-width: 54rem; padding: 0 1.125rem 1rem; line-height: 1.6; }
+.cmp a, .faq-item p a { color: var(--accent-ink); text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent); text-underline-offset: 2px; }
+
 /* ── Подвал ─────────────────────────────────────────────────────────────── */
 .foot { margin-top: 5rem; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 70%, transparent); }
 .foot .wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; padding-top: 1.5rem; padding-bottom: 1.5rem; }

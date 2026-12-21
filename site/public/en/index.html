@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>MonoPanel — web hosting control panel for Linux servers</title>
-<meta name="description" content="An open-source control panel for Debian, Ubuntu and RHEL servers: sites, PHP 5.6–8.5, MySQL, TLS, mail, backups, firewall and migration from FASTPANEL and BitrixVM — in one static binary.">
+<meta name="description" content="Open-source control panel for Debian, Ubuntu and RHEL servers: sites, PHP 5.6–8.5, MySQL, TLS, mail, backups, firewall, migration from FASTPANEL and BitrixVM.">
 <link rel="canonical" href="https://monopanel.app/en/">
 <link rel="alternate" hreflang="ru" href="https://monopanel.app/">
 <link rel="alternate" hreflang="en" href="https://monopanel.app/en/">
@@ -13,12 +13,15 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="MonoPanel">
 <meta property="og:locale" content="en_US">
+<meta property="og:locale:alternate" content="ru_RU">
 <meta property="og:url" content="https://monopanel.app/en/">
-<meta property="og:title" content="MonoPanel — a web server control panel">
-<meta property="og:description" content="Sites, PHP, databases, TLS, mail, backups, firewall and moving between servers — in one static binary.">
-<meta property="og:image" content="https://monopanel.app/en/docs/img/dashboard.dark.webp">
-<meta property="og:image:width" content="1440">
-<meta property="og:image:height" content="900">
+<meta property="og:title" content="MonoPanel — web hosting control panel for Linux servers">
+<meta property="og:description" content="Open-source control panel for Debian, Ubuntu and RHEL servers: sites, PHP 5.6–8.5, MySQL, TLS, mail, backups, firewall, migration from FASTPANEL and BitrixVM.">
+<meta property="og:image" content="https://monopanel.app/assets/og-en.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="MonoPanel, a web hosting control panel for Linux servers: the mark, the name and the panel dashboard">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#eef3f8" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#05070c" media="(prefers-color-scheme: dark)">
@@ -43,12 +46,13 @@
       <a class="tab" href="#features">Features</a>
       <a class="tab" href="#how">How it works</a>
       <a class="tab" href="#os">Where it runs</a>
+      <a class="tab" href="#faq">FAQ</a>
       <a class="tab" href="/en/docs/">Documentation</a>
       <a class="tab" href="https://demo.monopanel.app/?lang=en">Demo</a>
     </nav>
     <div class="top-end">
-      <!-- Выбор языка запоминает воркер (src/worker.js) по ?lang=. -->
-      <div class="seg seg-lang" role="group" aria-label="Language"><a href="/?lang=ru" hreflang="ru" lang="ru">RU</a><a href="/en/" hreflang="en" lang="en" aria-current="true">EN</a></div>
+      <!-- Адреса без параметров: выбор языка запоминает site.js (cookie lang по data-lang), без JavaScript — воркер (src/worker.js). -->
+      <div class="seg seg-lang" role="group" aria-label="Language"><a href="/" hreflang="ru" lang="ru" data-lang="ru">RU</a><a href="/en/" hreflang="en" lang="en" aria-current="true">EN</a></div>
       <div class="seg" role="group" aria-label="Theme">
         <button type="button" data-theme-mode="system" title="System" aria-label="System theme"><svg class="ic"><use href="/assets/icons.svg#i-monitor"/></svg></button>
         <button type="button" data-theme-mode="light" title="Light" aria-label="Light theme"><svg class="ic"><use href="/assets/icons.svg#i-sun"/></svg></button>
@@ -63,7 +67,7 @@
   <section class="hero" id="top">
     <div>
       <div class="hero-tags rise">
-        <a class="tag tag-accent" id="ver" href="https://github.com/Logmen/MonoPanel/releases/latest" hidden><span class="dot dot-live"></span><span></span></a>
+        <!-- build:release -->
         <span class="tag tag-muted">Apache-2.0</span>
         <span class="tag tag-muted">Go · one binary</span>
       </div>
@@ -146,8 +150,8 @@
     <div class="grid grid-3">
       <article class="card feat">
         <div class="feat-h"><span class="feat-ic"><svg class="ic"><use href="/assets/icons.svg#i-globe"/></svg></span><h3><a href="/en/docs/web-stack/">Sites</a></h3></div>
-        <p>nginx → php-fpm, nginx → Apache or a proxy to your own backend. Installers and presets for WordPress,
-          Joomla, OpenCart and 1C-Bitrix.</p>
+        <p>nginx → php-fpm, nginx → Apache (on Debian and Ubuntu) or a proxy to your own backend. Installers and
+          presets for WordPress, Joomla, OpenCart and 1C-Bitrix.</p>
         <span class="tag tag-muted">mp site add</span>
       </article>
       <article class="card feat">
@@ -267,6 +271,8 @@
         .deb and .rpm packages for amd64 and arm64.</p>
     </div>
   </section>
+
+  <!-- build:sections -->
 </main>
 
 <footer class="foot">
@@ -277,7 +283,7 @@
       <a href="https://github.com/Logmen/MonoPanel/releases">Releases</a>
       <a href="/en/docs/">Documentation</a>
       <a href="https://github.com/Logmen/MonoPanel/blob/main/SECURITY.md">Security</a>
-      <a href="/?lang=ru" hreflang="ru" lang="ru">Русский</a>
+      <a href="/" hreflang="ru" lang="ru" data-lang="ru">Русский</a>
       <a href="https://github.com/Logmen/MonoPanel/blob/main/LICENSE">Apache-2.0</a>
     </nav>
   </div>

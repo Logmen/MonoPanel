@@ -1,0 +1,81 @@
+<!doctype html>
+<!-- Карточка для ссылок (og:image), 1200×630. Открывается с ?lang=ru или ?lang=en;
+     render.sh снимает её в public/assets/og-ru.png и og-en.png. Шрифты и цвета — тёмная
+     тема сайта (public/assets/site.css), знак — тот же, что в public/favicon.svg, снимок —
+     дашборд из docs/img без левого меню. -->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: 'Play'; font-weight: 700; font-display: block; src: url(../public/fonts/play-cyrillic-700-normal.woff2) format('woff2'); unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116; }
+@font-face { font-family: 'Play'; font-weight: 700; font-display: block; src: url(../public/fonts/play-latin-700-normal.woff2) format('woff2'); unicode-range: U+0000-00FF,U+2000-206F,U+20AC,U+2122,U+2191,U+2193; }
+@font-face { font-family: 'Exo 2'; font-weight: 500; font-display: block; src: url(../public/fonts/exo-2-cyrillic-500-normal.woff2) format('woff2'); unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116; }
+@font-face { font-family: 'Exo 2'; font-weight: 500; font-display: block; src: url(../public/fonts/exo-2-latin-500-normal.woff2) format('woff2'); unicode-range: U+0000-00FF,U+2000-206F,U+20AC,U+2122,U+2191,U+2193; }
+@font-face { font-family: 'Exo 2'; font-weight: 700; font-display: block; src: url(../public/fonts/exo-2-cyrillic-700-normal.woff2) format('woff2'); unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116; }
+@font-face { font-family: 'Exo 2'; font-weight: 700; font-display: block; src: url(../public/fonts/exo-2-latin-700-normal.woff2) format('woff2'); unicode-range: U+0000-00FF,U+2000-206F,U+20AC,U+2122,U+2191,U+2193; }
+@font-face { font-family: 'JetBrains Mono'; font-weight: 500; font-display: block; src: url(../public/fonts/jetbrains-mono-cyrillic-500-normal.woff2) format('woff2'); unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116; }
+@font-face { font-family: 'JetBrains Mono'; font-weight: 500; font-display: block; src: url(../public/fonts/jetbrains-mono-latin-500-normal.woff2) format('woff2'); unicode-range: U+0000-00FF,U+2000-206F,U+20AC,U+2122,U+2191,U+2193; }
+:root { --bg: #05070c; --surface: #0b0f18; --ink: #d6e9f5; --muted: #6f8aa3; --line: #172b3d; --line-strong: #235068; --accent: #21e6ff; --on-accent: #05070c; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1200px; height: 630px; overflow: hidden; background: var(--bg); color: var(--ink); font-family: 'Exo 2', sans-serif; }
+body { position: relative; }
+/* Сетка и свечение, как на сайте. */
+body::before { content: ""; position: absolute; inset: 0; background:
+  radial-gradient(620px 420px at 86% 4%, rgba(33, 230, 255, 0.16), transparent 70%),
+  radial-gradient(520px 380px at 0% 100%, rgba(33, 230, 255, 0.08), transparent 70%),
+  linear-gradient(rgba(33, 230, 255, 0.045) 1px, transparent 1px) 0 0 / 100% 42px,
+  linear-gradient(90deg, rgba(33, 230, 255, 0.045) 1px, transparent 1px) 0 0 / 42px 100%; }
+.text { position: absolute; left: 64px; top: 0; width: 500px; height: 630px; display: flex; flex-direction: column; justify-content: center; }
+.brand { display: flex; align-items: center; gap: 18px; margin-bottom: 38px; }
+.brand svg { width: 68px; height: 68px; flex: none; }
+.brand span { font-family: 'Play', sans-serif; font-weight: 700; font-size: 46px; letter-spacing: 0.02em; }
+h1 { font-weight: 700; font-size: 43px; line-height: 1.14; letter-spacing: -0.005em; }
+h1 b { color: var(--accent); font-weight: 700; }
+p { margin-top: 22px; color: var(--muted); font-weight: 500; font-size: 23px; line-height: 1.42; }
+.tags { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 34px; }
+.tags span { padding: 7px 13px; border: 1px solid var(--line-strong); color: var(--ink); font-family: 'JetBrains Mono', 'Exo 2', monospace; font-weight: 500; font-size: 17px; background: rgba(11, 15, 24, 0.8); }
+.tags span:first-child { border-color: var(--accent); color: var(--accent); }
+/* Снимок: правая часть дашборда (без меню), уходит за правый и нижний край. */
+.shot { position: absolute; left: 612px; top: 78px; width: 760px; height: 600px; overflow: hidden; border: 1px solid var(--line-strong); border-top: 3px solid var(--accent); background: var(--surface);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 22px 100%, 0 calc(100% - 22px)); box-shadow: 0 0 80px rgba(33, 230, 255, 0.18); }
+.shot img { position: absolute; left: -168px; top: -52px; width: 1008px; height: 630px; }
+.fade { position: absolute; left: 612px; top: 78px; width: 588px; height: 552px; background: linear-gradient(180deg, transparent 62%, rgba(5, 7, 12, 0.85) 100%); }
+</style>
+</head>
+<body>
+<div class="text">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path fill="#21e6ff" d="M0 0H23L32 9V32H9L0 23Z"/><path fill="#05070c" fill-rule="evenodd" d="M5.59 11.89H8.81L11.13 18.62L13.42 11.89H16.45V21.31H14.4V14.35H14.36L11.98 21.31H10.17L7.72 14.35H7.66V21.31H5.59ZM18.91 11.89H22.68Q24.06 11.89 24.87 12.08Q25.67 12.27 26.04 12.74Q26.41 13.21 26.41 14.06V15.84Q26.41 16.77 26.01 17.29Q25.61 17.81 24.75 18.03Q23.89 18.25 22.42 18.25H21.18V21.31H18.91ZM22.61 16.69Q23.5 16.69 23.86 16.48Q24.22 16.27 24.22 15.77V14.26Q24.22 13.79 23.87 13.65Q23.54 13.5 22.58 13.5H21.18V16.69Z"/></svg>
+    <span>MonoPanel</span>
+  </div>
+  <h1 id="title"></h1>
+  <p id="lead"></p>
+  <div class="tags" id="tags"></div>
+</div>
+<div class="shot"><img id="shot" alt=""></div>
+<div class="fade"></div>
+<script>
+const TEXT = {
+  ru: {
+    title: 'Панель управления <b>веб-сервером</b> и хостингом',
+    lead: 'Сайты, PHP, базы, TLS, почта, бэкапы, firewall и переезд — одним бинарником.',
+    tags: ['Открытый код', 'Apache-2.0', 'Linux'],
+    shot: '../../docs/img/dashboard.dark.webp'
+  },
+  en: {
+    title: 'Web hosting <b>control panel</b> for Linux servers',
+    lead: 'Sites, PHP, databases, TLS, mail, backups, firewall and migration — in one binary.',
+    tags: ['Open source', 'Apache-2.0', 'Linux'],
+    shot: '../../docs/en/img/dashboard.dark.webp'
+  }
+};
+const lang = new URLSearchParams(location.search).get('lang') === 'en' ? 'en' : 'ru';
+const t = TEXT[lang];
+document.documentElement.lang = lang;
+document.getElementById('title').innerHTML = t.title;
+document.getElementById('lead').textContent = t.lead;
+document.getElementById('tags').innerHTML = t.tags.map((x) => '<span>' + x + '</span>').join('');
+document.getElementById('shot').src = t.shot;
+</script>
+</body>
+</html>

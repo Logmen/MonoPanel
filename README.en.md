@@ -25,7 +25,8 @@ all speak the same REST API — anything you can do with a mouse you can script.
 > policy are in English.
 
 Status: **0.9.16**, in daily use on a production server hosting several sites and
-mail. Development moves quickly and breaking changes are possible before 1.0.
+mail. The 0.9.x line polishes what is already there; no breaking changes are planned
+before 1.0.
 
 ## Install
 

@@ -2,12 +2,15 @@
 // docs/ репозитория в оформлении панели, иконки берутся из Icon.svelte панели. Два языка:
 // русская документация (README.md, docs/*.md) — по адресам /docs/…, английская
 // (README.en.md, docs/en/*.md) — /en/docs/…; кому какую показывать, решает src/worker.js.
+// Отсюда же: версия и дата релиза, блоки главной из content/home.mjs, структурированные
+// данные, sitemap.xml, llms.txt и llms-full.txt, проверки заголовков и описаний.
 import { execFileSync } from 'node:child_process';
 // Cloudflare запускает сборку сам (npm run build) перед wrangler deploy.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Marked } from 'marked';
+import { HOME } from './content/home.mjs';
 
 const SITE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(SITE, '..');
@@ -41,7 +44,7 @@ const LANGS = {
     nav: { architecture: 'Архитектура', platforms: 'Платформы', 'web-stack': 'Веб-стек', 'cli-api': 'CLI, TUI и API', roadmap: 'Дорожная карта', mail: 'Почта', migration: 'Перенос между панелями', testbed: 'Тестовая площадка', 'web-ui': 'Web UI', 'shared-folders': 'Общие папки' },
     // Описания страниц docs/ для поисковиков и карточек обзора — предложениями, а не списком слов.
     docDesc: {
-      '01-architecture.md': 'Как устроена MonoPanel: один бинарник в ролях api, agent и helper, состояние в SQLite, конвейер применения конфигов с проверкой и откатом, безопасность и обновления.',
+      '01-architecture.md': 'Как устроена MonoPanel: один бинарник в ролях api, agent и helper, состояние в SQLite, применение конфигов с проверкой и откатом, безопасность и обновления.',
       '02-platform-matrix.md': 'Поддерживаемые ОС и источники пакетов: nginx.org, Sury и Remi для PHP 5.6–8.5, MySQL и Percona 8.4, SELinux в enforcing, firewall, Valkey на аккаунт.',
       '03-web-stack.md': 'Веб-стек панели: режимы nginx + php-fpm и nginx + Apache, файлы и права, шаблоны конфигов, пул php-fpm на сайт, TLS через lego, логи и установка CMS.',
       '04-cli-tui-api.md': 'Команды mp, меню в терминале и REST API с OpenAPI 3.1: как они связаны, какие есть эндпоинты и как подключить биллинг.',
@@ -55,7 +58,7 @@ const LANGS = {
     // Абзацы вступления README, которые не нужны на обзоре: значки, язык, состояние.
     introSkip: /^\[!\[|^\[English\]|^Состояние:/,
     t: {
-      menu: [['#features', 'Возможности'], ['#how', 'Как устроено'], ['#os', 'Где работает']],
+      menu: [['#features', 'Возможности'], ['#how', 'Как устроено'], ['#os', 'Где работает'], ['#faq', HOME.ru.menu]],
       docs: 'Документация', skip: 'К содержимому', home: 'MonoPanel — на главную', sections: 'Разделы',
       theme: 'Тема', system: ['Как в системе', 'Тема как в системе'], light: ['Светлая', 'Светлая тема'], dark: ['Тёмная', 'Тёмная тема'],
       lang: 'Язык', links: 'Ссылки', releases: 'Релизы', security: 'Безопасность',
@@ -63,7 +66,9 @@ const LANGS = {
       overview: 'Обзор', section: 'Раздел', onPage: 'На странице', prev: 'Назад', next: 'Дальше', neighbours: 'Соседние страницы',
       source: 'Исходник страницы на GitHub', suffix: 'документация MonoPanel',
       docsTitle: 'Документация MonoPanel', docsDesc: 'Установка, возможности, веб-стек, почта, переезд, CLI и API панели MonoPanel.',
-      heroAlt: 'Дашборд панели'
+      heroAlt: 'Дашборд панели',
+      cardAlt: 'MonoPanel — панель управления веб-сервером и хостингом: знак, название и дашборд панели',
+      released: 'релиз', months: ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря']
     }
   },
   en: {
@@ -88,19 +93,19 @@ const LANGS = {
     nav: { architecture: 'Architecture', platforms: 'Platforms', 'web-stack': 'Web stack', 'cli-api': 'CLI, TUI and API', roadmap: 'Roadmap', mail: 'Mail', migration: 'Panel-to-panel migration', testbed: 'Testbed', 'web-ui': 'Web UI', 'shared-folders': 'Shared folders' },
     docDesc: {
       '01-architecture.md': 'How MonoPanel is built: one binary in the api, agent and helper roles, state in SQLite, a config pipeline with validation and rollback, security and updates.',
-      '02-platform-matrix.md': 'Supported operating systems and package sources: nginx.org, Sury and Remi for PHP 5.6–8.5, MySQL and Percona 8.4, SELinux enforcing, firewall, Valkey per account.',
-      '03-web-stack.md': 'The web stack: nginx + php-fpm and nginx + Apache modes, files and permissions, config templates, a php-fpm pool per site, TLS via lego, logs and CMS installation.',
+      '02-platform-matrix.md': 'Supported OSes and package sources: nginx.org, Sury and Remi for PHP 5.6–8.5, MySQL and Percona 8.4, SELinux enforcing, firewall, Valkey per account.',
+      '03-web-stack.md': 'The web stack: nginx + php-fpm and nginx + Apache modes, files and permissions, config templates, a php-fpm pool per site, TLS via lego, logs and CMS installs.',
       '04-cli-tui-api.md': 'The mp commands, the terminal menu and the REST API with OpenAPI 3.1: how they fit together, which endpoints exist and how to wire up billing.',
       '05-roadmap.md': 'The MonoPanel development log by stage and date: what is done and verified, what remains, the OS matrix and the risks.',
-      '06-mail.md': 'The MonoPanel mail server: postfix, dovecot and opendkim, the path of a message, ports and TLS, the DNS records you need, send-only domains and Roundcube webmail.',
-      '07-migration.md': 'Moving an account to MonoPanel: from another MonoPanel by token, from BitrixVM and FASTPANEL over ssh — what moves, how files and passwords travel, the DNS order.',
+      '06-mail.md': 'The MonoPanel mail server: postfix, dovecot and opendkim, the path of a message, ports and TLS, the DNS records, send-only domains and Roundcube webmail.',
+      '07-migration.md': 'Moving an account to MonoPanel: from another MonoPanel by token, from BitrixVM and FASTPANEL over ssh — what moves, how files and passwords travel, DNS order.',
       '08-testbed.md': 'The Proxmox testbed: a machine for each of the eleven OSes, install, e2e, CMS and migration runs before a release, and what it found.',
       '09-web-ui.md': 'The MonoPanel web UI page by page with screenshots: dashboard, sites, PHP, databases, mail, files, jobs, firewall, backups, users and settings.',
       '10-shared-folders.md': 'How to give a contractor SFTP access to one folder of a site: a shared folder instead of a changed home — step by step, file permissions and what not to do.'
     },
     introSkip: /^\[!\[|^English ·|^Status:/,
     t: {
-      menu: [['#features', 'Features'], ['#how', 'How it works'], ['#os', 'Where it runs']],
+      menu: [['#features', 'Features'], ['#how', 'How it works'], ['#os', 'Where it runs'], ['#faq', HOME.en.menu]],
       docs: 'Documentation', skip: 'Skip to content', home: 'MonoPanel — home', sections: 'Sections',
       theme: 'Theme', system: ['System', 'System theme'], light: ['Light', 'Light theme'], dark: ['Dark', 'Dark theme'],
       lang: 'Language', links: 'Links', releases: 'Releases', security: 'Security',
@@ -108,7 +113,9 @@ const LANGS = {
       overview: 'Overview', section: 'Section', onPage: 'On this page', prev: 'Previous', next: 'Next', neighbours: 'Neighbouring pages',
       source: 'Page source on GitHub', suffix: 'MonoPanel documentation',
       docsTitle: 'MonoPanel documentation', docsDesc: 'Installation, features, web stack, mail, moving in, CLI and API of the MonoPanel control panel.',
-      heroAlt: 'The panel dashboard'
+      heroAlt: 'The panel dashboard',
+      cardAlt: 'MonoPanel, a web hosting control panel for Linux servers: the mark, the name and the panel dashboard',
+      released: 'released', months: ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
     }
   }
 };
@@ -155,6 +162,38 @@ function lastmod(file) {
   if (!modified.has(file)) modified.set(file, git('log', '-1', '--format=%cI', '--', file));
   return modified.get(file);
 }
+
+// Самая поздняя из дат (у главной их несколько: страница, её тексты, релиз).
+const latest = (...dates) => dates.filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b)).pop() ?? '';
+
+// ── Версия и дата релиза ────────────────────────────────────────────────────
+// Версия — из строки «Status» README, дата — из заголовка дорожной карты вида
+// «… (0.9.16, 2026-12-06)»; нет такого заголовка — дата тега. Они попадают на главную,
+// в её структурированные данные и в llms.txt, так что сайт не расходится с репозиторием.
+function findRelease() {
+  const version = /^Status: \*\*([0-9]+(?:\.[0-9]+)+)\*\*/m.exec(read('README.en.md'))?.[1];
+  if (!version) {
+    warnings.push('README.en.md: нет строки «Status: **версия**» — главная и llms.txt без версии');
+    return null;
+  }
+  const heading = new RegExp(`^#+ .*\\(${version.replace(/\./g, '\\.')}, (\\d{4}-\\d{2}-\\d{2})\\)\\s*$`, 'm');
+  let date = ['docs/en/05-roadmap.md', 'docs/05-roadmap.md'].map((f) => (fs.existsSync(path.join(ROOT, f)) ? heading.exec(read(f))?.[1] : null)).find(Boolean) ?? null;
+  if (!date) {
+    try {
+      date = git('log', '-1', '--format=%cs', `v${version}`) || null;
+    } catch {
+      date = null;
+    }
+  }
+  if (!date) warnings.push(`версия ${version}: даты нет ни в дорожной карте, ни у тега — главная без даты релиза`);
+  return { version, date, notes: `${REPO}/releases/tag/v${version}` };
+}
+const RELEASE = findRelease();
+// «6 декабря 2026» / «6 December 2026»: названия месяцев свои, чтобы не зависеть от ICU сборщика.
+const longDate = (iso, L) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  return `${d} ${L.t.months[m - 1]} ${y}`;
+};
 
 // Якоря как у GitHub: ссылки вида 07-migration.md#6-чужие-панели… из markdown
 // должны вести в то же место и на сайте.
@@ -384,12 +423,12 @@ function render(site, page, tokens) {
 const other = (lang) => (lang === 'ru' ? 'en' : 'ru');
 const counterpart = (url, lang) => (lang === 'ru' ? '/en' + url : url.replace(/^\/en/, '') || '/');
 
-// Переключатель языка: ссылка с ?lang= — воркер запомнит выбор и откроет эту страницу.
+// Переключатель языка: обычная ссылка на ту же страницу другого языка, без параметров —
+// поисковик не видит второго адреса у страницы. Выбор запоминает site.js (cookie lang по
+// data-lang), а без JavaScript — воркер, по переходу со страницы другого языка.
+const langLink = (to, url, lang, label) => `<a href="${counterpart(url, lang)}" hreflang="${to}" lang="${to}" data-lang="${to}">${label}</a>`;
 function langSwitch(lang, url, t) {
-  const link = (l) =>
-    l === lang
-      ? `<a href="${url}" hreflang="${l}" lang="${l}" aria-current="true">${l.toUpperCase()}</a>`
-      : `<a href="${counterpart(url, lang)}?lang=${l}" hreflang="${l}" lang="${l}">${l.toUpperCase()}</a>`;
+  const link = (l) => (l === lang ? `<a href="${url}" hreflang="${l}" lang="${l}" aria-current="true">${l.toUpperCase()}</a>` : langLink(l, url, lang, l.toUpperCase()));
   return `<div class="seg seg-lang" role="group" aria-label="${t.lang}">${link('ru')}${link('en')}</div>`;
 }
 
@@ -403,13 +442,36 @@ function alternates(lang, url) {
 }
 
 // Структурированные данные для поисковиков; «<» экранируется, чтобы текст не закрыл <script>.
-const jsonLd = (data) => `<script type="application/ld+json">${JSON.stringify(data).replace(/</g, '\\u003c')}</script>`;
+// Узлы страницы идут одним графом и ссылаются друг на друга по @id.
+const jsonLd = (...nodes) => `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@graph': nodes }).replace(/</g, '\\u003c')}</script>`;
+const ID = { org: `${ORIGIN}/#org`, site: `${ORIGIN}/#website`, app: `${ORIGIN}/#software` };
+// Проект как издатель: имя, адрес, знак и репозиторий.
+const ORG = { '@type': 'Organization', '@id': ID.org, name: 'MonoPanel', url: `${ORIGIN}/`, logo: `${ORIGIN}/favicon.svg`, sameAs: [REPO] };
+// Картинка для карточек ссылок: public/assets/og-<язык>.png, 1200×630 — знак, название и
+// дашборд (рисует og/render.sh из og/card.html). Именно PNG: WebP мессенджеры в карточках
+// не показывают.
+function social(lang) {
+  const url = `/assets/og-${lang}.png`;
+  const size = imageSize(path.join(SITE, 'public', url));
+  if (!size) warnings.push(`${url}: нет картинки для карточек ссылок — её рисует og/render.sh`);
+  return { url: `${ORIGIN}${url}`, size };
+}
 
-function layout(site, { title, desc, main, active, toc = '', ld = null }) {
+// Заголовок страницы документации для вкладки и выдачи: с хвостом «документация MonoPanel»,
+// а если так выходит длиннее 70 знаков (поисковик обрежет) — с коротким «MonoPanel».
+const TITLE_MAX = 70;
+const DESC_MAX = 160;
+function pageTitle(title, suffix) {
+  const full = `${title} — ${suffix}`;
+  return full.length <= TITLE_MAX ? full : `${title} — MonoPanel`;
+}
+
+function layout(site, { title, desc, main, active, toc = '', ld = [], type = 'article' }) {
   const { lang, L } = site;
   const t = L.t;
   const home = `${L.prefix}/`;
   const docsUrl = `${L.prefix}/docs/`;
+  const card = social(lang);
   return `<!doctype html>
 <html lang="${lang}">
 <head>
@@ -420,14 +482,18 @@ function layout(site, { title, desc, main, active, toc = '', ld = null }) {
 <meta name="description" content="${esc(desc)}">
 <link rel="canonical" href="${ORIGIN}${active}">
 ${alternates(lang, active)}
-<meta property="og:type" content="article">
+<meta property="og:type" content="${type}">
 <meta property="og:site_name" content="MonoPanel">
 <meta property="og:locale" content="${L.og}">
+<meta property="og:locale:alternate" content="${LANGS[other(lang)].og}">
 <meta property="og:url" content="${ORIGIN}${active}">
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(desc)}">
-<meta property="og:image" content="${ORIGIN}${localImage(`${L.prefix}/docs/img/dashboard.dark.webp`)}">
-${ld ? jsonLd(ld) + '\n' : ''}<meta name="theme-color" content="#eef3f8" media="(prefers-color-scheme: light)">
+<meta property="og:image" content="${card.url}">
+<meta property="og:image:type" content="image/png">
+${card.size ? `<meta property="og:image:width" content="${card.size.w}">\n<meta property="og:image:height" content="${card.size.h}">\n` : ''}<meta property="og:image:alt" content="${esc(t.cardAlt)}">
+<meta name="twitter:card" content="summary_large_image">
+${ld.length ? jsonLd(...ld) + '\n' : ''}<meta name="theme-color" content="#eef3f8" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#05070c" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="icon" href="/favicon.svg?v=3" type="image/svg+xml">
@@ -469,7 +535,7 @@ ${ld ? jsonLd(ld) + '\n' : ''}<meta name="theme-color" content="#eef3f8" media="
       <a href="${REPO}/releases">${t.releases}</a>
       <a href="${docsUrl}">${t.docs}</a>
       <a href="${REPO}/blob/main/SECURITY.md">${t.security}</a>
-      <a href="${counterpart(active, lang)}?lang=${other(lang)}" hreflang="${other(lang)}" lang="${other(lang)}">${lang === 'ru' ? 'English' : 'Русский'}</a>
+      ${langLink(other(lang), active, lang, lang === 'ru' ? 'English' : 'Русский')}
       <a href="${REPO}/blob/main/LICENSE">Apache-2.0</a>
     </nav>
   </div>
@@ -538,9 +604,31 @@ function write(rel, content) {
 function crumbsLd(site, ...tail) {
   const items = [['MonoPanel', `${site.L.prefix}/`], [site.L.t.docs, `${site.L.prefix}/docs/`], ...tail];
   return {
-    '@context': 'https://schema.org',
     '@type': 'BreadcrumbList',
     itemListElement: items.map(([name, url], i) => ({ '@type': 'ListItem', position: i + 1, name, item: `${ORIGIN}${url}` }))
+  };
+}
+
+// Страница документации как техническая статья о программе; дата правки — та же, что в
+// карте сайта (последний коммит исходника).
+function articleLd(site, page) {
+  const { lang, L } = site;
+  const url = `${ORIGIN}${page.url}`;
+  const modified = lastmod(page.source);
+  return {
+    '@type': 'TechArticle',
+    '@id': `${url}#article`,
+    headline: page.title,
+    description: page.desc || page.title,
+    url,
+    mainEntityOfPage: url,
+    inLanguage: lang,
+    ...(modified ? { dateModified: modified } : {}),
+    image: social(lang).url,
+    isPartOf: { '@type': 'WebSite', '@id': ID.site, name: 'MonoPanel', url: `${ORIGIN}/` },
+    about: { '@id': ID.app, name: 'MonoPanel' },
+    author: { '@id': ID.org },
+    publisher: ORG
   };
 }
 
@@ -558,7 +646,7 @@ function buildDocs(site) {
     ${pager(site, page)}
     <a class="edit" href="${REPO}/blob/main/${page.source}${page.source === L.readme ? '#' + page.head.id : ''}">${icon('pencil')}${t.source}</a>
   </main>`;
-    write(`${L.prefix.slice(1)}/docs/${page.slug}/index.html`.replace(/^\//, ''), layout(site, { title: `${page.title} — ${t.suffix}`, desc: page.desc || page.title, main, active: page.url, toc: tocHtml(site, page), ld: crumbsLd(site, [page.nav, page.url]) }));
+    write(`${L.prefix.slice(1)}/docs/${page.slug}/index.html`.replace(/^\//, ''), layout(site, { title: pageTitle(page.title, t.suffix), desc: page.desc || page.title, main, active: page.url, toc: tocHtml(site, page), ld: [crumbsLd(site, [page.nav, page.url]), articleLd(site, page)] }));
   }
 
   // Обзор: вступление README и карточки разделов.
@@ -581,7 +669,8 @@ function buildDocs(site) {
       title: t.docsTitle,
       desc: t.docsDesc,
       active: docs,
-      ld: crumbsLd(site),
+      type: 'website',
+      ld: [crumbsLd(site)],
       main: `<main class="doc doc-home" id="doc">
     ${mobileNav(site, docs, t.overview)}
     <h1 class="page-title">${t.docs}</h1>
@@ -602,54 +691,228 @@ if (fs.existsSync(path.join(ROOT, 'docs/en/img'))) fs.cpSync(path.join(ROOT, 'do
 const sites = Object.keys(LANGS).map(collect);
 for (const site of sites) buildDocs(site);
 
-// Структурированные данные главной: название сайта и карточка программы. Главная лежит в
-// public/ готовой, поэтому блок вписывается в её копию в dist/.
+// ── Главная ─────────────────────────────────────────────────────────────────
+// Главная лежит в public/ готовой; сборка вписывает в её копию в dist/ то, что берётся из
+// репозитория: версию с датой релиза (<!-- build:release -->), блоки сравнения и вопросов
+// из content/home.mjs (<!-- build:sections -->) и структурированные данные.
 const APP = {
   ru: {
     kind: 'Панель управления веб-хостингом',
     os: 'Linux: Debian 12/13, Ubuntu 22.04/24.04/26.04, AlmaLinux, Rocky Linux и Oracle Linux 9/10',
-    features: ['Сайты: nginx + php-fpm, nginx + Apache или прокси на своё приложение', 'PHP 5.6–8.5 параллельно, пул php-fpm на сайт', 'MySQL и Percona Server 8.4', "Let's Encrypt по HTTP-01 и DNS-01", 'Почта: postfix, dovecot, DKIM, Roundcube', 'Бэкапы restic: local, SFTP, S3, B2, REST', 'Firewall nftables и fail2ban', 'Переезд с другой MonoPanel, FASTPANEL и BitrixVM', 'Web UI, CLI, TUI и REST API']
+    features: ['Сайты: nginx + php-fpm, nginx + Apache (на Debian и Ubuntu) или прокси на своё приложение', 'PHP 5.6–8.5 параллельно, пул php-fpm на сайт', 'MySQL и Percona Server 8.4', "Let's Encrypt по HTTP-01 и DNS-01", 'Почта: postfix, dovecot, DKIM, Roundcube', 'Бэкапы restic: local, SFTP, S3, B2, REST', 'Firewall nftables и fail2ban', 'Переезд с другой MonoPanel, FASTPANEL и BitrixVM', 'Web UI, CLI, TUI и REST API']
   },
   en: {
     kind: 'Web hosting control panel',
     os: 'Linux: Debian 12/13, Ubuntu 22.04/24.04/26.04, AlmaLinux, Rocky Linux and Oracle Linux 9/10',
-    features: ['Sites: nginx + php-fpm, nginx + Apache or a proxy to your own application', 'PHP 5.6–8.5 side by side, a php-fpm pool per site', 'MySQL and Percona Server 8.4', "Let's Encrypt over HTTP-01 and DNS-01", 'Mail: postfix, dovecot, DKIM, Roundcube', 'restic backups: local, SFTP, S3, B2, REST', 'nftables firewall and fail2ban', 'Migration from another MonoPanel, FASTPANEL and BitrixVM', 'Web UI, CLI, TUI and REST API']
+    features: ['Sites: nginx + php-fpm, nginx + Apache (on Debian and Ubuntu) or a proxy to your own application', 'PHP 5.6–8.5 side by side, a php-fpm pool per site', 'MySQL and Percona Server 8.4', "Let's Encrypt over HTTP-01 and DNS-01", 'Mail: postfix, dovecot, DKIM, Roundcube', 'restic backups: local, SFTP, S3, B2, REST', 'nftables firewall and fail2ban', 'Migration from another MonoPanel, FASTPANEL and BitrixVM', 'Web UI, CLI, TUI and REST API']
   }
 };
-const version = /^Status: \*\*([0-9.]+)\*\*/m.exec(read('README.en.md'))?.[1];
+
+// {version}, {date} и {notes} в текстах главной. Без версии или даты текст с ними
+// оказался бы неправдой, поэтому такой пункт сборка пропускает (и предупреждает выше).
+function fill(text, L) {
+  const vars = { version: RELEASE?.version, date: RELEASE?.date ? longDate(RELEASE.date, L) : null, notes: RELEASE?.notes };
+  let missing = false;
+  const out = text.replace(/\{(version|date|notes)\}/g, (_, k) => {
+    if (!vars[k]) missing = true;
+    return vars[k] ?? '';
+  });
+  return missing ? null : out;
+}
+const untag = (html) => html.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+
+// Версия и дата релиза в шапке главной — текстом, а не запросом к GitHub из браузера:
+// их видят и поисковики, и те, у кого GitHub недоступен.
+function releaseTags(L) {
+  if (!RELEASE) return '';
+  const tag = `<a class="tag tag-accent" href="${RELEASE.notes}"><span class="dot dot-live"></span><span>v${RELEASE.version}</span></a>`;
+  return RELEASE.date ? `${tag}\n        <span class="tag tag-muted">${L.t.released} <time datetime="${RELEASE.date}">${longDate(RELEASE.date, L)}</time></span>` : tag;
+}
+
+function homeSections(lang, L) {
+  const { compare, faq } = HOME[lang];
+  const list = (items) => items.map((i) => fill(i, L)).filter(Boolean).map((i) => `<li>${i}</li>`).join('');
+  const cards = compare.cards
+    .map((c) => `<article class="card cmp"><span class="label">${c.label}</span><h3>${c.title}</h3><ul>${list(c.items)}</ul>${c.note ? `<p class="cmp-note">${c.note}</p>` : ''}</article>`)
+    .join('\n      ');
+  const questions = faq.items.map((i) => ({ q: i.q, a: fill(i.a, L) })).filter((i) => i.a);
+  const items = questions
+    .map(({ q, a }) => `<details class="card faq-item"><summary><h3>${q}</h3>${icon('chevron', 'ic faq-ic')}</summary><p>${a}</p></details>`)
+    .join('\n      ');
+  const html = `<section class="section" id="compare">
+    <div class="head">
+      <div>
+        <h2 class="page-title">${compare.title}</h2>
+        <p>${compare.lead}</p>
+      </div>
+    </div>
+    <div class="grid grid-2">
+      ${cards}
+    </div>
+  </section>
+
+  <section class="section" id="faq">
+    <div class="head">
+      <div>
+        <h2 class="page-title">${faq.title}</h2>
+        <p>${faq.lead}</p>
+      </div>
+    </div>
+    <div class="faq">
+      ${items}
+    </div>
+  </section>`;
+  // Разметка вопросов — тот же текст, что на странице, без тегов.
+  const ld = { '@type': 'FAQPage', '@id': `${ORIGIN}${L.prefix}/#faq`, inLanguage: lang, mainEntity: questions.map(({ q, a }) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: untag(a) } })) };
+  return { html, ld };
+}
+
+// Метка в готовой странице, на место которой сборка ставит своё. Пропала метка — сборка
+// останавливается: иначе страница молча осталась бы без блока.
+function inject(html, mark, content, file) {
+  const at = `<!-- build:${mark} -->`;
+  if (!html.includes(at)) throw new Error(`${file}: нет метки ${at}`);
+  return html.replace(at, content);
+}
+
 for (const { lang, L } of sites) {
-  const file = path.join(OUT, L.prefix.slice(1), 'index.html');
-  const html = fs.readFileSync(file, 'utf8');
-  const desc = (/<meta name="description" content="([^"]*)"/.exec(html)?.[1] ?? '').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+  const rel = path.join(L.prefix.slice(1), 'index.html');
+  const file = path.join(OUT, rel);
+  let html = fs.readFileSync(file, 'utf8');
+  const desc = untag(/<meta name="description" content="([^"]*)"/.exec(html)?.[1] ?? '');
+  const sections = homeSections(lang, L);
+  const page = `${ORIGIN}${L.prefix}/`;
   const app = {
     '@type': 'SoftwareApplication',
+    '@id': ID.app,
     name: 'MonoPanel',
-    url: `${ORIGIN}${L.prefix}/`,
+    url: page,
     description: desc,
     applicationCategory: 'DeveloperApplication',
     applicationSubCategory: APP[lang].kind,
     operatingSystem: APP[lang].os,
-    ...(version ? { softwareVersion: version } : {}),
+    ...(RELEASE ? { softwareVersion: RELEASE.version, releaseNotes: RELEASE.notes } : {}),
+    ...(RELEASE?.date ? { dateModified: RELEASE.date } : {}),
+    softwareRequirements: 'root, systemd',
+    softwareHelp: { '@type': 'CreativeWork', url: `${ORIGIN}${L.prefix}/docs/` },
     license: 'https://www.apache.org/licenses/LICENSE-2.0',
     isAccessibleForFree: true,
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
     downloadUrl: `${REPO}/releases`,
     installUrl: `${ORIGIN}${L.prefix}/docs/install/`,
-    screenshot: `${ORIGIN}/docs/img/dashboard.webp`,
-    image: `${ORIGIN}/docs/img/dashboard.dark.webp`,
+    screenshot: `${ORIGIN}${localImage(`${L.prefix}/docs/img/dashboard.webp`)}`,
+    image: social(lang).url,
     sameAs: [REPO],
     inLanguage: ['ru', 'en'],
-    featureList: APP[lang].features
+    featureList: APP[lang].features,
+    author: { '@id': ID.org },
+    publisher: { '@id': ID.org }
   };
-  const site = { '@type': 'WebSite', name: 'MonoPanel', url: `${ORIGIN}/`, inLanguage: ['ru', 'en'] };
-  fs.writeFileSync(file, html.replace('</head>', `${jsonLd({ '@context': 'https://schema.org', '@graph': [site, app] })}\n</head>`));
+  const site = { '@type': 'WebSite', '@id': ID.site, name: 'MonoPanel', url: `${ORIGIN}/`, inLanguage: ['ru', 'en'], publisher: { '@id': ID.org } };
+  html = inject(html, 'release', releaseTags(L), rel);
+  html = inject(html, 'sections', sections.html, rel);
+  fs.writeFileSync(file, html.replace('</head>', `${jsonLd(ORG, site, app, sections.ld)}\n</head>`));
+}
+
+// ── llms.txt и llms-full.txt ────────────────────────────────────────────────
+// Краткая справка о проекте и вся английская документация одним файлом Markdown — для
+// языковых моделей и агентов (llmstxt.org). Список страниц и их описания — те же, что в
+// меню документации, тексты — исходники страниц, так что отдельно их вести не нужно.
+// Страницы из OPTIONAL уходят в раздел «Optional»: их можно пропустить, если мало места.
+const OPTIONAL = ['roadmap', 'testbed', 'development'];
+
+// Ссылки и картинки в Markdown — полными адресами сайта: в общем файле относительные
+// никуда не ведут. Правятся только адреса, остальной текст остаётся как в исходнике.
+function absolute(href, page, site, image) {
+  const url = resolve(href, page, site);
+  if (!url) return href;
+  if (url.startsWith('#')) return `${ORIGIN}${page.url}${url}`;
+  if (url.startsWith('/')) return ORIGIN + (image ? localImage(url) : url);
+  return url;
+}
+// Ссылки и картинки внутри токена, без вложенных в другие ссылки.
+function linksIn(tokens, out = []) {
+  for (const t of tokens ?? []) {
+    if (t.type === 'link' || t.type === 'image') {
+      out.push(t);
+      continue;
+    }
+    linksIn(t.tokens, out);
+    linksIn(t.items, out);
+    for (const cell of [...(t.header ?? []), ...(t.rows ?? []).flat()]) linksIn(cell.tokens, out);
+  }
+  return out;
+}
+function relink(raw, links, page, site) {
+  let out = '';
+  let pos = 0;
+  for (const t of links) {
+    const at = raw.indexOf(t.raw, pos);
+    if (at < 0) {
+      warnings.push(`llms-full.txt: ${page.source}: ссылка ${t.href} осталась как в исходнике`);
+      continue;
+    }
+    let link = t.type === 'link' ? relink(t.raw, linksIn(t.tokens), page, site) : t.raw;
+    const to = absolute(t.href, page, site, t.type === 'image');
+    const cut = link.lastIndexOf(`](${t.href}`);
+    if (to !== t.href && cut >= 0) link = link.slice(0, cut + 2) + to + link.slice(cut + 2 + t.href.length);
+    out += raw.slice(pos, at) + link;
+    pos = at + t.raw.length;
+  }
+  return out + raw.slice(pos);
+}
+function markdown(site, page, tokens) {
+  return tokens
+    .map((t) => {
+      // Раздел README — страница со своим заголовком: его подзаголовки поднимаются на уровень.
+      if (t.type === 'heading' && page.shift && t.raw.startsWith('#')) return relink(t.raw.slice(page.shift), linksIn(t.tokens), page, site);
+      if (t.type === 'def') {
+        const to = absolute(t.href, page, site, false);
+        return to === t.href ? t.raw : t.raw.replace(t.href, to);
+      }
+      return t.type === 'code' ? t.raw : relink(t.raw, linksIn([t]), page, site);
+    })
+    .join('')
+    .trim();
+}
+
+{
+  const site = sites.find((s) => s.lang === 'en');
+  const { L } = site;
+  const entry = (p) => `- [${p.nav}](${ORIGIN}${p.url}): ${p.desc || p.title}`;
+  const groups = L.groups
+    .map(([g, label]) => [label, site.pages.filter((p) => p.group === g && !OPTIONAL.includes(p.slug))])
+    .filter(([, list]) => list.length)
+    .map(([label, list]) => `## ${label}\n\n${list.map(entry).join('\n')}`);
+  const optional = [
+    ...site.pages.filter((p) => OPTIONAL.includes(p.slug)).map(entry),
+    `- [Full documentation in one file](${ORIGIN}/llms-full.txt): every page above as Markdown`,
+    `- [Source code on GitHub](${REPO})`,
+    `- [Releases](${REPO}/releases): packages, checksums and release notes`,
+    `- [Security policy](${REPO}/blob/main/SECURITY.md)`,
+    '- [Live demo](https://demo.monopanel.app/): the real web UI over a pretend server'
+  ];
+  const vars = {
+    version: RELEASE?.version ?? 'see the releases page',
+    released: RELEASE?.date ? `, released on ${RELEASE.date}` : '',
+    sections: [...groups, `## Optional\n\n${optional.join('\n')}`].join('\n\n')
+  };
+  write('llms.txt', fs.readFileSync(path.join(SITE, 'content/llms.md'), 'utf8').replace(/\{\{(\w+)\}\}/g, (m, k) => vars[k] ?? m).trim() + '\n');
+
+  // Вступление README без значков и строки с языками, затем страницы в порядке меню.
+  const intro = markdown(site, { source: L.readme, url: `${L.prefix}/docs/`, shift: 0 }, site.intro.filter((t) => t.type !== 'heading' && !/^\[!\[|^English ·/.test(t.raw))).replace(/\n{3,}/g, '\n\n');
+  const ordered = [...site.pages.filter((p) => !OPTIONAL.includes(p.slug)), ...site.pages.filter((p) => OPTIONAL.includes(p.slug))];
+  const body = ordered.map((p) => `# ${p.title}\n\nSource: ${ORIGIN}${p.url}\n\n${markdown(site, p, p.tokens)}`);
+  const head = `# MonoPanel documentation\n\n> The full English documentation of MonoPanel${RELEASE ? ` ${RELEASE.version}` : ''} as one Markdown file, built from the repository (${REPO}). The index with a summary is at ${ORIGIN}/llms.txt; the same pages as HTML start at ${ORIGIN}${L.prefix}/docs/.\n\n${intro}`;
+  write('llms-full.txt', [head, ...body].join('\n\n---\n\n') + '\n');
 }
 
 // Карта сайта для поисковиков: главная, обзор документации и все её страницы на обоих
-// языках, у каждой — ссылки на версии и дата последней правки исходника.
+// языках, у каждой — ссылки на версии и дата последней правки исходника. У главной это
+// самая поздняя из дат её страницы, её текстов и релиза, который на ней назван.
 const modOf = new Map();
 for (const s of sites) {
-  modOf.set(`${s.L.prefix}/`, lastmod(`site/public${s.L.prefix}/index.html`));
+  modOf.set(`${s.L.prefix}/`, latest(lastmod(`site/public${s.L.prefix}/index.html`), lastmod('site/content/home.mjs'), history ? RELEASE?.date : ''));
   modOf.set(`${s.L.prefix}/docs/`, lastmod(s.L.readme));
   for (const p of s.pages) modOf.set(p.url, lastmod(p.source));
 }
@@ -661,6 +924,52 @@ const entries = ruUrls.flatMap((ru) => {
   return [`  ${urlTag(ru)}${alt}</url>`, `  ${urlTag(en)}${alt}</url>`];
 });
 write('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n${entries.join('\n')}\n</urlset>\n`);
+
+// ── Проверки собранных страниц ──────────────────────────────────────────────
+// То, что портит выдачу и замечается не сразу: одинаковые title или description у двух
+// страниц, слишком длинные title и description, не один h1, картинка без alt, адрес с
+// ?lang=, расхождение карточки с title и description, картинка карточки не в PNG или JPEG,
+// ссылка на страницу другого языка мимо переключателя.
+{
+  const seen = { title: new Map(), description: new Map() };
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : e.name.endsWith('.html') ? [path.join(dir, e.name)] : []));
+  for (const file of walk(OUT).sort()) {
+    const html = fs.readFileSync(file, 'utf8');
+    const url = '/' + path.relative(OUT, file).split(path.sep).join('/').replace(/index\.html$/, '');
+    if (/<meta name="robots" content="[^"]*noindex/.test(html)) continue;
+    const meta = { title: /<title>([^<]*)<\/title>/.exec(html)?.[1], description: /<meta name="description" content="([^"]*)"/.exec(html)?.[1] };
+    for (const [key, value] of Object.entries(meta)) {
+      if (!value) warnings.push(`${url}: нет ${key}`);
+      else if (seen[key].has(value)) warnings.push(`${url}: ${key} тот же, что у ${seen[key].get(value)}`);
+      else seen[key].set(value, url);
+    }
+    for (const [key, max] of [['title', TITLE_MAX], ['description', DESC_MAX]]) {
+      const n = untag(meta[key] ?? '').length;
+      if (n > max) warnings.push(`${url}: ${key} длиной ${n} — в выдаче обрежется, нужно не больше ${max}`);
+    }
+    const og = /<meta property="og:title" content="([^"]*)"/.exec(html)?.[1];
+    if (og !== meta.title) warnings.push(`${url}: og:title отличается от title`);
+    const ogDesc = /<meta property="og:description" content="([^"]*)"/.exec(html)?.[1];
+    if (ogDesc !== meta.description) warnings.push(`${url}: og:description отличается от description`);
+    if (!/<meta property="og:image" content="[^"]+\.(png|jpe?g)">/.test(html)) warnings.push(`${url}: og:image не PNG и не JPEG — мессенджеры карточку не покажут`);
+    if (!html.includes(`<link rel="canonical" href="${ORIGIN}${url}">`)) warnings.push(`${url}: canonical не на свой адрес`);
+    for (const need of ['hreflang="ru"', 'hreflang="en"', 'hreflang="x-default"', 'property="og:description"', 'property="og:image"', 'name="twitter:card"']) if (!html.includes(need)) warnings.push(`${url}: нет ${need}`);
+    const h1 = (html.match(/<h1\b/g) ?? []).length;
+    if (h1 !== 1) warnings.push(`${url}: заголовков h1 — ${h1}, должен быть один`);
+    const noAlt = (html.match(/<img\b[^>]*>/g) ?? []).filter((img) => !/\balt="[^"]+"/.test(img)).length;
+    if (noAlt) warnings.push(`${url}: картинок без alt — ${noAlt}`);
+    if (/href="[^"]*[?&]lang=/.test(html.replace(/href="https?:\/\/(?!monopanel\.app)[^"]*"/g, ''))) warnings.push(`${url}: ссылка с ?lang= — у страницы появится второй адрес`);
+    // Воркер считает переход на страницу другого языка выбором языка (src/worker.js), поэтому
+    // вести туда может только переключатель — ссылка с data-lang.
+    const english = (p) => p === '/en' || p.startsWith('/en/');
+    for (const [, attrs] of html.matchAll(/<a\b([^>]*)>/g)) {
+      const href = /\bhref="([^"]*)"/.exec(attrs)?.[1] ?? '';
+      const to = (href.startsWith(ORIGIN) ? href.slice(ORIGIN.length) || '/' : href).split(/[?#]/)[0];
+      if (!to.startsWith('/') || /\.[a-z0-9]+$/i.test(to) || /\bdata-lang=/.test(attrs)) continue;
+      if (english(to) !== english(url)) warnings.push(`${url}: ссылка ${href} ведёт на страницу другого языка — посетителю сменится язык сайта`);
+    }
+  }
+}
 
 // Страница, которой нет на другом языке: переключатель и hreflang вели бы в 404.
 const slugs = (s) => new Set(s.pages.map((p) => p.slug));

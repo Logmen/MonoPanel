@@ -1,4 +1,4 @@
-# 10. Shared folders: a contractor's access to one folder of a site
+# 10. Shared folders: a contractor's access to one site folder
 
 A common request: "give the contractor (an exchange service, the accountants, an agency) SFTP access to one folder of our site". The first idea is to create a user with its home directory inside the site. In MonoPanel that is neither needed nor possible:
 

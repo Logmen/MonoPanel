@@ -1,5 +1,5 @@
-// Сайт MonoPanel: тема как в панели, вкладки с командами, копирование,
-// версия последнего релиза и подсветка раздела в меню.
+// Сайт MonoPanel: тема как в панели, выбор языка, вкладки с командами, копирование
+// и подсветка раздела в меню.
 (() => {
   const root = document.documentElement;
 
@@ -25,6 +25,15 @@
     })
   );
   paint();
+
+  // Язык: ссылка переключателя ведёт на обычный адрес страницы другого языка. Выбор
+  // запоминается здесь, в cookie lang — той же, что читает воркер (src/worker.js): иначе
+  // он вернул бы посетителя на язык браузера.
+  document.querySelectorAll('a[data-lang]').forEach((a) =>
+    a.addEventListener('click', () => {
+      document.cookie = `lang=${a.dataset.lang}; Path=/; Max-Age=31536000; SameSite=Lax; Secure`;
+    })
+  );
 
   // Сообщения — на языке страницы: <html lang="en"> у английской версии.
   const T =
@@ -78,19 +87,6 @@
       notify(T.cmdsSel);
     }
   });
-
-  // Версия последнего релиза. Нет ответа от GitHub — бейджа просто нет.
-  const ver = document.getElementById('ver');
-  if (ver) {
-    fetch('https://api.github.com/repos/Logmen/MonoPanel/releases/latest', { headers: { Accept: 'application/vnd.github+json' } })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((release) => {
-        if (!release.tag_name) return;
-        ver.lastElementChild.textContent = release.tag_name;
-        ver.hidden = false;
-      })
-      .catch(() => {});
-  }
 
   // Документация: копирование блоков кода целиком.
   document.querySelectorAll('.code-copy').forEach((b) =>
