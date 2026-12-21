@@ -26,7 +26,8 @@ export class DemoPanel extends Container {
 }
 
 // Язык — по тому же правилу, что у Web UI и monopanel.app: языки стран СНГ —
-// русский, остальные — английский; выбор по ссылке запоминается в cookie.
+// русский, остальные — английский; выбор по ссылке (?lang=ru|en) запоминается в
+// cookie, после чего адрес снова без параметра.
 const CIS = new Set(['ru', 'uk', 'be', 'kk', 'ky', 'uz', 'tg', 'tk', 'hy', 'az', 'ka', 'os', 'tt', 'ba']);
 
 function browserLang(header) {
@@ -62,6 +63,9 @@ function sessionOf(request) {
 
 const set = (name, value, maxAge) => `${name}=${value}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
 
+// Панель внутри демо — копия интерфейса, а не страницы сайта: поисковикам она не нужна.
+const NOINDEX = 'noindex, nofollow';
+
 function redirect(location, cookies = []) {
   const headers = new Headers({ Location: location, 'Cache-Control': 'no-store' });
   for (const c of cookies) headers.append('Set-Cookie', c);
@@ -91,7 +95,9 @@ async function landing(request, env, url, notice, status = 200) {
   let res = new Response(page.body, { status, headers: page.headers });
   res.headers.set('Cache-Control', 'no-store');
   res.headers.set('Vary', 'Accept-Language, Cookie');
-  if (url.searchParams.has('lang')) res.headers.append('Set-Cookie', set(LANG, lang, 365 * 86400));
+  // В поиске у демо один адрес — страница с кнопкой на /. Та же страница с сообщением
+  // или на любом другом адресе (ссылка вглубь панели без сессии) в индекс не идёт.
+  if (notice || status !== 200 || url.pathname !== '/') res.headers.set('X-Robots-Tag', NOINDEX);
   if (notice) {
     res = new HTMLRewriter()
       .on('#notice', {
@@ -154,7 +160,22 @@ export default {
     }
 
     if (!session) {
+      // Вкладка с панелью, пережившая свою сессию, продолжает раз в минуту спрашивать версию
+      // интерфейса (pollInterval в web/svelte.config.js). Файла без контейнера нет, и каждая
+      // такая вкладка давала 404 в минуту, пока её не закроют. Ответ с другой версией
+      // останавливает опрос, а следующий переход в панели становится обычной загрузкой
+      // страницы — посетитель попадает на страницу с кнопкой.
+      if (url.pathname === '/_app/version.json' && (request.method === 'GET' || request.method === 'HEAD')) {
+        return Response.json({ version: 'demo-closed' }, { headers: { 'Cache-Control': 'no-store', 'X-Robots-Tag': NOINDEX } });
+      }
       if (request.method === 'GET' && !/\.[a-z0-9]+$/i.test(url.pathname) && !url.pathname.startsWith('/api/')) {
+        // Выбор языка запоминается в cookie, а адрес остаётся без параметра — как на
+        // monopanel.app: у страницы с кнопкой один адрес на оба языка.
+        const chosen = url.searchParams.get('lang');
+        if (chosen === 'ru' || chosen === 'en') {
+          url.searchParams.delete('lang');
+          return redirect(url.pathname + url.search, [set(LANG, chosen, 365 * 86400)]);
+        }
         const notice = url.searchParams.has('ended') ? 'ended' : url.searchParams.has('busy') ? 'busy' : null;
         return landing(request, env, url, notice);
       }
@@ -178,6 +199,8 @@ export default {
           }
         })
         .transform(res);
+      res = new Response(res.body, res);
+      res.headers.set('X-Robots-Tag', NOINDEX);
     }
     return res;
   }
