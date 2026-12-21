@@ -64,22 +64,32 @@ JetBrains Mono лежат в `public/fonts/` (latin и cyrillic из `@fontsourc
   индексации заголовком в `public/_headers`, чтобы в поиске были сами страницы.
 - **`sitemap.xml`** пересобирается каждый раз: `lastmod` — дата последнего коммита в
   исходный файл страницы, у главной — ещё и в `content/home.mjs` и дата релиза.
+- **Картинка для карточек ссылок** (`og:image`) — `public/assets/og-ru.png` и `og-en.png`,
+  1200×630: знак, название, строка о панели и дашборд. Рисует их `og/render.sh` из
+  `og/card.html` (нужны Chrome и ImageMagick), результат коммитится; запускать после смены
+  знака, текста карточки или снимка дашборда. Формат — PNG: WebP мессенджеры не показывают.
+- **Заголовок страницы документации** — её `h1` и хвост «документация MonoPanel»; если так
+  выходит длиннее 70 знаков, хвост сокращается до «MonoPanel».
 - **Проверки в конце сборки** (предупреждения): нет title или description либо они
-  повторяются у двух страниц, `og:title` не совпадает с title, canonical ведёт не на свой
-  адрес, нет hreflang, `og:description`, `og:image` или `twitter:card`, заголовков `h1` не
-  один, картинка без `alt`, ссылка с `?lang=`, ссылка на страницу другого языка мимо
-  переключателя.
+  повторяются у двух страниц, title длиннее 70 знаков или description длиннее 160,
+  `og:title` и `og:description` не совпадают с title и description, canonical ведёт не на
+  свой адрес, нет hreflang, `og:description`, `og:image` или `twitter:card`, `og:image` не
+  PNG и не JPEG, заголовков `h1` не один, картинка без `alt`, ссылка с `?lang=`, ссылка на
+  страницу другого языка мимо переключателя.
 
 ## Публикация
 
-Workers Builds собирает сайт сам при пуше в `main`, ветки получают превью-ссылки.
-Настройки проекта `monopanel` в дашборде Cloudflare:
+Workers Builds собирает сайт сам: пуш в `main` публикует его, пуш в любую другую ветку
+собирает превью этой ветки по отдельной ссылке (она видна в разделе Previews воркера и в
+проверке «Workers Builds: monopanel» у пулл-реквеста). Настройки проекта `monopanel` в
+дашборде Cloudflare:
 
 | Поле | Значение |
 |---|---|
 | Root directory | `site` |
 | Build command | `npm run build` (зависимости Cloudflare ставит сам) |
 | Deploy command | `npx wrangler deploy` |
+| Preview command | `npx wrangler preview` — ему нужен блок `previews` в `wrangler.jsonc`, пусть и пустой |
 | Build watch paths (Settings → Build) | include `site/*`, `docs/*`, `README.md`, `README.en.md`, `web/src/lib/components/Icon.svelte` — коммиты в код панели сайт не пересобирают |
 
 Имя проекта в дашборде должно совпадать с `name` в `wrangler.jsonc`.

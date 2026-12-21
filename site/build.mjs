@@ -44,7 +44,7 @@ const LANGS = {
     nav: { architecture: 'Архитектура', platforms: 'Платформы', 'web-stack': 'Веб-стек', 'cli-api': 'CLI, TUI и API', roadmap: 'Дорожная карта', mail: 'Почта', migration: 'Перенос между панелями', testbed: 'Тестовая площадка', 'web-ui': 'Web UI', 'shared-folders': 'Общие папки' },
     // Описания страниц docs/ для поисковиков и карточек обзора — предложениями, а не списком слов.
     docDesc: {
-      '01-architecture.md': 'Как устроена MonoPanel: один бинарник в ролях api, agent и helper, состояние в SQLite, конвейер применения конфигов с проверкой и откатом, безопасность и обновления.',
+      '01-architecture.md': 'Как устроена MonoPanel: один бинарник в ролях api, agent и helper, состояние в SQLite, применение конфигов с проверкой и откатом, безопасность и обновления.',
       '02-platform-matrix.md': 'Поддерживаемые ОС и источники пакетов: nginx.org, Sury и Remi для PHP 5.6–8.5, MySQL и Percona 8.4, SELinux в enforcing, firewall, Valkey на аккаунт.',
       '03-web-stack.md': 'Веб-стек панели: режимы nginx + php-fpm и nginx + Apache, файлы и права, шаблоны конфигов, пул php-fpm на сайт, TLS через lego, логи и установка CMS.',
       '04-cli-tui-api.md': 'Команды mp, меню в терминале и REST API с OpenAPI 3.1: как они связаны, какие есть эндпоинты и как подключить биллинг.',
@@ -67,6 +67,7 @@ const LANGS = {
       source: 'Исходник страницы на GitHub', suffix: 'документация MonoPanel',
       docsTitle: 'Документация MonoPanel', docsDesc: 'Установка, возможности, веб-стек, почта, переезд, CLI и API панели MonoPanel.',
       heroAlt: 'Дашборд панели',
+      cardAlt: 'MonoPanel — панель управления веб-сервером и хостингом: знак, название и дашборд панели',
       released: 'релиз', months: ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря']
     }
   },
@@ -92,12 +93,12 @@ const LANGS = {
     nav: { architecture: 'Architecture', platforms: 'Platforms', 'web-stack': 'Web stack', 'cli-api': 'CLI, TUI and API', roadmap: 'Roadmap', mail: 'Mail', migration: 'Panel-to-panel migration', testbed: 'Testbed', 'web-ui': 'Web UI', 'shared-folders': 'Shared folders' },
     docDesc: {
       '01-architecture.md': 'How MonoPanel is built: one binary in the api, agent and helper roles, state in SQLite, a config pipeline with validation and rollback, security and updates.',
-      '02-platform-matrix.md': 'Supported operating systems and package sources: nginx.org, Sury and Remi for PHP 5.6–8.5, MySQL and Percona 8.4, SELinux enforcing, firewall, Valkey per account.',
-      '03-web-stack.md': 'The web stack: nginx + php-fpm and nginx + Apache modes, files and permissions, config templates, a php-fpm pool per site, TLS via lego, logs and CMS installation.',
+      '02-platform-matrix.md': 'Supported OSes and package sources: nginx.org, Sury and Remi for PHP 5.6–8.5, MySQL and Percona 8.4, SELinux enforcing, firewall, Valkey per account.',
+      '03-web-stack.md': 'The web stack: nginx + php-fpm and nginx + Apache modes, files and permissions, config templates, a php-fpm pool per site, TLS via lego, logs and CMS installs.',
       '04-cli-tui-api.md': 'The mp commands, the terminal menu and the REST API with OpenAPI 3.1: how they fit together, which endpoints exist and how to wire up billing.',
       '05-roadmap.md': 'The MonoPanel development log by stage and date: what is done and verified, what remains, the OS matrix and the risks.',
-      '06-mail.md': 'The MonoPanel mail server: postfix, dovecot and opendkim, the path of a message, ports and TLS, the DNS records you need, send-only domains and Roundcube webmail.',
-      '07-migration.md': 'Moving an account to MonoPanel: from another MonoPanel by token, from BitrixVM and FASTPANEL over ssh — what moves, how files and passwords travel, the DNS order.',
+      '06-mail.md': 'The MonoPanel mail server: postfix, dovecot and opendkim, the path of a message, ports and TLS, the DNS records, send-only domains and Roundcube webmail.',
+      '07-migration.md': 'Moving an account to MonoPanel: from another MonoPanel by token, from BitrixVM and FASTPANEL over ssh — what moves, how files and passwords travel, DNS order.',
       '08-testbed.md': 'The Proxmox testbed: a machine for each of the eleven OSes, install, e2e, CMS and migration runs before a release, and what it found.',
       '09-web-ui.md': 'The MonoPanel web UI page by page with screenshots: dashboard, sites, PHP, databases, mail, files, jobs, firewall, backups, users and settings.',
       '10-shared-folders.md': 'How to give a contractor SFTP access to one folder of a site: a shared folder instead of a changed home — step by step, file permissions and what not to do.'
@@ -113,6 +114,7 @@ const LANGS = {
       source: 'Page source on GitHub', suffix: 'MonoPanel documentation',
       docsTitle: 'MonoPanel documentation', docsDesc: 'Installation, features, web stack, mail, moving in, CLI and API of the MonoPanel control panel.',
       heroAlt: 'The panel dashboard',
+      cardAlt: 'MonoPanel, a web hosting control panel for Linux servers: the mark, the name and the panel dashboard',
       released: 'released', months: ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
     }
   }
@@ -445,10 +447,23 @@ const jsonLd = (...nodes) => `<script type="application/ld+json">${JSON.stringif
 const ID = { org: `${ORIGIN}/#org`, site: `${ORIGIN}/#website`, app: `${ORIGIN}/#software` };
 // Проект как издатель: имя, адрес, знак и репозиторий.
 const ORG = { '@type': 'Organization', '@id': ID.org, name: 'MonoPanel', url: `${ORIGIN}/`, logo: `${ORIGIN}/favicon.svg`, sameAs: [REPO] };
-// Картинка для карточек ссылок: тёмный дашборд своего языка, с размерами.
-function social(L) {
-  const url = localImage(`${L.prefix}/docs/img/dashboard.dark.webp`);
-  return { url: `${ORIGIN}${url}`, size: imageSize(imageFile(url)) };
+// Картинка для карточек ссылок: public/assets/og-<язык>.png, 1200×630 — знак, название и
+// дашборд (рисует og/render.sh из og/card.html). Именно PNG: WebP мессенджеры в карточках
+// не показывают.
+function social(lang) {
+  const url = `/assets/og-${lang}.png`;
+  const size = imageSize(path.join(SITE, 'public', url));
+  if (!size) warnings.push(`${url}: нет картинки для карточек ссылок — её рисует og/render.sh`);
+  return { url: `${ORIGIN}${url}`, size };
+}
+
+// Заголовок страницы документации для вкладки и выдачи: с хвостом «документация MonoPanel»,
+// а если так выходит длиннее 70 знаков (поисковик обрежет) — с коротким «MonoPanel».
+const TITLE_MAX = 70;
+const DESC_MAX = 160;
+function pageTitle(title, suffix) {
+  const full = `${title} — ${suffix}`;
+  return full.length <= TITLE_MAX ? full : `${title} — MonoPanel`;
 }
 
 function layout(site, { title, desc, main, active, toc = '', ld = [], type = 'article' }) {
@@ -456,7 +471,7 @@ function layout(site, { title, desc, main, active, toc = '', ld = [], type = 'ar
   const t = L.t;
   const home = `${L.prefix}/`;
   const docsUrl = `${L.prefix}/docs/`;
-  const card = social(L);
+  const card = social(lang);
   return `<!doctype html>
 <html lang="${lang}">
 <head>
@@ -475,7 +490,8 @@ ${alternates(lang, active)}
 <meta property="og:title" content="${esc(title)}">
 <meta property="og:description" content="${esc(desc)}">
 <meta property="og:image" content="${card.url}">
-${card.size ? `<meta property="og:image:width" content="${card.size.w}">\n<meta property="og:image:height" content="${card.size.h}">\n` : ''}<meta property="og:image:alt" content="${esc(t.heroAlt)}">
+<meta property="og:image:type" content="image/png">
+${card.size ? `<meta property="og:image:width" content="${card.size.w}">\n<meta property="og:image:height" content="${card.size.h}">\n` : ''}<meta property="og:image:alt" content="${esc(t.cardAlt)}">
 <meta name="twitter:card" content="summary_large_image">
 ${ld.length ? jsonLd(...ld) + '\n' : ''}<meta name="theme-color" content="#eef3f8" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#05070c" media="(prefers-color-scheme: dark)">
@@ -608,7 +624,7 @@ function articleLd(site, page) {
     mainEntityOfPage: url,
     inLanguage: lang,
     ...(modified ? { dateModified: modified } : {}),
-    image: social(L).url,
+    image: social(lang).url,
     isPartOf: { '@type': 'WebSite', '@id': ID.site, name: 'MonoPanel', url: `${ORIGIN}/` },
     about: { '@id': ID.app, name: 'MonoPanel' },
     author: { '@id': ID.org },
@@ -630,7 +646,7 @@ function buildDocs(site) {
     ${pager(site, page)}
     <a class="edit" href="${REPO}/blob/main/${page.source}${page.source === L.readme ? '#' + page.head.id : ''}">${icon('pencil')}${t.source}</a>
   </main>`;
-    write(`${L.prefix.slice(1)}/docs/${page.slug}/index.html`.replace(/^\//, ''), layout(site, { title: `${page.title} — ${t.suffix}`, desc: page.desc || page.title, main, active: page.url, toc: tocHtml(site, page), ld: [crumbsLd(site, [page.nav, page.url]), articleLd(site, page)] }));
+    write(`${L.prefix.slice(1)}/docs/${page.slug}/index.html`.replace(/^\//, ''), layout(site, { title: pageTitle(page.title, t.suffix), desc: page.desc || page.title, main, active: page.url, toc: tocHtml(site, page), ld: [crumbsLd(site, [page.nav, page.url]), articleLd(site, page)] }));
   }
 
   // Обзор: вступление README и карточки разделов.
@@ -683,12 +699,12 @@ const APP = {
   ru: {
     kind: 'Панель управления веб-хостингом',
     os: 'Linux: Debian 12/13, Ubuntu 22.04/24.04/26.04, AlmaLinux, Rocky Linux и Oracle Linux 9/10',
-    features: ['Сайты: nginx + php-fpm, nginx + Apache или прокси на своё приложение', 'PHP 5.6–8.5 параллельно, пул php-fpm на сайт', 'MySQL и Percona Server 8.4', "Let's Encrypt по HTTP-01 и DNS-01", 'Почта: postfix, dovecot, DKIM, Roundcube', 'Бэкапы restic: local, SFTP, S3, B2, REST', 'Firewall nftables и fail2ban', 'Переезд с другой MonoPanel, FASTPANEL и BitrixVM', 'Web UI, CLI, TUI и REST API']
+    features: ['Сайты: nginx + php-fpm, nginx + Apache (на Debian и Ubuntu) или прокси на своё приложение', 'PHP 5.6–8.5 параллельно, пул php-fpm на сайт', 'MySQL и Percona Server 8.4', "Let's Encrypt по HTTP-01 и DNS-01", 'Почта: postfix, dovecot, DKIM, Roundcube', 'Бэкапы restic: local, SFTP, S3, B2, REST', 'Firewall nftables и fail2ban', 'Переезд с другой MonoPanel, FASTPANEL и BitrixVM', 'Web UI, CLI, TUI и REST API']
   },
   en: {
     kind: 'Web hosting control panel',
     os: 'Linux: Debian 12/13, Ubuntu 22.04/24.04/26.04, AlmaLinux, Rocky Linux and Oracle Linux 9/10',
-    features: ['Sites: nginx + php-fpm, nginx + Apache or a proxy to your own application', 'PHP 5.6–8.5 side by side, a php-fpm pool per site', 'MySQL and Percona Server 8.4', "Let's Encrypt over HTTP-01 and DNS-01", 'Mail: postfix, dovecot, DKIM, Roundcube', 'restic backups: local, SFTP, S3, B2, REST', 'nftables firewall and fail2ban', 'Migration from another MonoPanel, FASTPANEL and BitrixVM', 'Web UI, CLI, TUI and REST API']
+    features: ['Sites: nginx + php-fpm, nginx + Apache (on Debian and Ubuntu) or a proxy to your own application', 'PHP 5.6–8.5 side by side, a php-fpm pool per site', 'MySQL and Percona Server 8.4', "Let's Encrypt over HTTP-01 and DNS-01", 'Mail: postfix, dovecot, DKIM, Roundcube', 'restic backups: local, SFTP, S3, B2, REST', 'nftables firewall and fail2ban', 'Migration from another MonoPanel, FASTPANEL and BitrixVM', 'Web UI, CLI, TUI and REST API']
   }
 };
 
@@ -785,7 +801,7 @@ for (const { lang, L } of sites) {
     downloadUrl: `${REPO}/releases`,
     installUrl: `${ORIGIN}${L.prefix}/docs/install/`,
     screenshot: `${ORIGIN}${localImage(`${L.prefix}/docs/img/dashboard.webp`)}`,
-    image: social(L).url,
+    image: social(lang).url,
     sameAs: [REPO],
     inLanguage: ['ru', 'en'],
     featureList: APP[lang].features,
@@ -911,7 +927,8 @@ write('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="htt
 
 // ── Проверки собранных страниц ──────────────────────────────────────────────
 // То, что портит выдачу и замечается не сразу: одинаковые title или description у двух
-// страниц, не один h1, картинка без alt, адрес с ?lang=, расхождение карточки с title,
+// страниц, слишком длинные title и description, не один h1, картинка без alt, адрес с
+// ?lang=, расхождение карточки с title и description, картинка карточки не в PNG или JPEG,
 // ссылка на страницу другого языка мимо переключателя.
 {
   const seen = { title: new Map(), description: new Map() };
@@ -926,8 +943,15 @@ write('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="htt
       else if (seen[key].has(value)) warnings.push(`${url}: ${key} тот же, что у ${seen[key].get(value)}`);
       else seen[key].set(value, url);
     }
+    for (const [key, max] of [['title', TITLE_MAX], ['description', DESC_MAX]]) {
+      const n = untag(meta[key] ?? '').length;
+      if (n > max) warnings.push(`${url}: ${key} длиной ${n} — в выдаче обрежется, нужно не больше ${max}`);
+    }
     const og = /<meta property="og:title" content="([^"]*)"/.exec(html)?.[1];
     if (og !== meta.title) warnings.push(`${url}: og:title отличается от title`);
+    const ogDesc = /<meta property="og:description" content="([^"]*)"/.exec(html)?.[1];
+    if (ogDesc !== meta.description) warnings.push(`${url}: og:description отличается от description`);
+    if (!/<meta property="og:image" content="[^"]+\.(png|jpe?g)">/.test(html)) warnings.push(`${url}: og:image не PNG и не JPEG — мессенджеры карточку не покажут`);
     if (!html.includes(`<link rel="canonical" href="${ORIGIN}${url}">`)) warnings.push(`${url}: canonical не на свой адрес`);
     for (const need of ['hreflang="ru"', 'hreflang="en"', 'hreflang="x-default"', 'property="og:description"', 'property="og:image"', 'name="twitter:card"']) if (!html.includes(need)) warnings.push(`${url}: нет ${need}`);
     const h1 = (html.match(/<h1\b/g) ?? []).length;
