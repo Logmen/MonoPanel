@@ -4,7 +4,7 @@
 
 Key facts:
 
-- Current version: {{version}}{{released}}. It is in daily use on a production server hosting several sites and mail; development moves quickly and breaking changes are possible before 1.0.
+- Current version: {{version}}{{released}}. It is in daily use on a production server hosting several sites and mail. The 0.9.x line polishes what is already there; no breaking changes are planned before 1.0.
 - One binary runs in four roles with privilege separation; state is kept in SQLite. Config changes are validated (`nginx -t`, `apache2 -t`, `php-fpm -t`) and rolled back as a set on failure.
 - The panel listens on its own port (HTTPS, 8443) and does not depend on the system nginx, so it stays reachable when a site's config breaks.
 - The web UI, the `mp` CLI, the terminal menu (TUI) and integrations all use the same REST API (OpenAPI 3.1), with TOTP 2FA, API tokens and webhooks.

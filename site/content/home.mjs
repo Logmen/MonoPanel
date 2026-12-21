@@ -64,7 +64,7 @@ export const HOME = {
             'WAF и фильтра спама (rspamd); пересылка почты наружу идёт без SRS.',
             'Режима с Apache на AlmaLinux, Rocky Linux и Oracle Linux: там nginx → php-fpm и прокси.',
             'Переезда с ISPmanager, cPanel и с сервера без панели — он в планах.',
-            'Версии 1.0: сейчас {version}, до 1.0 возможны несовместимые изменения.'
+            'Версии 1.0: сейчас {version}. Ветка 0.9.x доводит уже сделанное, несовместимых изменений до 1.0 не планируется.'
           ],
           note: 'Если без чего-то из этого не обойтись, сейчас лучше подойдёт другая панель.'
         }
@@ -131,7 +131,7 @@ export const HOME = {
         {
           // README: строка «Состояние»; docs/05-roadmap.md (дата версии).
           q: 'Какая версия сейчас и готова ли панель для рабочего сервера?',
-          a: 'Текущая версия — {version}, выпущена {date}. Панель каждый день работает на рабочем сервере с несколькими сайтами и почтой. Разработка идёт быстро, и до версии 1.0 возможны несовместимые изменения; что меняется в каждой версии, написано в <a href="{notes}">заметках к релизам</a>.'
+          a: 'Текущая версия — {version}, выпущена {date}. Панель каждый день работает на рабочем сервере с несколькими сайтами и почтой. Ветка 0.9.x доводит уже сделанное: несовместимых изменений до версии 1.0 не планируется. Что меняется в каждой версии, написано в <a href="{notes}">заметках к релизам</a>.'
         },
         {
           // demo/README.md.
@@ -190,7 +190,7 @@ export const HOME = {
             'A WAF and a spam content filter (rspamd); mail forwarded outward leaves without SRS.',
             'The mode with Apache on AlmaLinux, Rocky Linux and Oracle Linux: those get nginx → php-fpm and the proxy mode.',
             'Moving in from ISPmanager, cPanel or a server without a panel — that is planned.',
-            'A 1.0 release: the current version is {version}, and breaking changes are possible before 1.0.'
+            'A 1.0 release: the current version is {version}. The 0.9.x line polishes what is already there, and no breaking changes are planned before 1.0.'
           ],
           note: 'If you cannot do without one of these, another panel is the better choice today.'
         }
@@ -246,7 +246,7 @@ export const HOME = {
         },
         {
           q: 'What is the current version, and is it ready for production?',
-          a: 'The current version is {version}, released on {date}. The panel is in daily use on a production server hosting several sites and mail. Development moves quickly and breaking changes are possible before 1.0; what changes in each version is in the <a href="{notes}">release notes</a>.'
+          a: 'The current version is {version}, released on {date}. The panel is in daily use on a production server hosting several sites and mail. The 0.9.x line polishes what is already there, and no breaking changes are planned before 1.0. What changes in each version is in the <a href="{notes}">release notes</a>.'
         },
         {
           q: 'Can I try the panel without installing it?',
