@@ -1,11 +1,16 @@
 // Язык сайта. Русские страницы живут по прежним адресам, английские — те же
 // адреса под /en/. Кому какие показывать, решает то же правило, что у Web UI
 // панели (web/src/lib/i18n/detect.ts): первый язык браузера из стран СНГ —
-// русский, любой другой — английский. Выбор в переключателе (?lang=ru|en)
-// запоминается в cookie и побеждает язык браузера. Поисковые роботы и клиенты
-// без Accept-Language не перенаправляются: другую версию страницы они находят
-// по hreflang. Воркер запускается только для страниц (run_worker_first в
-// wrangler.jsonc) — стили, картинки и install.sh отдаются как статика.
+// русский, любой другой — английский. Выбор в переключателе запоминается в
+// cookie lang и побеждает язык браузера. Ссылки переключателя ведут на чистые
+// адреса (/ и /en/…), без параметров: cookie ставит скрипт страницы по клику
+// (assets/site.js), а без скрипта выбор виден по Referer — переход со страницы
+// одного языка на страницу другого бывает только через переключатель. Старые
+// ссылки с ?lang=ru|en по-прежнему работают: запоминают выбор и переадресуют на
+// чистый адрес. Поисковые роботы и клиенты без Accept-Language не
+// перенаправляются: другую версию страницы они находят по hreflang. Воркер
+// запускается только для страниц (run_worker_first в wrangler.jsonc) — стили,
+// картинки и install.sh отдаются как статика.
 
 const CIS = new Set(['ru', 'uk', 'be', 'kk', 'ky', 'uz', 'tg', 'tk', 'hy', 'az', 'ka', 'os', 'tt', 'ba']);
 const BOT = /bot\b|bot\/|crawl|spider|slurp|facebookexternalhit|embedly|preview|lighthouse|pagespeed/i;
@@ -47,6 +52,23 @@ export function preferred(request) {
 }
 
 const isEnglish = (path) => path === '/en' || path.startsWith('/en/');
+const langOfPath = (path) => (isEnglish(path) ? 'en' : 'ru');
+const FILE = /\.[a-z0-9]+$/i;
+const remember = (lang) => `lang=${lang}; Path=/; Max-Age=${YEAR}; SameSite=Lax; Secure`;
+
+// cameFrom is the language of the page of this site the visitor came from, or
+// null: no Referer, another site, or not a page.
+export function cameFrom(referer, origin) {
+  if (!referer) return null;
+  let from;
+  try {
+    from = new URL(referer);
+  } catch {
+    return null;
+  }
+  if (from.origin !== origin || FILE.test(from.pathname)) return null;
+  return langOfPath(from.pathname);
+}
 
 // counterpart is the same page in the other language.
 export function counterpart(path, lang) {
@@ -54,10 +76,13 @@ export function counterpart(path, lang) {
   return isEnglish(path) ? path.slice(3) || '/' : path;
 }
 
+// Тот же адрес другому посетителю может ответить переадресацией: кешам — по какому признаку.
+const VARY = 'Accept-Language, Cookie, Referer';
+
 function redirect(location, extra = {}) {
   return new Response(null, {
     status: 302,
-    headers: { Location: location, Vary: 'Accept-Language, Cookie', 'Cache-Control': 'private, no-store', ...extra }
+    headers: { Location: location, Vary: VARY, 'Cache-Control': 'private, no-store', ...extra }
   });
 }
 
@@ -65,14 +90,14 @@ function redirect(location, extra = {}) {
 // переадресации, но временные (307), и поисковики запоминают оба адреса.
 export function canonical(pathname) {
   if (pathname.endsWith('/index.html')) return pathname.slice(0, -'index.html'.length);
-  if (!pathname.endsWith('/') && !/\.[a-z0-9]+$/i.test(pathname)) return pathname + '/';
+  if (!pathname.endsWith('/') && !FILE.test(pathname)) return pathname + '/';
   return pathname;
 }
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const page = !/\.[a-z0-9]+$/i.test(url.pathname);
+    const page = !FILE.test(url.pathname);
     if (request.method === 'GET' || request.method === 'HEAD') {
       const canon = canonical(url.pathname);
       if (canon !== url.pathname) {
@@ -85,16 +110,21 @@ export default {
       const chosen = url.searchParams.get('lang');
       if (chosen === 'ru' || chosen === 'en') {
         url.searchParams.delete('lang');
-        return redirect(counterpart(url.pathname, chosen) + url.search + url.hash, {
-          'Set-Cookie': `lang=${chosen}; Path=/; Max-Age=${YEAR}; SameSite=Lax; Secure`
-        });
+        return redirect(counterpart(url.pathname, chosen) + url.search + url.hash, { 'Set-Cookie': remember(chosen) });
       }
-      const want = preferred(request);
-      if (want && (want === 'en') !== isEnglish(url.pathname)) return redirect(counterpart(url.pathname, want) + url.search);
-      // Тот же адрес другому посетителю может ответить переадресацией: кешам — по какому признаку.
+      // Со страницы другого языка сюда ведёт только переключатель: это выбор посетителя,
+      // он важнее и прежней cookie, и языка браузера.
+      const here = langOfPath(url.pathname);
+      const from = cameFrom(request.headers.get('Referer'), url.origin);
+      const switched = from !== null && from !== here;
+      if (!switched) {
+        const want = preferred(request);
+        if (want && want !== here) return redirect(counterpart(url.pathname, want) + url.search);
+      }
       const res = await env.ASSETS.fetch(request);
       const out = new Response(res.body, res);
-      out.headers.append('Vary', 'Accept-Language, Cookie');
+      out.headers.append('Vary', VARY);
+      if (switched && res.ok) out.headers.append('Set-Cookie', remember(here));
       return out;
     }
     return env.ASSETS.fetch(request);
