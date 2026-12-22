@@ -279,6 +279,7 @@ mp mail settings [--hostname …] [--max-size MB] [--pop3 true|false] [--port25 
                                      # --listen local: 127.0.0.1 and ::1 only, when every domain is send-only (06 §8)
 mp mail domain list | add <domain> --user <login> [--send-only] [--lenient] [--no-dkim] | dkim <domain> | dns <domain> | rm <domain>
 mp mail domain set <domain> [--active true|false] [--send-only true|false] [--lenient true|false]
+                                     # to an ordinary account, add and set --send-only false first name the TXT record that shows the domain to be its own (06 §7)
 mp mail box list [--domain …] | add <mailbox> [--password …|--password-stdin] [--name …] [--quota 1024] | rm <mailbox> [--purge]
 mp mail box set <mailbox> [--password …|--password-stdin] [--name …] [--quota …] [--active true|false]   # no flags — a new password; --quota 0 — no limit
 mp mail alias list [--domain …] | add <alias> <dest> [dest…] | rm <alias>   # @example.com — catch-all

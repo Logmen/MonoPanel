@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"monopanel/internal/apitypes"
+	"monopanel/internal/client"
 	"monopanel/internal/store"
 )
 
@@ -254,6 +256,39 @@ func until(st *apitypes.MailStatus) string {
 	return T(" до ", " until ") + store.CertDay(*st.CertUntil)
 }
 
+// mailProofError puts the refusal of a domain that the account has not shown
+// to be its own yet into words of its own: the TXT record on lines by
+// itself, to copy into the DNS panel. Any other error stays as it is.
+func mailProofError(err error, domain string) error {
+	var ae *client.APIError
+	if !errors.As(err, &ae) {
+		return err
+	}
+	name, value := ae.Value(apitypes.MailProofName), ae.Value(apitypes.MailProofValue)
+	if name == "" || value == "" {
+		return err
+	}
+	why := T("в публичном DNS её пока нет", "public DNS does not have it yet")
+	switch ae.Value(apitypes.MailProofStatus) {
+	case "mismatch":
+		why = T("запись есть, но с другим значением", "the record is there, with another value")
+	case "unknown":
+		why = T("публичный DNS сейчас не ответил", "public DNS did not answer just now")
+	}
+	return &exitError{code: 2, msg: fmt.Sprintf(T(`домен %s нужно подтвердить TXT-записью: %s. Добавьте её в DNS домена:
+
+  имя:       %s
+  значение:  %s
+
+и повторите команду. Новую запись DNS иногда показывает не сразу, а в течение часа. Администратор добавляет домены без записи.`,
+		`a TXT record has to show that %s is yours: %s. Add it to the domain's DNS:
+
+  name:   %s
+  value:  %s
+
+and run the command again. DNS may take up to an hour to show a new record. An administrator adds domains without one.`), mailName(domain), why, name, value)}
+}
+
 func mailDomainCmd() *cobra.Command {
 	c := &cobra.Command{Use: "domain", Short: T("почтовые домены", "mail domains")}
 
@@ -301,7 +336,7 @@ func mailDomainCmd() *cobra.Command {
 		}
 		d, err := cl.CreateMailDomain(cmd.Context(), req)
 		if err != nil {
-			return err
+			return mailProofError(err, args[0])
 		}
 		if g.json {
 			return printJSON(d)
@@ -341,7 +376,7 @@ func mailDomainCmd() *cobra.Command {
 		}
 		d, err := cl.UpdateMailDomain(cmd.Context(), args[0], patch)
 		if err != nil {
-			return err
+			return mailProofError(err, args[0])
 		}
 		if g.json {
 			return printJSON(d)

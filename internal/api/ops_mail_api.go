@@ -303,6 +303,7 @@ func (s *Server) registerMail() {
 
 	huma.Register(s.api, huma.Operation{
 		OperationID: "mail-domains-create", Method: http.MethodPost, Path: "/mail/domains", Summary: "Add a mail domain (generates a DKIM key)", Tags: []string{"mail"}, Security: secured, DefaultStatus: http.StatusCreated,
+		Description: "An ordinary account shows first that the domain is its own: the 422 names a TXT record to publish, in the error details proof.name and proof.value (proof.status: missing, mismatch or unknown), the same at every try; the request is repeated once public DNS has it. An administrator, and a name below a mail domain the account already has, need no record.",
 	}, func(ctx context.Context, in *mailDomainInput) (*mailDomainOutput, error) {
 		p := principalFrom(ctx)
 		if namesOtherAccount(p, in.Body.User) {
@@ -337,6 +338,21 @@ func (s *Server) registerMail() {
 		}
 		if in.Body.SendOnly && in.Body.Lenient {
 			return nil, huma.Error422UnprocessableEntity("a send-only domain receives no mail here, so it cannot be lenient")
+		}
+		if p.Role != store.RoleAdmin {
+			// What refuses the domain anyway comes first: nobody should
+			// publish a record for it in vain.
+			if _, err := s.db.GetMailDomain(ctx, name); err == nil {
+				return nil, huma.Error409Conflict("domain already added")
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
+			if !in.Body.SendOnly && c.local() {
+				return nil, huma.Error422UnprocessableEntity(mailLocalRefusal)
+			}
+			if err := s.proveMailDomain(ctx, owner, name, !in.Body.SendOnly); err != nil {
+				return nil, err
+			}
 		}
 		d := &store.MailDomain{UserID: owner.ID, Name: name, Active: true, Lenient: in.Body.Lenient, SendOnly: in.Body.SendOnly}
 		wantDKIM := c.DKIM && (in.Body.DKIM == nil || *in.Body.DKIM)
@@ -410,11 +426,31 @@ func (s *Server) registerMail() {
 
 	huma.Register(s.api, huma.Operation{
 		OperationID: "mail-domains-update", Method: http.MethodPatch, Path: "/mail/domains/{name}", Summary: "Change a mail domain (state, lenient checks)", Tags: []string{"mail"}, Security: secured,
+		Description: "Turning send_only off makes the domain receive mail here: for an ordinary account it needs the TXT record that adding a domain does, and the refusal names it the same way.",
 	}, func(ctx context.Context, in *mailDomainPatchInput) (*mailDomainOutput, error) {
 		p := principalFrom(ctx)
 		d, err := s.mailDomainFor(ctx, in.Name)
 		if err != nil {
 			return nil, huma.Error404NotFound(err.Error())
+		}
+		if p.Role != store.RoleAdmin && in.Body.SendOnly != nil && !*in.Body.SendOnly && d.SendOnly {
+			// Received here from now on: as much as adding such a domain,
+			// and it asks for the same proof.
+			if s.loadMailConfig(ctx).local() {
+				return nil, huma.Error422UnprocessableEntity(mailLocalRefusal)
+			}
+			owner, err := s.db.GetUserByID(ctx, d.UserID)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.proveMailDomain(ctx, owner, d.Name, true); err != nil {
+				return nil, err
+			}
+			// The lookup took its time, and the whole row is written below:
+			// a key rotated meanwhile must not come back.
+			if d, err = s.mailDomainFor(ctx, in.Name); err != nil {
+				return nil, huma.Error404NotFound(err.Error())
+			}
 		}
 		if in.Body.Active != nil {
 			d.Active = *in.Body.Active

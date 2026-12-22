@@ -10,6 +10,7 @@
   import Empty from '$lib/components/Empty.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import { t, type MsgKey } from '$lib/i18n/index.svelte';
+  import CopyField from '../migrate/CopyField.svelte';
 
   const admin = $derived(auth.me?.role === 'admin');
   let st = $state<any>(null);
@@ -32,6 +33,11 @@
   let created = $state<any>(null);
   let dns = $state<any>(null);
   let dnsLoading = $state(false);
+  // TXT-запись, которой обычный аккаунт подтверждает, что домен его: окно
+  // держит её на виду, а run повторяет тот запрос, что без неё отклонили.
+  type Proof = { name: string; value: string; status: string };
+  let proof = $state<(Proof & { domain: string; run: () => Promise<void> }) | null>(null);
+  let proofBusy = $state(false);
   let del = $state<{ kind: string; name: string; note: string } | null>(null);
   let purge = $state(false);
   // Кнопки в строке — иконки без подписи, поэтому каждая сначала объясняет,
@@ -138,21 +144,46 @@
     } catch (e) { fail(e); }
   }
   async function addDomain(e: Event) {
-    e.preventDefault(); error = '';
-    try {
-      const body: any = { name: domainForm.name.trim(), lenient: domainForm.send_only ? false : domainForm.lenient, send_only: domainForm.send_only };
-      // Галочка DKIM есть, только когда подпись включена на сервере: без неё
-      // ключ не выпускается в любом случае.
-      if (st?.dkim) body.dkim = domainForm.dkim;
-      if (admin) body.user = domainForm.user;
+    e.preventDefault();
+    const body: any = { name: domainForm.name.trim(), lenient: domainForm.send_only ? false : domainForm.lenient, send_only: domainForm.send_only };
+    // Галочка DKIM есть, только когда подпись включена на сервере: без неё
+    // ключ не выпускается в любом случае.
+    if (st?.dkim) body.dkim = domainForm.dkim;
+    if (admin) body.user = domainForm.user;
+    await proving(body.name, async () => {
       await api('/mail/domains', { method: 'POST', json: body });
       // Владелец остаётся (домены одного аккаунта часто добавляют подряд), а
       // флаги — к значениям по умолчанию: снятая однажды галочка DKIM не
       // должна тихо оставить без подписи и следующий домен.
       domainForm = { ...domainForm, name: '', lenient: false, send_only: false, dkim: true };
       notify(t('mail.domainAdded')); await load();
-    } catch (e) { fail(e); }
+    });
   }
+  const proofOf = (e: unknown): Proof | null =>
+    e instanceof ApiError && e.value('proof.name') && e.value('proof.value')
+      ? { name: e.value('proof.name'), value: e.value('proof.value'), status: e.value('proof.status') }
+      : null;
+  async function proving(domain: string, run: () => Promise<void>) {
+    error = '';
+    try { await run(); } catch (e) {
+      const p = proofOf(e);
+      if (p) proof = { ...p, domain, run }; else fail(e);
+    }
+  }
+  // «Проверить снова»: окно остаётся, пока запись не нашлась, — и после
+  // другого отказа (проверки чаще нескольких в минуту сервер отклоняет).
+  // Закрытое, пока шёл запрос, оно не открывается снова.
+  async function proofAgain() {
+    if (!proof || proofBusy) return;
+    const run = proof.run;
+    proofBusy = true; error = '';
+    try { await run(); proof = null; } catch (e) {
+      const p = proofOf(e);
+      if (!p) fail(e);
+      else if (proof) { proof = { ...proof, ...p }; notify(proofWhy(p.status), 'err'); }
+    } finally { proofBusy = false; }
+  }
+  const proofWhy = (s: string) => t(s === 'mismatch' ? 'mail.proofMismatch' : s === 'unknown' ? 'mail.proofUnknown' : 'mail.proofMissing');
   async function addBox(e: Event) {
     e.preventDefault(); error = '';
     try {
@@ -238,10 +269,9 @@
       if (n === dnsReq && dns) dns = r;
     } catch (e) { if (n === dnsReq) { fail(e); dns = null; } } finally { if (n === dnsReq) dnsLoading = false; }
   }
-  async function patchDomain(d: any, body: any) {
-    error = '';
-    try { await api(`/mail/domains/${d.name}`, { method: 'PATCH', json: body }); await load(); } catch (e) { fail(e); }
-  }
+  const patchDomain = (d: any, body: any) => proving(d.name, async () => {
+    await api(`/mail/domains/${d.name}`, { method: 'PATCH', json: body }); await load();
+  });
   // Домен «только отправка» не может быть приёмником (API это отвергает),
   // поэтому приёмник, переходящий в «только отправку», теряет режим тем же запросом.
   const askSendOnly = (d: any): Ask => d.send_only
@@ -531,6 +561,17 @@
     </div>
   {/if}
   {#snippet footer()}<button class="btn" onclick={() => (dns = null)}>{t('common.close')}</button>{/snippet}
+</Modal>
+
+<Modal open={!!proof} title={t('mail.proofTitle', { domain: proof?.domain ?? '' })} onclose={() => (proof = null)}>
+  {#if proof}
+    <p class="text-muted">{t('mail.proofNote')}</p>
+    <CopyField label={t('mail.proofName')} value={proof.name} />
+    <CopyField label={t('mail.proofValue')} value={proof.value} />
+    <p class="text-warn" aria-live="polite">{proofWhy(proof.status)}</p>
+    <p class="text-xs text-muted">{t('mail.proofHint')}</p>
+  {/if}
+  {#snippet footer()}<button class="btn" onclick={() => (proof = null)}>{t('common.close')}</button><button class="btn btn-primary" onclick={proofAgain} disabled={proofBusy}>{proofBusy ? t('mail.proofChecking') : t('mail.proofAgain')}</button>{/snippet}
 </Modal>
 
 <Confirm bind:ask />

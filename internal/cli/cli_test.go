@@ -2024,6 +2024,48 @@ func TestMailDKIMSaysWhetherAKeyWasReplaced(t *testing.T) {
 	}
 }
 
+// A domain the account has not shown to be its own is refused with the TXT
+// record to publish, its name and value each on a line of its own to copy;
+// mp mail domain set asks for it the same way. Another refusal stays as the
+// API worded it.
+func TestMailDomainAsksForTheRecord(t *testing.T) {
+	const name, value = "_monopanel.example.net", "monopanel-verify=0123456789abcdef0123456789abcdef"
+	refusal := func(status string) fakeResp {
+		return fakeResp{status: 422, body: map[string]any{"status": 422, "title": "Unprocessable Entity", "detail": "a TXT record must show that example.net is yours", "errors": []map[string]any{
+			{"location": "proof.name", "message": "name of the TXT record", "value": name},
+			{"location": "proof.value", "message": "value of the TXT record", "value": value},
+			{"location": "proof.status", "message": "why", "value": status},
+		}}}
+	}
+	for status, why := range map[string]string{
+		"missing":  T("в публичном DNS её пока нет", "public DNS does not have it yet"),
+		"mismatch": T("с другим значением", "with another value"),
+		"unknown":  T("не ответил", "did not answer"),
+	} {
+		newFakeAPI(t, map[string]fakeResp{"POST /mail/domains": refusal(status), "PATCH /mail/domains/Example.net.": refusal(status)})
+		for _, args := range [][]string{{"mail", "domain", "add", "Example.net."}, {"mail", "domain", "set", "Example.net.", "--send-only", "false"}} {
+			out, err := mp(t, "", args...)
+			var ee *exitError
+			if !errors.As(err, &ee) || ee.code != 2 || out != "" {
+				t.Fatalf("mp %s: %v\n%s", strings.Join(args, " "), err, out)
+			}
+			var lines []string
+			for _, l := range strings.Split(ee.msg, "\n") {
+				if strings.HasSuffix(l, " "+name) || strings.HasSuffix(l, " "+value) {
+					lines = append(lines, l)
+				}
+			}
+			if len(lines) != 2 || !strings.Contains(ee.msg, why) || !strings.Contains(ee.msg, " example.net ") {
+				t.Errorf("mp %s (%s):\n%s", strings.Join(args, " "), status, ee.msg)
+			}
+		}
+	}
+	newFakeAPI(t, map[string]fakeResp{"POST /mail/domains": {status: 409, body: map[string]any{"status": 409, "title": "Conflict", "detail": "domain already added"}}})
+	if _, err := mp(t, "", "mail", "domain", "add", "example.net"); err == nil || !strings.Contains(err.Error(), "domain already added") {
+		t.Errorf("another refusal: %v", err)
+	}
+}
+
 // mp mail settings without a flag shows the settings and sends no PUT (an
 // empty one would render the mail configuration again and answer "settings
 // saved"); --listen goes to the settings and to the install, and a value

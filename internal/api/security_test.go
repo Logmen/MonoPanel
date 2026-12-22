@@ -308,7 +308,8 @@ func TestUsersCreateRefusesReservedLogins(t *testing.T) {
 // mail server's (a site there would receive the administrators' panel cookie,
 // which does not keep to a port), and nothing that is, or lies under, a site
 // or mail domain of another account (this server delivers mail for its
-// domains itself). An administrator may still place names anywhere.
+// domains itself). A mail domain of its own it shows to be its own. An
+// administrator may still place names anywhere.
 func TestOrdinaryAccountsKeepToTheirOwnNames(t *testing.T) {
 	f := newMailFixture(t)
 	alex, err := f.db.GetUserByLogin(f.ctx, "alex")
@@ -333,12 +334,20 @@ func TestOrdinaryAccountsKeepToTheirOwnNames(t *testing.T) {
 			t.Errorf("mail domain %s for carol: %d %s", name, status, body)
 		}
 	}
+	// A name nobody has here is not carol's for the asking: a record in its
+	// DNS shows it to be hers.
+	proof := newProofDNS(f)
+	f.proofAsked(http.MethodPost, "/mail/domains", map[string]any{"name": "carol.example.net"})
+	proof.publish(f, "carol", "carol.example.net")
 	if status, body := f.do(http.MethodPost, "/mail/domains", map[string]any{"name": "carol.example.net"}); status != http.StatusCreated {
 		t.Errorf("carol's own mail domain: %d %s", status, body)
 	}
-	// The owner itself may add mail for its own domain.
+	// The owner itself may add mail for its own domain, shown the same way:
+	// nobody checked whose name the site has.
 	f.alexWithPassword()
 	f.loginAs("alex", "alex-password")
+	f.proofAsked(http.MethodPost, "/mail/domains", map[string]any{"name": "victim.example.com"})
+	proof.publish(f, "alex", "victim.example.com")
 	if status, body := f.do(http.MethodPost, "/mail/domains", map[string]any{"name": "victim.example.com"}); status != http.StatusCreated {
 		t.Errorf("alex's mail for its own site: %d %s", status, body)
 	}

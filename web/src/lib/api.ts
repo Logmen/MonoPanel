@@ -1,10 +1,12 @@
 import { t, tn, dateLocale } from './i18n/index.svelte';
 
+type ErrorDetail = { message: string; location?: string; value?: unknown };
+
 export class ApiError extends Error {
   status: number;
   detail: string;
-  errors?: { message: string; location?: string }[];
-  constructor(status: number, detail: string, errors?: { message: string; location?: string }[]) {
+  errors?: ErrorDetail[];
+  constructor(status: number, detail: string, errors?: ErrorDetail[]) {
     super(detail);
     this.status = status;
     this.detail = detail;
@@ -13,6 +15,11 @@ export class ApiError extends Error {
   get text(): string {
     if (this.errors?.length) return this.detail + ': ' + this.errors.map((e) => (e.location ? e.location.replace(/^body\./, '') + ' — ' : '') + e.message).join('; ');
     return this.detail;
+  }
+  /** The text the error's detail at a location carries: the record a mail domain needs (proof.name…). */
+  value(location: string): string {
+    const v = this.errors?.find((e) => e.location === location)?.value;
+    return typeof v === 'string' ? v : '';
   }
 }
 

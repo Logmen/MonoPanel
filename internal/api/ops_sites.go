@@ -408,6 +408,9 @@ func (s *Server) registerSites() {
 				return nil, huma.Error422UnprocessableEntity("backend: " + err.Error())
 			}
 		}
+		if err := refuseNewSuffix(p, append([]string{domain}, names...), nil); err != nil {
+			return nil, err
+		}
 		phpVersion := b.PHPVersion
 		if b.Mode == store.ModeProxy {
 			var given []string
@@ -564,6 +567,9 @@ func (s *Server) registerSites() {
 			names, err := s.validateNames(ctx, site.Domain, *b.Aliases, site.ID, site.UserID)
 			if err != nil {
 				return nil, huma.Error422UnprocessableEntity(err.Error())
+			}
+			if err := refuseNewSuffix(p, names, site.Aliases); err != nil {
+				return nil, err
 			}
 			site.Aliases = names
 		}

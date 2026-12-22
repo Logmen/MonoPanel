@@ -196,7 +196,8 @@ func scopeAllowsOperation(scopes []string, op *huma.Operation) bool {
 	return strings.HasPrefix(op.Path, "/migrate") && op.Method == http.MethodGet
 }
 
-// loginLimiter is a tiny per-IP fixed-window limiter for the login endpoint.
+// loginLimiter is a tiny fixed-window limiter: by address for the login
+// endpoint, by account for the lookups of a mail domain's proof.
 type loginLimiter struct {
 	mu     sync.Mutex
 	max    int

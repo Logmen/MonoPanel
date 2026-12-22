@@ -1116,6 +1116,16 @@ type MailInstallRequest struct {
 	Listen   string `json:"listen,omitempty" enum:"public,local" doc:"Where postfix and dovecot listen (as in the mail settings); the current setting by default, public on a new server"`
 }
 
+// The refusal of a mail domain that an ordinary account has not shown to be
+// its own yet carries the TXT record to publish in the error details, under
+// these locations. The status is what public DNS said: missing, mismatch (the
+// record has another value) or unknown (no answer).
+const (
+	MailProofName   = "proof.name"
+	MailProofValue  = "proof.value"
+	MailProofStatus = "proof.status"
+)
+
 // MailDomainRequest adds a mail domain.
 type MailDomainRequest struct {
 	Name    string `json:"name" doc:"Domain, e.g. example.com"`

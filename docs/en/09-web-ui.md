@@ -226,6 +226,11 @@ mailbox's row has how much it takes on disk, editing of its name, quota (0 — n
 random password and deletion, optionally with the messages; an alias's row has editing of
 its destinations.
 
+An ordinary account that adds a domain, or turns its "send only" off, first gets a window
+with the TXT record that shows the domain to be its own: the name and the value with
+"Copy" buttons, and "Check again" for when DNS has the record
+([06 §7](06-mail.md#7-commands)). An administrator needs no record.
+
 The "Listen on localhost only" checkbox in the mail settings and in the install form is
 for a server whose domains only send their mail: postfix and dovecot listen on 127.0.0.1
 and ::1, no mail port is opened in the firewall, and the ports card says "localhost

@@ -6,6 +6,7 @@ package secrets
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -78,4 +79,19 @@ func (b *Box) Decrypt(enc string) (string, error) {
 		return "", err
 	}
 	return string(plain), nil
+}
+
+// MAC returns a keyed digest (HMAC-SHA256) of the parts: a token only this
+// panel can make, the same every time, so it need not be stored. Every
+// purpose has a key of its own, derived from the box's, so a token of one
+// says nothing about another or about the encryption key. A NUL ends each
+// part: ("ab", "c") and ("a", "bc") differ.
+func (b *Box) MAC(purpose string, parts ...string) []byte {
+	derive := hmac.New(sha256.New, b.key[:])
+	derive.Write([]byte("monopanel mac: " + purpose))
+	m := hmac.New(sha256.New, derive.Sum(nil))
+	for _, p := range parts {
+		m.Write([]byte(p + "\x00"))
+	}
+	return m.Sum(nil)
 }

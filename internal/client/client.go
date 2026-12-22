@@ -57,7 +57,19 @@ type APIError struct {
 	Errors []struct {
 		Message  string `json:"message"`
 		Location string `json:"location"`
+		Value    any    `json:"value"`
 	} `json:"errors"`
+}
+
+// Value is the text the error's detail at the location carries, "" when it
+// has none (apitypes.MailProofName and the like).
+func (e *APIError) Value(location string) string {
+	for _, x := range e.Errors {
+		if v, ok := x.Value.(string); ok && x.Location == location {
+			return v
+		}
+	}
+	return ""
 }
 
 func (e *APIError) Error() string {
