@@ -155,6 +155,74 @@ func TestLimitLetsFewMessagesWait(t *testing.T) {
 	wantOutcomes(t, "past the new limit", ts.session(t, pickup, batch("H", 20, 31)...), append(want(10, held), "eom 550 5.7.1 the account has reached")...)
 }
 
+// Messages alike in all but their Message-ID share one place of the ten, and
+// the tries of it: a site's loop over one mail() does not fill the maildrop
+// for the hour. A single message is tried every minute until it goes.
+func TestLimitReturnsCopiesThatKeepComing(t *testing.T) {
+	const returned = "eom 550 5.7.1 the account has reached the limit of this server, 1 recipients an hour, and enough of its mail waits already"
+	ts, c, _ := limited(t, 1)
+	pass := func(subject string, copies int) (out []message) {
+		for n := range copies {
+			out = append(out, message{from: "noreply@site-a.test", headers: [][2]string{
+				received(1000), from("noreply@site-a.test"), {"Subject", subject},
+				{"Message-Id", fmt.Sprintf("<%d.%d@mail.host.test>", c.now().Unix(), n)},
+				{"Date", "Tue, 22 Dec 2026 11:27:00 +0000 (UTC)"},
+			}})
+		}
+		return out
+	}
+	want := func(n int, what string) (out []string) {
+		for range n {
+			out = append(out, what)
+		}
+		return out
+	}
+	wantOutcomes(t, "the first", ts.session(t, pickup, pass("an order", 1)...), sent)
+	for range maxTries / 60 {
+		c.add(time.Minute)
+		wantOutcomes(t, "sixty copies", ts.session(t, pickup, pass("an order", 60)...), want(60, held)...)
+	}
+	c.add(time.Minute)
+	wantOutcomes(t, "sixty copies too often", ts.session(t, pickup, pass("an order", 60)...), want(60, returned)...)
+	wantOutcomes(t, "another message", ts.session(t, pickup, pass("an invoice", 1)...), held)
+
+	ts, c, _ = limited(t, 1)
+	wantOutcomes(t, "the first", ts.session(t, pickup, pass("an order", 1)...), sent)
+	for range 59 {
+		c.add(time.Minute)
+		wantOutcomes(t, "one message, every minute", ts.session(t, pickup, pass("an order", 1)...), held)
+	}
+	c.add(time.Minute)
+	wantOutcomes(t, "the next hour", ts.session(t, pickup, pass("an order", 1)...), sent)
+}
+
+// Each message takes a place of its own, though only its sender or its
+// recipients set it apart; one that is refused for its size takes none.
+func TestLimitTellsMessagesApart(t *testing.T) {
+	const returned = "eom 550 5.7.1 the account has reached the limit of this server"
+	mail := func(sender string, rcpts int) message {
+		return message{from: sender, headers: [][2]string{received(1000), from("noreply@site-a.test"), {"Subject", "an order"}, {"Date", "Tue, 22 Dec 2026 11:27:00 +0000 (UTC)"}}, rcpts: rcpts}
+	}
+	for name, one := range map[string]func(n int) message{
+		"senders":    func(n int) message { return mail(fmt.Sprintf("site%d@site-a.test", n), 1) },
+		"recipients": func(n int) message { return mail("noreply@site-a.test", n+1) },
+	} {
+		ts, _, _ := limited(t, 20)
+		wantOutcomes(t, name, ts.session(t, pickup, by(1000, 20, "noreply@site-a.test")), sent)
+		for n := range maxWaiting {
+			wantOutcomes(t, name, ts.session(t, pickup, one(n)), held)
+		}
+		wantOutcomes(t, name+", one more", ts.session(t, pickup, one(maxWaiting)), returned)
+	}
+
+	ts, _, _ := limited(t, 5)
+	wantOutcomes(t, "the hour", ts.session(t, pickup, by(1000, 5, "noreply@site-a.test")), sent)
+	for n := range maxWaiting {
+		wantOutcomes(t, "too large", ts.session(t, pickup, mail("noreply@site-a.test", 6+n)), "eom 550 5.7.1 the message has")
+	}
+	wantOutcomes(t, "the places are free", ts.session(t, pickup, mail("noreply@site-a.test", 1)), held)
+}
+
 // The system's own mail is neither counted nor held back: root's, the
 // system users' (the panel's notifications), what dovecot's mail user sends
 // without a script owner, and inbound mail.

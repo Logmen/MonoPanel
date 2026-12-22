@@ -29,6 +29,10 @@ func dnsCreds(typ string, all bool) map[string]string {
 // Every type works with the keys the panel asks for and with every optional
 // one, none of which steers lego itself or reads a file of the server.
 func TestDNSProviderKeys(t *testing.T) {
+	// The name lego reads, spelled out: the lists below hold the constant.
+	if !slices.Contains(DNSProviderKeys("cloudflare"), "LEGO_DISABLE_CNAME_SUPPORT") {
+		t.Error("LEGO_DISABLE_CNAME_SUPPORT is not taken")
+	}
 	quiet := func(format string, args ...any) { t.Errorf(format, args...) }
 	for typ := range DNSProviderTypes {
 		if len(dnsOptionalKeys[typ]) == 0 {

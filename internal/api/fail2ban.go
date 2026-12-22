@@ -206,8 +206,7 @@ func (s *Server) followFail2banAddrs(ctx context.Context) {
 // fail2banMail tells whether the panel's mail server is installed, whose
 // sign-ins get jails of their own, and the uid postfix logs as (0: no such
 // user, and no jail for it). Mail the panel did not install stays the
-// administrator's to watch: the jails are left out then, not turned off, or
-// one of the same name in jail.local would be.
+// administrator's to watch.
 func (s *Server) fail2banMail(ctx context.Context) (mail bool, postfixUID int) {
 	if !s.loadMailConfig(ctx).Installed {
 		return false, 0

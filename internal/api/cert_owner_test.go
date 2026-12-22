@@ -407,6 +407,75 @@ func TestTakeoverDuringARenewal(t *testing.T) {
 	}
 }
 
+// How a certificate is renewed changes while its renewal runs — a taken-over
+// name's record, mp ssl's settings: the renewal saves the record's own.
+func TestRenewalKeepsWhatChangedMeanwhile(t *testing.T) {
+	f := newSiteFixture(t)
+	c := f.certOf(f.secondAccount("bob"), store.CertKindACME, "left.example.com")
+	c.AutoRenew, c.KeyType = true, "ec384"
+	if err := f.db.UpsertCertificate(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	f.fakeOrders()
+	issue := f.s.acmeIssue
+	f.s.acmeIssue = func(ctx context.Context, req acme.IssueRequest) (*acme.Result, error) {
+		cur, err := f.db.GetCertificate(ctx, c.ID)
+		if err != nil {
+			return nil, err
+		}
+		cur.AutoRenew, cur.DNSProvider = false, "new-dns"
+		if err := f.db.UpsertCertificate(ctx, cur); err != nil {
+			return nil, err
+		}
+		return issue(ctx, req)
+	}
+	if err := f.db.SetCertificateStatus(f.ctx, c.ID, store.CertPending, ""); err != nil {
+		t.Fatal(err)
+	}
+	job, err := f.s.jobs.Enqueue(f.ctx, "cert.issue", certIssuePayload{CertID: c.ID}, jobs.WithLockKey("cert:"+c.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := f.waitJob(job.ID); j.Status != store.JobDone {
+		t.Fatalf("%s %s", j.Status, j.Error)
+	}
+	got, err := f.db.GetCertificate(f.ctx, c.ID)
+	if err != nil || got.Status != store.CertValid || got.AutoRenew || got.DNSProvider != "new-dns" {
+		t.Errorf("%+v %v", got, err)
+	}
+}
+
+// What another account's order of the name failed on a while ago does not
+// hold back the site the name belongs to now.
+func TestAnothersFailureDoesNotHoldTheOrderBack(t *testing.T) {
+	f := newSiteFixture(t)
+	c := f.certOf(f.secondAccount("bob"), store.CertKindACME, "left.example.com")
+	now := time.Now()
+	c.Status, c.CertPath, c.KeyPath, c.LastError, c.LastAttempt = store.CertError, "", "", "acme order: refused", &now
+	if err := f.db.UpsertCertificate(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if !renewalBackoff(c) {
+		t.Fatal("the record is not held back: the test shows nothing")
+	}
+	site := f.siteOn("left.example.com", "alex", nil)
+	orders := f.fakeOrders()
+	f.s.jobs.Register("test.order", func(ctx context.Context, jc *jobs.Context) error {
+		f.s.orderSiteCertificate(ctx, jc, site, false)
+		return nil
+	})
+	job, err := f.s.jobs.Enqueue(f.ctx, "test.order", struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.waitJob(job.ID)
+	f.waitJobOfType("cert.issue")
+	got, err := f.db.GetCertificate(f.ctx, c.ID)
+	if err != nil || len(orders()) != 1 || got.UserID == nil || *got.UserID != site.UserID || got.Status != store.CertValid {
+		t.Errorf("%+v %v, %d orders", got, err, len(orders()))
+	}
+}
+
 // A record that went while it was ordered — with its account, say — does not
 // come back, and nothing fails.
 func TestCertificateDeletedWhileOrdered(t *testing.T) {
@@ -426,6 +495,9 @@ func TestCertificateDeletedWhileOrdered(t *testing.T) {
 		if _, err := f.db.DeleteUser(ctx, bob.ID); err != nil {
 			t.Error(err)
 		}
+		if _, _, _, err := f.s.acme.WriteFiles(c.Name, []byte("certificate"), []byte("key"), nil); err != nil {
+			t.Error(err)
+		}
 		return issue(ctx, req)
 	}
 	job, err := f.s.jobs.Enqueue(f.ctx, "cert.issue", certIssuePayload{CertID: c.ID}, jobs.WithLockKey("cert:"+c.Name))
@@ -437,5 +509,8 @@ func TestCertificateDeletedWhileOrdered(t *testing.T) {
 	}
 	if got, err := f.db.GetCertificateByName(f.ctx, "left.example.com"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("it came back: %+v %v", got, err)
+	}
+	if left, err := os.ReadDir(filepath.Join(f.s.acme.CertsDir, "left.example.com")); err == nil {
+		t.Errorf("its files are still there: %v", left)
 	}
 }

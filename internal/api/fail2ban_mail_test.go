@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/store"
 )
@@ -42,9 +43,16 @@ func (f *siteFixture) jail(name string) string {
 func (f *siteFixture) wantMailJails(when string) {
 	f.t.Helper()
 	const ports = "port = 110,143,465,587,993,995,4190\n"
+	// An administrator's own jails in jail.local keep their settings: it is
+	// read before the panel's file.
+	for _, name := range []string{"dovecot", "postfix", "postfix-sasl"} {
+		if section := f.jail(name); section != "" {
+			f.t.Errorf("%s: the panel sets the distribution's jail %s:\n%s", when, name, section)
+		}
+	}
 	for name, want := range map[string][]string{
-		"dovecot":      {"enabled = true\n", ports, "filter = monopanel-dovecot\n", "journalmatch = _SYSTEMD_UNIT=dovecot.service\n"},
-		"postfix-sasl": {"enabled = true\n", ports, "filter = monopanel-postfix[mode=auth]\n", "journalmatch = _UID=111\n"},
+		"monopanel-dovecot": {"enabled = true\n", ports, "filter = monopanel-dovecot\n", "journalmatch = _SYSTEMD_UNIT=dovecot.service\n"},
+		"monopanel-postfix": {"enabled = true\n", ports, "filter = monopanel-postfix[mode=auth]\n", "journalmatch = _UID=111\n"},
 	} {
 		for _, line := range want {
 			if section := f.jail(name); !strings.Contains(section, line) {
@@ -61,8 +69,7 @@ func (f *siteFixture) wantMailJails(when string) {
 
 func (f *siteFixture) noMailJails(when string) {
 	f.t.Helper()
-	// Not even turned off: that would turn off an administrator's own.
-	for _, name := range []string{"dovecot", "postfix-sasl"} {
+	for _, name := range []string{"monopanel-dovecot", "monopanel-postfix"} {
 		if section := f.jail(name); section != "" {
 			f.t.Errorf("%s: a jail %s:\n%s", when, name, section)
 		}
@@ -103,8 +110,8 @@ func TestFail2banMailJails(t *testing.T) {
 		postfixUser(t, "")
 		f := newMailFixture(t)
 		f.installFail2ban(t)
-		if f.jail("dovecot") == "" || f.jail("postfix-sasl") != "" {
-			t.Errorf("jails:\n%s\n%s", f.jail("dovecot"), f.jail("postfix-sasl"))
+		if f.jail("monopanel-dovecot") == "" || f.jail("monopanel-postfix") != "" {
+			t.Errorf("jails:\n%s\n%s", f.jail("monopanel-dovecot"), f.jail("monopanel-postfix"))
 		}
 	})
 }
@@ -178,6 +185,29 @@ func TestJailsFollowTheHostsAddresses(t *testing.T) {
 	f.s.retryMoves(f.ctx)
 	if jail, _ := f.agent.File(fail2banJailPath); !strings.Contains(jail, "\nignoreip = 127.0.0.1/8 ::1 203.0.113.10 2001:db8::10\n") {
 		t.Errorf("the address that came is not in the jails:\n%s", jail)
+	}
+}
+
+// The same at the end of the start-up refresh itself: the address comes once
+// a later step than the jails' own (closeMailTables) is through.
+func TestTheStartFollowsAnAddressThatComesLate(t *testing.T) {
+	postfixUser(t, "111")
+	f := newMailFixture(t)
+	f.agent.StatWritten = true
+	f.s.SetHostIPs(func() []string { return []string{"203.0.113.10"} })
+	f.s.SetHostIPv6s(func() []string { return nil })
+	f.installFail2ban(t)
+	table := postfixMapsDir + "/mailboxes"
+	f.agent.Chmod(table, 0o644)
+	f.s.SetHostIPv6s(func() []string {
+		if spec, _ := f.agent.FileSpec(table); spec.Mode != confcheck.DaemonTableMode {
+			return nil
+		}
+		return []string{"2001:db8::10"}
+	})
+	f.s.startupRefresh(f.ctx)
+	if jail, _ := f.agent.File(fail2banJailPath); !strings.Contains(jail, "\nignoreip = 127.0.0.1/8 ::1 203.0.113.10 2001:db8::10\n") {
+		t.Errorf("the address that came during the start is not in the jails:\n%s", jail)
 	}
 }
 

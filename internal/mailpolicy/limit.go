@@ -21,6 +21,13 @@ const limitWindow = time.Hour
 // waits behind them, and nothing there ever expires. The rest are returned.
 const maxWaiting = 10
 
+// maxTries is how often a waiting message may be refused in the hour before
+// it is returned too: three times what a try a minute makes. Messages alike
+// in all but their Message-ID, a site's loop over one mail(), cannot be told
+// from one message that comes again and share its place; the tries they use
+// up together are what bounds them.
+const maxTries = 180
+
 // MaxHourlyRecipients is the largest limit a policy may set.
 const MaxHourlyRecipients = 1000000
 
@@ -65,8 +72,9 @@ type window struct {
 	recipients int
 	// said: the log has named the sender in this hour.
 	said bool
-	// waiting are the messages in postfix's maildrop, by their mark.
-	waiting map[uint64]bool
+	// waiting are the messages in postfix's maildrop, by their mark, and how
+	// often each was refused.
+	waiting map[uint64]int
 }
 
 // verdict is what counts.take says of a message.
@@ -76,7 +84,8 @@ const (
 	passes verdict = iota
 	// waits: the sender is over its limit; the message may come again.
 	waits
-	// returned: over the limit, and as many messages as may wait do.
+	// returned: over the limit, and as many messages as may wait do, or this
+	// one was tried too often.
 	returned
 )
 
@@ -110,14 +119,14 @@ func (c *counts) take(who sender, n, limit int, mark uint64) (v verdict, left ti
 	v, left = waits, w.since.Add(limitWindow).Sub(now)
 	first, w.said = !w.said, true
 	switch {
-	case mark == 0 || w.waiting[mark]:
-	case n > limit || len(w.waiting) >= maxWaiting:
+	case mark == 0:
+	case n > limit, w.waiting[mark] >= maxTries, w.waiting[mark] == 0 && len(w.waiting) >= maxWaiting:
 		v = returned
 	default:
 		if w.waiting == nil {
-			w.waiting = map[uint64]bool{}
+			w.waiting = map[uint64]int{}
 		}
-		w.waiting[mark] = true
+		w.waiting[mark]++
 	}
 	return v, left, first
 }
@@ -148,8 +157,8 @@ func (s *session) markText(text ...string) {
 // what sendmail took stays in postfix's maildrop and is tried again by
 // itself. nil lets the message go, and counts it. Refused for good, which
 // returns what sendmail took to its sender, are the messages past the first
-// maxWaiting of them, and one to more recipients than an hour allows, which
-// would wait for ever.
+// maxWaiting of them, one tried more than maxTries times, and one to more
+// recipients than an hour allows, which would wait for ever.
 func (s *session) overLimit() (*milter.Response, error) {
 	if s.ix == nil || s.id == nil {
 		return nil, nil

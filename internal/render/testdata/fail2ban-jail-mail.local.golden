@@ -43,8 +43,10 @@ logpath = /var/log/nginx/access.log
 # what logger sends). A ban closes the ports with a sign-in, not port 25,
 # which other mail servers deliver to. Ten tries rather than five: a phone
 # that still has the old password opens several connections at once, and the
-# whole office behind its address would be out with it.
-[dovecot]
+# whole office behind its address would be out with it. The names are the
+# panel's own: this file is read after jail.local, and would overrule an
+# administrator's [dovecot] or [postfix-sasl] there.
+[monopanel-dovecot]
 enabled = true
 port = 110,143,465,587,993,995,4190
 filter = monopanel-dovecot
@@ -52,7 +54,7 @@ backend = systemd
 journalmatch = _SYSTEMD_UNIT=dovecot.service
 maxretry = 10
 
-[postfix-sasl]
+[monopanel-postfix]
 enabled = true
 port = 110,143,465,587,993,995,4190
 filter = monopanel-postfix[mode=auth]

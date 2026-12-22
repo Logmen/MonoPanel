@@ -473,7 +473,7 @@ func (a *Agent) nft(args []string) (*agent.ToolResponse, error) {
 	return &agent.ToolResponse{}, nil
 }
 
-var jails = []string{"dovecot", "monopanel", "nginx-botsearch", "nginx-http-auth", "postfix-sasl", "sshd"}
+var jails = []string{"monopanel", "monopanel-dovecot", "monopanel-postfix", "nginx-botsearch", "nginx-http-auth", "sshd"}
 
 func fail2banStatus(args []string) string {
 	if len(args) == 1 && args[0] == "status" {
