@@ -59,7 +59,16 @@ fi
 check "unix account exists" D "id $login"
 check "unix password hash moved" [ "$(D "getent shadow $login | cut -d: -f2")" = "$src_shadow" ]
 check "panel login works" grep -q '"login"' <(curl -sk -m 10 -X POST "https://$dst_ip:8443/api/v1/auth/login" -H 'Content-Type: application/json' -d "{\"login\":\"$login\",\"password\":\"$password\"}")
-check "site is active" grep -q '"status": *"active"' <(D "mp site show $domain --json")
+# the site's configuration is a job of its own, queued by the move
+site_active() {
+	local _
+	for _ in $(seq 1 20); do
+		D "mp site show $domain --json" | grep -q '"status": *"active"' && return 0
+		sleep 1
+	done
+	return 1
+}
+check "site is active" site_active
 check "probe.php owned by $login" [ "$(D "stat -c %U /var/www/$login/data/www/$domain/probe.php")" = "$login" ]
 check "target serves probe.php" grep -q migrated-ok <(curl -s -m 10 -H "Host: $domain" "http://$dst_ip/probe.php")
 check "database rows moved" grep -q 42 <(D "mysql -N ${login}_shop -e 'SELECT id FROM t'")

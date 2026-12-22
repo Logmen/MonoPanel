@@ -172,7 +172,9 @@ A=tbcka B=tbckb SH=tbcksh SF=tbcksf SHARE=froma
 DA=$A.$vm.test     # A's site on php-fpm; its folder shared/ goes to both guests
 AA=apa.$A.$vm.test # A's site in Apache mode (Debian, Ubuntu)
 BA=apa.$B.$vm.test # B's, the other account's
+GA=$SH.$vm.test    # the shell guest's own site, for what one account may do to another's
 docA=$www/$A/data/www/$DA
+docGA=$www/$SH/data/www/$GA
 docAA=$www/$A/data/www/$AA
 docBA=$www/$B/data/www/$BA
 H3=h3.$A.$vm.test  # A's site with HTTP/3; its certificate is imported under the same name
@@ -1325,6 +1327,50 @@ closed_section() {
 			pass "the file manager's /$d is its own"
 		fi
 	done
+}
+
+# ------------------------------------------------------------- isolation ----
+# What the sites of two accounts share — a PHP branch's OPcache, nginx — hands
+# one nothing of the other's.
+isolation_section() {
+	section "one account's site gets nothing of another's"
+	if [ "$objects" != 1 ] || ! mksite "$GA" "$SH"; then
+		skip "no two accounts with sites"
+		return
+	fi
+	local c st out s own
+	# the owner's site keeps its closed file in the OPcache; the other's asks for it
+	as_user "$SH" sh -c 'umask 077; printf "%s\n" "<?php return \"tbck-closed\";" >"$1/closed.php"' sh "$docGA"
+	put "$SH" "$docGA/show.php" '<?php echo include __DIR__."/closed.php";'
+	put "$A" "$docA/ask.php" "<?php \$r = @include '$docGA/closed.php'; echo is_string(\$r) ? \$r : 'refused', ' ', @stream_socket_client('unix://$run/php/$DA.sock') ? 'open' : 'closed';"
+	for _ in 1 2 3; do get "$GA" /show.php >/dev/null; done
+	own=$(head -c 60 "$tmp/body")
+	c=$(get "$DA" /ask.php)
+	out=$(head -c 60 "$tmp/body")
+	if [ "$own" != tbck-closed ]; then
+		fail "$GA does not run its own closed file: $own"
+	elif [ "$c" = 200 ] && [ "$out" = "refused closed" ]; then
+		pass "PHP of $A gets no script of $SH out of the shared OPcache, and does not open its own pool's socket"
+	else
+		fail "PHP of $A, asked for a closed script of $SH and its own pool's socket: $c $out"
+	fi
+	st=$(stat -c '%U %a' "$run/php/$DA.sock" 2>&1)
+	if [ "$st" = "root 660" ]; then pass "the pool's socket is root's, 660"; else fail "$run/php/$DA.sock: $st"; fi
+	# a proxy site's socket: its owner names one of its own only
+	for s in "$run/php/$DA.sock" "$www/$A/data/app.sock"; do
+		out=$(as_user "$SH" timeout 120 mp site set "$GA" --mode proxy --backend "http://unix:$s:" </dev/null 2>&1)
+		if [ $? -ne 0 ] && grep -q "outside the account's home" <<<"$out"; then pass "$SH cannot pass its site to $s"; else fail "$SH, backend $s: $(tail -1 <<<"$out" | cut -c1-200)"; fi
+	done
+	# symlinks: nginx follows one only to what its owner owns
+	put "$SH" "$docGA/open.txt" tbck-open
+	as_user "$A" sh -c 'umask 022 && mkdir -p "$1"' sh "$www/$A/data/tbck-dir"
+	put "$A" "$www/$A/data/tbck-dir/x.txt" tbck-own
+	as_user "$A" ln -sfn "$docGA/open.txt" "$docA/theirs.txt"
+	as_user "$A" ln -sfn "$www/$A/data/tbck-dir" "$docA/own"
+	ln -sfn "$www/$A/data/tbck-dir" "$docA/roots"
+	out="$(get "$DA" /theirs.txt) $(get "$DA" /roots/x.txt) $(get "$DA" /own/x.txt)"
+	if [ "$out" = "404 404 200" ]; then pass "nginx follows $A's link to its own directory, not to $SH's file, nor root's link"; else fail "links to $SH's file, of root's, of $A's own: $out (want 404 404 200)"; fi
+	rm -f "$docA/roots" "$docA/theirs.txt" "$docA/own"
 }
 
 # ---------------------------------------------------------------- shares ----
@@ -2910,6 +2956,7 @@ socket_section
 policy_section
 objects_section
 closed_section
+isolation_section
 shares_section
 apache_section
 fpm_section
