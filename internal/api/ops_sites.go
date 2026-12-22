@@ -913,6 +913,20 @@ func (s *Server) layoutFor(site *store.Site, user *store.User) *siteLayout {
 	return l
 }
 
+// leaveIfTaken runs leave for a site whose server block a sites.refresh gave
+// nginx with the other sites', unless nginx kept the one before (block is not
+// what the file holds). It holds the site's lock, which its apply let go of
+// at its end: a site.apply that came meanwhile has a block of its own, or
+// waits here — what leave takes away could be what that one just started.
+func (s *Server) leaveIfTaken(ctx context.Context, logf func(string, ...any), site *store.Site, conf, block string, leave func() error) error {
+	defer s.lockSite(site.ID)()
+	if cur, err := s.siteBlock(ctx, conf); err != nil || cur != block {
+		logf("%s: its server block is not the one of this job, so what serves the site stays", site.Domain)
+		return nil
+	}
+	return leave()
+}
+
 // siteFail marks the site failed with err — while its status is still the
 // one the job read (site.Status): a suspension or a removal asked for while
 // the job ran is not overwritten (store.SaveAppliedSite).
@@ -1674,9 +1688,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 			}
 		}
 		if leaveLater {
-			if cur, err := s.siteBlock(ctx, l.nginxConf); err != nil || cur != conf.nginx {
-				jc.Logf("%s: nginx keeps the server block it had, so what serves the site there stays", site.Domain)
-			} else if err := leave(nil); err != nil {
+			if err := s.leaveIfTaken(ctx, jc.Logf, site, l.nginxConf, conf.nginx, func() error { return leave(nil) }); err != nil {
 				return err
 			}
 		}

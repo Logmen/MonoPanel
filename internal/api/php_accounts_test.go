@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -918,5 +920,129 @@ func TestRefreshLeavesWhatNginxStillUses(t *testing.T) {
 			t.Fatalf("%s %q, the php-fpm %v, the Apache %v\n%s", j.Status, j.Error, active, apache, j.Log)
 		}
 		f.inOrder(from, "the block", writes(block), "nginx", reloads("nginx.service"), "the Apache stops", service(alexApache, "stop"), "the php-fpm stops", service(own.FPMService, "stop"))
+	}
+}
+
+// webmailOnItsPort is a webmail on a port of its own whose site 0.9.16 left
+// in Apache mode: the pool is in the branch's php-fpm, the site's record says
+// Apache, and the apply that moves the pool has not been yet.
+func webmailOnItsPort(t *testing.T) (f *siteFixture, site *store.Site, block string) {
+	t.Helper()
+	f, _, home := newWebmailFixture(t)
+	for k, v := range map[string]string{settingApache: "installed", settingApacheInstances: "yes", settingApacheBackends: "yes"} {
+		if err := f.db.SetSetting(f.ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.agent.StatWritten = true
+	installedWebmail(t, f, home, map[string]any{"port": 2096})
+	site, block = mustSite(t, f, "webmail.example.com"), f.s.webmailConfPath()
+	cur, _ := f.agent.File(block)
+	f.hostFiles(map[string][]byte{block: []byte(cur)})
+	site.Mode = store.ModeApache
+	if err := f.db.UpdateSite(f.ctx, site); err != nil {
+		t.Fatal(err)
+	}
+	return f, site, block
+}
+
+// A mail change that comes before the site's own apply renders the webmail's
+// block with the pool that listens; the apply moves both.
+func TestMailRenderKeepsTheWebmailOnThePoolThatListens(t *testing.T) {
+	f, site, block := webmailOnItsPort(t)
+	shared, own := f.s.sharedPoolSocket(site.Domain), f.s.ownPoolSocket(site.Domain, site.PHPVersion)
+	up := shared
+	f.s.poolListens = func(p string) bool { return p == up }
+	if err := f.db.DeleteSetting(f.ctx, settingMailTables); err != nil {
+		t.Fatal(err)
+	}
+	f.s.closeMailTables(f.ctx)
+	if got, _ := f.agent.File(block); !strings.Contains(got, "unix:"+shared+";") || strings.Contains(got, "unix:"+own+";") {
+		t.Fatalf("the render before the site's apply sends the webmail to a pool that is not there:\n%s", got)
+	}
+	up = own
+	if err := f.db.DeleteSetting(f.ctx, settingMailTables); err != nil {
+		t.Fatal(err)
+	}
+	f.s.closeMailTables(f.ctx)
+	if got, _ := f.agent.File(block); !strings.Contains(got, "unix:"+own+";") || strings.Contains(got, "unix:"+shared+";") {
+		t.Fatalf("the render with the own pool up:\n%s", got)
+	}
+}
+
+// A webmail block the panel cannot read fails its site only while another
+// pool of the site is there to go.
+func TestUnreadableWebmailBlockHoldsOnlyAPoolThatGoes(t *testing.T) {
+	f, site, block := webmailOnItsPort(t)
+	f.hostFiles(map[string][]byte{path.Join(block, "x"): nil})
+	owner, err := f.db.GetUserByID(f.ctx, site.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := f.s.layoutFor(site, owner)
+	var log []string
+	logf := func(format string, args ...any) { log = append(log, fmt.Sprintf(format, args...)) }
+	f.s.poolListens = func(p string) bool { return p == l.socket }
+	if err := f.s.webmailPoolMoved(f.ctx, logf, l); err != nil || len(log) != 1 || !strings.Contains(log[0], "warning: the webmail on its port") {
+		t.Fatalf("no other pool: %v, log %q", err, log)
+	}
+	f.s.poolListens = func(p string) bool { return p == f.s.sharedPoolSocket(site.Domain) }
+	if err := f.s.webmailPoolMoved(f.ctx, logf, l); err == nil {
+		t.Fatal("the pool the block may name would go")
+	}
+}
+
+// A site switched to Apache mode while a sites.refresh takes away what served
+// it before keeps the php-fpm and the Apache its own job starts.
+func TestRefreshLeavesASiteUnderItsLock(t *testing.T) {
+	f := newApacheFixture(t)
+	f.followSockets()
+	f.createSite(map[string]any{"domain": "a.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	site, own := mustSite(t, f, "a.example.com"), alexFPM("8.4")
+	var mu sync.Mutex
+	reloaded, fired := false, false
+	switched := make(chan *store.Job, 1)
+	f.agent.SetBefore(func(p string, body []byte) {
+		mu.Lock()
+		var ap agent.ApplyConfigSetRequest
+		if p == "/v1/config/apply" && json.Unmarshal(body, &ap) == nil && ap.Origin == "sites.refresh" {
+			reloaded = true
+		}
+		var svc agent.ServiceRequest
+		hit := p == "/v1/service" && json.Unmarshal(body, &svc) == nil && svc.Unit == alexApache && reloaded && !fired
+		fired = fired || hit
+		mu.Unlock()
+		if !hit {
+			return
+		}
+		// The refresh is taking the site's Apache away: the switch comes now,
+		// and has half a second to get as far as it can.
+		go func() { switched <- f.patchSiteJob("a.example.com", map[string]any{"mode": "apache"}) }()
+		for i := 0; i < 25; i++ {
+			if active, _ := f.agent.InstanceState(own.FPMService); active {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
+	job, err := f.s.jobs.Enqueue(f.ctx, "sites.refresh", sitesRefreshPayload{SiteIDs: []int64{site.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := f.waitJob(job.ID); j.Status != store.JobDone {
+		t.Fatalf("refresh: %s %s", j.Status, j.Error)
+	}
+	select {
+	case j := <-switched:
+		if j.Status != store.JobDone {
+			t.Fatalf("switch: %s %s", j.Status, j.Error)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the switch did not come or did not end")
+	}
+	fpm, _ := f.agent.InstanceState(own.FPMService)
+	apache, _ := f.agent.InstanceState(alexApache)
+	if _, pool := f.agent.File(ownPool("8.4", "a.example.com")); !fpm || !apache || !pool {
+		t.Fatalf("own php-fpm %v, its pool %v, Apache %v: the refresh took away what the switch started", fpm, pool, apache)
 	}
 }

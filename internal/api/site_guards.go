@@ -228,6 +228,11 @@ func (s *Server) webmailPoolMoved(ctx context.Context, logf func(string, ...any)
 	defer s.webmailMu.Unlock()
 	cur, err := s.readNginxFile(s.webmailConfPath())
 	if err != nil {
+		if s.formerPoolListens(l) == "" {
+			// No other pool of the site is left to take away.
+			logf("warning: the webmail on its port: %v", err)
+			return nil
+		}
 		return fmt.Errorf("the webmail on its port: %w", err)
 	}
 	block := s.withPoolOf(cur, l)
@@ -244,16 +249,48 @@ func (s *Server) webmailPoolMoved(ctx context.Context, logf func(string, ...any)
 // withPoolOf is nginx configuration that passes PHP to a site's pool, with
 // the pool the site has now in place of any it had elsewhere.
 func (s *Server) withPoolOf(conf string, l *siteLayout) string {
-	socks := []string{s.sharedPoolSocket(l.site.Domain)}
-	for _, v := range osprofileVersions() {
-		socks = append(socks, s.ownPoolSocket(l.site.Domain, v))
-	}
-	for _, sock := range socks {
-		if sock != l.socket {
-			conf = strings.ReplaceAll(conf, "unix:"+sock+";", "unix:"+l.socket+";")
-		}
+	for _, sock := range s.formerSockets(l) {
+		conf = strings.ReplaceAll(conf, "unix:"+sock+";", "unix:"+l.socket+";")
 	}
 	return conf
+}
+
+// formerSockets are the sockets a site's pool may have had before the one of
+// its layout: in the branches' php-fpm and in its account's own.
+func (s *Server) formerSockets(l *siteLayout) []string {
+	var out []string
+	if sock := s.sharedPoolSocket(l.site.Domain); sock != l.socket {
+		out = append(out, sock)
+	}
+	for _, v := range osprofileVersions() {
+		if sock := s.ownPoolSocket(l.site.Domain, v); sock != l.socket {
+			out = append(out, sock)
+		}
+	}
+	return out
+}
+
+// formerPoolListens is the socket among formerSockets that listens, "" when
+// none does.
+func (s *Server) formerPoolListens(l *siteLayout) string {
+	for _, sock := range s.formerSockets(l) {
+		if s.poolListens(sock) {
+			return sock
+		}
+	}
+	return ""
+}
+
+// poolNow is the socket a server block written outside a site's apply passes
+// PHP to: the one of its layout, or, until the apply that moves the site has
+// been, the one its pool still listens on (webmailPoolMoved follows it then).
+func (s *Server) poolNow(l *siteLayout) string {
+	if !s.poolListens(l.socket) {
+		if sock := s.formerPoolListens(l); sock != "" {
+			return sock
+		}
+	}
+	return l.socket
 }
 
 // customPoolMoved has a site's custom directives that pass PHP to its pool

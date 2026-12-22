@@ -1110,7 +1110,7 @@ func (s *Server) applyWebmailPort(ctx context.Context, logf func(string, ...any)
 	}
 	body, err := s.render.Render("mail/webmail.conf.tmpl", render.Webmail{
 		IP: ip, Port: c.WebmailPort, ServerName: c.Hostname, CertPath: certPath, KeyPath: keyPath,
-		Home: path.Clean(l.home), Docroot: l.docroot, LogDir: s.siteLogDir(owner.Login), Socket: l.socket, ClientMaxBodySize: site.ClientMaxBody,
+		Home: path.Clean(l.home), Docroot: l.docroot, LogDir: s.siteLogDir(owner.Login), Socket: s.poolNow(l), ClientMaxBodySize: site.ClientMaxBody,
 	})
 	if err != nil {
 		return err
