@@ -307,8 +307,8 @@ func FuzzParseWebFile(f *testing.F) {
 				}
 			}
 		}
-		if nav := (map[string]*webFile{"lib/components/Nav.svelte": w, name: w}); name != "" {
-			if g, _ := newRoles(nav); g != nil {
+		if areas := (map[string]*webFile{"lib/areas.ts": w, name: w}); name != "" {
+			if g, _ := newRoles(areas); g != nil {
 				for _, c := range w.calls {
 					g.guarded(w, c.pos)
 				}

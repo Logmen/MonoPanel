@@ -14,9 +14,8 @@ import (
 func roleWorld(t *testing.T, page string, extra ...map[string]string) *world {
 	t.Helper()
 	files := map[string]string{
-		"lib/components/Nav.svelte": `<script lang="ts">
-  const items = $derived(all.filter(([href]) => admin || ['/', '/users'].includes(href)));
-</script>`,
+		"lib/areas.ts": `const own = ['/', '/users'];
+export function ownArea(path: string): boolean { return own.includes(path); }`,
 		"lib/components/Modal.svelte": `<script lang="ts">
   let { open = $bindable(false), title = '', children, footer } = $props();
 </script>
@@ -193,8 +192,8 @@ func TestRolesConditions(t *testing.T) {
 {#if auth.me?.role !== 'admin' || other}<p>f</p>{:else}<p id="g">g</p>{/if}
 {#if del?.unix_uid && y}<p id="h">h</p>{/if}
 {#if u.role === 'admin'}<p>k</p>{/if}`)
-	nav := parseWebFile("lib/components/Nav.svelte", `<script>const x = ['/u'].includes(h);</script>`)
-	g, why := newRoles(map[string]*webFile{f.path: f, nav.path: nav})
+	areas := parseWebFile("lib/areas.ts", `const own = ['/u'];`)
+	g, why := newRoles(map[string]*webFile{f.path: f, areas.path: areas})
 	if g == nil {
 		t.Fatal(why)
 	}

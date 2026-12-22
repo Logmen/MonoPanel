@@ -81,17 +81,17 @@ type roles struct {
 	low     int
 }
 
-// newRoles reads the navigation and prepares the files.
+// newRoles reads the list of shared pages and prepares the files.
 func newRoles(web map[string]*webFile) (*roles, string) {
 	g := &roles{web: web, uses: usages(web), regions: map[*webFile][]region{}, gates: map[string]string{}, busy: map[string]bool{},
 		cands: map[*webFile][]*decl{}, sets: map[*decl][]int{}, open: map[string]int{}, low: math.MaxInt}
-	nav := web["lib/components/Nav.svelte"]
-	if nav == nil {
-		return nil, "web/src/lib/components/Nav.svelte does not exist: the check reads from it which pages ordinary accounts see"
+	areas := web["lib/areas.ts"]
+	if areas == nil {
+		return nil, "web/src/lib/areas.ts does not exist: the check reads from it which pages ordinary accounts see"
 	}
-	pages, ok := navPages(nav)
+	pages, ok := ownPages(areas)
 	if !ok {
-		return nil, "web/src/lib/components/Nav.svelte has no list of the pages ordinary accounts see (['/', '/sites', …].includes(href)): the check reads it to know which pages are shared"
+		return nil, "web/src/lib/areas.ts has no list of the pages ordinary accounts see (const own = ['/', '/sites', …]): the check reads it to know which pages are shared"
 	}
 	g.pages = pages
 	names := make([]string, 0, len(web))
@@ -107,38 +107,31 @@ func newRoles(web map[string]*webFile) (*roles, string) {
 	return g, ""
 }
 
-// navPages reads the pages the navigation shows ordinary accounts: the
-// list of paths whose .includes(href) filters the entries.
-func navPages(nav *webFile) ([]string, bool) {
-	fl := flowOf(nav)
+// ownPages reads the pages an ordinary account has (areas.ts: the menu and
+// the layout go by it): the list of paths called own.
+func ownPages(areas *webFile) ([]string, bool) {
+	fl := flowOf(areas)
 	for _, l := range fl.all {
 		for i := range l.toks {
-			if !l.tok(i).is("[") {
-				continue
-			}
-			e := l.closing(i)
-			if !l.tok(e+1).is(".") || !l.word(e+2, "includes") {
+			if !l.word(i, "own") || !l.tok(i+1).is("=") || !l.tok(i+2).is("[") {
 				continue
 			}
 			var out []string
-			for _, p := range l.split([2]int{i + 1, e - 1}, ",") {
+			for _, p := range l.split([2]int{i + 3, l.closing(i+2) - 1}, ",") {
 				if t := l.tok(p[0]); p[0] == p[1] && t.kind == tStr && strings.HasPrefix(t.text, "/") {
 					out = append(out, t.text)
 				} else if p[0] <= p[1] {
-					out = nil
-					break
+					return nil, false
 				}
 			}
-			if len(out) > 0 {
-				return out, true
-			}
+			return out, len(out) > 0
 		}
 	}
 	return nil, false
 }
 
-// shared says whether ordinary accounts reach a file: a page the navigation
-// shows them, the layout, anything under lib/.
+// shared says whether ordinary accounts reach a file: a page of
+// theirs (ownPages), the layout, anything under lib/.
 func (g *roles) shared(file string) bool {
 	rest, ok := strings.CutPrefix(file, "routes/")
 	if !ok {
