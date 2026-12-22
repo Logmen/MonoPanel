@@ -98,6 +98,8 @@ type Server struct {
 	// poolListens tells whether a php-fpm master listens on a pool's socket
 	// (unixListening); tests have no php-fpm.
 	poolListens func(path string) bool
+	// poolSocketUID is the owner of a pool's socket (socketUID).
+	poolSocketUID func(path string) (uid int, ok bool)
 	// fpmFirst lets one first reload of a branch since the panel wrote its
 	// process_control_timeout run at a time, by version (lockFPMFirst;
 	// fpmFirstMu guards the map). That reload waits fpmFirstWait at most
@@ -438,7 +440,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	s.poolSocketWait, s.nginxWait, s.apacheWait = 40*time.Second, 15*time.Second, apacheWaitDefault
 	s.poolReleaseWait = poolReleaseWaitDefault
 	s.fpmReexecMargin, s.fpmReexecCap, s.fpmReexecSettle = fpmReexecMarginDefault, fpmReexecCapDefault, fpmReexecSettleDefault
-	s.poolListens = unixListening
+	s.poolListens, s.poolSocketUID = unixListening, socketUID
 	s.fpmFirstWait, s.countPoolRequests = fpmControlWait, poolRequests
 	s.mailPolicyWait, s.mailPolicyUpdateStep = 200*time.Millisecond, 5*time.Second
 	s.mailSizes.fresh, s.mailSizes.wait = mailboxSizeFresh, mailboxSizeWait

@@ -111,7 +111,9 @@ it gets fixed.
   scope.
 - **Client → host.** `monopanel helper` drops privileges irreversibly before
   touching client files, and SFTP-only accounts are chrooted. Escaping either is
-  in scope, as is one site's php-fpm pool reading another site's files, one
+  in scope, as is one site's php-fpm pool reading another site's files (out of the
+  OPcache a PHP branch shares as well; Apache mode has a known limitation there,
+  docs/en/03-web-stack.md §5), one
   account's site in Apache mode reaching another account's files, php-fpm pools
   or requests (through its .htaccess, a symlink, a status page, a request sent
   straight to another account's Apache for its dotfiles, or the port of an Apache

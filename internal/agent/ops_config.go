@@ -263,7 +263,12 @@ func (s *Server) applyConfigSet(ctx context.Context, req *ApplyConfigSetRequest)
 	tx.commitHistory()
 	s.restorecon(ctx, append(append([]string{}, resp.Written...), req.Restore...)...)
 	s.log.Info("config applied", "origin", req.Origin, "written", len(resp.Written), "unchanged", len(resp.Unchanged))
+	// The pools' sockets that are there follow their files, which a reload
+	// does not have them do (poolsockets.go).
+	sockets := poolSockets(req.Files, contents)
+	s.ownPoolSockets(ctx, sockets, true)
 	if len(resp.Written) == 0 && !req.Force {
+		s.ownPoolSockets(ctx, sockets, false)
 		return resp, nil
 	}
 	if len(req.Reload)+len(req.Restart)+len(req.TryReload) > 0 {
@@ -292,6 +297,7 @@ func (s *Server) applyConfigSet(ctx context.Context, req *ApplyConfigSetRequest)
 			resp.Reloaded = append(resp.Reloaded, u)
 		}
 	}
+	s.ownPoolSockets(ctx, sockets, false)
 	return resp, nil
 }
 

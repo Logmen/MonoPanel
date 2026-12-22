@@ -3,7 +3,7 @@
 user  = alex
 group = alex
 listen = /run/monopanel/php/example.com.sock
-listen.owner = alex
+listen.owner = root
 listen.group = monopanel-web
 listen.mode  = 0660
 pm = ondemand

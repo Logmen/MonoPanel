@@ -3,7 +3,7 @@
 user  = {{ .User }}
 group = {{ .User }}
 listen = {{ .Socket }}
-listen.owner = {{ .User }}
+listen.owner = root
 listen.group = {{ .ListenGroup }}
 listen.mode  = 0660
 pm = ondemand

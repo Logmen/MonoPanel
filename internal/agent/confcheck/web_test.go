@@ -1,6 +1,7 @@
 package confcheck
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -457,4 +458,29 @@ func TestMySQLRefusals(t *testing.T) {
 	})
 	// remove_end_comment cuts a "#" outside quotes before the name is read.
 	pass(t, mysqlConf, "[mysqld]\nuser = mysql # the server's own\nmax_connections = 200 # tuned\n!includedir /etc/mysql/conf.d/\n")
+}
+
+// The sockets of a pool file, with the owner and the group php-fpm gives them:
+// root's where the file names none, none where an ACL decides.
+func TestPoolSockets(t *testing.T) {
+	const sock = "/run/monopanel/php/example.com.sock"
+	for name, c := range map[string]struct {
+		path, content string
+		want          []PoolSocket
+	}{
+		"the panel's":      {phpPool, goodPool + "listen.owner = root\nlisten.group = monopanel-web\nlisten.mode = 0660\n", []PoolSocket{{sock, "root", "monopanel-web"}}},
+		"quoted":           {phpPool, "[a]\nlisten = \"" + sock + "\" ; x\nlisten.owner = 'alex'\n", []PoolSocket{{sock, "alex", "root"}}},
+		"the last counts":  {phpPool, goodPool + "listen.owner = alex\nlisten.owner = root\n", []PoolSocket{{sock, "root", "root"}}},
+		"none named":       {phpPool, goodPool, []PoolSocket{{sock, "root", "root"}}},
+		"two pools":        {phpPool, goodPool + "[b]\nlisten = /run/monopanel/php/b.sock\nlisten.owner = bob\n", []PoolSocket{{sock, "root", "root"}, {"/run/monopanel/php/b.sock", "bob", "root"}}},
+		"an ACL":           {phpPool, goodPool + "listen.owner = alex\nlisten.acl_users = alex\n", nil},
+		"another place":    {phpPool, "[a]\nlisten = 127.0.0.1:9000\n[b]\nlisten = /run/php/b.sock\n", nil},
+		"Remi's directory": {"/etc/opt/remi/php84/php-fpm.d/example.com.conf", goodPool, []PoolSocket{{sock, "root", "root"}}},
+		"no pool file":     {"/etc/php/8.4/fpm/php-fpm.conf", goodPool, nil},
+		"another daemon's": {nginxSite, goodPool, nil},
+	} {
+		if got := PoolSockets(c.path, []byte(c.content)); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %+v, want %+v", name, got, c.want)
+		}
+	}
 }

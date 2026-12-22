@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"os"
 	"path"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"monopanel/internal/agent"
@@ -25,11 +28,22 @@ import (
 // each other's files end there. opcache.validate_permission has it check
 // that the worker may read the file first, and opcache.validate_root keeps
 // the same path below different roots apart. Both are settings of the
-// master, read when it starts: no pool and no site can set them or take
-// them back. They go into the panel's ini, 99-monopanel.ini, of which the
-// start of the panel brings php-fpm's copy up to date (refreshPHPFPMInis).
+// master, read when it starts: neither ini_set() nor .user.ini takes them
+// back. They go into the panel's ini, 99-monopanel.ini, of which the start of
+// the panel brings php-fpm's copy up to date (refreshPHPFPMInis).
 // opcache.restrict_api is not set: it would have opcache_reset() and
 // opcache_invalidate() of the sites that call them after a deploy fail.
+//
+// One thing does take them back: PHP_ADMIN_VALUE, a parameter of a FastCGI
+// request, which php-fpm applies to the worker whatever the setting. nginx
+// sends none, but whoever can open the pool's socket sends what they like. So
+// the socket is root's, open to nginx's group alone, and the agent gives one
+// that is there to root when the pool's file does (internal/agent,
+// poolsockets.go); a site made before that gets such a pool as every change
+// of a template reaches it (refreshSiteConfigs). In Apache mode the account's
+// Apache has to open the socket, and it runs as the account: there the check
+// holds back nobody who means to get past it, and the doctor says so where
+// the branch serves other accounts (openPools).
 //
 // APCu has no such setting. A branch gets it only on request
 // (osprofile.SharedCacheExtension), and the doctor names a branch where it is
@@ -369,6 +383,7 @@ func (s *Server) phpOpcacheCheck(ctx context.Context) *apitypes.Check {
 		return nil
 	}
 	var lacking, off []string
+	on := map[string]bool{} // the branches with something to share
 	checked := 0
 	for _, v := range versions {
 		l := phpLayout(s, v.Version)
@@ -380,16 +395,18 @@ func (s *Server) phpOpcacheCheck(ctx context.Context) *apitypes.Check {
 			continue
 		}
 		checked++
-		on := got[enable].file == "" || iniOn(got[enable].value)
+		enabled := got[enable].file == "" || iniOn(got[enable].value)
 		unchecked := s.opcacheUnchecked(ctx, l)
 		mark, _ := s.db.GetSetting(ctx, settingOpcacheMark(v.Version))
 		switch {
-		case !on && unchecked:
+		case !enabled && unchecked:
 			off = append(off, strings.TrimSpace("PHP "+v.Version+" "+s.phpPackageVersion(ctx, l)))
 			continue
-		case !on, !s.opcacheLoaded(ctx, v.Version):
+		case !enabled, !s.opcacheLoaded(ctx, v.Version):
 			continue // nothing is cached
-		case !unchecked && iniOn(got[perm].value):
+		}
+		on[v.Version] = true
+		if !unchecked && iniOn(got[perm].value) {
 			if mark != "" && mark != opcacheMarked {
 				lacking = append(lacking, fmt.Sprintf("PHP %s: %s has the setting, php-fpm was not reloaded with it (%s): systemctl restart monopanel-api tries again", v.Version, got[perm].file, mark))
 			}
@@ -423,12 +440,106 @@ func (s *Server) phpOpcacheCheck(ctx context.Context) *apitypes.Check {
 	if len(off) > 0 {
 		note = "; OPcache is off for the sites of " + strings.Join(off, ", ") + ": that build of PHP cannot check it (5.6.29 and 7.0.14 can), mp stack upgrade php installs the one of the repository"
 	}
+	var warn []string
 	if len(lacking) > 0 {
-		c := check("php opcache", "warn", "the accounts of a PHP branch share its OPcache, and php-fpm does not check that a site may read a script before it serves the script from there ("+perm+"): "+strings.Join(lacking, "; ")+note)
+		warn = append(warn, "the accounts of a PHP branch share its OPcache, and php-fpm does not check that a site may read a script before it serves the script from there ("+perm+"): "+strings.Join(lacking, "; "))
+	}
+	if open := s.openPools(ctx, on); len(open) > 0 {
+		warn = append(warn, "an account that can open the socket of its pool can switch the check of the shared OPcache off for itself, and read the scripts of the branch's other accounts: "+strings.Join(open, "; "))
+	}
+	if len(warn) > 0 {
+		c := check("php opcache", "warn", strings.Join(warn, "; ")+note)
 		return &c
 	}
 	c := check("php opcache", "ok", "php-fpm serves a script from the shared OPcache only to a site that may read its file"+note)
 	return &c
+}
+
+// openPools are the sites of the branches given whose pools' sockets their
+// accounts can open, a line a branch and cause, for the branches that serve
+// more than one account: those in Apache mode, whose account's Apache connects
+// as the account, and those in fpm mode whose pool is still one of before —
+// an apply that failed, a template of the administrator's.
+func (s *Server) openPools(ctx context.Context, branches map[string]bool) []string {
+	sites, err := s.db.ListSites(ctx, 0)
+	if err != nil {
+		return nil
+	}
+	accounts := branchAccounts(sites)
+	apache, stale := map[string][]string{}, map[string][]string{}
+	for _, site := range sites {
+		if !branches[site.PHPVersion] || len(accounts[site.PHPVersion]) < 2 || !runsPool(site) {
+			continue
+		}
+		u, err := s.db.GetUserByID(ctx, site.UserID)
+		if err != nil || u.UnixUID == nil {
+			continue
+		}
+		if uid, ok := s.poolSocketUID(s.layoutFor(site, u).socket); !ok || uid != *u.UnixUID {
+			continue
+		}
+		if site.Mode == store.ModeApache {
+			apache[site.PHPVersion] = append(apache[site.PHPVersion], site.Domain)
+		} else {
+			stale[site.PHPVersion] = append(stale[site.PHPVersion], site.Domain)
+		}
+	}
+	var out []string
+	for _, v := range slices.Sorted(maps.Keys(branches)) {
+		if len(apache[v]) > 0 {
+			out = append(out, fmt.Sprintf("PHP %s: %s in Apache mode, where the account's own Apache needs the socket (mp site set <domain> --mode fpm closes it; so does a PHP branch no other account uses)", v, firstFew(apache[v])))
+		}
+		if len(stale[v]) > 0 {
+			fix := "mp site apply <domain>"
+			if _, override, _ := s.render.Source("php-fpm/pool.conf.tmpl"); override {
+				fix = "the override " + path.Join(s.cfg.TemplatesDir, "php-fpm/pool.conf.tmpl") + " may give it to the account: listen.owner = {{ .ListenOwner }} there, then mp site apply <domain>"
+			}
+			out = append(out, fmt.Sprintf("PHP %s: %s, whose socket is still the account's (%s)", v, firstFew(stale[v]), fix))
+		}
+	}
+	return out
+}
+
+// firstFew names five domains and counts the rest.
+func firstFew(domains []string) string {
+	if len(domains) <= 5 {
+		return strings.Join(domains, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(domains[:5], ", "), len(domains)-5)
+}
+
+// socketUID is the owner of the socket at p; ok is false when there is none.
+func socketUID(p string) (uid int, ok bool) {
+	st, err := os.Lstat(p)
+	if err != nil || st.Mode()&os.ModeSocket == 0 {
+		return 0, false
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return int(sys.Uid), true
+}
+
+// runsPool says whether a site has a pool: a proxy site has none, nor has a
+// suspended one.
+func runsPool(site *store.Site) bool {
+	return site.PHPVersion != "" && site.Mode != store.ModeProxy && site.Status != store.SiteDeleting && site.Status != store.SiteSuspended
+}
+
+// branchAccounts are the accounts with a pool on each PHP branch.
+func branchAccounts(sites []*store.Site) map[string]map[int64]bool {
+	out := map[string]map[int64]bool{}
+	for _, site := range sites {
+		if !runsPool(site) {
+			continue
+		}
+		if out[site.PHPVersion] == nil {
+			out[site.PHPVersion] = map[int64]bool{}
+		}
+		out[site.PHPVersion][site.UserID] = true
+	}
+	return out
 }
 
 // opcacheLoaded says whether php-fpm of the branch loads OPcache; yes when
@@ -459,17 +570,7 @@ func (s *Server) phpSharedCacheCheck(ctx context.Context) *apitypes.Check {
 	if err != nil {
 		return nil
 	}
-	accounts := map[string]map[int64]bool{}
-	for _, site := range sites {
-		// A suspended site has no pool.
-		if site.PHPVersion == "" || site.Mode == store.ModeProxy || site.Status == store.SiteDeleting || site.Status == store.SiteSuspended {
-			continue
-		}
-		if accounts[site.PHPVersion] == nil {
-			accounts[site.PHPVersion] = map[int64]bool{}
-		}
-		accounts[site.PHPVersion][site.UserID] = true
-	}
+	accounts := branchAccounts(sites)
 	var shared []string
 	for _, v := range versions {
 		n := len(accounts[v.Version])

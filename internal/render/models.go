@@ -154,7 +154,8 @@ type Pool struct {
 	User             string
 	Group            string
 	Socket           string
-	ListenGroup      string
+	ListenOwner      string // root; the account in Apache mode, where its own Apache connects
+	ListenGroup      string // nginx's
 	PM               string // ondemand | dynamic | static
 	MaxChildren      int
 	StartServers     int

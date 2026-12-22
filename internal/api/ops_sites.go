@@ -1799,8 +1799,17 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 	if site.AllowExec {
 		disable = ""
 	}
+	// nginx opens the pool's socket through its group. The account does not:
+	// a FastCGI request of its own would carry PHP_ADMIN_VALUE, and with it
+	// the site would switch off what the branch's ini sets for everybody
+	// (php_opcache.go). In Apache mode the account's Apache is the one that
+	// connects, and it runs as the account.
+	socketOwner := "root"
+	if site.Mode == store.ModeApache {
+		socketOwner = login
+	}
 	pool := render.Pool{
-		Name: site.Domain, User: login, Group: login, Socket: l.socket, ListenGroup: s.cfg.WebGroup, PM: site.FPMPM, MaxChildren: maxChildren,
+		Name: site.Domain, User: login, Group: login, Socket: l.socket, ListenOwner: socketOwner, ListenGroup: s.cfg.WebGroup, PM: site.FPMPM, MaxChildren: maxChildren,
 		StartServers: max(2, maxChildren/4), MinSpare: max(1, maxChildren/4), MaxSpare: max(2, maxChildren/2), TerminateTimeout: out.timeout,
 		Home: l.home, DataDir: l.data, TmpDir: path.Join(l.data, "tmp"), LogDir: s.siteLogDir(login), BinDir: path.Join(l.data, "bin"),
 		SendmailFrom: "noreply@" + site.Domain, DisableFunctions: disable, Values: values,

@@ -627,6 +627,56 @@ func (c *checker) fpmListen(what, v string) error {
 	return notAllowed(fmt.Sprintf("%s = %s", what, v), "the root master removes what is at the path and creates the socket; it is a *.sock right in %s", c.l.phpRunDir())
 }
 
+// PoolSocket is the socket of a pool and whose php-fpm makes it.
+type PoolSocket struct{ Path, Owner, Group string }
+
+// PoolSockets are the sockets of the panel's socket directory that the pools
+// of the pool file at p, one Check passed, listen on, with the owner and the
+// group the file gives them: root's where it names none, as php-fpm has it.
+// None for any other file. A pool that lets users in by an ACL
+// (listen.acl_users, listen.acl_groups) is left out: php-fpm ignores the owner
+// and the group then.
+func PoolSockets(p string, content []byte) []PoolSocket {
+	l := layout()
+	if p = path.Clean(p); !isPHP(p) || !strings.HasSuffix(p, ".conf") || path.Base(p) == "php-fpm.conf" {
+		return nil
+	}
+	entries, err := parsePHPIni(content)
+	if err != nil {
+		return nil
+	}
+	var pools []string
+	of, acl := map[string]*PoolSocket{}, map[string]bool{}
+	for _, e := range entries {
+		s := of[e.section]
+		if s == nil {
+			s = &PoolSocket{Owner: "root", Group: "root"}
+			of[e.section], pools = s, append(pools, e.section)
+		}
+		v, ok := iniToken(e.raw)
+		if !ok {
+			continue
+		}
+		switch e.base {
+		case "listen":
+			s.Path = v
+		case "listen.owner":
+			s.Owner = v
+		case "listen.group":
+			s.Group = v
+		case "listen.acl_users", "listen.acl_groups":
+			acl[e.section] = true
+		}
+	}
+	var out []PoolSocket
+	for _, name := range pools {
+		if s := of[name]; !acl[name] && directChild(s.Path, l.phpRunDir()) {
+			out = append(out, *s)
+		}
+	}
+	return out
+}
+
 // pmaPoolUser allows phpMyAdmin's pool (internal/phpmyadmin) its system
 // user: the pool [monopanel-phpmyadmin] runs as monopanel-pma, and no other
 // pool does. That user owns nothing of the accounts' and no directory a

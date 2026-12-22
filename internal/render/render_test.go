@@ -29,7 +29,7 @@ func exampleAccount() ApacheAccount {
 
 func examplePool() Pool {
 	return Pool{
-		Name: "example.com", User: "alex", Group: "alex", Socket: "/run/monopanel/php/example.com.sock", ListenGroup: "monopanel-web",
+		Name: "example.com", User: "alex", Group: "alex", Socket: "/run/monopanel/php/example.com.sock", ListenOwner: "root", ListenGroup: "monopanel-web",
 		PM: "ondemand", MaxChildren: 8, TerminateTimeout: 150, Home: "/var/www/alex", DataDir: "/var/www/alex/data",
 		TmpDir: "/var/www/alex/data/tmp", LogDir: "/var/log/monopanel/sites/alex", BinDir: "/var/www/alex/data/bin",
 		SendmailFrom: "noreply@example.com", DisableFunctions: DefaultDisableFunctions, OpenBasedir: true,

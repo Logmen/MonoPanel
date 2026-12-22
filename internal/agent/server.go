@@ -93,6 +93,9 @@ type Server struct {
 	// apacheLegacySites is the shared Apache's directory of 0.8.19 that
 	// /v1/apache/legacy reads (confcheck.ApacheLegacySites). Tests move it.
 	apacheLegacySites string
+	// chownAt gives the entry name of the directory dir away, never what a
+	// symlink there leads to (chownNoFollow). Tests are not root.
+	chownAt func(dir int, name string, uid, gid int) error
 	// nginxCheckTook is how long the last nginx -t that passed took, in
 	// nanoseconds: the wait for a new worker after a reload grows with it
 	// (nginxRefuseBound).
@@ -109,7 +112,7 @@ func NewServer(cfg config.Config, profile osprofile.Profile, log *slog.Logger) *
 	}
 	abi, err := sandbox.ABI()
 	return &Server{cfg: cfg, profile: profile, log: log, rootUID: os.Geteuid(), unitDir: systemUnitDir,
-		lookupIP: net.DefaultResolver.LookupIPAddr, daemonReload: systemdReload,
+		lookupIP: net.DefaultResolver.LookupIPAddr, daemonReload: systemdReload, chownAt: chownNoFollow,
 		landlock: abi, landlockErr: err, sandboxExe: "/proc/self/exe", resticCache: resticCacheDir, resticTmp: resticTmpDir, restoreRoot: RestoreDir,
 		apacheLegacySites: confcheck.ApacheLegacySites}
 }

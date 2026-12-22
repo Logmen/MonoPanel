@@ -278,6 +278,9 @@ func TestStartRemovesTheIniPHPFPMDoesNotTake(t *testing.T) {
 	delete(f.agent.ReadFile, ini)
 	f.agent.SetRestartFails(unit, "Job for php8.4-fpm.service failed")
 	f.s.startupRefresh(f.ctx)
+	if req := applyWriting(t, f, ini); req == nil || !strings.Contains(req.Files[0].Content, checksReaders) {
+		t.Fatalf("the start did not try: %+v", req)
+	}
 	if got, ok := f.agent.File(ini); ok {
 		t.Errorf("the file is still there:\n%s", got)
 	}
@@ -534,5 +537,94 @@ func TestDoctorNamesAPCuSharedBetweenAccounts(t *testing.T) {
 	f.agent.DirEntries["/etc/php/8.4/fpm/conf.d"] = []string{"10-opcache.ini"}
 	if got := f.doctorCheck(check); got != "" {
 		t.Errorf("APCu off: %q", got)
+	}
+}
+
+// php-fpm applies PHP_ADMIN_VALUE of a request over the settings of its
+// master, so an account that opens the socket of its pool would switch the
+// check off for itself: the socket is root's, and nginx opens it through its
+// group. A site an earlier version set up gets such a pool at the first
+// start. In Apache mode the account's Apache opens the socket, as the account.
+func TestPoolSocketIsNotTheAccounts(t *testing.T) {
+	f := newApacheFixture(t)
+	f.createSite(map[string]any{"domain": "a.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	f.createSite(map[string]any{"domain": "b.example.com", "user": "alex", "php_version": "8.4", "ssl": "none", "mode": "apache"})
+	const poolA, poolB = "/etc/php/8.4/fpm/pool.d/a.example.com.conf", "/etc/php/8.4/fpm/pool.d/b.example.com.conf"
+	const roots, accounts = "\nlisten.owner = root\nlisten.group = monopanel-web\nlisten.mode  = 0660\n", "\nlisten.owner = alex\nlisten.group = monopanel-web\nlisten.mode  = 0660\n"
+	if got := f.iniNow(poolA); !strings.Contains(got, roots) {
+		t.Errorf("fpm mode:\n%s", got)
+	}
+	if got := f.iniNow(poolB); !strings.Contains(got, accounts) {
+		t.Errorf("Apache mode:\n%s", got)
+	}
+
+	old := strings.Replace(f.iniNow(poolA), roots, accounts, 1)
+	if _, err := f.s.agent.ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: poolA, Content: old, Mode: 0o644}}}); err != nil {
+		t.Fatal(err)
+	}
+	f.s.refreshSiteConfigs(f.ctx)
+	job := f.lastJobOf("sites.refresh")
+	if job == nil {
+		t.Fatal("the start applied no site")
+	}
+	if job = f.waitJob(job.ID); job.Status != store.JobDone {
+		t.Fatalf("sites.refresh: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if got := f.iniNow(poolA); !strings.Contains(got, roots) {
+		t.Errorf("a pool of an earlier version after the first start:\n%s", got)
+	}
+	if strings.Contains(job.Log, "b.example.com") {
+		t.Errorf("the site in Apache mode was applied for nothing:\n%s", job.Log)
+	}
+
+	f.updateSite("b.example.com", map[string]any{"mode": "fpm"})
+	if got := f.iniNow(poolB); !strings.Contains(got, roots) {
+		t.Errorf("back in fpm mode:\n%s", got)
+	}
+}
+
+// The doctor names the sites whose accounts can open the sockets of their
+// pools, where the branch serves another account as well: in Apache mode, and
+// a pool that is still one of before.
+func TestDoctorNamesPoolsTheirAccountsCanOpen(t *testing.T) {
+	withOSRelease(t, ubuntuRelease)
+	f := newSiteFixture(t)
+	f.olderBranch("8.4")
+	f.s.refreshPHPFPMInis(f.ctx)
+	owner := map[string]int{}
+	f.s.poolSocketUID = func(p string) (int, bool) {
+		uid, ok := owner[strings.TrimSuffix(filepath.Base(p), ".sock")]
+		return uid, ok
+	}
+	uid := 1501
+	if err := f.db.CreateUser(f.ctx, &store.User{Login: "bob", Role: store.RoleUser, Status: store.UserActive, UnixUID: &uid, UnixGID: &uid, Home: "/var/www/bob"}); err != nil {
+		t.Fatal(err)
+	}
+	site := func(login, domain, mode string) {
+		t.Helper()
+		u, err := f.db.GetUserByLogin(f.ctx, login)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.CreateSite(f.ctx, &store.Site{UserID: u.ID, Domain: domain, PHPVersion: "8.4", Mode: mode, SSL: "none", Status: store.SiteActive}); err != nil {
+			t.Fatal(err)
+		}
+		owner[domain] = *u.UnixUID
+	}
+	const check = "php opcache"
+	site("bob", "apache.example.com", store.ModeApache)
+	site("bob", "stale.example.com", store.ModeFPM)
+	if got := f.doctorCheck(check); !strings.HasPrefix(got, "ok: ") {
+		t.Errorf("one account on the branch: %q", got)
+	}
+	site("alex", "a.example.com", store.ModeFPM)
+	owner["a.example.com"] = 0
+	got := f.doctorCheck(check)
+	if !strings.HasPrefix(got, "warn: ") || !strings.Contains(got, "PHP 8.4: apache.example.com in Apache mode") || !strings.Contains(got, "PHP 8.4: stale.example.com, whose socket is still the account's (mp site apply <domain>)") || strings.Contains(got, "a.example.com,") || strings.Contains(got, "does not check") {
+		t.Errorf("two accounts on the branch: %q", got)
+	}
+	owner["apache.example.com"], owner["stale.example.com"] = 0, 0
+	if got := f.doctorCheck(check); !strings.HasPrefix(got, "ok: ") {
+		t.Errorf("every socket root's: %q", got)
 	}
 }

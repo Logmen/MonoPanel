@@ -257,7 +257,7 @@ func TestApacheInstanceModulesAreTheTemplates(t *testing.T) {
 
 func pool(edit func(*render.Pool)) render.Pool {
 	p := render.Pool{
-		Name: "example.com", User: "alex", Group: "alex", Socket: "/run/monopanel/php/example.com.sock", ListenGroup: "monopanel-web",
+		Name: "example.com", User: "alex", Group: "alex", Socket: "/run/monopanel/php/example.com.sock", ListenOwner: "root", ListenGroup: "monopanel-web",
 		PM: "ondemand", MaxChildren: 8, StartServers: 2, MinSpare: 2, MaxSpare: 4, TerminateTimeout: 150, Home: "/var/www/alex",
 		DataDir: "/var/www/alex/data", TmpDir: "/var/www/alex/data/tmp", LogDir: "/var/log/monopanel/sites/alex",
 		BinDir: "/var/www/alex/data/bin", SendmailFrom: "noreply@example.com", DisableFunctions: render.DefaultDisableFunctions, OpenBasedir: true,
