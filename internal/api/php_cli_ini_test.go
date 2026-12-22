@@ -68,10 +68,11 @@ func TestRemiSharedIniKeepsShortTagsForSiteApply(t *testing.T) {
 	withOSRelease(t, "ID=almalinux\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=9.8\n")
 	f := newSiteFixture(t)
 	const shared = "/etc/opt/remi/php84/php.d/99-monopanel.ini"
+	f.agent.Stat["/etc/opt/remi/php84/php-fpm.d/"] = true
 	if err := f.db.SetSetting(f.ctx, settingPHPGlobal, `{"date.timezone":"Asia/Almaty"}`); err != nil {
 		t.Fatal(err)
 	}
-	f.s.refreshPHPCLIInis(f.ctx)
+	f.s.refreshPHPFPMInis(f.ctx)
 	if ini, _ := f.agent.File(shared); !strings.Contains(ini, "date.timezone = Asia/Almaty\n") || !strings.Contains(ini, "short_open_tag = Off\n") {
 		t.Fatalf("shared php.d after start:\n%s", ini)
 	}
@@ -82,7 +83,7 @@ func TestRemiSharedIniKeepsShortTagsForSiteApply(t *testing.T) {
 	if err := f.db.CreateSite(f.ctx, &store.Site{UserID: owner.ID, Domain: "bx.example.com", PHPVersion: "8.4", Mode: store.ModeFPM, Preset: presetBitrix, SSL: "none", Status: store.SiteActive}); err != nil {
 		t.Fatal(err)
 	}
-	f.s.refreshPHPCLIInis(f.ctx)
+	f.s.refreshPHPFPMInis(f.ctx)
 	if ini, _ := f.agent.File(shared); !strings.Contains(ini, "short_open_tag = Off\n") {
 		t.Errorf("the start opened short tags in the shared php.d:\n%s", ini)
 	}
@@ -101,12 +102,13 @@ func TestRemiSharedIniWithoutPoolsIsWrittenAtOnce(t *testing.T) {
 	withOSRelease(t, "ID=almalinux\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=9.8\n")
 	f := newSiteFixture(t)
 	const shared = "/etc/opt/remi/php84/php.d/99-monopanel.ini"
+	f.agent.Stat["/etc/opt/remi/php84/php-fpm.d/"] = true
 	owner, _ := f.db.GetUserByLogin(f.ctx, "alex")
 	bx := &store.Site{UserID: owner.ID, Domain: "bx.example.com", PHPVersion: "8.4", Mode: store.ModeFPM, Preset: presetBitrix, SSL: "none", Status: store.SiteActive}
 	if err := f.db.CreateSite(f.ctx, bx); err != nil {
 		t.Fatal(err)
 	}
-	f.s.refreshPHPCLIInis(f.ctx)
+	f.s.refreshPHPFPMInis(f.ctx)
 	if ini, _ := f.agent.File(shared); !strings.Contains(ini, "short_open_tag = On\n") {
 		t.Fatalf("a Bitrix site on the branch, a fresh file:\n%s", ini)
 	}
@@ -120,7 +122,7 @@ func TestRemiSharedIniWithoutPoolsIsWrittenAtOnce(t *testing.T) {
 	if got := f.doctorCheck("php cli"); !strings.HasPrefix(got, "warn: ") || !strings.Contains(got, "short_open_tag On instead of Off") || strings.Contains(got, "FPM reads the same file") {
 		t.Errorf("doctor before the start: %q", got)
 	}
-	f.s.refreshPHPCLIInis(f.ctx)
+	f.s.refreshPHPFPMInis(f.ctx)
 	if ini, _ := f.agent.File(shared); !strings.Contains(ini, "short_open_tag = Off\n") {
 		t.Errorf("no pool on the branch, the start left short tags open:\n%s", ini)
 	}

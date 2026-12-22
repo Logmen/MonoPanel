@@ -487,6 +487,7 @@ func (s *Server) jobPHPInstall(ctx context.Context, jc *jobs.Context) error {
 	if _, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Files: files, Validate: [][]string{layout.FPMCheckArgv}, Reload: []string{layout.FPMService}, Force: true, Origin: "php:" + p.Version}); err != nil {
 		return s.phpFail(ctx, p.Version, err)
 	}
+	s.setOpcacheMark(ctx, p.Version, opcacheMarkOf(fpmIniFile(layout, ini)))
 	// Made so once: from now on the files are the administrator's to change
 	// (php_pools.go). Without the syslog line the next start tries again.
 	if syslog {
@@ -509,8 +510,7 @@ func (s *Server) jobPHPInstall(ctx context.Context, jc *jobs.Context) error {
 	jc.Logf("%s: %s (%s)", layout.FPMService, st.Status.ActiveState, st.Status.SubState)
 
 	jc.Progress(90, "recording")
-	all := append(append([]string{}, layout.CorePackages...), layout.ExtraPackages...)
-	q, _ := s.agent.Pkg(ctx, "query", all...)
+	q, _ := s.agent.Pkg(ctx, "query", layout.Packages()...)
 	exts := []string{}
 	pkgVersion := ""
 	for pkg, ver := range q.Installed {
@@ -710,8 +710,7 @@ func (s *Server) jobPHPRemove(ctx context.Context, jc *jobs.Context) error {
 	if layout == nil {
 		return errors.New("no PHP layout for this OS")
 	}
-	all := append(append([]string{}, layout.CorePackages...), layout.ExtraPackages...)
-	q, err := s.agent.Pkg(ctx, "query", all...)
+	q, err := s.agent.Pkg(ctx, "query", layout.Packages()...)
 	if err != nil {
 		return s.phpFail(ctx, p.Version, err)
 	}
@@ -776,7 +775,7 @@ func phpLayout(s *Server, version string) *osprofile.PHPLayout {
 	return osprofile.PHP(s.profile, version)
 }
 
-// phpIniFiles renders 99-monopanel.ini of a branch for its ini directories
+// phpIniFiles renders 99-monopanel.ini (panelIni) of a branch for its ini directories
 // (only the CLI one with cliOnly). The copy the CLI reads opens short tags
 // while a 1C-Bitrix site runs on the branch: its cron scripts and the prolog
 // start with <?, and PHP would print them as text and exit 0. The FPM pools
@@ -816,11 +815,18 @@ func (s *Server) phpIniFiles(ctx context.Context, layout *osprofile.PHPLayout, c
 		// 1C-Bitrix needs short tags from the command line too, whatever the
 		// server-wide value says — as its preset wins over it in the pools.
 		data.ShortOpenTag = globalShort || (cli && s.branchRunsBitrix(ctx, layout.Version))
-		ini, err := s.render.Render("php/monopanel.ini.tmpl", data)
+		d := data
+		if fpmReadsIni(layout, dir) && s.opcacheUnchecked(ctx, layout) {
+			// The sites of a PHP whose OPcache cannot check who may read a
+			// script run without it, whatever the server-wide layer says.
+			d.NoOpcache = true
+			d.Global = slices.DeleteFunc(slices.Clone(data.Global), func(kv render.KV) bool { return kv.Key == "opcache.enable" })
+		}
+		ini, err := s.render.Render("php/monopanel.ini.tmpl", d)
 		if err != nil {
 			return nil, err
 		}
-		files = append(files, agent.FileSpec{Path: path.Join(dir, "99-monopanel.ini"), Content: ini, Mode: 0o644})
+		files = append(files, agent.FileSpec{Path: path.Join(dir, panelIni), Content: ini, Mode: 0o644})
 	}
 	return files, nil
 }
@@ -837,42 +843,41 @@ func iniOn(v string) bool {
 // shortOpenTagRe finds the short_open_tag line of a written ini file.
 var shortOpenTagRe = regexp.MustCompile(`(?m)^short_open_tag\s*=\s*(\S+)`)
 
+// keepShortOpenTag gives next, a new text of the panel's ini file, the
+// short_open_tag of the text it replaces, cur. kept says whether that
+// changed it: next would have switched the tags.
+func keepShortOpenTag(cur, next string) (out string, kept bool) {
+	was, now := shortOpenTagRe.FindStringSubmatch(cur), shortOpenTagRe.FindStringSubmatchIndex(next)
+	if was == nil || now == nil || iniOn(was[1]) == iniOn(next[now[2]:now[3]]) {
+		return next, false
+	}
+	return next[:now[2]] + was[1] + next[now[3]:], true
+}
+
 // refreshPHPInis writes a branch's ini files (all of them, or the CLI copy
 // only). A file FPM reads as well — Remi's shared php.d, Debian's
-// fpm/conf.d — is left for the next site apply when its short_open_tag
-// would change: short tags opened there for 1C-Bitrix's command line reach
-// every pool of the branch that does not close them itself, and only pools
-// rendered by 0.8.6 or later do. A branch no site's pool runs has nothing to
-// wait for, and no site apply would ever come to write the file: it is
-// written at once. reload asks FPM to re-read what changed.
+// fpm/conf.d — keeps its short_open_tag until the next site apply: short
+// tags opened there for 1C-Bitrix's command line reach every pool of the
+// branch that does not close them itself, and only pools rendered by 0.8.6
+// or later do. The rest of the file is written. A branch no site's pool runs
+// has nothing to wait for, and no site apply would ever come to write the
+// file: it is written at once. reload asks FPM to re-read what changed.
 func (s *Server) refreshPHPInis(ctx context.Context, layout *osprofile.PHPLayout, cliOnly, reload bool) ([]string, error) {
 	files, err := s.phpIniFiles(ctx, layout, cliOnly)
 	if err != nil || len(files) == 0 {
 		return nil, err
 	}
-	keep := files[:0]
-	var deferred []string
-	pools := s.branchRunsPools(ctx, layout.Version)
-	for _, f := range files {
-		fpmReads := path.Dir(f.Path) != layout.CLIIniDir || len(layout.IniDirs) == 1
-		if fpmReads && pools {
-			if cur, err := s.agent.ReadFile(ctx, f.Path, 64<<10); err == nil && cur.Content != "" {
-				was, now := shortOpenTagRe.FindStringSubmatch(cur.Content), shortOpenTagRe.FindStringSubmatch(f.Content)
-				if was != nil && now != nil && iniOn(was[1]) != iniOn(now[1]) {
-					deferred = append(deferred, f.Path)
-					continue
-				}
+	if s.branchRunsPools(ctx, layout.Version) {
+		for i, f := range files {
+			if !fpmReadsIni(layout, path.Dir(f.Path)) {
+				continue
+			}
+			if cur, err := s.agent.ReadFile(ctx, f.Path, phpIniMax); err == nil {
+				files[i].Content = s.deferShortOpenTag(f.Path, cur.Content, f.Content)
 			}
 		}
-		keep = append(keep, f)
 	}
-	if len(deferred) > 0 {
-		s.log.Info("php ini: short_open_tag changes at the next site apply", "files", deferred)
-	}
-	if len(keep) == 0 {
-		return nil, nil
-	}
-	req := &agent.ApplyConfigSetRequest{Files: keep, Origin: "php:" + layout.Version}
+	req := &agent.ApplyConfigSetRequest{Files: files, Origin: "php:" + layout.Version}
 	if reload {
 		req.Validate, req.Reload = [][]string{layout.FPMCheckArgv}, []string{layout.FPMService}
 	}
@@ -882,7 +887,20 @@ func (s *Server) refreshPHPInis(ctx context.Context, layout *osprofile.PHPLayout
 	if err != nil {
 		return nil, err
 	}
+	if fpm := fpmIniFile(layout, files); reload && slices.Contains(res.Written, fpm.Path) {
+		s.setOpcacheMark(ctx, layout.Version, opcacheMarkOf(fpm))
+	}
 	return res.Written, nil
+}
+
+// deferShortOpenTag is keepShortOpenTag for the file at p, with a word in
+// the log about what waits.
+func (s *Server) deferShortOpenTag(p, cur, next string) string {
+	out, kept := keepShortOpenTag(cur, next)
+	if kept {
+		s.log.Info("php ini: short_open_tag changes at the next site apply", "file", p)
+	}
+	return out
 }
 
 // branchRunsPools says whether the pool of a site runs on the branch (a proxy
@@ -913,9 +931,8 @@ func (s *Server) branchRunsBitrix(ctx context.Context, version string) bool {
 
 // refreshPHPCLIInis brings the CLI copies of every branch up to date at
 // startup: a panel update that changed them, the server-wide layer an older
-// panel did not write there. Remi's shared directory is FPM's too, so a
-// change of its short_open_tag waits for a site apply while a site's pool
-// runs the branch (refreshPHPInis).
+// panel did not write there. Remi's shared file is FPM's too: it goes in
+// with a reload (refreshPHPFPMInis).
 func (s *Server) refreshPHPCLIInis(ctx context.Context) {
 	versions, err := s.db.ListPHPVersions(ctx)
 	if err != nil {
@@ -923,7 +940,7 @@ func (s *Server) refreshPHPCLIInis(ctx context.Context) {
 	}
 	for _, v := range versions {
 		l := phpLayout(s, v.Version)
-		if v.Status != store.PHPInstalled || l == nil {
+		if v.Status != store.PHPInstalled || l == nil || fpmReadsIni(l, l.CLIIniDir) {
 			continue
 		}
 		if _, err := s.refreshPHPInis(ctx, l, true, false); err != nil {

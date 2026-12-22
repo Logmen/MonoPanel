@@ -1043,6 +1043,9 @@ type PHPExtension struct {
 	// BuiltIn is compiled into PHP itself (opcache from 8.5): always on,
 	// there is nothing to switch.
 	BuiltIn bool `json:"built_in,omitempty" doc:"Compiled into PHP (opcache from 8.5): always on, it cannot be switched on or off"`
+	// SharedCache is an extension whose cache every account of the branch
+	// shares (apcu): the panel installs it only on request.
+	SharedCache bool `json:"shared_cache,omitempty" doc:"Its cache is common to the sites of every account on the branch (apcu): a site can read and change what the others keep there; the panel installs it only on request"`
 }
 
 // PHPExtensions is the extension list of one branch.

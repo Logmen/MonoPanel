@@ -286,6 +286,7 @@ func TestPHPContentPasses(t *testing.T) {
 			add(fmt.Sprintf("ini %s short=%v", dir, short), dir+"/99-monopanel.ini", ini)
 		}
 	}
+	add("ini no opcache", "/etc/php/5.6/fpm/conf.d/99-monopanel.ini", renderT(t, "php/monopanel.ini.tmpl", render.PHPIni{Version: "5.6", Timezone: "UTC", OpcacheMemory: 128, NoOpcache: true}))
 	add("ini no global", "/etc/php/8.4/cli/conf.d/99-monopanel.ini", renderT(t, "php/monopanel.ini.tmpl", render.PHPIni{Version: "8.4", Timezone: "UTC", OpcacheMemory: 128}))
 	// ops_sites.go jobSiteApply: the pool in every variant.
 	for _, dir := range []string{"/etc/php/8.4/fpm/pool.d", "/etc/opt/remi/php84/php-fpm.d", "/etc/php/7.4/fpm/pool.d"} {

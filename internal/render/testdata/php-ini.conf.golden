@@ -8,6 +8,10 @@ realpath_cache_ttl = 600
 date.timezone = Asia/Almaty
 opcache.enable = 1
 opcache.enable_cli = 0
+; One OPcache holds the scripts of every account on the branch: a script comes from it only
+; for a worker that may read the file itself.
+opcache.validate_permission = 1
+opcache.validate_root = 1
 opcache.memory_consumption = 128
 opcache.interned_strings_buffer = 16
 opcache.max_accelerated_files = 20000

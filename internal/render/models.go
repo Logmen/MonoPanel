@@ -128,6 +128,9 @@ type PHPIni struct {
 	OpcacheMemory int
 	// ShortOpenTag opens <? for the copy CLI reads (see phpIniFiles).
 	ShortOpenTag bool
+	// NoOpcache switches OPcache off: php-fpm's copy of a PHP build whose
+	// OPcache cannot check who may read a script it holds.
+	NoOpcache bool
 	// Global is the server-wide layer (mp php ini set) besides the keys above:
 	// the pools get it as php_value, CLI and cron only from this file.
 	Global []KV

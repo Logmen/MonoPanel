@@ -484,11 +484,25 @@ func phpExtCmd() *cobra.Command {
 			}
 			if !g.json {
 				fmt.Fprintf(os.Stderr, T("%s для PHP %s: %s\n", "%s for PHP %s: %s\n"), args[1], args[0], map[bool]string{true: T("включено", "enabled"), false: T("выключено", "disabled")}[on])
+				if note := phpExtSharedNote(st, args[1]); on && note != "" {
+					fmt.Fprintln(os.Stderr, note)
+				}
 			}
 			return show(st)
 		}})
 	}
 	return c
+}
+
+// phpExtSharedNote is what mp php ext enable says of an extension whose
+// cache every account of the branch shares; "" for any other.
+func phpExtSharedNote(st *apitypes.PHPExtensions, name string) string {
+	for _, e := range st.Extensions {
+		if e.Name == name && e.SharedCache {
+			return fmt.Sprintf(T("Кэш %s общий у всех аккаунтов на PHP %s: сайт может прочитать и изменить то, что хранят в нём другие. Выключить: mp php ext disable %s %s", "The cache of %s is common to all accounts on PHP %s: a site can read and change what the others keep there. To switch it off: mp php ext disable %s %s"), e.Name, st.Version, st.Version, e.Name)
+		}
+	}
+	return ""
 }
 
 // phpExtState is an extension's state and note in mp php ext list. One that
@@ -516,6 +530,12 @@ func phpExtState(e apitypes.PHPExtension) (state, note string) {
 		state, note = T("включено, нет модуля", "enabled, module missing"), fmt.Sprintf(T("нет %s; %s", "%s is not there; %s"), e.Missing, install)
 	case !e.Installed:
 		state, note = T("не установлено", "not installed"), install
+	}
+	if e.SharedCache {
+		if note != "" {
+			note += "; "
+		}
+		note += T("кэш общий у всех аккаунтов ветки", "its cache is common to all accounts of the branch")
 	}
 	return state, note
 }

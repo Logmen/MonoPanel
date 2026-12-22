@@ -659,6 +659,13 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	if c := s.phpExtModulesCheck(actx); c != nil {
 		add(*c)
 	}
+	// What the accounts of a branch share in its php-fpm (php_opcache.go).
+	if c := s.phpOpcacheCheck(actx); c != nil {
+		add(*c)
+	}
+	if c := s.phpSharedCacheCheck(actx); c != nil {
+		add(*c)
+	}
 	// The vendor packages' updates, the pools CVE-2026-129291 needs, the
 	// kernel modules (doctor_upgrade.go).
 	for _, c := range s.upgradeChecks(actx) {

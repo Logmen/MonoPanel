@@ -98,7 +98,9 @@ mp php ext list <version> | enable <version> <extension> | disable <version> <ex
                                      # branch's php-fpm reloads; installed means the module is there: an ini whose package was
                                      # removed without purge is "not installed" ("enabled, module missing" when switched on),
                                      # enable installs the package and checks the module, refused when no repository has one;
-                                     # mp doctor (php extensions) names such ones switched on
+                                     # mp doctor (php extensions) names such ones switched on; apcu does not come with a
+                                     # branch: enable installs it and says that its cache is common to all accounts of the
+                                     # branch (shared_cache in the API), mp doctor (php shared cache) names where it matters
 mp php ini [set key=value … | unset key …]   # PHP settings for all sites
 
 mp stack list                        # apache shows "N of M running": an Apache per account with sites in that mode; UPDATE —

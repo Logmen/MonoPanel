@@ -3,6 +3,7 @@ package osprofile
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -32,6 +33,10 @@ type PHPLayout struct {
 	// branches lack some extensions).
 	CorePackages  []string `json:"core_packages"`
 	ExtraPackages []string `json:"extra_packages"`
+	// OnRequestPackages are offered in the extension list and installed only
+	// when somebody switches them on: extensions whose cache every account of
+	// the branch shares (SharedCacheExtension).
+	OnRequestPackages []string `json:"on_request_packages,omitempty"`
 	// BuiltInExtensions are compiled into this branch's PHP: always loaded,
 	// no package of their own and no ini that switches them (opcache from
 	// 8.5; on Debian and Ubuntu sodium from 7.3, on Remi sockets from 8.5).
@@ -102,7 +107,17 @@ func ValidPHPVersion(v string) bool {
 // PHPExtensions is the standard extension set (see docs/02 §3.2), in the
 // vendor-neutral names used for package lists below.
 var phpCoreExt = []string{"mysql", "mbstring", "intl", "gd", "curl", "zip", "xml", "soap", "bcmath", "opcache", "readline", "sqlite3"}
-var phpExtraExt = []string{"gmp", "imagick", "redis", "apcu", "igbinary", "memcached", "memcache", "xsl", "ldap", "imap", "mcrypt", "sodium"}
+var phpExtraExt = []string{"gmp", "imagick", "redis", "igbinary", "memcached", "memcache", "xsl", "ldap", "imap", "mcrypt", "sodium"}
+
+// phpOnRequestExt are offered and not installed with a branch.
+var phpOnRequestExt = []string{"apcu"}
+
+// SharedCacheExtension reports whether an extension keeps the data of every
+// pool of a branch in one shared memory: the php-fpm master of the branch
+// makes it, and its pools are the sites of all the accounts. APCu's entries
+// have no owner, and the extension has no setting that parts them, so a
+// branch gets it only when somebody asks for it.
+func SharedCacheExtension(name string) bool { return slices.Contains(phpOnRequestExt, name) }
 
 // zendModuleAPI is each branch's ZEND_MODULE_API_NO, which names its
 // extension_dir in Debian's packaging of PHP (Sury's and the distributions'
@@ -164,6 +179,9 @@ func suryLayout(v string) PHPLayout {
 		}
 		l.ExtraPackages = append(l.ExtraPackages, "php"+v+"-"+e)
 	}
+	for _, e := range phpOnRequestExt {
+		l.OnRequestPackages = append(l.OnRequestPackages, "php"+v+"-"+e)
+	}
 	if !versionLess(v, "7.3") {
 		l.BuiltInExtensions = append(l.BuiltInExtensions, "sodium")
 	}
@@ -192,7 +210,10 @@ func remiLayout(v string) PHPLayout {
 	}
 	l.FPMCheckArgv = []string{l.FPMBinary, "-t", "-y", l.FPMConf}
 	l.CorePackages = []string{short + "-php-fpm", short + "-php-cli", short + "-php-mysqlnd", short + "-php-mbstring", short + "-php-intl", short + "-php-gd", short + "-php-pecl-zip", short + "-php-xml", short + "-php-soap", short + "-php-bcmath", short + "-php-opcache", short + "-php-pdo", short + "-php-process"}
-	l.ExtraPackages = []string{short + "-php-gmp", short + "-php-pecl-imagick", short + "-php-pecl-redis6", short + "-php-pecl-apcu", short + "-php-pecl-igbinary", short + "-php-pecl-memcached", short + "-php-pecl-memcache", short + "-php-ldap", short + "-php-sodium"}
+	l.ExtraPackages = []string{short + "-php-gmp", short + "-php-pecl-imagick", short + "-php-pecl-redis6", short + "-php-pecl-igbinary", short + "-php-pecl-memcached", short + "-php-pecl-memcache", short + "-php-ldap", short + "-php-sodium"}
+	for _, e := range phpOnRequestExt {
+		l.OnRequestPackages = append(l.OnRequestPackages, short+"-php-pecl-"+e)
+	}
 	if !versionLess(v, "8.5") {
 		// Remi compiles both into php<XY>-php-common from 8.5 (it provides
 		// php85-php-sockets and php85-php-opcache): no .so, and php.d has no
@@ -200,6 +221,43 @@ func remiLayout(v string) PHPLayout {
 		l.BuiltInExtensions = []string{"opcache", "sockets"}
 	}
 	return l
+}
+
+// Packages are all the packages the panel installs for the branch: with it,
+// and on request.
+func (l *PHPLayout) Packages() []string {
+	return slices.Concat(l.CorePackages, l.ExtraPackages, l.OnRequestPackages)
+}
+
+// OpcacheChecksPermission reports whether the OPcache of a branch has
+// opcache.validate_permission, which has it check that a worker may read a
+// script before it serves the script from the cache. It came with PHP 5.6.29
+// and 7.0.14; 7.1 and later always had it. pkg is the version of the branch's
+// FPM package ("5.6.40-114+0~20260911.1+debian13~1.gbp5c1d2e"): for 5.6 and
+// 7.0 one that is empty or says nothing of the branch counts as a PHP without
+// it.
+func OpcacheChecksPermission(version, pkg string) bool {
+	since := 0
+	switch {
+	case version == "5.6":
+		since = 29
+	case version == "7.0":
+		since = 14
+	default:
+		return true
+	}
+	if _, rest, epoch := strings.Cut(pkg, ":"); epoch {
+		pkg = rest
+	}
+	patch, ok := strings.CutPrefix(pkg, version+".")
+	if !ok {
+		return false
+	}
+	if i := strings.IndexFunc(patch, func(r rune) bool { return r < '0' || r > '9' }); i >= 0 {
+		patch = patch[:i]
+	}
+	n, err := strconv.Atoi(patch)
+	return err == nil && n >= since
 }
 
 // suryExtPackage names the package of an extension that does not come in
@@ -249,7 +307,7 @@ func (l *PHPLayout) ExtensionPackages(ext string) []string {
 		if pkg, ok := remiExtPackage[ext]; ok {
 			add(prefix + pkg)
 		}
-		for _, pkg := range append(append([]string{}, l.CorePackages...), l.ExtraPackages...) {
+		for _, pkg := range l.Packages() {
 			name := strings.TrimPrefix(strings.TrimPrefix(pkg, prefix), "pecl-")
 			if strings.HasPrefix(pkg, prefix) && strings.TrimRight(name, "0123456789") == ext {
 				add(pkg)

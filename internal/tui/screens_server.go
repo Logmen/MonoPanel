@@ -101,6 +101,12 @@ func phpExtScreen(m *model, version string) screen {
 			case !e.Installed:
 				state, note = T("не установлено", "not installed"), install
 			}
+			if e.SharedCache {
+				if note != "" {
+					note += "; "
+				}
+				note += T("кэш общий у всех аккаунтов ветки", "its cache is common to all accounts of the branch")
+			}
 			res.rows = append(res.rows, row{cells: []string{e.Name, state, note}, tones: []tone{toneNone, tn, toneMuted},
 				vals: map[string]string{"name": e.Name, "enabled": tf(e.Enabled), "critical": tf(e.Critical), "builtin": tf(e.BuiltIn), "can-enable": tf(phpExtCanEnable(e))}})
 		}

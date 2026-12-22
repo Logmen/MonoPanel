@@ -59,7 +59,9 @@ export const php = frag({
     'php.extDisableTitle': 'Disable',
     'php.extEnableTitle': 'Enable',
     'php.extBuiltInTitle': 'Built into PHP: always on, nothing to switch',
-    'php.extCriticalFoot': '* a typical site stops working without this extension'
+    'php.extCriticalFoot': '* a typical site stops working without this extension',
+    'php.extSharedCache': 'Its cache is common to all accounts of the branch: a site can read and change what the others keep there',
+    'php.extSharedFoot': 'installed only on request, its cache is common to all accounts of the branch'
   },
   ru: {
     'php.globalTitle': 'PHP-параметры для всех сайтов',
@@ -119,6 +121,8 @@ export const php = frag({
     'php.extDisableTitle': 'выключить',
     'php.extEnableTitle': 'включить',
     'php.extBuiltInTitle': 'встроено в PHP: всегда включено, переключать нечего',
-    'php.extCriticalFoot': '* без этого расширения типовой сайт перестанет работать'
+    'php.extCriticalFoot': '* без этого расширения типовой сайт перестанет работать',
+    'php.extSharedCache': 'Кэш общий у всех аккаунтов ветки: сайт может прочитать и изменить то, что хранят в нём другие',
+    'php.extSharedFoot': 'ставится только по запросу, кэш общий у всех аккаунтов ветки'
   }
 });

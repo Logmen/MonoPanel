@@ -290,6 +290,7 @@ func TestStartupOnELWritesTheLineWithTheMastersSyslog(t *testing.T) {
 		t.Fatal(err)
 	}
 	l83 := osprofile.PHP(f.s.profile, "8.3")
+	unit83 := systemd.UnitName(l83.FPMService)
 	f.agent.Stat[l83.PoolDir+"/"] = true
 	pool83, err := f.s.idlePHPPool(l83)
 	if err != nil {
@@ -308,7 +309,7 @@ func TestStartupOnELWritesTheLineWithTheMastersSyslog(t *testing.T) {
 	f.s.log = slog.New(slog.NewTextHandler(logs, nil))
 	load := &poolLoad{n: 2, busy: 3}
 	f.s.countPoolRequests = load.count
-	watch := watchFPMReloads(t, f, load, map[string]string{unit: l.FPMConf})
+	watch := watchFPMReloads(t, f, load, map[string]string{unit: l.FPMConf, unit83: l83.FPMConf})
 
 	f.s.startupRefresh(f.ctx)
 	f.settle()
@@ -330,8 +331,13 @@ func TestStartupOnELWritesTheLineWithTheMastersSyslog(t *testing.T) {
 		}
 	}
 	c83, _ := f.agent.File(l83.FPMConf)
-	if !controlLineRe.MatchString(c83) || !strings.Contains(c83, "\n"+ownLog+"\n") || strings.Contains(c83, "error_log = syslog") || fpmMark(t, f, "8.3") != fpmControlPending {
+	if !controlLineRe.MatchString(c83) || !strings.Contains(c83, "\n"+ownLog+"\n") || strings.Contains(c83, "error_log = syslog") || fpmMark(t, f, "8.3") != "yes" {
 		t.Fatalf("8.3, the administrator's log: mark %q\n%s", fpmMark(t, f, "8.3"), c83)
+	}
+	// Its first reload is the one for the panel's ini, after the line and
+	// with no request running.
+	if r := watch.of(unit83); len(r) != 1 || !r[0].idle || !r[0].line {
+		t.Fatalf("reloads of 8.3: %+v", r)
 	}
 	for _, line := range strings.Split(logs.String(), "\n") {
 		if strings.Contains(line, "version=8.3 process_control_timeout") && strings.Contains(line, "syslog") {

@@ -29,6 +29,8 @@ func TestPHPExtState(t *testing.T) {
 		{apitypes.PHPExtension{Name: "memcache", Missing: gone}, "module missing", gone + " is not there, and no package of the repositories brings it"},
 		{apitypes.PHPExtension{Name: "mysqli", Critical: true, Package: "php8.3-mysql", Missing: "/x/mysqli.so"}, "not installed", "enabling installs php8.3-mysql"},
 		{apitypes.PHPExtension{Name: "opcache", Enabled: true, Installed: true, BuiltIn: true}, "enabled", "built into PHP, cannot be switched"},
+		{apitypes.PHPExtension{Name: "apcu", Package: "php8.3-apcu", SharedCache: true}, "not installed", "enabling installs php8.3-apcu; its cache is common to all accounts of the branch"},
+		{apitypes.PHPExtension{Name: "apcu", Enabled: true, Installed: true, SharedCache: true}, "enabled", "its cache is common to all accounts of the branch"},
 	} {
 		state, note := phpExtState(c.e)
 		if state != c.state || note != c.note {
@@ -38,5 +40,22 @@ func TestPHPExtState(t *testing.T) {
 	i18n.Set("ru")
 	if state, _ := phpExtState(apitypes.PHPExtension{Name: "memcache", Enabled: true, Package: "php8.3-memcache", Missing: gone}); !strings.Contains(state, "нет модуля") {
 		t.Errorf("ru: %q", state)
+	}
+}
+
+// mp php ext enable says of apcu that every account of the branch shares its
+// cache, in both languages, and of no other extension.
+func TestPHPExtSharedNote(t *testing.T) {
+	was := i18n.RU()
+	t.Cleanup(func() { i18n.Set(map[bool]string{true: "ru", false: "en"}[was]) })
+	st := &apitypes.PHPExtensions{Version: "8.4", Extensions: []apitypes.PHPExtension{{Name: "apcu", Enabled: true, SharedCache: true}, {Name: "redis", Enabled: true}}}
+	for lang, want := range map[string]string{"en": "common to all accounts on PHP 8.4", "ru": "общий у всех аккаунтов на PHP 8.4"} {
+		i18n.Set(lang)
+		if got := phpExtSharedNote(st, "apcu"); !strings.Contains(got, want) || !strings.Contains(got, "mp php ext disable 8.4 apcu") {
+			t.Errorf("%s: %q", lang, got)
+		}
+	}
+	if got := phpExtSharedNote(st, "redis"); got != "" {
+		t.Errorf("redis: %q", got)
 	}
 }

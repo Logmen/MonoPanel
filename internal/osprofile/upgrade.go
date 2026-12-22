@@ -42,8 +42,8 @@ func ApachePackages(p Profile) []string {
 	return []string{"apache2", "apache2-bin", "apache2-data", "apache2-utils"}
 }
 
-// PHPPackages are a branch's packages: the ones the panel installs (core and
-// optional extensions) and the common ones they pin to their own version,
+// PHPPackages are a branch's packages: the ones the panel installs, with the
+// branch and on request, and the common ones they pin to their own version,
 // which have to move with them. An extension installed by hand moves along as
 // a dependency.
 func PHPPackages(p Profile, version string) []string {
@@ -51,7 +51,7 @@ func PHPPackages(p Profile, version string) []string {
 	if l == nil {
 		return nil
 	}
-	out := append(append([]string{}, l.CorePackages...), l.ExtraPackages...)
+	out := l.Packages()
 	switch l.Source {
 	case PHPSourceSury:
 		out = append(out, "php"+version+"-common")

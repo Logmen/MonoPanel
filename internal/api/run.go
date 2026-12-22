@@ -363,6 +363,10 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// reload after it lets them finish by itself (guardFPMReload).
 	step(s.refreshFPMControl)
 	step(s.refreshIdlePHPPools)
+	// php-fpm's copy of the panel's ini, with a reload where it changed:
+	// after the two above, so that a pending branch's first reload is the
+	// one that waits for the requests that run.
+	step(s.refreshPHPFPMInis)
 	// A branch a run of the package manager kept running whose end the
 	// panel did not see — it or the agent restarted in the middle —, once
 	// the run is over: nothing else loads the modules it put in place.

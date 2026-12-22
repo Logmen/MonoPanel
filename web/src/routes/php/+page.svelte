@@ -137,7 +137,9 @@
     if (extCanEnable(e)) setExt(version, e.name, true);
     else if (e.enabled) ask = askExt(version, e);
   }
-  function extTitle(e: any): string {
+  // The cache of apcu is one for every account of the branch: its title says so.
+  const extTitle = (e: any) => (e.shared_cache ? `${extAction(e)}. ${t('php.extSharedCache')}` : extAction(e));
+  function extAction(e: any): string {
     if (e.built_in) return t('php.extBuiltInTitle');
     if (e.missing) return e.package ? t('php.extMissingTitle', { module: e.missing, package: e.package }) : t('php.extMissingNoPackageTitle', { module: e.missing });
     if (!e.installed) return t('php.extInstallTitle', { package: e.package });
@@ -149,7 +151,8 @@
     try {
       const r: any = await api(`/php/versions/${version}/extensions`, { method: 'POST', json: { name, enabled } });
       exts = { ...exts, [version]: r.extensions };
-      notify(enabled ? t('php.extEnabledToast', { name, version }) : t('php.extDisabledToast', { name, version }));
+      const shared = enabled && r.extensions.some((x: any) => x.name === name && x.shared_cache);
+      notify((enabled ? t('php.extEnabledToast', { name, version }) : t('php.extDisabledToast', { name, version })) + (shared ? `. ${t('php.extSharedCache')}` : ''));
       installedNow(version, name);
     } catch (e) {
       error = e instanceof ApiError ? e.text : String(e);
@@ -210,6 +213,7 @@
                   {/each}
                 </div>
                 <p class="text-[11px] text-muted mt-2">{t('php.extCriticalFoot')}</p>
+                {#if exts[a.version].some((e) => e.shared_cache)}<p class="text-[11px] text-muted">{exts[a.version].filter((e) => e.shared_cache).map((e) => e.name).join(', ')}: {t('php.extSharedFoot')}</p>{/if}
               {/if}
             </td>
           </tr>

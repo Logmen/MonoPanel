@@ -13,6 +13,7 @@ import (
 func TestPHPExtMissingModuleActions(t *testing.T) {
 	routes := apiRoutes()
 	routes["/api/v1/php/versions/8.4/extensions"] = map[string]any{"version": "8.4", "extensions": []map[string]any{
+		{"name": "apcu", "enabled": false, "installed": false, "package": "php8.4-apcu", "shared_cache": true},
 		{"name": "imagick", "enabled": true, "installed": true},
 		{"name": "ioncube", "enabled": true, "installed": false, "missing": "/x/ioncube.so"},
 		{"name": "memcache", "enabled": true, "installed": false, "missing": "/x/memcache.so", "package": "php8.4-memcache"},
@@ -25,10 +26,10 @@ func TestPHPExtMissingModuleActions(t *testing.T) {
 	m.push(phpExtScreen(m, "8.4"))
 	drive(m, m.loadTop())
 	s, ok := m.top().(*listScreen)
-	if !ok || len(s.visible()) != 7 {
+	if !ok || len(s.visible()) != 8 {
 		t.Fatalf("the extensions: %T", m.top())
 	}
-	want := map[string]string{"imagick": "php ext disable", "ioncube": "php ext disable", "memcache": "php ext enable", "opcache": "", "redis": "php ext enable", "xgone": "", "zip": "php ext enable"}
+	want := map[string]string{"apcu": "php ext enable", "imagick": "php ext disable", "ioncube": "php ext disable", "memcache": "php ext enable", "opcache": "", "redis": "php ext enable", "xgone": "", "zip": "php ext enable"}
 	for i, r := range s.visible() {
 		s.cursor = i
 		v := s.values(true)
@@ -43,6 +44,9 @@ func TestPHPExtMissingModuleActions(t *testing.T) {
 		}
 		if r.cells[0] == "memcache" && (!strings.Contains(r.cells[1], "module missing") || !strings.Contains(r.cells[2], "php8.4-memcache")) {
 			t.Errorf("memcache's row: %q", r.cells)
+		}
+		if shared := strings.Contains(r.cells[2], "its cache is common to all accounts of the branch"); shared != (r.cells[0] == "apcu") {
+			t.Errorf("the note on a shared cache, %s: %q", r.cells[0], r.cells)
 		}
 	}
 }

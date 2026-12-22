@@ -108,7 +108,7 @@ func (s *Server) phpModules(ctx context.Context, version string) ([]apitypes.PHP
 // "Unable to load dynamic library". Its Package is the likeliest package
 // that brings the module back (resolveExtPackages asks the repositories).
 func extensionOf(layout *osprofile.PHPLayout, name string, enabled bool, missing string) apitypes.PHPExtension {
-	e := apitypes.PHPExtension{Name: name, Enabled: enabled, Critical: criticalExtensions[name], Installed: missing == ""}
+	e := apitypes.PHPExtension{Name: name, Enabled: enabled, Critical: criticalExtensions[name], Installed: missing == "", SharedCache: osprofile.SharedCacheExtension(name)}
 	if missing != "" && layout != nil {
 		e.Missing = missing
 		if pkgs := layout.ExtensionPackages(name); len(pkgs) > 0 {
@@ -365,8 +365,9 @@ func withBuiltInExtensions(list []apitypes.PHPExtension, layout *osprofile.PHPLa
 }
 
 // withOfferedExtensions adds the branch's optional packages nobody installed
-// yet (memcache, redis, imagick …), so they can be switched on from the
-// same list: enabling one installs its package first.
+// yet (memcache, redis, imagick …) and the ones it installs only on request
+// (apcu), so they can be switched on from the same list: enabling one
+// installs its package first.
 func (s *Server) withOfferedExtensions(list []apitypes.PHPExtension, version string) []apitypes.PHPExtension {
 	layout := osprofile.PHP(s.profile, version)
 	if layout == nil {
@@ -376,13 +377,13 @@ func (s *Server) withOfferedExtensions(list []apitypes.PHPExtension, version str
 	for _, e := range list {
 		have[e.Name] = true
 	}
-	for _, pkg := range layout.ExtraPackages {
+	for _, pkg := range slices.Concat(layout.ExtraPackages, layout.OnRequestPackages) {
 		name := extensionName(pkg, version)
 		if name == "" || have[name] {
 			continue
 		}
 		have[name] = true
-		list = append(list, apitypes.PHPExtension{Name: name, Package: pkg})
+		list = append(list, apitypes.PHPExtension{Name: name, Package: pkg, SharedCache: osprofile.SharedCacheExtension(name)})
 	}
 	return list
 }

@@ -95,3 +95,58 @@ func TestPHPExtensionPackages(t *testing.T) {
 		}
 	}
 }
+
+// APCu keeps the data of every account of a branch in one cache: no branch
+// comes with it. The panel offers it, finds its package by the extension's
+// name, and upgrades and removes it with the branch.
+func TestPHPOnRequestPackages(t *testing.T) {
+	for release, pkg := range map[string]string{ubuntuRelease: "php8.4-apcu", almaRelease: "php84-php-pecl-apcu"} {
+		rel, _ := ParseOSRelease(strings.NewReader(release))
+		p, _ := FromRelease(rel)
+		for _, v := range phpAllVersions {
+			l := PHP(p, v)
+			for _, installed := range append(slices.Clone(l.CorePackages), l.ExtraPackages...) {
+				if strings.Contains(installed, "apcu") {
+					t.Errorf("%s comes with PHP %s", installed, v)
+				}
+			}
+		}
+		l := PHP(p, "8.4")
+		if !slices.Equal(l.OnRequestPackages, []string{pkg}) || !slices.Contains(l.Packages(), pkg) || !slices.Contains(PHPPackages(p, "8.4"), pkg) {
+			t.Errorf("%s: on request %q, all %q", pkg, l.OnRequestPackages, l.Packages())
+		}
+		if got := l.ExtensionPackages("apcu"); len(got) == 0 || got[0] != pkg {
+			t.Errorf("the packages of apcu: %q, want %s first", got, pkg)
+		}
+	}
+	if !SharedCacheExtension("apcu") || SharedCacheExtension("opcache") || SharedCacheExtension("redis") {
+		t.Error("SharedCacheExtension: apcu alone")
+	}
+}
+
+// opcache.validate_permission came with 5.6.29 and 7.0.14: the package's
+// version decides, and one that says nothing of the branch counts as older.
+func TestOpcacheChecksPermission(t *testing.T) {
+	for _, c := range []struct {
+		version, pkg string
+		want         bool
+	}{
+		{"5.6", "5.6.40-114+0~20260911.1+debian13~1.gbp5c1d2e", true},
+		{"5.6", "5.6.29-1", true},
+		{"5.6", "5.6.28-1", false},
+		{"5.6", "5.6.4+dfsg-4", false},
+		{"5.6", "", false},
+		{"5.6", "7.0.33-1", false},
+		{"7.0", "7.0.33-102+0~20260911.1", true},
+		{"7.0", "1:7.0.14-1", true},
+		{"7.0", "7.0.13-2", false},
+		{"7.0", "7.0", false},
+		{"7.0", "7.0.x", false},
+		{"7.1", "", true},
+		{"8.5", "8.5.13-1", true},
+	} {
+		if got := OpcacheChecksPermission(c.version, c.pkg); got != c.want {
+			t.Errorf("OpcacheChecksPermission(%q, %q) = %v", c.version, c.pkg, got)
+		}
+	}
+}

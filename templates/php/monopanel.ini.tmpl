@@ -6,8 +6,17 @@ max_input_vars = 5000
 realpath_cache_size = 4096k
 realpath_cache_ttl = 600
 date.timezone = {{ .Timezone }}
+{{- if .NoOpcache }}
+; Off: this build of PHP has no opcache.validate_permission (it came with 5.6.29 and 7.0.14).
+opcache.enable = 0
+{{- else }}
 opcache.enable = 1
+{{- end }}
 opcache.enable_cli = 0
+; One OPcache holds the scripts of every account on the branch: a script comes from it only
+; for a worker that may read the file itself.
+opcache.validate_permission = 1
+opcache.validate_root = 1
 opcache.memory_consumption = {{ .OpcacheMemory }}
 opcache.interned_strings_buffer = 16
 opcache.max_accelerated_files = 20000
