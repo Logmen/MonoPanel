@@ -339,10 +339,12 @@ func (c *checker) nginxUser(p string, s ngxStmt) error {
 	return nil
 }
 
-// panelSocketRe is the name of a site's php-fpm socket, <domain>.sock: the
-// panel names a pool's socket after its site (ops_sites.go layoutFor, the
-// webmail's too), and a site's name is a host name in lower case.
-var panelSocketRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+\.sock$`)
+// panelSocketRe is the name of a site's php-fpm socket, <domain>.sock, or
+// <domain>_<branch>.sock where the pool runs in a php-fpm of its account's
+// own: the panel names a pool's socket after its site (ops_sites.go
+// layoutFor, the webmail's too), and a site's name is a host name in lower
+// case.
+var panelSocketRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(_[0-9]\.[0-9])?\.sock$`)
 
 // httpMethodRe is a method proxy_method may set: a word that starts with a
 // letter, so that neither of the first two bytes nginx sends upstream (the
@@ -351,7 +353,7 @@ var panelSocketRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9
 var httpMethodRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 
 // nginxFastCGIPass allows the socket of a site's pool alone:
-// unix:<RunDir>/php/<domain>.sock, written plainly. A pool the panel writes
+// unix:<RunDir>/php/<domain>.sock or <domain>_<branch>.sock, written plainly. A pool the panel writes
 // listens there as an account of the panel (fpmPool) — the distributions'
 // idle pools too, on .idle-<branch>.sock, no domain's name and root's
 // alone — and the directory is root's, so no account can put a socket of
@@ -368,7 +370,7 @@ func (c *checker) nginxFastCGIPass(what string, args []string) error {
 			}
 		}
 	}
-	return notAllowed(fmt.Sprintf("%s %s", what, strings.Join(args, " ")), "nginx hands the requests to the panel's pools alone: unix:%s/<domain>.sock, where a site's PHP runs as the site's account, or phpMyAdmin's", c.l.phpRunDir())
+	return notAllowed(fmt.Sprintf("%s %s", what, strings.Join(args, " ")), "nginx hands the requests to the panel's pools alone: unix:%s/<domain>.sock (of a site in apache mode <domain>_<PHP branch>.sock), where a site's PHP runs as the site's account, or phpMyAdmin's", c.l.phpRunDir())
 }
 
 // nginxDefaultD is EL's directory of the distributions' locations for the

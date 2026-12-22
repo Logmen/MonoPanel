@@ -1419,11 +1419,15 @@ func (a *Agent) SetInstance(unit string, active, enabled bool) {
 	a.instances[unit] = &instanceState{active: active, enabled: enabled}
 }
 
-// SetFail has every call of path fail with message from now on: from a
-// SetBefore hook, the call it was asked about too.
+// SetFail has every call of path fail with message from now on ("" forgets
+// it): from a SetBefore hook, the call it was asked about too.
 func (a *Agent) SetFail(path, message string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if message == "" {
+		delete(a.Fail, path)
+		return
+	}
 	a.Fail[path] = message
 }
 

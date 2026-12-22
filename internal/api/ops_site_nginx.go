@@ -17,7 +17,8 @@ import (
 )
 
 // Per-site nginx customisation lives in sites/<domain>.d/custom.conf, which
-// the generated server block includes; the panel never overwrites it.
+// the generated server block includes; the panel never overwrites it, and
+// changes only the name of the site's own PHP socket there (customPoolMoved).
 
 const customConfName = "custom.conf"
 

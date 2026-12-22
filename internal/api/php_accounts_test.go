@@ -12,6 +12,7 @@ import (
 
 	"monopanel/internal/agent"
 	"monopanel/internal/agent/agenttest"
+	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/osprofile"
 	"monopanel/internal/store"
 )
@@ -272,8 +273,8 @@ func TestModeSwitchMovesThePoolWithoutAGap(t *testing.T) {
 		},
 		"nginx", nginx,
 		"the Apache stops", service(alexApache, "stop"),
-		"the account's own php-fpm stops", service(own.FPMService, "stop"),
-		"and is not started at boot", service(own.FPMService, "disable"),
+		"nothing starts the account's own php-fpm any more", service(own.FPMService, "disable"),
+		"it stops", service(own.FPMService, "stop"),
 		"its configuration goes", removes(filepath.Dir(own.FPMConf)))
 	n := 0
 	for i := from; ; i++ {
@@ -429,6 +430,13 @@ func TestSiteStaysWhereItWasWhenItsOwnPHPDoesNotStart(t *testing.T) {
 			listens := f.s.poolListens
 			f.s.poolListens = func(p string) bool { return !strings.HasSuffix(p, "_8.4.sock") && listens(p) }
 		}, "does not listen on"},
+		{"it does not start", func(f *siteFixture, unit string) {
+			f.agent.SetRestartFails(unit, "Job for "+unit+" failed.")
+		}, "the php-fpm of alex"},
+		{"another php-fpm has the socket", func(f *siteFixture, unit string) {
+			listens := f.s.poolListens
+			f.s.poolListens = func(p string) bool { return strings.HasSuffix(p, "_8.4.sock") || listens(p) }
+		}, "another php-fpm listens on"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newApacheFixture(t)
@@ -448,6 +456,13 @@ func TestSiteStaysWhereItWasWhenItsOwnPHPDoesNotStart(t *testing.T) {
 			}
 			if _, ok := f.agent.File(sharedPool("8.4", "a.example.com")); !ok || !f.s.poolListens(f.s.sharedPoolSocket("a.example.com")) {
 				t.Error("the pool that serves the site is gone")
+			}
+			own := alexFPM("8.4")
+			if active, enabled := f.agent.InstanceState(own.FPMService); active || enabled {
+				t.Errorf("what did not come up: active %v, enabled %v", active, enabled)
+			}
+			if _, ok := f.agent.File(own.FPMConf); ok {
+				t.Error("its configuration stays, and systemd would start it over and over")
 			}
 		})
 	}
@@ -549,6 +564,10 @@ func TestPHPUpgradeReachesTheAccountsPHP(t *testing.T) {
 			f.agent.SetBinaryReplaced(branch)
 			f.agent.SetInstance(own.FPMService, false, true)
 		}, []string{"restart"}},
+		{"the branch alone is down", func(f *siteFixture) {
+			f.agent.SetActiveState(branch, "inactive")
+			f.agent.SetBinaryReplaced(own.FPMService)
+		}, []string{"reload"}},
 		{"the branch is down too", func(f *siteFixture) {
 			f.agent.SetActiveState(branch, "inactive")
 			f.agent.SetInstance(own.FPMService, false, true)
@@ -682,6 +701,10 @@ func TestWebmailFollowsItsSitesPool(t *testing.T) {
 		if n := strings.Count(got, "unix:"); n == 0 || strings.Count(got, "unix:"+c.sock+";") != n {
 			t.Fatalf("%s mode: the webmail's block:\n%s", c.mode, got)
 		}
+		// The agent takes the name, as nginx's configuration goes past it.
+		if err := confcheck.Check("/etc/nginx/monopanel/webmail.conf", []byte("location / { fastcgi_pass unix:/run/monopanel/php/"+filepath.Base(c.sock)+"; }\n")); err != nil {
+			t.Errorf("%s mode: %v", c.mode, err)
+		}
 		f.inOrder(from, "the webmail's block", writes(block), "the pool of before goes", removes(c.gone))
 	}
 }
@@ -703,4 +726,197 @@ func TestPHPRemovalStopsAnAccountsPHPLeftBehind(t *testing.T) {
 	f.inOrder(from, "it stops", service(own.FPMService, "stop"), "the packages go", func(c agenttest.Call) bool {
 		return c.Path == "/v1/pkg" && strings.Contains(string(c.Body), `"remove"`)
 	})
+}
+
+// While the webmail's block still names the pool of before, that pool stays.
+func TestPoolStaysWhileTheWebmailIsSentThere(t *testing.T) {
+	f, _, home := newWebmailFixture(t)
+	for k, v := range map[string]string{settingApache: "installed", settingApacheInstances: "yes", settingApacheBackends: "yes"} {
+		if err := f.db.SetSetting(f.ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.agent.StatWritten = true
+	installedWebmail(t, f, home, map[string]any{"port": 2096})
+	const domain = "webmail.example.com"
+	version := mustSite(t, f, domain).PHPVersion
+	block := f.s.webmailConfPath()
+	cur, _ := f.agent.File(block)
+	f.hostFiles(map[string][]byte{block: []byte(cur)})
+	f.agent.SetBefore(func(_ string, body []byte) {
+		var req agent.ApplyConfigSetRequest
+		if json.Unmarshal(body, &req) == nil && slices.ContainsFunc(req.Files, func(s agent.FileSpec) bool { return s.Path == block }) {
+			f.agent.SetFail("/v1/config/apply", "nginx: configuration file test failed")
+		}
+	})
+	job := f.patchSiteJob(domain, map[string]any{"mode": "apache"})
+	if job.Status != store.JobFailed || !strings.Contains(job.Error, "the webmail on its port still passes PHP to the site's former pool") {
+		t.Fatalf("the switch: %s %q", job.Status, job.Error)
+	}
+	if _, ok := f.agent.File(sharedPool(version, domain)); !ok {
+		t.Fatal("the pool the webmail is sent to is gone")
+	}
+}
+
+// The site's own custom directives follow its pool before the one of before
+// goes; a file somebody else put beside them the panel names, and directives
+// the agent does not take any more keep nobody from the switch.
+func TestCustomDirectivesFollowTheSitesPool(t *testing.T) {
+	f := newApacheFixture(t)
+	const dir = "/etc/nginx/monopanel/sites/a.example.com.d/"
+	f.createSite(map[string]any{"domain": "a.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	other := "location /o { fastcgi_pass unix:" + f.s.sharedPoolSocket("a.example.com") + "; }\n"
+	custom := func(sock string) string {
+		return "location /a { fastcgi_pass unix:" + sock + "; }\nlocation /b { fastcgi_pass unix:" + f.s.sharedPoolSocket("b.example.com") + "; }\n"
+	}
+	for _, c := range []struct{ mode, was, sock, gone string }{
+		{"apache", f.s.sharedPoolSocket("a.example.com"), f.s.ownPoolSocket("a.example.com", "8.4"), sharedPool("8.4", "a.example.com")},
+		{"fpm", f.s.ownPoolSocket("a.example.com", "8.4"), f.s.sharedPoolSocket("a.example.com"), filepath.Dir(alexFPM("8.4").FPMConf)},
+	} {
+		f.hostFiles(map[string][]byte{dir + customConfName: []byte(custom(c.was)), dir + "hand.conf": []byte(other), dir + migratedNginxName: []byte(other)})
+		from := len(f.agent.Calls())
+		job := f.patchSiteJob("a.example.com", map[string]any{"mode": c.mode})
+		if job.Status != store.JobDone {
+			t.Fatalf("%s: %s", job.Status, job.Error)
+		}
+		if got, _ := f.agent.File(dir + customConfName); got != custom(c.sock) {
+			t.Errorf("%s mode: %s", c.mode, got)
+		}
+		f.inOrder(from, "nginx", writes("/etc/nginx/monopanel/sites/a.example.com.conf"), "the directives", writes(dir+customConfName), "the pool of before goes", removes(c.gone))
+		if _, ok := f.agent.File(dir + "hand.conf"); ok {
+			t.Errorf("%s mode: the panel wrote over somebody's file", c.mode)
+		}
+		if want := "warning: " + dir + "hand.conf passes PHP to a pool the site no longer has"; strings.Contains(job.Log, want) != (c.mode == "apache") {
+			t.Errorf("%s mode: the log:\n%s", c.mode, job.Log)
+		}
+	}
+	f.agent.SetBefore(func(p string, body []byte) {
+		var req agent.ApplyConfigSetRequest
+		if p == "/v1/config/apply" && json.Unmarshal(body, &req) == nil && slices.ContainsFunc(req.Files, func(s agent.FileSpec) bool { return s.Path == dir+customConfName }) {
+			f.agent.SetFail(p, "refused")
+		} else {
+			f.agent.SetFail(p, "")
+		}
+	})
+	f.hostFiles(map[string][]byte{dir + customConfName: []byte(custom(f.s.sharedPoolSocket("a.example.com")))})
+	job := f.patchSiteJob("a.example.com", map[string]any{"mode": "apache"})
+	if job.Status != store.JobDone || !strings.Contains(job.Log, "warning: "+dir+customConfName+" passes PHP to a pool the site no longer has") {
+		t.Errorf("directives that are refused: %s %q\n%s", job.Status, job.Error, job.Log)
+	}
+}
+
+// A pool of the domain that another account's php-fpm still runs — a removal
+// that failed half-way under it — goes before the site's own takes the name.
+func TestPoolLeftWithAnotherAccountGoesFirst(t *testing.T) {
+	f := newApacheFixture(t)
+	f.followSockets()
+	bob := osprofile.PHP(debianProfile, "8.4").OfAccount("bob")
+	left := bob.PoolDir + "/a.example.com.conf"
+	if _, err := f.s.agent.ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: bob.FPMConf, Content: "[global]\n"}, {Path: left, Content: "[a.example.com]\n"}, {Path: bob.PoolDir + "/bob.example.com.conf", Content: "[bob.example.com]\n"}}, Reload: []string{bob.FPMService}}); err != nil {
+		t.Fatal(err)
+	}
+	from := len(f.agent.Calls())
+	f.createSite(apacheSite("a.example.com"))
+	f.inOrder(from, "the pool left goes", removes(left), "bob's php-fpm without it", reloads(bob.FPMService), "the site's own", writes(ownPool("8.4", "a.example.com")))
+	if active, _ := f.agent.InstanceState(bob.FPMService); !active {
+		t.Error("bob's php-fpm stopped, with a site of bob's in it")
+	}
+}
+
+// A site leaves its account's own php-fpm only for a pool that listens.
+func TestSiteStaysInItsOwnPHPUntilTheBranchListens(t *testing.T) {
+	f := newApacheFixture(t)
+	f.followSockets()
+	f.createSite(apacheSite("a.example.com"))
+	listens, broken := f.s.poolListens, true
+	f.s.poolListens = func(p string) bool { return listens(p) && (!broken || p != f.s.sharedPoolSocket("a.example.com")) }
+	block, _ := f.agent.File("/etc/nginx/monopanel/sites/a.example.com.conf")
+	for range 2 { // the pool's file is there the second time
+		job := f.patchSiteJob("a.example.com", map[string]any{"mode": "fpm"})
+		if job.Status != store.JobFailed || !strings.Contains(job.Error, "so the site stays in the php-fpm of alex") {
+			t.Fatalf("the switch: %s %q", job.Status, job.Error)
+		}
+		if got, _ := f.agent.File("/etc/nginx/monopanel/sites/a.example.com.conf"); got != block {
+			t.Fatal("nginx was changed")
+		}
+		if active, enabled := f.agent.InstanceState(alexFPM("8.4").FPMService); !active || !enabled {
+			t.Fatalf("what serves the site: active %v, enabled %v", active, enabled)
+		}
+	}
+	broken = false
+	f.updateSite("a.example.com", map[string]any{"mode": "fpm"})
+	if active, _ := f.agent.InstanceState(alexFPM("8.4").FPMService); active {
+		t.Fatal("the php-fpm of no site runs on")
+	}
+}
+
+// A php-fpm that does not let a pool go fails the removal of its site: the
+// site is there to be removed again.
+func TestSiteRemovalFailsWithItsPoolLeftRunning(t *testing.T) {
+	f := newApacheFixture(t)
+	f.createSite(apacheSite("a.example.com"))
+	f.createSite(apacheSite("b.example.com"))
+	f.agent.SetRestartFails(alexFPM("8.4").FPMService, "Job failed.")
+	var out struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodDelete, "/sites/a.example.com", nil, http.StatusAccepted, &out)
+	if job := f.waitJob(out.JobID); job.Status != store.JobFailed || !strings.Contains(job.Error, "the php-fpm of alex without a.example.com") {
+		t.Fatalf("the removal: %s %q", job.Status, job.Error)
+	}
+	if _, err := f.db.GetSiteByDomain(f.ctx, "a.example.com"); err != nil {
+		t.Fatalf("the site: %v", err)
+	}
+}
+
+// In a sites.refresh nginx is reloaded at the end: until then it sends a site
+// that left Apache mode to its account's Apache, and for good when it does
+// not take the new block. What serves it there stays until then.
+func TestRefreshLeavesWhatNginxStillUses(t *testing.T) {
+	own := alexFPM("8.4")
+	const block = "/etc/nginx/monopanel/sites/a.example.com.conf"
+	for _, refuse := range []bool{false, true} {
+		f := newApacheFixture(t)
+		f.followSockets()
+		f.createSite(apacheSite("a.example.com"))
+		site := mustSite(t, f, "a.example.com")
+		site.Mode = store.ModeFPM
+		if err := f.db.UpdateSite(f.ctx, site); err != nil {
+			t.Fatal(err)
+		}
+		if refuse {
+			f.agent.SetBefore(func(p string, body []byte) {
+				var req agent.ApplyConfigSetRequest
+				if p != "/v1/config/apply" || json.Unmarshal(body, &req) != nil || !slices.Contains(req.Reload, "nginx.service") {
+					return
+				}
+				// The reload of the batch, and the new block when it follows alone.
+				out := ""
+				if len(req.Files) == 0 || slices.ContainsFunc(req.Files, func(s agent.FileSpec) bool {
+					return s.Path == block && strings.Contains(s.Content, f.s.sharedPoolSocket("a.example.com"))
+				}) {
+					out = nginxKept
+				}
+				f.agent.SetRestartFails("nginx.service", out)
+			})
+		}
+		from := len(f.agent.Calls())
+		job, err := f.s.jobs.Enqueue(f.ctx, "sites.refresh", sitesRefreshPayload{SiteIDs: []int64{site.ID}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := f.waitJob(job.ID)
+		active, _ := f.agent.InstanceState(own.FPMService)
+		apache, _ := f.agent.InstanceState(alexApache)
+		if refuse {
+			if j.Status != store.JobFailed || !active || !apache {
+				t.Fatalf("nginx kept the block: %s %q, the php-fpm %v, the Apache %v", j.Status, j.Error, active, apache)
+			}
+			continue
+		}
+		if j.Status != store.JobDone || active || apache {
+			t.Fatalf("%s %q, the php-fpm %v, the Apache %v\n%s", j.Status, j.Error, active, apache, j.Log)
+		}
+		f.inOrder(from, "the block", writes(block), "nginx", reloads("nginx.service"), "the Apache stops", service(alexApache, "stop"), "the php-fpm stops", service(own.FPMService, "stop"))
+	}
 }

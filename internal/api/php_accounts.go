@@ -34,7 +34,8 @@ import (
 // of the account use (osprofile.OfAccount has the files). It has an OPcache
 // of its own, with nobody else's scripts in it, whatever settings a request
 // brings. It costs a master process, 15 MB, and an OPcache segment that fills
-// with what the account runs. ownsFPM alone decides which sites have one.
+// with what the account runs. ownsFPM decides which sites have one, and
+// accountFPMs on which servers there are any.
 //
 // The unit follows the branch's: what restarts, stops, starts or reloads
 // php<branch>-fpm.service does it to the accounts' too (internal/setup,
@@ -169,7 +170,15 @@ func (s *Server) waitPoolListens(ctx context.Context, sock string, listens bool)
 // php-fpm reloaded or started and enabled. The account's Apache is sent there
 // next, so the pool has to listen: a site whose pool does not is not moved,
 // and is served where it was.
+//
+// Two php-fpm cannot listen on one socket: the second stops when it finds it
+// taken, with every site it has. So a pool new to this php-fpm needs its
+// socket free, and what a failure leaves of it goes again: a php-fpm that
+// cannot start would be started over and over.
 func (s *Server) applyAccountPool(ctx context.Context, logf func(string, ...any), l *siteLayout, pool string) error {
+	if err := s.freeOwnSocket(ctx, logf, l); err != nil {
+		return err
+	}
 	defer s.lockFPM(l.user.Login)()
 	unit := l.fpm.FPMService
 	st, err := s.agent.Service(ctx, unit, "status")
@@ -184,24 +193,38 @@ func (s *Server) applyAccountPool(ctx context.Context, logf func(string, ...any)
 		return err
 	}
 	running := st.Status.ActiveState == "active" || st.Status.ActiveState == "reloading"
+	isNew, _ := s.poolFileState(ctx, l.poolConf, pool)
+	if isNew && !running && s.poolListens(l.socket) {
+		return fmt.Errorf("another php-fpm listens on %s already, so %s would not start (ss -xlp names the process)", l.socket, unit)
+	}
+	fail := func(err error) error {
+		if isNew {
+			if derr := s.dropAccountPool(ctx, logf, l.fpm, l.site.Domain); derr != nil {
+				logf("warning: what is left of the pool in %s: %v", unit, derr)
+			}
+		}
+		return err
+	}
 	apply, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{
 		Files:    []agent.FileSpec{main, {Path: l.poolConf, Content: pool, Mode: 0o640}},
 		Validate: [][]string{l.fpm.FPMCheckArgv}, Reload: []string{unit}, Force: !running || !s.poolListens(l.socket), Origin: "site:" + l.site.Domain,
 	})
 	if err != nil {
-		return fmt.Errorf("the php-fpm of %s: %w", l.user.Login, err)
+		return fail(fmt.Errorf("the php-fpm of %s: %w", l.user.Login, err))
 	}
 	if st.Status.UnitFileState != "enabled" {
 		if _, err := s.agent.Service(ctx, unit, "enable"); err != nil {
-			return err
+			return fail(err)
 		}
 	}
-	if !s.waitPoolListens(ctx, l.socket, true) {
-		state := "its state is not known"
-		if st, err := s.agent.Service(ctx, unit, "status"); err == nil {
-			state = "it is " + st.Status.ActiveState
-		}
-		return fmt.Errorf("%s does not listen on %s after %s, %s (journalctl -u %s)", unit, l.socket, s.poolSocketWait, state, unit)
+	listens := s.waitPoolListens(ctx, l.socket, true)
+	state := "its state is not known"
+	if st, err := s.agent.Service(ctx, unit, "status"); err == nil {
+		state = "it is " + st.Status.ActiveState
+		listens = listens && !fpmDown(st.Status.ActiveState)
+	}
+	if !listens {
+		return fail(fmt.Errorf("%s does not listen on %s, %s (journalctl -u %s)", unit, l.socket, state, unit))
 	}
 	switch {
 	case !running:
@@ -212,10 +235,42 @@ func (s *Server) applyAccountPool(ctx context.Context, logf func(string, ...any)
 	return nil
 }
 
+// freeOwnSocket takes a site's pool from the php-fpm of another account that
+// still has it, the domain's before: its removal failed half-way.
+func (s *Server) freeOwnSocket(ctx context.Context, logf func(string, ...any), l *siteLayout) error {
+	if !s.poolListens(l.socket) {
+		return nil
+	}
+	owns, err := s.ownFPMsOf(ctx, l.php, "")
+	if err != nil {
+		return err
+	}
+	for _, own := range owns {
+		if own.Account == l.user.Login {
+			continue
+		}
+		unlock := s.lockFPM(own.Account)
+		has, _, err := s.poolsOf(ctx, own, l.site.Domain)
+		if err == nil && has {
+			logf("%s still runs a pool of %s, which is not that account's any more", own.FPMService, l.site.Domain)
+			err = s.dropAccountPool(ctx, logf, own, l.site.Domain)
+		}
+		unlock()
+		if err != nil {
+			return fmt.Errorf("the php-fpm of %s without %s: %w", own.Account, l.site.Domain, err)
+		}
+		if has {
+			s.waitPoolListens(ctx, l.socket, false)
+		}
+	}
+	return nil
+}
+
 // raiseSharedPool gives a site that leaves the php-fpm of its account's own
 // its pool in the branch's before nginx is sent there: written with nginx's
 // server block, the pool would listen only once php-fpm's reload is through,
-// and nginx answer 502 until then.
+// and nginx answer 502 until then. Without a pool that listens the site is
+// not moved.
 func (s *Server) raiseSharedPool(ctx context.Context, logf func(string, ...any), l *siteLayout, pool string) error {
 	if _, err := s.guardedApply(ctx, logf, &agent.ApplyConfigSetRequest{
 		Files:    []agent.FileSpec{{Path: l.poolConf, Content: pool, Mode: 0o640}},
@@ -224,7 +279,7 @@ func (s *Server) raiseSharedPool(ctx context.Context, logf func(string, ...any),
 		return err
 	}
 	if !s.waitPoolListens(ctx, l.socket, true) {
-		logf("warning: pool socket %s did not appear within %s", l.socket, s.poolSocketWait)
+		return fmt.Errorf("%s does not listen on %s after %s, so the site stays in the php-fpm of %s (journalctl -u %s)", l.php.FPMService, l.socket, s.poolSocketWait, l.user.Login, l.php.FPMService)
 	}
 	return nil
 }
@@ -310,22 +365,29 @@ func (s *Server) dropAccountPools(ctx context.Context, logf func(string, ...any)
 	return errors.Join(errs...)
 }
 
-// dropAccountPool is dropAccountPools for one of them, under lockFPM.
-func (s *Server) dropAccountPool(ctx context.Context, logf func(string, ...any), own *osprofile.PHPLayout, domain string) error {
+// poolsOf tells whether an account's own php-fpm has a pool of the domain,
+// and how many others.
+func (s *Server) poolsOf(ctx context.Context, own *osprofile.PHPLayout, domain string) (has bool, others int, err error) {
 	dir, err := s.agent.ListDir(ctx, own.PoolDir)
 	if err != nil {
-		return err
+		return false, 0, err
 	}
-	file := domain + ".conf"
-	has := false
-	others := 0
 	for _, e := range dir.Entries {
 		switch {
-		case e.Name == file:
+		case e.Name == domain+".conf":
 			has = true
 		case strings.HasSuffix(e.Name, ".conf"):
 			others++
 		}
+	}
+	return has, others, nil
+}
+
+// dropAccountPool is dropAccountPools for one of them, under lockFPM.
+func (s *Server) dropAccountPool(ctx context.Context, logf func(string, ...any), own *osprofile.PHPLayout, domain string) error {
+	has, others, err := s.poolsOf(ctx, own, domain)
+	if err != nil {
+		return err
 	}
 	sock := s.ownPoolSocket(domain, own.Version)
 	if others == 0 {
@@ -335,7 +397,7 @@ func (s *Server) dropAccountPool(ctx context.Context, logf func(string, ...any),
 	if !has && !s.poolListens(sock) {
 		return nil
 	}
-	if _, err := s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: []string{path.Join(own.PoolDir, file)}}); err != nil {
+	if _, err := s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: []string{path.Join(own.PoolDir, domain+".conf")}}); err != nil {
 		return err
 	}
 	if _, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Validate: [][]string{own.FPMCheckArgv}, Reload: []string{own.FPMService}, Force: true, Origin: "site:" + domain}); err != nil {
@@ -378,22 +440,23 @@ func socketRequests(sock string) int {
 	return n
 }
 
-// retireAccountFPM stops and disables an account's own php-fpm, which has no
+// retireAccountFPM disables and stops an account's own php-fpm, which has no
 // pool any more, and removes its configuration, without which it cannot
-// start. The caller holds lockFPM.
+// start. Disabled first: a start of the branch meanwhile would start it
+// again. The caller holds lockFPM.
 func (s *Server) retireAccountFPM(ctx context.Context, logf func(string, ...any), own *osprofile.PHPLayout) error {
 	st, err := s.agent.Service(ctx, own.FPMService, "status")
 	if err != nil {
 		return err
 	}
 	if st.Status.LoadState == "loaded" {
-		if !fpmDown(st.Status.ActiveState) {
-			if _, err := s.agent.Service(ctx, own.FPMService, "stop"); err != nil {
+		if st.Status.UnitFileState == "enabled" {
+			if _, err := s.agent.Service(ctx, own.FPMService, "disable"); err != nil {
 				return err
 			}
 		}
-		if st.Status.UnitFileState == "enabled" {
-			if _, err := s.agent.Service(ctx, own.FPMService, "disable"); err != nil {
+		if !fpmDown(st.Status.ActiveState) {
+			if _, err := s.agent.Service(ctx, own.FPMService, "stop"); err != nil {
 				return err
 			}
 		}
@@ -425,7 +488,8 @@ func (s *Server) retireAccountFPMs(ctx context.Context, logf func(string, ...any
 // branch onto an upgrade of its packages, after the branch's own was: that
 // one's reload or restart went on to them, so most are there already. One
 // whose master still runs the replaced binary is settled as the branch's is
-// (settleFPM), and one that is down while the branch runs is started.
+// (settleFPM), and one that is down while the branch runs is started; one
+// stopped with the branch starts with it.
 func (s *Server) settleAccountFPMs(ctx context.Context, logf func(string, ...any), branch *osprofile.PHPLayout) error {
 	if !s.accountFPMs(ctx) {
 		return nil
@@ -434,20 +498,33 @@ func (s *Server) settleAccountFPMs(ctx context.Context, logf func(string, ...any
 	if err != nil || len(owns) == 0 {
 		return err
 	}
-	if st, err := s.agent.Service(ctx, branch.FPMService, "status"); err != nil {
+	st, err := s.agent.Service(ctx, branch.FPMService, "status")
+	if err != nil {
 		return err
-	} else if fpmDown(st.Status.ActiveState) {
-		return nil // stopped with the branch, started with it
 	}
 	var errs []error
 	for _, own := range owns {
-		st, err := s.agent.Service(ctx, own.FPMService, "status")
-		if err == nil && (st.Status.BinaryReplaced || fpmDown(st.Status.ActiveState)) {
-			err = s.settleFPM(ctx, logf, own.Version, own, st.Status)
-		}
-		if err != nil {
+		if err := s.settleAccountFPM(ctx, logf, branch, own, !fpmDown(st.Status.ActiveState)); err != nil {
 			errs = append(errs, fmt.Errorf("the php-fpm of %s: %w", own.Account, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// settleAccountFPM is settleAccountFPMs for one of them; branchRuns tells
+// whether the branch's php-fpm does.
+func (s *Server) settleAccountFPM(ctx context.Context, logf func(string, ...any), branch, own *osprofile.PHPLayout, branchRuns bool) error {
+	defer s.lockFPM(own.Account)()
+	if still, err := s.ownFPMsOf(ctx, branch, own.Account); err != nil || len(still) == 0 {
+		return err // gone with its last site meanwhile
+	}
+	st, err := s.agent.Service(ctx, own.FPMService, "status")
+	if err != nil {
+		return err
+	}
+	down := fpmDown(st.Status.ActiveState)
+	if (down && branchRuns) || (!down && st.Status.BinaryReplaced) {
+		return s.settleFPM(ctx, logf, own.Version, own, st.Status)
+	}
+	return nil
 }

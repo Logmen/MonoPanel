@@ -156,6 +156,7 @@ if ($request_uri ~ "^/health") { set $loggable 0; }
 gzip_types text/plain application/json;
 sub_filter 'http://' 'https://';
 location ~ ^/legacy/.+\.php$ { include monopanel/snippets/fastcgi.conf; fastcgi_param APP_ENV production; fastcgi_pass "unix:/run/monopanel/php/example.com.sock"; }
+location ~ ^/own/.+\.php$ { include monopanel/snippets/fastcgi.conf; fastcgi_pass unix:/run/monopanel/php/example.com_8.4.sock; }
 include /etc/nginx/fastcgi_params;
 include monopanel/snippets/static-cache.conf;
 return 301 "https://example.com$request_uri";

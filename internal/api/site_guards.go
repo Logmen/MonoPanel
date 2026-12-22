@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -218,35 +219,81 @@ func (s *Server) rewriteWebmailBlock(ctx context.Context, cur, block string) err
 // pool of the site it lives in, before the pool of before goes: the block
 // passes PHP to the site's own socket, which is another one after the site
 // went between the branch's php-fpm and its account's own (php_accounts.go).
-func (s *Server) webmailPoolMoved(ctx context.Context, logf func(string, ...any), l *siteLayout) {
+// While it fails the pool of before has to stay: the block names it.
+func (s *Server) webmailPoolMoved(ctx context.Context, logf func(string, ...any), l *siteLayout) error {
 	if s.loadMailConfig(ctx).Webmail != l.site.Domain {
-		return
+		return nil
 	}
 	s.webmailMu.Lock()
 	defer s.webmailMu.Unlock()
 	cur, err := s.readNginxFile(s.webmailConfPath())
 	if err != nil {
-		logf("warning: the webmail on its port: %v; mp mail apply writes its server block for the site's new pool", err)
-		return
+		return fmt.Errorf("the webmail on its port: %w", err)
 	}
+	block := s.withPoolOf(cur, l)
+	if block == cur {
+		return nil
+	}
+	if err := s.rewriteWebmailBlock(ctx, cur, block); err != nil {
+		return fmt.Errorf("the webmail on its port still passes PHP to the site's former pool: %w", err)
+	}
+	logf("the webmail on its port uses the site's pool %s", l.socket)
+	return nil
+}
+
+// withPoolOf is nginx configuration that passes PHP to a site's pool, with
+// the pool the site has now in place of any it had elsewhere.
+func (s *Server) withPoolOf(conf string, l *siteLayout) string {
 	socks := []string{s.sharedPoolSocket(l.site.Domain)}
 	for _, v := range osprofileVersions() {
 		socks = append(socks, s.ownPoolSocket(l.site.Domain, v))
 	}
-	block := cur
 	for _, sock := range socks {
 		if sock != l.socket {
-			block = strings.ReplaceAll(block, "unix:"+sock+";", "unix:"+l.socket+";")
+			conf = strings.ReplaceAll(conf, "unix:"+sock+";", "unix:"+l.socket+";")
 		}
 	}
-	if block == cur {
+	return conf
+}
+
+// customPoolMoved has a site's custom directives that pass PHP to its pool
+// follow it as the webmail's block does: the file mp site nginx writes. Into
+// one somebody else put beside it the panel writes nothing. What stays on the
+// pool of before the log names: such directives answer 502 from then on.
+func (s *Server) customPoolMoved(ctx context.Context, logf func(string, ...any), l *siteLayout) {
+	entries, err := os.ReadDir(s.hostPath(l.nginxDir))
+	if err != nil {
 		return
 	}
-	if err := s.rewriteWebmailBlock(ctx, cur, block); err != nil {
-		logf("warning: the webmail on its port still passes PHP to the site's former pool: %v; mp mail apply writes its server block again", err)
-		return
+	for _, e := range entries {
+		file := path.Join(l.nginxDir, e.Name())
+		if e.IsDir() || !strings.HasSuffix(file, ".conf") {
+			continue
+		}
+		cur, err := s.readNginxFile(file)
+		if err != nil {
+			continue
+		}
+		next := s.withPoolOf(cur, l)
+		if next == cur {
+			continue
+		}
+		if e.Name() != customConfName {
+			logf("warning: %s passes PHP to a pool the site no longer has; its socket is %s now", file, l.socket)
+			continue
+		}
+		origin := "site:" + l.site.Domain + ":custom"
+		nctx, cancel := nginxRequestContext(ctx)
+		if _, err = s.writeNginxFile(nctx, file, next, origin, false); err != nil {
+			_, err = s.nginxNotTaken(nctx, file, cur, next, origin, err, siteCustomWords)
+		}
+		cancel()
+		if err != nil {
+			logf("warning: %s passes PHP to a pool the site no longer has; its socket is %s now: %v", file, l.socket, err)
+			continue
+		}
+		logf("the custom directives pass PHP to the site's pool %s now", l.socket)
 	}
-	logf("the webmail on its port uses the site's pool %s", l.socket)
 }
 
 // rootLink is a symlink on the way from an account's home to the root of a

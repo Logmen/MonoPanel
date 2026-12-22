@@ -93,6 +93,8 @@ func TestNginxRefusals(t *testing.T) {
 		{"fastcgi to the agent", nginxCust, "fastcgi_pass unix:/run/monopanel/agent.sock;\n", []string{"agent.sock"}},
 		{"fastcgi to an idle pool", nginxCust, "fastcgi_pass unix:/run/monopanel/php/.idle-8.4.sock;\n", []string{".idle-8.4.sock"}},
 		{"fastcgi to a socket of no domain", nginxCust, "fastcgi_pass unix:/run/monopanel/php/localhost.sock;\n", []string{"localhost.sock"}},
+		{"fastcgi to a socket of no branch", nginxCust, "fastcgi_pass unix:/run/monopanel/php/example.com_x.sock;\n", []string{"example.com_x.sock"}},
+		{"fastcgi to an underscore in the domain", nginxCust, "fastcgi_pass unix:/run/monopanel/php/exa_8.4.example.com.sock;\n", []string{"exa_8.4.example.com.sock"}},
 		{"fastcgi to an upper-case socket", nginxCust, "fastcgi_pass unix:/run/monopanel/php/Example.com.sock;\n", []string{"Example.com.sock"}},
 		{"fastcgi in upper case", nginxCust, "fastcgi_pass UNIX:/run/php/php8.4-fpm.sock;\n", []string{"UNIX:"}},
 		{"fastcgi with a path after the socket", nginxCust, "fastcgi_pass unix:/run/monopanel/php/example.com.sock:/x;\n", []string{"sock:/x"}},

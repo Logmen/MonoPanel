@@ -1533,7 +1533,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		if err := s.applyAccountPool(ctx, jc.Logf, l, conf.pool); err != nil {
 			return s.siteFail(ctx, site, err)
 		}
-	case live && poolGone && p.reloads == nil && s.ownPoolListens(ctx, site.Domain, "") != "":
+	case live && p.reloads == nil && (poolGone || !s.poolListens(l.socket)) && s.ownPoolListens(ctx, site.Domain, "") != "":
 		// The site leaves its account's own php-fpm, which serves it until
 		// nginx is sent to the branch's.
 		if err := s.raiseSharedPool(ctx, jc.Logf, l, conf.pool); err != nil {
@@ -1587,14 +1587,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		jc.Logf("configuration: %d written, %d unchanged; reloaded %s", len(apply.Written), len(apply.Unchanged), strings.Join(apply.Reloaded, ", "))
 	}
 	s.syncHTTP3(ctx, jc.Logf)
-	if !apacheMode {
-		// nginx no longer sends the site to its account's Apache (it left
-		// Apache mode or is suspended): its virtual host goes there, and the
-		// Apache reloads without it, or stops with no site left.
-		if err := s.settleApacheInstance(ctx, jc.Logf, user, site, false); err != nil {
-			jc.Logf("warning: %v", err)
-		}
-	} else if v, _ := s.db.GetSetting(ctx, settingApacheInstances); v != "yes" {
+	if v, _ := s.db.GetSetting(ctx, settingApacheInstances); apacheMode && v != "yes" {
 		// nginx sends the site to its account's Apache now: its virtual host
 		// of the shared Apache of 0.8.19 goes too. That Apache keeps running
 		// until every site has moved (apache.migrate), and the rotation has
@@ -1609,24 +1602,44 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 			jc.Logf("removed %s: the shared Apache of 0.8.19 does not serve the site any more", l.apacheConf)
 		}
 	}
-	// Every server in front of the site is sent to the pool it has now: the
-	// ones it had elsewhere go — in the branches' php-fpm, whose OPcache an
-	// account whose Apache opens a pool there could read, and in its
-	// account's own.
-	if live {
-		s.webmailPoolMoved(ctx, jc.Logf, l)
+	// leave takes from the site what served it elsewhere, once every server in
+	// front of it is sent to where it is now: its virtual host in its
+	// account's Apache, when it left Apache mode or is suspended (that Apache
+	// reloads without it, or stops with no site left), and the pools it had —
+	// in the branches' php-fpm, which a site whose account can open its pool
+	// must not share, and in its account's own.
+	leave := func(batch *siteReloads) error {
+		if live {
+			if err := s.webmailPoolMoved(ctx, jc.Logf, l); err != nil {
+				return err
+			}
+			s.customPoolMoved(ctx, jc.Logf, l)
+		}
+		if !apacheMode {
+			if err := s.settleApacheInstance(ctx, jc.Logf, user, site, false); err != nil {
+				jc.Logf("warning: %v", err)
+			}
+		}
+		keep := (*osprofile.PHPLayout)(nil)
+		if own {
+			keep = l.fpm
+			if err := s.dropSharedPools(ctx, jc.Logf, site, batch); err != nil {
+				return err
+			}
+		}
+		if err := s.dropAccountPools(ctx, jc.Logf, user, site.Domain, keep); err != nil {
+			jc.Logf("warning: %v", err)
+		}
+		return nil
 	}
-	if own {
-		if err := s.dropSharedPools(ctx, jc.Logf, site, p.reloads); err != nil {
+	// In a sites.refresh nginx takes the server block at the end, with the
+	// other sites', or keeps the one before (blocksNotTaken). A site in Apache
+	// mode before and after is not sent anywhere else by it; any other may be.
+	leaveLater := p.reloads != nil && (!apacheMode || strings.Contains(prev, "unix:"+s.sharedPoolSocket(site.Domain)+";"))
+	if !leaveLater {
+		if err := leave(p.reloads); err != nil {
 			return s.siteFail(ctx, site, err)
 		}
-	}
-	keep := (*osprofile.PHPLayout)(nil)
-	if own {
-		keep = l.fpm
-	}
-	if err := s.dropAccountPools(ctx, jc.Logf, user, site.Domain, keep); err != nil {
-		jc.Logf("warning: %v", err)
 	}
 	// The configuration in place is this version's: logs in the tree and, in
 	// Apache mode, the account's Apache. A site an older panel set up has
@@ -1658,6 +1671,13 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		if live && !own && (taken || len(staleReload) > 0 || !appeared) {
 			if st, err := s.agent.Service(ctx, l.php.FPMService, "status"); err == nil && st.Status.ActiveState != "active" {
 				return fmt.Errorf("%s is %s after its reload, so the pool of %s is not served (journalctl -u %s; another php-fpm master may still hold %s)", l.php.FPMService, st.Status.ActiveState, site.Domain, l.php.FPMService, l.socket)
+			}
+		}
+		if leaveLater {
+			if cur, err := s.siteBlock(ctx, l.nginxConf); err != nil || cur != conf.nginx {
+				jc.Logf("%s: nginx keeps the server block it had, so what serves the site there stays", site.Domain)
+			} else if err := leave(nil); err != nil {
+				return err
 			}
 		}
 		if len(poolReload) > 0 && s.poolSocketWait > 0 {
@@ -2291,8 +2311,10 @@ func (s *Server) removeSiteConfig(ctx context.Context, jc *jobs.Context, site *s
 		jc.Logf("warning: %v", err)
 	}
 	// Nor is anything sent to its pool in the account's own php-fpm.
+	// One left running would outlive the site under a name the next site of
+	// the domain needs, so the removal does not go on over it.
 	if err := s.dropAccountPools(ctx, jc.Logf, user, site.Domain, nil); err != nil {
-		jc.Logf("warning: %v", err)
+		return err
 	}
 	switch {
 	case tree == treePurged:
