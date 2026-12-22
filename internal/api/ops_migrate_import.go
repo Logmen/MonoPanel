@@ -834,17 +834,18 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 	for _, acc := range accounts {
 		key := acc.Name + "@" + acc.Host
 		a := v.auth[key]
+		account := sqlAccount(acc.Name, acc.Host)
 		var sql string
 		switch {
 		case acc == loader && created[key]:
-			sql = fmt.Sprintf("ALTER USER '%s'@'%s' %s;\n", acc.Name, acc.Host, loaderAuth)
+			sql = fmt.Sprintf("ALTER USER %s %s;\n", account, loaderAuth)
 		case acc == loader:
-			sql = fmt.Sprintf("CREATE USER '%s'@'%s' %s;\n", acc.Name, acc.Host, loaderAuth)
+			sql = fmt.Sprintf("CREATE USER %s %s;\n", account, loaderAuth)
 		case !created[key]:
 			// No IF NOT EXISTS: an account that is not ours is never changed.
-			sql = fmt.Sprintf("CREATE USER '%s'@'%s' %s;\n", acc.Name, acc.Host, a.clause(legacy))
+			sql = fmt.Sprintf("CREATE USER %s %s;\n", account, a.clause(legacy))
 		}
-		grant := fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO '%s'@'%s';\n", grantDB(d.Name), acc.Name, acc.Host)
+		grant := fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO %s;\n", grantDB(d.Name), account)
 		// The plan refused accounts MySQL had; one made since — by hand,
 		// between the plan and this run — fails the CREATE below, and is
 		// not the move's to record.
@@ -854,7 +855,7 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 			if hashed, ok, herr := a.hashedClause(legacy); herr != nil {
 				err = herr
 			} else if ok {
-				if _, err = s.mysqlExec(ctx, fmt.Sprintf("CREATE USER '%s'@'%s' %s;\n", acc.Name, acc.Host, hashed)+grant); err == nil {
+				if _, err = s.mysqlExec(ctx, fmt.Sprintf("CREATE USER %s %s;\n", account, hashed)+grant); err == nil {
 					s.logPolicyBypass(jc, acc.Name, acc.Host)
 				}
 			}
@@ -870,7 +871,7 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 		created[key] = true
 		record(acc.Name, acc.Host, a.effectivePlugin(legacy))
 		if plugin := a.effectivePlugin(legacy); legacy && plugin != "mysql_native_password" {
-			jc.Logf("warning: account %s@%s arrives with a %s hash, which PHP below 7.4 cannot connect with; after the migration: ALTER USER '%s'@'%s' IDENTIFIED WITH mysql_native_password BY '<the password from the site settings>'", acc.Name, acc.Host, plugin, acc.Name, acc.Host)
+			jc.Logf("warning: account %s@%s arrives with a %s hash, which PHP below 7.4 cannot connect with; after the migration: ALTER USER %s IDENTIFIED WITH mysql_native_password BY '<the password from the site settings>'", acc.Name, acc.Host, plugin, account)
 		}
 	}
 	name := ""
@@ -880,7 +881,7 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 		// A database without an account of this host gets one of the panel's
 		// making to load the dump as.
 		name = importAccountPrefix + randomHex(4)
-		if _, err := s.mysqlExec(ctx, fmt.Sprintf("CREATE USER '%s'@'localhost' %s;\nGRANT ALL PRIVILEGES ON %s.* TO '%s'@'localhost';\n", name, loaderAuth, grantDB(d.Name), name)); err != nil {
+		if _, err := s.mysqlExec(ctx, fmt.Sprintf("CREATE USER %[1]s %[2]s;\nGRANT ALL PRIVILEGES ON %[3]s.* TO %[1]s;\n", sqlAccount(name, "localhost"), loaderAuth, grantDB(d.Name))); err != nil {
 			// Its name is made up just now: one MySQL has after the CREATE
 			// ran and the GRANT failed is the move's, and recorded it goes
 			// with mp db rm and the purge — without privileges, mp doctor
@@ -897,12 +898,12 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 	filter, loadErr := s.loadDump(ctx, src, p, d.Name, name)
 	if loader != nil {
 		a := v.auth[loader.Name+"@localhost"]
-		_, err := s.mysqlExec(ctx, fmt.Sprintf("ALTER USER '%s'@'localhost' %s;", loader.Name, a.clause(legacy)))
+		_, err := s.mysqlExec(ctx, fmt.Sprintf("ALTER USER %s %s;", sqlAccount(loader.Name, "localhost"), a.clause(legacy)))
 		if passwordPolicyRefused(err) {
 			if hashed, ok, herr := a.hashedClause(legacy); herr != nil {
 				err = herr
 			} else if ok {
-				if _, err = s.mysqlExec(ctx, fmt.Sprintf("ALTER USER '%s'@'localhost' %s;", loader.Name, hashed)); err == nil {
+				if _, err = s.mysqlExec(ctx, fmt.Sprintf("ALTER USER %s %s;", sqlAccount(loader.Name, "localhost"), hashed)); err == nil {
 					s.logPolicyBypass(jc, loader.Name, "localhost")
 				}
 			}
@@ -957,7 +958,7 @@ func (s *Server) keepImportAccount(ctx context.Context, jc *jobs.Context, row *s
 	}
 	// Recorded (migrateDatabase) since it was made: when the ALTER fails, it
 	// stays on auth_socket for root, and mp db passwd gives it a password.
-	if _, err := s.mysqlExec(ctx, fmt.Sprintf("ALTER USER '%s'@'localhost' %s;", name, a.clause(legacy))); err != nil {
+	if _, err := s.mysqlExec(ctx, fmt.Sprintf("ALTER USER %s %s;", sqlAccount(name, "localhost"), a.clause(legacy))); err != nil {
 		return fmt.Errorf("account %s@localhost that loaded the dump: it still signs in only for root on this server (auth_socket), mp db passwd %s sets its password: %w", name, row.Name, err)
 	}
 	jc.Logf("database %s came without an account of its own here: the account %s@localhost it was loaded as stays its account, with a password nobody knows; set one: mp db passwd %s", row.Name, name, row.Name)
@@ -991,7 +992,7 @@ func (s *Server) loadDump(ctx context.Context, src migrateSource, p migratePaylo
 // mysqlAccountExists tells whether MySQL has the account; false when it
 // cannot tell.
 func (s *Server) mysqlAccountExists(ctx context.Context, name, host string) bool {
-	out, err := s.mysqlExec(context.WithoutCancel(ctx), fmt.Sprintf("SELECT 'account' FROM mysql.user WHERE User = '%s' AND Host = '%s';", sqlEscaper.Replace(name), sqlEscaper.Replace(host)))
+	out, err := s.mysqlExec(context.WithoutCancel(ctx), fmt.Sprintf("SELECT 'account' FROM mysql.user WHERE User = %s AND Host = %s;", sqlString(name), sqlString(host)))
 	return err == nil && strings.TrimSpace(out) == "account"
 }
 

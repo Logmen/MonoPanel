@@ -364,6 +364,7 @@ func TestResticRulesPerPlan(t *testing.T) {
 		{"restore aside", []string{"restore", strings.Repeat("ab", 32), "--target", aside, "--include", "/var/www/alex"}, local, false, aside, false},
 		{"restore in place", []string{"restore", strings.Repeat("ab", 32), "--target", staging, "--include", "/var/www/alex"}, sftp, false, staging, true},
 		{"ls", []string{"ls", "--json", "latest"}, s3, false, "", false},
+		{"find", []string{"find", "--json", "--snapshot", strings.Repeat("ab", 32), "*"}, local, false, "", false},
 		{"snapshots", []string{"snapshots", "--json", "--tag", "monopanel"}, local, false, "", false},
 		{"cat config", []string{"cat", "config"}, sftp, false, "", true},
 		{"init", []string{"init"}, local, false, "", false},

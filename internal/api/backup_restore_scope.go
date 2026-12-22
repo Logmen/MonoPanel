@@ -443,7 +443,7 @@ func (s *Server) loadRestoredDump(ctx context.Context, name, p string) error {
 	if account == "" {
 		return errors.New("the database has no account of its own on localhost to load it as: restore its dump aside and load it with mysql by hand")
 	}
-	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT plugin, HEX(authentication_string) FROM mysql.user WHERE user='%s' AND host='localhost';", account))
+	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT plugin, HEX(authentication_string) FROM mysql.user WHERE user=%s AND host='localhost';", sqlString(account)))
 	if err != nil {
 		return err
 	}
@@ -451,13 +451,14 @@ func (s *Server) loadRestoredDump(ctx context.Context, name, p string) error {
 	if !ok || !mysqlAccountRe.MatchString(plugin) || !hexRe.MatchString(hash) {
 		return fmt.Errorf("the account %s@localhost: its authentication could not be read", account)
 	}
-	if _, err := s.mysqlExec(ctx, fmt.Sprintf("ALTER USER '%s'@'localhost' %s;", account, loaderAuth)); err != nil {
+	user := sqlAccount(account, "localhost")
+	if _, err := s.mysqlExec(ctx, fmt.Sprintf("ALTER USER %s %s;", user, loaderAuth)); err != nil {
 		return err
 	}
 	loadErr := s.streamRestoredDump(ctx, name, account, p)
-	back := fmt.Sprintf("ALTER USER '%s'@'localhost' IDENTIFIED WITH %s AS 0x%s;", account, plugin, hash)
+	back := fmt.Sprintf("ALTER USER %s IDENTIFIED WITH %s AS 0x%s;", user, plugin, hash)
 	if hash == "" {
-		back = fmt.Sprintf("ALTER USER '%s'@'localhost' IDENTIFIED WITH %s;", account, plugin)
+		back = fmt.Sprintf("ALTER USER %s IDENTIFIED WITH %s;", user, plugin)
 	}
 	if _, err := s.mysqlExec(context.WithoutCancel(ctx), back); err != nil {
 		return errors.Join(loadErr, fmt.Errorf("the account %s@localhost did not get its password back and stays on auth_socket: mp db passwd %s sets one (and the site's settings need it): %w", account, name, err))

@@ -29,13 +29,13 @@ func newFakeMySQL(f *siteFixture, answer func(sql string) *agent.ToolResponse) *
 			return nil
 		}
 		m.mu.Lock()
-		m.sql = append(m.sql, req.Stdin)
+		m.sql = append(m.sql, batchSQL(req))
 		answer := m.answer
 		m.mu.Unlock()
 		if answer == nil {
 			return nil
 		}
-		return answer(req.Stdin)
+		return answer(batchSQL(req))
 	}
 	return m
 }
@@ -629,7 +629,7 @@ func TestMigrationRecordsEachAccountAsItIsMade(t *testing.T) {
 				case strings.Contains(req.Stdin, c.fail) && !strings.Contains(req.Stdin, "auth_socket"):
 					has = has || c.ro == made
 					return &agent.ToolResponse{ExitCode: 1, Output: "ERROR 1396 (HY000) at line 1: Operation failed\n"}
-				case has && strings.HasPrefix(req.Stdin, "SELECT 'account' FROM mysql.user WHERE User = 'evil_ro'"):
+				case has && strings.HasPrefix(batchSQL(req), "SELECT 'account' FROM mysql.user WHERE User = 'evil_ro'"):
 					return &agent.ToolResponse{Output: "account\n"}
 				}
 				return nil
@@ -677,12 +677,12 @@ func TestMigrationRecordsEachAccountAsItIsMade(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if rest, ok := strings.CutPrefix(req.Stdin, "CREATE USER '"+importAccountPrefix); ok {
+			if rest, ok := strings.CutPrefix(batchSQL(req), "CREATE USER '"+importAccountPrefix); ok {
 				made, _, _ = strings.Cut(rest, "'")
 				made = importAccountPrefix + made
 				return &agent.ToolResponse{ExitCode: 1, Output: "ERROR 1044 (42000) at line 2: Access denied\n"}
 			}
-			if made != "" && strings.HasPrefix(req.Stdin, "SELECT 'account' FROM mysql.user WHERE User = '"+made+"'") {
+			if made != "" && strings.HasPrefix(batchSQL(req), "SELECT 'account' FROM mysql.user WHERE User = '"+made+"'") {
 				return &agent.ToolResponse{Output: "account\n"}
 			}
 			return nil

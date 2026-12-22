@@ -28,10 +28,7 @@ const (
 	settingDB         = "stack.db"
 )
 
-var (
-	dbSuffixRe = regexp.MustCompile(`^[a-z0-9_]{1,24}$`)
-	sqlEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
-)
+var dbSuffixRe = regexp.MustCompile(`^[a-z0-9_]{1,24}$`)
 
 type dbEngineOutput struct {
 	Body apitypes.DBEngineStatus
@@ -59,9 +56,10 @@ type dbPasswordInput struct {
 	Body apitypes.PasswordRequest
 }
 
-// mysqlExec runs SQL as root over the unix socket (auth_socket) through the agent.
+// mysqlExec runs SQL as root over the unix socket (auth_socket) through the
+// agent, in a session whose sql_mode the panel's literals are written for.
 func (s *Server) mysqlExec(ctx context.Context, sql string) (string, error) {
-	res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "mysql", Args: []string{"--protocol=socket", "--batch", "--skip-column-names"}, Stdin: sql, TimeoutSeconds: 120})
+	res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "mysql", Args: []string{"--protocol=socket", "--batch", "--skip-column-names"}, Stdin: sqlSession + sql, TimeoutSeconds: 120})
 	if err != nil {
 		return "", err
 	}
@@ -73,6 +71,9 @@ func (s *Server) mysqlExec(ctx context.Context, sql string) (string, error) {
 
 // mysqlExecWithPassword is mysqlExec for the one moment root still has a
 // password: the value travels in the environment, not on the command line.
+// The session's sql_mode is not set here: with an expired password the
+// server takes nothing before the ALTER USER, and the only value in these
+// statements is a password of the panel's making, without a backslash.
 func (s *Server) mysqlExecWithPassword(ctx context.Context, password, sql string) (string, error) {
 	res, err := s.agent.Tool(ctx, &agent.ToolRequest{
 		Name: "mysql", Args: []string{"--protocol=socket", "--batch", "--skip-column-names", "--user=root", "--connect-expired-password"},
@@ -97,7 +98,7 @@ func (s *Server) mysqlAdoptTemporaryRoot(ctx context.Context, temporary string) 
 	if err != nil {
 		return err
 	}
-	if _, err := s.mysqlExecWithPassword(ctx, temporary, fmt.Sprintf("ALTER USER 'root'@'localhost' IDENTIFIED BY '%s';", sqlEscaper.Replace(fresh))); err != nil {
+	if _, err := s.mysqlExecWithPassword(ctx, temporary, fmt.Sprintf("ALTER USER 'root'@'localhost' IDENTIFIED BY %s;", sqlString(fresh))); err != nil {
 		return err
 	}
 	if out, err := s.mysqlExecWithPassword(ctx, fresh, "INSTALL PLUGIN auth_socket SONAME 'auth_socket.so';"); err != nil && !strings.Contains(out, "already exists") {
@@ -224,6 +225,7 @@ func (s *Server) createDatabase(ctx context.Context, inst *store.DBInstance, own
 		}
 		plugin = "mysql_native_password"
 	}
+	account := sqlAccount(full, "localhost")
 	// undo drops what this run made: the account after the account step,
 	// the database as well after the database step.
 	undo := func(database bool) {
@@ -232,7 +234,7 @@ func (s *Server) createDatabase(ctx context.Context, inst *store.DBInstance, own
 			sql += fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\n", full)
 		}
 		if !have.account {
-			sql += fmt.Sprintf("DROP USER IF EXISTS '%s'@'localhost';\n", full)
+			sql += fmt.Sprintf("DROP USER IF EXISTS %s;\n", account)
 		}
 		if sql == "" {
 			return
@@ -241,15 +243,14 @@ func (s *Server) createDatabase(ctx context.Context, inst *store.DBInstance, own
 			s.log.Warn("database create: dropping what a failed create made", "database", full, "err", err)
 		}
 	}
-	account := fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED WITH %s BY '%s';\n"+
-		"ALTER USER '%s'@'localhost' IDENTIFIED WITH %s BY '%s';\n",
-		full, plugin, sqlEscaper.Replace(password), full, plugin, sqlEscaper.Replace(password))
-	if _, err := s.mysqlExec(ctx, account); err != nil {
+	users := fmt.Sprintf("CREATE USER IF NOT EXISTS %[1]s IDENTIFIED WITH %[2]s BY %[3]s;\n"+
+		"ALTER USER %[1]s IDENTIFIED WITH %[2]s BY %[3]s;\n", account, plugin, sqlString(password))
+	if _, err := s.mysqlExec(ctx, users); err != nil {
 		undo(false)
 		return nil, "", false, s.mysqlPasswordErr(ctx, err)
 	}
 	database := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;\n"+
-		"GRANT ALL PRIVILEGES ON %s.* TO '%s'@'localhost';\nFLUSH PRIVILEGES;\n", full, grantDB(full), full)
+		"GRANT ALL PRIVILEGES ON %s.* TO %s;\nFLUSH PRIVILEGES;\n", full, grantDB(full), account)
 	if _, err := s.mysqlExec(ctx, database); err != nil {
 		undo(true)
 		return nil, "", false, huma.Error502BadGateway(err.Error())
@@ -282,9 +283,9 @@ type mysqlPresence struct{ schema, account bool }
 // Each one found answers with a line of its own, so an empty answer is
 // "neither".
 func (s *Server) mysqlHas(ctx context.Context, name string) (mysqlPresence, error) {
-	q := sqlEscaper.Replace(name)
-	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT 'schema' FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '%s';\n"+
-		"SELECT 'account' FROM mysql.user WHERE User = '%s' AND Host = 'localhost';\n", q, q))
+	q := sqlString(name)
+	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT 'schema' FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = %s;\n"+
+		"SELECT 'account' FROM mysql.user WHERE User = %s AND Host = 'localhost';\n", q, q))
 	if err != nil {
 		return mysqlPresence{}, err
 	}
@@ -308,11 +309,11 @@ func (s *Server) mysqlHas(ctx context.Context, name string) (mysqlPresence, erro
 func unrecordedInMySQL(name string, have mysqlPresence) error {
 	switch {
 	case have.schema && have.account:
-		return huma.Error409Conflict(fmt.Sprintf("MySQL already has a database and an account %s that the panel has no record of (made outside the panel, or left over): the panel does not take them over; if nobody needs them, an administrator drops them (DROP DATABASE `%s`; DROP USER '%s'@'localhost'), or choose another name", name, name, name))
+		return huma.Error409Conflict(fmt.Sprintf("MySQL already has a database and an account %s that the panel has no record of (made outside the panel, or left over): the panel does not take them over; if nobody needs them, an administrator drops them (DROP DATABASE `%s`; DROP USER %s), or choose another name", name, name, sqlAccount(name, "localhost")))
 	case have.schema:
 		return huma.Error409Conflict(fmt.Sprintf("MySQL already has a database %s that the panel has no record of (made outside the panel, or left over by a failed create): the panel does not take it over; if nobody needs it, an administrator drops it (DROP DATABASE `%s`), or choose another name", name, name))
 	case have.account:
-		return huma.Error409Conflict(fmt.Sprintf("MySQL already has an account %s@localhost that the panel has no record of: the panel does not take it over with a new password; if nobody needs it, an administrator drops it (DROP USER '%s'@'localhost'), or choose another name", name, name))
+		return huma.Error409Conflict(fmt.Sprintf("MySQL already has an account %s@localhost that the panel has no record of: the panel does not take it over with a new password; if nobody needs it, an administrator drops it (DROP USER %s), or choose another name", name, sqlAccount(name, "localhost")))
 	}
 	return nil
 }
@@ -548,7 +549,7 @@ func (s *Server) registerDB() {
 		}
 		sql := fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\n", db.Name)
 		for _, u := range db.Users {
-			sql += fmt.Sprintf("DROP USER IF EXISTS '%s'@'%s';\n", u.Name, u.Host)
+			sql += fmt.Sprintf("DROP USER IF EXISTS %s;\n", sqlAccount(u.Name, u.Host))
 		}
 		sql += "FLUSH PRIVILEGES;\n"
 		if _, err := s.mysqlExec(ctx, sql); err != nil {
@@ -579,7 +580,7 @@ func (s *Server) registerDB() {
 		}
 		sql := ""
 		for _, u := range db.Users {
-			sql += fmt.Sprintf("ALTER USER '%s'@'%s' IDENTIFIED WITH %s BY '%s';\n", u.Name, u.Host, u.AuthPlugin, sqlEscaper.Replace(password))
+			sql += fmt.Sprintf("ALTER USER %s IDENTIFIED WITH %s BY %s;\n", sqlAccount(u.Name, u.Host), u.AuthPlugin, sqlString(password))
 		}
 		if sql == "" {
 			msg := "database " + db.Name + " has no account the panel has a record of: "

@@ -696,3 +696,45 @@ func TestOverlappingPaths(t *testing.T) {
 		t.Errorf("the second include: %q", got)
 	}
 }
+
+// An in-place restore that wrote into a shared folder gives its guest the
+// ACLs back — the agent keeps an entry of the snapshot's only when it knows
+// whose it was —, one beside it, or aside, leaves the folder alone.
+func TestInPlaceRestoreGivesTheGuestsTheirFoldersBack(t *testing.T) {
+	f, _, _, _ := restoreFixture(t)
+	f.userWithPassword("guest", "guest-password-1", 1502)
+	f.call(http.MethodPost, "/users/guest/shares", map[string]any{"site": "a.example.com", "path": "upload"}, http.StatusCreated, nil)
+	folder := "/var/www/alex/data/www/a.example.com/upload"
+	for _, c := range []struct {
+		inPlace bool
+		inc     string
+		again   bool
+	}{
+		{true, "/var/www/alex", true},
+		{true, folder + "/2026/photo.jpg", true},
+		{true, "/var/www/alex/data/www/a.example.com/index.php", false},
+		{true, "/var/www/bob", false},
+		{false, "/var/www/alex", false},
+	} {
+		from := len(f.agent.Calls())
+		var ref apitypes.JobRef
+		f.call(http.MethodPost, "/backups/restore", map[string]any{"target": "local", "snapshot": "latest", "include": []string{c.inc}, "in_place": c.inPlace}, http.StatusAccepted, &ref)
+		job := f.waitJob(ref.JobID)
+		if job.Status != store.JobDone {
+			t.Fatalf("restore of %s: %s %s", c.inc, job.Status, job.Error)
+		}
+		restored, acl := -1, -1
+		for i, call := range f.agent.Calls()[from:] {
+			body := string(call.Body)
+			switch {
+			case strings.Contains(body, `"restore"`) && strings.Contains(body, "restic"):
+				restored = i
+			case strings.Contains(body, `"u:guest:rwx"`) && strings.Contains(body, `"`+folder+`"`):
+				acl = i
+			}
+		}
+		if restored < 0 || (acl > restored) != c.again || strings.Contains(job.Log, "shared folder upload for guest: ACLs and mount restored") != c.again {
+			t.Errorf("restore of %s (in place %v): the restore is call %d, the guest's ACLs call %d\n%s", c.inc, c.inPlace, restored, acl, job.Log)
+		}
+	}
+}

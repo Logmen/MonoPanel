@@ -236,6 +236,10 @@ mp backup restore <snapshot> --target … [--include path…] [--in-place]   # a
                                      # --include takes one path a flag (a path may hold commas; a list "a,/b" in one flag is refused, exit 2);
                                      # a database dump chosen in place by its path is loaded into its database and removed, as with
                                      # --scope db:; the panel's database copy (panel.db) goes aside only
+                                     # owners go by the names of this server, not by the snapshot's numbers: a home's files are the
+                                     # account's (but root's files and the group monopanel-web); a home without its account here is
+                                     # closed as root's until mp user add; ACL entries of a user or a group the snapshot does not name
+                                     # or this server does not have are not brought back
                                      # --in-place into the home of an account or the tree of a site being deleted is refused;
                                      # mp user rm and mp site rm refuse (409) while such a restore is queued or running
 

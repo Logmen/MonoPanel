@@ -839,6 +839,9 @@ func (s *Server) jobBackupRestore(ctx context.Context, jc *jobs.Context) error {
 	if p.What != "" {
 		jc.Logf("%s: %s", p.What, strings.Join(p.Include, ", "))
 	}
+	if p.InPlace {
+		s.reapplyRestoredShares(ctx, jc, p.Include)
+	}
 	if p.InPlace && len(p.Databases) > 0 {
 		jc.Progress(80, "databases")
 		if err := s.restoreDatabases(ctx, jc, p.Databases); err != nil {

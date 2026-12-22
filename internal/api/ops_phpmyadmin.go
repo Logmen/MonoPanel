@@ -687,7 +687,7 @@ func pmaDropSQL(users []string) string {
 	var b strings.Builder
 	for _, u := range users {
 		if phpmyadmin.TempUserRe.MatchString(u) {
-			fmt.Fprintf(&b, "DROP USER IF EXISTS '%s'@'localhost';\n", u)
+			fmt.Fprintf(&b, "DROP USER IF EXISTS %s;\n", sqlAccount(u, "localhost"))
 		}
 	}
 	return b.String()
@@ -753,8 +753,8 @@ func (s *Server) pmaSignon(ctx context.Context, db *store.Database) (*apitypes.P
 	if err != nil {
 		return nil, err
 	}
-	sql := pmaDropSQL(old) + fmt.Sprintf("CREATE USER '%s'@'localhost' IDENTIFIED WITH caching_sha2_password BY '%s' PASSWORD EXPIRE NEVER;\n"+
-		"GRANT ALL PRIVILEGES ON %s.* TO '%s'@'localhost';\n", user, sqlEscaper.Replace(password), grantDB(db.Name), user)
+	sql := pmaDropSQL(old) + fmt.Sprintf("CREATE USER %[1]s IDENTIFIED WITH caching_sha2_password BY %[2]s PASSWORD EXPIRE NEVER;\n"+
+		"GRANT ALL PRIVILEGES ON %[3]s.* TO %[1]s;\n", sqlAccount(user, "localhost"), sqlString(password), grantDB(db.Name))
 	if _, err := s.mysqlExec(ctx, sql); err != nil {
 		s.pmaForget(context.WithoutCancel(ctx), user)
 		return nil, huma.Error502BadGateway(err.Error())
@@ -819,7 +819,7 @@ func (s *Server) pmaForget(ctx context.Context, users ...string) {
 // pmaStrays are the temporary accounts MySQL has: the list may have lost one
 // (a restored panel database, a list that could not be read).
 func (s *Server) pmaStrays(ctx context.Context) ([]string, error) {
-	out, err := s.mysqlExec(ctx, "SELECT user FROM mysql.user WHERE user LIKE '"+phpmyadmin.TempUserPrefix+"%' AND host = 'localhost';")
+	out, err := s.mysqlExec(ctx, "SELECT user FROM mysql.user WHERE user LIKE "+sqlString(phpmyadmin.TempUserPrefix+"%")+" AND host = 'localhost';")
 	if err != nil {
 		return nil, err
 	}

@@ -38,7 +38,7 @@ type roundcubeMySQL struct {
 }
 
 var (
-	rcAccountStmtRe   = regexp.MustCompile(`(?:CREATE USER IF NOT EXISTS|ALTER USER) '([^']+)'@'localhost' IDENTIFIED WITH \w+ BY '((?:[^'\\]|\\.)*)'`)
+	rcAccountStmtRe   = regexp.MustCompile(`(?:CREATE USER IF NOT EXISTS|ALTER USER) '([^']+)'@'localhost' IDENTIFIED WITH \w+ BY '((?:[^'\\]|\\.|'')*)'`)
 	rcAccountQueryRe  = regexp.MustCompile(`FROM mysql\.user WHERE user = '([^']+)'`)
 	rcSchemaVersionRe = regexp.MustCompile(`'roundcube-version', '(\d+)'`)
 )
@@ -61,7 +61,7 @@ func (m *roundcubeMySQL) hook(req agent.ToolRequest) *agent.ToolResponse {
 			return &agent.ToolResponse{ExitCode: 1, Output: "ERROR 1045 (28000): Access denied for user '" + user + "'@'localhost' (using password: YES)"}
 		}
 	}
-	sql := req.Stdin
+	sql := batchSQL(req)
 	m.root = append(m.root, sql)
 	switch {
 	case strings.Contains(sql, "FROM information_schema.tables WHERE table_schema"):
@@ -84,7 +84,7 @@ func (m *roundcubeMySQL) hook(req agent.ToolRequest) *agent.ToolResponse {
 		}
 	}
 	for _, st := range rcAccountStmtRe.FindAllStringSubmatch(sql, -1) {
-		m.accounts[st[1]] = strings.NewReplacer(`\\`, `\`, `\'`, `'`).Replace(st[2])
+		m.accounts[st[1]] = sqlUnquote(st[2])
 	}
 	return &agent.ToolResponse{}
 }

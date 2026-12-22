@@ -402,7 +402,8 @@ func (s *Server) planResticRestore(plan *toolPlan) (*toolPlan, error) {
 type inPlaceKind int
 
 const (
-	// the accounts' homes: owners and modes as the snapshot has them
+	// the accounts' homes: modes as the snapshot has them, owners by whose
+	// home it is and by name (restore_owners.go)
 	inPlaceHomes inPlaceKind = iota
 	// the panel's configuration: root's, no symlinks, and every file passes
 	// the content checks of config/apply (confcheck) — daemons that run as
@@ -492,6 +493,10 @@ func (s *Server) restoreAside(ctx context.Context, run toolRun, snap, target str
 			return 0, err
 		}
 	}
+	names, err := s.ownerNamesOf(ctx, run, id, out)
+	if err != nil {
+		return 0, err
+	}
 	args := []string{"restore", id, "--target", target}
 	for _, inc := range includes {
 		args = append(args, "--include", inc)
@@ -501,8 +506,9 @@ func (s *Server) restoreAside(ctx context.Context, run toolRun, snap, target str
 		return code, err
 	}
 	// What is taken from there "by hand" must not be a set-user-ID root
-	// binary or a device node of the API's making: the same as in place.
-	m := &restoreMerge{s: s, ctx: ctx, out: out, aside: true}
+	// binary or a device node of the API's making, nor belong to whoever has
+	// a number of the snapshot's now: the same as in place.
+	m := &restoreMerge{s: s, ctx: ctx, out: out, aside: true, names: names}
 	if err := m.sanitize(target); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return code, err
 	}
@@ -727,6 +733,10 @@ func (s *Server) restoreInPlace(ctx context.Context, run toolRun, snap string, i
 	if err != nil || code != 0 {
 		return code, err
 	}
+	names, err := s.ownerNamesOf(ctx, run, id, out)
+	if err != nil {
+		return 0, err
+	}
 	// No shared folder is bound while the snapshot lies staged, from the
 	// first restic run to the end of the merge, nor unbound (shareMu): the
 	// staging is the agent's alone, and a bind takes only a folder of an
@@ -749,14 +759,14 @@ func (s *Server) restoreInPlace(ctx context.Context, run toolRun, snap string, i
 	if err := checkStagesSpace(stages); err != nil {
 		return 0, err
 	}
-	return s.stageAndMerge(ctx, run, stages, id, out, g)
+	return s.stageAndMerge(ctx, run, stages, id, names, out, g)
 }
 
 // stageAndMerge has restic restore the vetted snapshot id into each stage's
 // directory (root's alone) and, once all of them are there, makes what came
-// out safe and moves it into place, under the share guard g the caller
-// holds.
-func (s *Server) stageAndMerge(ctx context.Context, run toolRun, stages []*inPlaceStage, id string, out io.Writer, g *shareGuard) (int, error) {
+// out safe, gives it owners of this server by the snapshot's names, and moves
+// it into place, under the share guard g the caller holds.
+func (s *Server) stageAndMerge(ctx context.Context, run toolRun, stages []*inPlaceStage, id string, names *ownerNames, out io.Writer, g *shareGuard) (int, error) {
 	var includes []string
 	for _, st := range stages {
 		args := []string{"restore", id, "--target", st.dir}
@@ -769,7 +779,7 @@ func (s *Server) stageAndMerge(ctx context.Context, run toolRun, stages []*inPla
 		}
 		includes = append(includes, st.includes...)
 	}
-	m := &restoreMerge{s: s, ctx: ctx, out: out, guard: g}
+	m := &restoreMerge{s: s, ctx: ctx, out: out, guard: g, names: names}
 	for _, st := range stages {
 		if err := m.sanitize(st.dir); err != nil {
 			return 0, err

@@ -624,9 +624,10 @@ func (s *Server) resticRules(bin string, args []string, repo string) (*resticAcc
 		}
 		acc.target = args[i+1]
 	case "ls", "snapshots", "cat", "init", "forget":
-	case "version":
-		// the agent's own test of the sandbox (selfTestRestic), which the
-		// policy never takes from the API
+	case "find", "version":
+		// the agent's own question about a snapshot's owners
+		// (snapshotOwners) and its test of the sandbox (selfTestRestic),
+		// which the policy never takes from the API
 	default:
 		return nil, notAllowed("restic "+args[0]+" in the sandbox", "not a command the panel runs")
 	}

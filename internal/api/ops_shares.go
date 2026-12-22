@@ -753,11 +753,32 @@ func (s *Server) reapplyShareACLs(ctx context.Context, jc *jobs.Context, siteID 
 		return
 	}
 	for _, sh := range shares {
-		if _, err := s.applyShare(ctx, sh); err != nil {
-			jc.Logf("warning: shared folder %s for %s: %v", sh.Path, sh.Login, err)
-			continue
+		s.reapplyShare(ctx, jc, sh)
+	}
+}
+
+func (s *Server) reapplyShare(ctx context.Context, jc *jobs.Context, sh *store.Share) {
+	if _, err := s.applyShare(ctx, sh); err != nil {
+		jc.Logf("warning: shared folder %s for %s: %v", sh.Path, sh.Login, err)
+		return
+	}
+	jc.Logf("shared folder %s for %s: ACLs and mount restored", sh.Path, sh.Login)
+}
+
+// reapplyRestoredShares gives the guests of the shared folders an in-place
+// restore wrote into their ACLs back: the snapshot may be older than the
+// share, and it knows a guest by a number alone, which the agent drops when
+// nothing in the snapshot says whose it was.
+func (s *Server) reapplyRestoredShares(ctx context.Context, jc *jobs.Context, restored []string) {
+	shares, err := s.db.ListShares(ctx, 0)
+	if err != nil {
+		jc.Logf("warning: shared folders: %v", err)
+		return
+	}
+	for _, sh := range shares {
+		if pl, err := s.sharePlace(ctx, sh); err == nil && overlapping(restored, pl.target) != "" {
+			s.reapplyShare(ctx, jc, sh)
 		}
-		jc.Logf("shared folder %s for %s: ACLs and mount restored", sh.Path, sh.Login)
 	}
 }
 

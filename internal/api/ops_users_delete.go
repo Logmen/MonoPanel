@@ -194,7 +194,7 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 	for _, db := range dbs {
 		sql := fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\n", db.Name)
 		for _, a := range db.Users {
-			sql += fmt.Sprintf("DROP USER IF EXISTS '%s'@'%s';\n", a.Name, a.Host)
+			sql += fmt.Sprintf("DROP USER IF EXISTS %s;\n", sqlAccount(a.Name, a.Host))
 		}
 		sql += "FLUSH PRIVILEGES;\n"
 		if _, err := s.mysqlExec(ctx, sql); err != nil {

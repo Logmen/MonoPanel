@@ -72,20 +72,17 @@ func (s *Server) refreshLiteralGrants(ctx context.Context) {
 		return
 	}
 	var b strings.Builder
-	// The literals below escape with backslashes: whatever sql_mode the
-	// administrator set globally, this session reads them so.
-	b.WriteString("SET SESSION sql_mode = 'NO_ENGINE_SUBSTITUTION';\n")
 	keys := make([]string, 0, len(rows))
 	for _, r := range rows {
-		keys = append(keys, fmt.Sprintf("('%s','%s','%s')", sqlEscaper.Replace(r.host), sqlEscaper.Replace(r.user), sqlEscaper.Replace(r.raw)))
+		keys = append(keys, fmt.Sprintf("(%s,%s,%s)", sqlString(r.host), sqlString(r.user), sqlString(r.raw)))
 	}
 	fmt.Fprintf(&b, "SELECT COUNT(*) FROM mysql.db WHERE (Host, User, Db) IN (%s);\n", strings.Join(keys, ", "))
 	for _, r := range rows {
-		where := fmt.Sprintf("Host = '%s' AND User = '%s' AND Db = '%s'", sqlEscaper.Replace(r.host), sqlEscaper.Replace(r.user), sqlEscaper.Replace(r.raw))
+		where := fmt.Sprintf("Host = %s AND User = %s AND Db = %s", sqlString(r.host), sqlString(r.user), sqlString(r.raw))
 		// IGNORE: where the escaped row is there already, the pattern row
 		// stays as it is and the DELETE takes it; otherwise it is renamed
 		// and the DELETE finds nothing.
-		fmt.Fprintf(&b, "UPDATE IGNORE mysql.db SET Db = '%s' WHERE %s;\n", sqlEscaper.Replace(grantRowEscaper.Replace(r.raw)), where)
+		fmt.Fprintf(&b, "UPDATE IGNORE mysql.db SET Db = %s WHERE %s;\n", sqlString(grantRowEscaper.Replace(r.raw)), where)
 		fmt.Fprintf(&b, "DELETE FROM mysql.db WHERE %s;\n", where)
 	}
 	b.WriteString("FLUSH PRIVILEGES;\n")

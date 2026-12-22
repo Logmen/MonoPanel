@@ -23,7 +23,7 @@ type grantsMySQL struct {
 }
 
 var (
-	grantsLit    = `'((?:[^'\\]|\\.)*)'`
+	grantsLit    = `'((?:[^'\\]|\\.|'')*)'`
 	grantsWhere  = `Host = ` + grantsLit + ` AND User = ` + grantsLit + ` AND Db = ` + grantsLit
 	grantsUpdate = regexp.MustCompile(`^UPDATE IGNORE mysql\.db SET Db = ` + grantsLit + ` WHERE ` + grantsWhere + `;$`)
 	grantsDelete = regexp.MustCompile(`^DELETE FROM mysql\.db WHERE ` + grantsWhere + `;$`)
@@ -31,7 +31,7 @@ var (
 	grantsTuple  = regexp.MustCompile(`\(` + grantsLit + `,` + grantsLit + `,` + grantsLit + `\)`)
 )
 
-func sqlUnquote(s string) string { return strings.NewReplacer(`\\`, `\`, `\'`, `'`).Replace(s) }
+func sqlUnquote(s string) string { return strings.NewReplacer(`\\`, `\`, `''`, `'`).Replace(s) }
 
 func (m *grantsMySQL) hook(req agent.ToolRequest) *agent.ToolResponse {
 	if req.Name != "mysql" {
@@ -46,7 +46,7 @@ func (m *grantsMySQL) hook(req agent.ToolRequest) *agent.ToolResponse {
 	var out []string
 	for _, line := range strings.Split(strings.TrimSpace(req.Stdin), "\n") {
 		switch {
-		case line == "FLUSH PRIVILEGES;", line == "SET SESSION sql_mode = 'NO_ENGINE_SUBSTITUTION';":
+		case line == "FLUSH PRIVILEGES;", line+"\n" == sqlSession:
 		case grantsCount.MatchString(line):
 			n := 0
 			for _, t := range grantsTuple.FindAllStringSubmatch(grantsCount.FindStringSubmatch(line)[1], -1) {

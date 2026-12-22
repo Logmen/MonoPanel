@@ -427,6 +427,7 @@ func TestToolPolicyRefusesTheRest(t *testing.T) {
 		{"restic ls a relative path", withEnv(tc(modeTool, "restic", "ls", "--json", "abcdef01", "var/www"), repo...)},
 		{"restic ls a dirty path", withEnv(tc(modeTool, "restic", "ls", "--json", "abcdef01", "/var/www/../etc"), repo...)},
 		{"restic ls snapshot:subfolder", withEnv(tc(modeTool, "restic", "ls", "--json", "abcdef01:/etc", "/"), repo...)},
+		{"restic find", withEnv(tc(modeTool, "restic", "find", "--json", "--snapshot", "abcdef01", "*"), repo...)},
 		{"restic dump", withEnv(tc(modeTool, "restic", "dump", "abcdef01", "/etc/shadow"), repo...)},
 		{"restic backup root", withEnv(tc(modeTool, "restic", "backup", "--json", "--tag", "monopanel", "--tag", "scope=server", www, "/root"), repo...)},
 		{"restic backup data", withEnv(tc(modeTool, "restic", "backup", "--json", "--tag", "monopanel", "--tag", "scope=server", data), repo...)},

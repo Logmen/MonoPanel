@@ -43,6 +43,7 @@ var privilegedGroups = map[string]bool{
 // unix users, and tests cannot make those.
 var (
 	lookupAccount = user.Lookup
+	lookupGroup   = user.LookupGroup
 	accountGroups = func(u *user.User) ([]string, error) {
 		ids, err := u.GroupIds()
 		if err != nil {

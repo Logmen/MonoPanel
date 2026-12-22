@@ -419,17 +419,17 @@ func (s *Server) registerDBAccounts() {
 // sites on PHP below 7.4 once the server has it on, caching_sha2_password
 // otherwise — which mp db passwd then gives a password with.
 func (s *Server) adoptableAccount(ctx context.Context, inst *store.DBInstance, db *store.Database, all []*store.Database, user, host string) (string, error) {
-	u, h := sqlEscaper.Replace(user), sqlEscaper.Replace(host)
-	grantee := sqlEscaper.Replace("'" + user + "'@'" + host + "'")
-	where := fmt.Sprintf("User = '%s' AND Host = '%s'", u, h)
+	u, h := sqlString(user), sqlString(host)
+	grantee := sqlString("'" + user + "'@'" + host + "'") // as information_schema spells it
+	where := fmt.Sprintf("User = %s AND Host = %s", u, h)
 	sql := fmt.Sprintf("SELECT 'plugin', plugin FROM mysql.user WHERE %[1]s;\n"+
-		"SELECT 'global', PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = '%[2]s' AND PRIVILEGE_TYPE <> 'USAGE';\n"+
-		"SELECT 'global', PRIV FROM mysql.global_grants WHERE USER = '%[3]s' AND HOST = '%[4]s';\n"+
+		"SELECT 'global', PRIVILEGE_TYPE FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = %[2]s AND PRIVILEGE_TYPE <> 'USAGE';\n"+
+		"SELECT 'global', PRIV FROM mysql.global_grants WHERE USER = %[3]s AND HOST = %[4]s;\n"+
 		"SELECT 'db', Db FROM mysql.db WHERE %[1]s;\n"+
 		"SELECT 'db', Db FROM mysql.tables_priv WHERE %[1]s;\n"+
 		"SELECT 'db', Db FROM mysql.columns_priv WHERE %[1]s;\n"+
 		"SELECT 'db', Db FROM mysql.procs_priv WHERE %[1]s;\n"+
-		"SELECT 'role', CONCAT(FROM_USER, '@', FROM_HOST) FROM mysql.role_edges WHERE TO_USER = '%[3]s' AND TO_HOST = '%[4]s';\n"+
+		"SELECT 'role', CONCAT(FROM_USER, '@', FROM_HOST) FROM mysql.role_edges WHERE TO_USER = %[3]s AND TO_HOST = %[4]s;\n"+
 		"SELECT 'proxy', CONCAT(Proxied_user, '@', Proxied_host) FROM mysql.proxies_priv WHERE %[1]s;\n",
 		where, grantee, u, h)
 	out, err := s.mysqlExec(ctx, sql)

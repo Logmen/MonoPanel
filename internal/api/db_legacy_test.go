@@ -39,7 +39,7 @@ func TestDBTuneKeepsNativePasswordWhileAccountsUseIt(t *testing.T) {
 		count, countFails = c, fails
 	}
 	f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
-		if req.Name != "mysql" || req.Stdin != nativePasswordUsers {
+		if req.Name != "mysql" || batchSQL(req) != nativePasswordUsers {
 			return nil
 		}
 		mu.Lock()

@@ -886,7 +886,7 @@ func (s *Server) webmailDatabase(ctx context.Context, jc *jobs.Context, owner *s
 		jc.Logf("database %s already holds the Roundcube schema (%d): its data stays as it is", name, version)
 	}
 
-	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT COUNT(*) FROM mysql.user WHERE user = '%s' AND host = 'localhost';", sqlEscaper.Replace(name)))
+	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT COUNT(*) FROM mysql.user WHERE user = %s AND host = 'localhost';", sqlString(name)))
 	if err != nil {
 		return nil, err
 	}
@@ -904,7 +904,7 @@ func (s *Server) webmailDatabase(ctx context.Context, jc *jobs.Context, owner *s
 		if works {
 			jc.Logf("account %s keeps its password", name)
 		} else {
-			db.account = fmt.Sprintf("ALTER USER '%s'@'localhost' IDENTIFIED WITH caching_sha2_password BY '%s';\n", name, sqlEscaper.Replace(db.password))
+			db.account = fmt.Sprintf("ALTER USER %s IDENTIFIED WITH caching_sha2_password BY %s;\n", sqlAccount(name, "localhost"), sqlString(db.password))
 			jc.Logf("account %s does not take the password config.inc.php names: it is set back to that one", name)
 		}
 		return db, nil
@@ -912,9 +912,8 @@ func (s *Server) webmailDatabase(ctx context.Context, jc *jobs.Context, owner *s
 	if db.password, err = auth.NewPassword(20); err != nil {
 		return nil, err
 	}
-	db.account = fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'localhost' IDENTIFIED WITH caching_sha2_password BY '%s';\n"+
-		"ALTER USER '%s'@'localhost' IDENTIFIED WITH caching_sha2_password BY '%s';\n",
-		name, sqlEscaper.Replace(db.password), name, sqlEscaper.Replace(db.password))
+	db.account = fmt.Sprintf("CREATE USER IF NOT EXISTS %[1]s IDENTIFIED WITH caching_sha2_password BY %[2]s;\n"+
+		"ALTER USER %[1]s IDENTIFIED WITH caching_sha2_password BY %[2]s;\n", sqlAccount(name, "localhost"), sqlString(db.password))
 	if exists {
 		jc.Logf("account %s gets a new password: there is no configuration to keep its password from", name)
 	} else {
@@ -928,7 +927,7 @@ func (s *Server) webmailDatabase(ctx context.Context, jc *jobs.Context, owner *s
 // and an error for tables without that version — an interrupted load or
 // somebody else's data, which neither the initial schema nor an update fits.
 func (s *Server) roundcubeSchemaVersion(ctx context.Context, name string) (int64, error) {
-	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT table_name FROM information_schema.tables WHERE table_schema = '%s';", sqlEscaper.Replace(name)))
+	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT table_name FROM information_schema.tables WHERE table_schema = %s;", sqlString(name)))
 	if err != nil {
 		return 0, err
 	}
@@ -970,7 +969,7 @@ func (s *Server) mysqlSignsIn(ctx context.Context, user, password string) (bool,
 // webmailAccount applies the planned account change with the grant, and
 // records the account next to the database for the owner's list.
 func (s *Server) webmailAccount(ctx context.Context, owner *store.User, db *webmailDB) error {
-	sql := db.account + fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO '%s'@'localhost';\nFLUSH PRIVILEGES;\n", grantDB(db.name), db.name)
+	sql := db.account + fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO %s;\nFLUSH PRIVILEGES;\n", grantDB(db.name), sqlAccount(db.name, "localhost"))
 	if _, err := s.mysqlExec(ctx, sql); err != nil {
 		return err
 	}

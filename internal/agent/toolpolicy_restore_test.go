@@ -183,13 +183,13 @@ func TestRestoreInPlaceFlow(t *testing.T) {
 	}
 	var out bytes.Buffer
 	stages := []*inPlaceStage{{dir: staging, includes: []string{home}, fd: -1}}
-	if code, err := s.stageAndMerge(ctx, restic(1), stages, "1a2b3c4d", &out, nil); err != nil || code != 1 {
+	if code, err := s.stageAndMerge(ctx, restic(1), stages, "1a2b3c4d", nil, &out, nil); err != nil || code != 1 {
 		t.Fatalf("a failed restic: %d %v", code, err)
 	}
 	if _, err := os.Stat(filepath.Join(home, "data")); err == nil {
 		t.Fatal("a failed restore must not be moved into place")
 	}
-	code, err := s.stageAndMerge(ctx, restic(0), stages, "1a2b3c4d", &out, nil)
+	code, err := s.stageAndMerge(ctx, restic(0), stages, "1a2b3c4d", nil, &out, nil)
 	if err != nil || code != 0 {
 		t.Fatalf("restore: %d %v %s", code, err, out.String())
 	}
@@ -214,9 +214,15 @@ func lsOutput(nodes ...[3]string) string {
 	return b.String()
 }
 
-// fakeRestic answers ls with listing and records the other calls.
+// fakeRestic answers ls with listing and records the other calls, but for
+// the question about the owners' names, which it has no answer to
+// (TestRestoreGivesFilesOwnersOfThisServer has one that does).
 func fakeRestic(listing string, calls *[][]string, restore func(args []string)) toolRun {
 	return func(args []string, stdout io.Writer) (int, error) {
+		if args[0] == "find" {
+			io.WriteString(stdout, "[]\n")
+			return 0, nil
+		}
 		*calls = append(*calls, args)
 		if args[0] == "ls" {
 			io.WriteString(stdout, listing)

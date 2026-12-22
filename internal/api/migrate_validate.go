@@ -1114,14 +1114,6 @@ func (a dbAuth) effectivePlugin(legacy bool) string {
 	return "caching_sha2_password"
 }
 
-// sqlLiteralEscaper quotes a value of the source inside '…' of a statement
-// run as root. A quote is doubled, not backslashed: with NO_BACKSLASH_ESCAPES
-// in the server's sql_mode (mp db config set sql_mode=…) \' ends the string
-// and the rest of the password would run as SQL. A backslash is still
-// doubled for the default mode; under that sql_mode the value then differs
-// from the source's, which costs a password, not the server.
-var sqlLiteralEscaper = strings.NewReplacer(`\`, `\\`, `'`, `''`)
-
 // clause renders the IDENTIFIED part of the statement the import runs. The
 // name and host are vetted separately; a stored caching_sha2_password hash
 // travels as a hex literal, so no byte of its binary salt can end the string.
@@ -1129,9 +1121,9 @@ func (a dbAuth) clause(legacy bool) string {
 	var c string
 	switch {
 	case a.plain != "":
-		c = fmt.Sprintf("IDENTIFIED WITH %s BY '%s'", a.effectivePlugin(legacy), sqlLiteralEscaper.Replace(a.plain))
+		c = fmt.Sprintf("IDENTIFIED WITH %s BY %s", a.effectivePlugin(legacy), sqlString(a.plain))
 	case a.plugin == "mysql_native_password":
-		c = fmt.Sprintf("IDENTIFIED WITH mysql_native_password AS '%s'", a.hash)
+		c = fmt.Sprintf("IDENTIFIED WITH mysql_native_password AS %s", sqlString(string(a.hash)))
 	default:
 		c = fmt.Sprintf("IDENTIFIED WITH caching_sha2_password AS 0x%X", a.hash)
 	}
@@ -1151,7 +1143,7 @@ func (a dbAuth) hashedClause(legacy bool) (string, bool, error) {
 	}
 	var c string
 	if a.effectivePlugin(legacy) == "mysql_native_password" {
-		c = fmt.Sprintf("IDENTIFIED WITH mysql_native_password AS '%s'", mysqlNativeHash(a.plain))
+		c = fmt.Sprintf("IDENTIFIED WITH mysql_native_password AS %s", sqlString(mysqlNativeHash(a.plain)))
 	} else {
 		h, err := mysqlCachingSHA2Hash(a.plain)
 		if err != nil {

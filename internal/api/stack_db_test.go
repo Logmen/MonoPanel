@@ -140,7 +140,7 @@ func TestDBReinstallRecordFollowsTheConfigFile(t *testing.T) {
 		if req.Name != "mysql" {
 			return nil
 		}
-		if req.Stdin == nativePasswordUsers {
+		if batchSQL(req) == nativePasswordUsers {
 			return &agent.ToolResponse{Output: "0\n"}
 		}
 		return &agent.ToolResponse{Output: "8.4.11-11\n"}
@@ -197,7 +197,7 @@ func TestDBReinstallKeepsNativePasswordForItsAccounts(t *testing.T) {
 		if req.Name != "mysql" {
 			return nil
 		}
-		if req.Stdin == nativePasswordUsers {
+		if batchSQL(req) == nativePasswordUsers {
 			return &agent.ToolResponse{Output: "0\n"}
 		}
 		return &agent.ToolResponse{Output: "8.4.11-11\n"}

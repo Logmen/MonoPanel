@@ -90,14 +90,15 @@ func sourceMySQLError(client string) error {
 }
 
 // query runs SQL through the old server's client and returns rows of
-// tab-separated fields.
+// tab-separated fields. The session's sql_mode is set there as here: the
+// old server's own is anybody's guess.
 func (f *foreignSource) query(ctx context.Context, sql string) ([][]string, error) {
 	if f.mysql == "" {
 		if err := f.findMySQL(ctx); err != nil {
 			return nil, err
 		}
 	}
-	out, _, err := f.conn.exec(ctx, f.mysql+" -N -B --raw -e "+shq(sql))
+	out, _, err := f.conn.exec(ctx, f.mysql+" -N -B --raw -e "+shq(sqlSession+sql))
 	if err != nil {
 		return nil, fmt.Errorf("mysql: %w", err)
 	}
@@ -115,7 +116,7 @@ func (f *foreignSource) query(ctx context.Context, sql string) ([][]string, erro
 // size read from information_schema.
 func (f *foreignSource) databaseRow(ctx context.Context, name string) (*store.Database, error) {
 	d := &store.Database{Name: name, Charset: "utf8mb4"}
-	rows, err := f.query(ctx, fmt.Sprintf("SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='%s'", sqlEscaper.Replace(name)))
+	rows, err := f.query(ctx, fmt.Sprintf("SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=%s", sqlString(name)))
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +126,7 @@ func (f *foreignSource) databaseRow(ctx context.Context, name string) (*store.Da
 	if len(rows[0]) == 2 {
 		d.Charset, d.Collation = rows[0][0], rows[0][1]
 	}
-	if rows, err := f.query(ctx, fmt.Sprintf("SELECT COALESCE(SUM(data_length+index_length),0) FROM information_schema.TABLES WHERE table_schema='%s'", sqlEscaper.Replace(name))); err == nil && len(rows) == 1 {
+	if rows, err := f.query(ctx, fmt.Sprintf("SELECT COALESCE(SUM(data_length+index_length),0) FROM information_schema.TABLES WHERE table_schema=%s", sqlString(name))); err == nil && len(rows) == 1 {
 		d.SizeBytes, _ = strconv.ParseInt(rows[0][0], 10, 64)
 	}
 	return d, nil
@@ -133,7 +134,7 @@ func (f *foreignSource) databaseRow(ctx context.Context, name string) (*store.Da
 
 // dbAccounts lists 'user'@'host' pairs of one login on the old server.
 func (f *foreignSource) dbAccounts(ctx context.Context, login string) ([]*store.DBUser, error) {
-	rows, err := f.query(ctx, fmt.Sprintf("SELECT host, plugin FROM mysql.user WHERE user='%s' ORDER BY host", sqlEscaper.Replace(login)))
+	rows, err := f.query(ctx, fmt.Sprintf("SELECT host, plugin FROM mysql.user WHERE user=%s ORDER BY host", sqlString(login)))
 	if err != nil {
 		return nil, err
 	}
@@ -156,9 +157,9 @@ func (f *foreignSource) dbAccounts(ctx context.Context, login string) ([]*store.
 // statement is built from it instead — that works on any server.
 func (f *foreignSource) createUser(ctx context.Context, acc *store.DBUser, plain string) string {
 	if plain != "" {
-		return fmt.Sprintf("CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY '%s'", acc.Name, acc.Host, sqlEscaper.Replace(plain))
+		return fmt.Sprintf("CREATE USER IF NOT EXISTS %s IDENTIFIED BY %s", sqlAccount(acc.Name, acc.Host), sqlString(plain))
 	}
-	show := fmt.Sprintf("SHOW CREATE USER '%s'@'%s'", acc.Name, acc.Host)
+	show := "SHOW CREATE USER " + sqlAccount(acc.Name, acc.Host)
 	rows, err := f.query(ctx, "SET SESSION print_identified_with_as_hex = ON; "+show)
 	if err != nil {
 		rows, err = f.query(ctx, show)
@@ -301,7 +302,7 @@ func (f *foreignSource) settleDocRoots(ctx context.Context, jc *jobs.Context, u 
 	}
 	for _, d := range dbs {
 		table := "`" + strings.ReplaceAll(d.Name, "`", "``") + "`.b_lang"
-		out, err := f.s.mysqlExec(ctx, "SELECT LID, DOC_ROOT FROM "+table+" WHERE DOC_ROOT LIKE '"+bitrixHome+"%';")
+		out, err := f.s.mysqlExec(ctx, "SELECT LID, DOC_ROOT FROM "+table+" WHERE DOC_ROOT LIKE "+sqlString(bitrixHome+"%")+";")
 		if err != nil {
 			continue
 		}
@@ -314,7 +315,7 @@ func (f *foreignSource) settleDocRoots(ctx context.Context, jc *jobs.Context, u 
 			if to == root {
 				continue
 			}
-			sql := fmt.Sprintf("UPDATE %s SET DOC_ROOT='%s' WHERE LID='%s' AND DOC_ROOT='%s';", table, sqlLiteralEscaper.Replace(to), lid, sqlLiteralEscaper.Replace(root))
+			sql := fmt.Sprintf("UPDATE %s SET DOC_ROOT=%s WHERE LID=%s AND DOC_ROOT=%s;", table, sqlString(to), sqlString(lid), sqlString(root))
 			if _, err := f.s.mysqlExec(ctx, sql); err != nil {
 				jc.Logf("warning: database %s: b_lang.DOC_ROOT of site %s stays %s: %v", d.Name, lid, shown(root), err)
 				continue

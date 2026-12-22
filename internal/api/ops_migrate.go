@@ -391,7 +391,7 @@ func (s *Server) registerMigrateSource() {
 // of the mysql client mangles; since 8.0.17 the server prints such hashes
 // as a hex literal when asked, and that survives any transport.
 func (s *Server) showCreateUser(ctx context.Context, name, host string) (string, error) {
-	show := fmt.Sprintf("SHOW CREATE USER '%s'@'%s';", name, host)
+	show := "SHOW CREATE USER " + sqlAccount(name, host) + ";"
 	out, err := s.mysqlExec(ctx, "SET SESSION print_identified_with_as_hex = ON;\n"+show)
 	if err != nil {
 		// A server without the variable: plain text, fine for the

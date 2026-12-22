@@ -36,9 +36,14 @@ type restoreMerge struct {
 	// svcUID and svcGID are the service user's, the owner of what is
 	// restored into the data directory (looked up by sanitize).
 	svcUID, svcGID int
-	// aside is a restore aside: the tree stays where restic put it, and only
-	// what is unsafe anywhere is taken out of it (sanitize).
+	// aside is a restore aside: the tree stays where restic put it, with
+	// owners of this server, and only what is unsafe anywhere is taken out
+	// of it (sanitize).
 	aside bool
+	// names are the snapshot's for the numbers of its owners, nil when they
+	// could not be read; owners finds who they are here (sanitize makes it).
+	names  *ownerNames
+	owners *restoreOwners
 	// guard holds the shared folders' mount points while the merge runs —
 	// an in-place restore holds it from its first restic run on: the way
 	// to one keeps its own owner and mode, nothing but a directory stands
@@ -102,16 +107,20 @@ func (m *restoreMerge) fail(p string, err error) {
 
 // sanitize makes the staged tree what may be written over the system: no
 // device nodes, FIFOs or sockets, no set-user-ID or set-group-ID file, no
-// file capabilities; below the configuration directory nothing but root's
-// files and directories, writable by root alone, that pass the content checks
-// of config/apply; below the data directory the service user's. The staging
-// directory is root's and 0700, so nothing else reaches the tree while this
-// runs.
+// file capabilities; in the homes owners of this server, whatever numbers
+// the snapshot has (restore_owners.go); below the configuration directory
+// nothing but root's files and directories, writable by root alone, that pass
+// the content checks of config/apply; below the data directory the service
+// user's. The staging directory is root's and 0700, so nothing else reaches
+// the tree while this runs.
 func (m *restoreMerge) sanitize(staging string) error {
 	m.svcUID, m.svcGID = -1, -1
 	if u, err := lookupAccount(m.s.cfg.ServiceUser); err == nil {
 		m.svcUID, _ = strconv.Atoi(u.Uid)
 		m.svcGID, _ = strconv.Atoi(u.Gid)
+	}
+	if m.owners == nil {
+		m.owners = newRestoreOwners(m.s, m.names)
 	}
 	return filepath.WalkDir(staging, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -165,18 +174,31 @@ func (m *restoreMerge) sanitize(staging string) error {
 				return err
 			}
 		}
+		if m.aside {
+			return m.settle(staging, p, dst, st)
+		}
 		if !inRoot {
 			return nil // a directory on the way to an include: not moved
 		}
+		if root.kind == inPlaceHomes {
+			return m.settle(staging, p, dst, st)
+		}
+		first, again := m.owners.again(st, root.dir, dst)
+		if again && first.area != root.dir {
+			return m.linkedElsewhere(p, dst, first)
+		}
 		switch root.kind {
 		case inPlaceConfig:
-			return m.sanitizeConfig(p, dst, st)
+			return m.sanitizeConfig(staging, p, dst, st, again)
 		case inPlaceData:
 			if m.svcUID < 0 {
 				return fmt.Errorf("the service user %s is unknown: %s cannot be handed to it", m.s.cfg.ServiceUser, dst)
 			}
 			if err := os.Lchown(p, m.svcUID, m.svcGID); err != nil {
 				return err
+			}
+			if !again {
+				return m.settleACLs(p, m.owners.home(staging, dst), st)
 			}
 		}
 		return nil
@@ -187,13 +209,15 @@ func (m *restoreMerge) sanitize(staging string) error {
 // in root's group or the service group, writable by root alone, and puts a
 // file through the checks config/apply puts it through (confcheck): daemons
 // running as root read files of this directory, and an in-place restore must
-// not be the way around those checks. A file that fails them stays out.
-func (m *restoreMerge) sanitizeConfig(p, dst string, st fs.FileInfo) error {
+// not be the way around those checks. A file that fails them stays out. The
+// service group is the snapshot's by its name, not by its number; again says
+// p is a further name of a file whose group is settled.
+func (m *restoreMerge) sanitizeConfig(staging, p, dst string, st fs.FileInfo, again bool) error {
 	if m.isProtected(dst) {
 		return nil // never moved into place (entry)
 	}
 	gid := os.Getegid()
-	if sys, ok := st.Sys().(*syscall.Stat_t); ok && m.svcGID >= 0 && int(sys.Gid) == m.svcGID {
+	if _, was := stagedIDs(p, st); m.svcGID >= 0 && ((again && was == m.svcGID) || (!again && m.owners.service(staging, was, m.svcGID))) {
 		gid = m.svcGID
 	}
 	if err := os.Lchown(p, os.Geteuid(), gid); err != nil {

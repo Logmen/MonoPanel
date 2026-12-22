@@ -530,7 +530,7 @@ func TestMigrationFromBitrixVM(t *testing.T) {
 	var mysqlSQL []string
 	target.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
 		if req.Name == "mysql" {
-			mysqlSQL = append(mysqlSQL, req.Stdin)
+			mysqlSQL = append(mysqlSQL, batchSQL(req))
 			// The server's validate_password refuses the source's password in
 			// plain text (new.qaj.kz): the account gets it as a hash.
 			if strings.Contains(req.Stdin, "ALTER USER 'shop_u'@'localhost' IDENTIFIED WITH caching_sha2_password BY ") {
