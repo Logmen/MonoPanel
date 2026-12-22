@@ -187,7 +187,7 @@ mp ssl policy --pq on|off            # гибрид X25519MLKEM768 первым 
 mp ssl policy --early-renew on|off   # досрочное продление ACME-сертификатов ниже минимума (по умолчанию on, ≤3 за 11 часов)
 mp web tls                           # какой сертификат панель отдаёт прямо сейчас
 mp dns-provider types | list
-mp dns-provider add <имя> --type cloudflare --cred CLOUDFLARE_DNS_API_TOKEN=…|--cred-stdin | rm <имя>
+mp dns-provider add <имя> --type cloudflare --cred CLOUDFLARE_DNS_API_TOKEN=…|--cred-stdin | rm <имя>   # только ключи этого типа, 03 §7
 
 mp backup target add <имя> --type local|sftp|s3|b2|rest --repo … [--password …|--password-stdin] [--env KEY=…|--env-stdin]
                    [--schedule "daily 03:00"|"weekly sun 03:00"] [--scope server|user:<логин>|site:<домен>|db:<имя>] [--keep-daily 7] [--keep-weekly 4] [--keep-monthly 3]

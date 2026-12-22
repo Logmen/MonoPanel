@@ -192,7 +192,7 @@ mp ssl policy --pq on|off            # the hybrid X25519MLKEM768 first (on by de
 mp ssl policy --early-renew on|off   # early renewal of ACME certificates below the minimum (on by default, ≤3 per 11 hours)
 mp web tls                           # which certificate the panel is serving right now
 mp dns-provider types | list
-mp dns-provider add <name> --type cloudflare --cred CLOUDFLARE_DNS_API_TOKEN=…|--cred-stdin | rm <name>
+mp dns-provider add <name> --type cloudflare --cred CLOUDFLARE_DNS_API_TOKEN=…|--cred-stdin | rm <name>   # the type's own keys only, 03 §7
 
 mp backup target add <name> --type local|sftp|s3|b2|rest --repo … [--password …|--password-stdin] [--env KEY=…|--env-stdin]
                    [--schedule "daily 03:00"|"weekly sun 03:00"] [--scope server|user:<login>|site:<domain>|db:<name>] [--keep-daily 7] [--keep-weekly 4] [--keep-monthly 3]

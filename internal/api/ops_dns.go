@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -86,6 +88,10 @@ func (s *Server) registerDNS() {
 			}
 			sort.Strings(types)
 			return nil, huma.Error422UnprocessableEntity("unsupported type; use one of: " + joinStrings(types))
+		}
+		// First, so that a misspelt name is told as such, not as a missing key.
+		if unknown := acme.UnknownDNSKeys(in.Body.Type, in.Body.Credentials); len(unknown) > 0 {
+			return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("unknown credential %s: %s takes %s", shown(unknown[0]), in.Body.Type, strings.Join(acme.DNSProviderKeys(in.Body.Type), ", ")))
 		}
 		for _, k := range expected {
 			if in.Body.Credentials[k] == "" && k != "AWS_REGION" && k != "OVH_ENDPOINT" && k != "RFC2136_TSIG_ALGORITHM" {

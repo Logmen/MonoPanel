@@ -346,7 +346,7 @@ func (m *Manager) Issue(ctx context.Context, req IssueRequest) (*Result, error) 
 	// before anything is registered.
 	var dnsChallenge challenge.Provider
 	if req.DNSProviderType != "" {
-		p, release, err := dnsProvider(req.DNSProviderType, req.DNSCredentials)
+		p, release, err := dnsProvider(req.DNSProviderType, req.DNSCredentials, logf)
 		if err != nil {
 			return nil, err
 		}
