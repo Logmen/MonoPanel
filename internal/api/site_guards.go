@@ -23,8 +23,11 @@ import (
 // one of these lines reaches a site with its next apply, which the first
 // start of a version queues (refreshSiteConfigs) — but not a site whose
 // apply fails, or one the start leaves to its owner because its last apply
-// failed: nginx serves such a site from the block it has. guardedBlock
-// brings these lines, and nothing else, up to date in the block as it is.
+// failed: nginx serves such a site from the block it has. Nor does it reach
+// a host whose administrator overrides the template with a copy of an older
+// one: every render has the older lines. guardedBlock brings these lines,
+// and nothing else, up to date in the block as it is on disk, guardedRender
+// in one just rendered.
 
 // uploadRuleRe finds the location of a rule that keeps PHP from running
 // below a folder, written without (?s): "." did not match a line break then,
@@ -35,22 +38,59 @@ var uploadRuleRe = regexp.MustCompile(`(?m)^(\s*location ~\*? )(\^/\S*/\.\*\\\.\
 // with, and to.
 var proxyPassRe = regexp.MustCompile(`(?m)^(\s*include monopanel/snippets/proxy-app\.conf;\n\s*)proxy_pass (.*);$`)
 
+// bracedVarRe is a variable as ${name}, whose braces open no block.
+var bracedVarRe = regexp.MustCompile(`\$\{\w+\}`)
+
 // rootOnlySymlinks is the line of the blocks before the way to the site's
 // root was looked at as well.
 const rootOnlySymlinks = "disable_symlinks if_not_owner from=$document_root;"
 
+// guardedRender is a server block as a template rendered it — an override's
+// may be a copy of an older version's — with the symlinks and the upload
+// rules as this version writes them. What it passes to stays: the renderer
+// lets no other backend than a well-formed one in.
+func guardedRender(block, home string) string {
+	block = strings.ReplaceAll(block, rootOnlySymlinks, "disable_symlinks if_not_owner from="+path.Clean(home)+";")
+	return uploadRuleRe.ReplaceAllString(block, "${1}(?s)${2}")
+}
+
 // guardedBlock is a server block an older version may have written, with
 // the lines that guard the other accounts as this version writes them.
-func guardedBlock(block, home string) string {
-	block = strings.ReplaceAll(block, rootOnlySymlinks, "disable_symlinks if_not_owner from="+path.Clean(home)+";")
-	block = uploadRuleRe.ReplaceAllString(block, "${1}(?s)${2}")
-	return proxyPassRe.ReplaceAllStringFunc(block, func(m string) string {
+// backend is the one the site's record holds.
+func guardedBlock(block, home, backend string) string {
+	return proxyPassRe.ReplaceAllStringFunc(guardedRender(block, home), func(m string) string {
 		p := proxyPassRe.FindStringSubmatch(m)
-		if render.CheckBackend(p[2]) == nil {
+		if !refusedTarget(p[2], backend) {
 			return m
 		}
 		return p[1] + "return 503;"
 	})
+}
+
+// refusedTarget tells whether a proxy_pass target of a site's block comes
+// of a backend nginx is not given: the stored one, the rest of one the
+// renderer left out, or one that goes on in nginx's syntax or picks its
+// socket by a variable. An override of the template may name more than the
+// backend as it is stored — a URI after it, an upstream of its own, https,
+// the whole in quotes — and keeps that.
+func refusedTarget(target, backend string) bool {
+	target = bracedVarRe.ReplaceAllString(target, "$$x")
+	if n := len(target); n > 1 && (target[0] == '"' || target[0] == '\'') && target[n-1] == target[0] {
+		target = target[1 : n-1]
+	}
+	if render.CheckBackend(target) == nil {
+		return false
+	}
+	if backend != "" && render.CheckBackend(backend) != nil && strings.HasPrefix(target, backend) {
+		return true
+	}
+	_, to, url := strings.Cut(target, "://")
+	if !url || strings.ContainsAny(target, " \t;{}#\"'\\") {
+		return true
+	}
+	socket, unix := strings.CutPrefix(to, "unix:")
+	socket, _, _ = strings.Cut(socket, ":")
+	return unix && render.CheckBackend("http://unix:"+socket+":") != nil
 }
 
 // siteBlock is a site's server block on the host, "" when it has none.
@@ -82,7 +122,7 @@ func (s *Server) unguarded(ctx context.Context, site *store.Site) (bool, error) 
 	}
 	l := s.layoutFor(site, user)
 	cur, err := s.siteBlock(ctx, l.nginxConf)
-	return err == nil && guardedBlock(cur, l.home) != cur, err
+	return err == nil && guardedBlock(cur, l.home, site.Backend) != cur, err
 }
 
 // guardSiteBlock writes the guards of this version into the server block of
@@ -108,7 +148,7 @@ func (s *Server) guardSiteBlock(ctx context.Context, id int64, reloads *siteRelo
 	if err != nil {
 		return false, err
 	}
-	block := guardedBlock(cur, l.home)
+	block := guardedBlock(cur, l.home, site.Backend)
 	if block == cur {
 		return false, nil
 	}
@@ -125,7 +165,8 @@ func (s *Server) guardSiteBlock(ctx context.Context, id int64, reloads *siteRelo
 
 // refreshWebmailGuards is guardSiteBlock for the webmail's server block on
 // its port, which serves the docroot of an account's site and which only a
-// change of the mail settings renders again.
+// change of the mail settings renders again. Every start looks at it: no
+// job tries again where nginx did not take it.
 func (s *Server) refreshWebmailGuards(ctx context.Context) {
 	conf := s.webmailConfPath()
 	s.webmailMu.Lock()
@@ -147,7 +188,7 @@ func (s *Server) refreshWebmailGuards(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	block := guardedBlock(cur, s.homeOf(owner))
+	block := guardedRender(cur, s.homeOf(owner))
 	nctx, cancel := nginxRequestContext(ctx)
 	defer cancel()
 	if _, err := s.writeNginxFile(nctx, conf, block, "mail:webmail", false); err != nil {
@@ -157,7 +198,7 @@ func (s *Server) refreshWebmailGuards(ctx context.Context) {
 			written:  "nginx did not take the webmail's server block on reload, although nginx -t passed",
 			stays:    "the new server block is still in place",
 		})
-		s.log.Warn("webmail: its server block is not this version's; mp mail apply writes it again", "err", err)
+		s.log.Warn("webmail: its server block is not this version's; mp mail apply writes it again, and so does the next start", "err", err)
 		return
 	}
 	s.log.Info("webmail: nginx follows a symlink on the way to its site's root only to what the link's owner owns", "file", conf)

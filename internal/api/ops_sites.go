@@ -1520,7 +1520,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	// The server block before, which goes back when nginx does not take this
 	// one on the reload (siteBlockNotTaken).
 	prev, prevErr := s.siteBlock(ctx, l.nginxConf)
-	prev = guardedBlock(prev, l.home)
+	prev = guardedBlock(prev, l.home, site.Backend)
 	// A branch whose master runs without process_control_timeout yet —
 	// the move of the logs right after an upgrade applies every site this
 	// way — waits for the requests that run before its reload, which marks
@@ -1529,6 +1529,11 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	if err != nil {
 		if p.reloads == nil && nginxKeptIts(err) {
 			err = s.siteBlockNotTaken(ctx, site.Domain, l.nginxConf, prev, conf.nginx, prevErr, err)
+		}
+		if conf.refused != nil {
+			// An override that writes its proxy_pass another way: nginx -t
+			// says only that it has no target.
+			err = fmt.Errorf("%w (the site's stored backend %q is not one nginx is given; set it again: mp site set %s --backend <backend>)", err, shown(site.Backend), site.Domain)
 		}
 		return s.siteFail(ctx, site, err)
 	}
@@ -1825,6 +1830,13 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 	var err error
 	if out.nginx, err = s.renderSiteNginx(nginxTmpl, rs); err != nil {
 		return nil, err
+	}
+	// An override copied from an older version has that one's lines, and no
+	// answer of its own where the backend is left out.
+	if out.refused != nil {
+		out.nginx = guardedBlock(out.nginx, l.home, site.Backend)
+	} else {
+		out.nginx = guardedRender(out.nginx, l.home)
 	}
 	out.site = rs
 	return out, nil

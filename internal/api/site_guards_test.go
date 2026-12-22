@@ -10,6 +10,7 @@ import (
 
 	"monopanel/internal/agent"
 	"monopanel/internal/store"
+	"monopanel/templates"
 )
 
 func siteBlockPath(domain string) string {
@@ -55,19 +56,107 @@ func TestGuardedBlock(t *testing.T) {
 		if old == block || preset != "" && strings.Contains(old, "(?s)") {
 			t.Fatalf("%q: not an older block:\n%s", preset, old)
 		}
-		if got := guardedBlock(old, "/var/www/alex/"); got != block {
+		if got := guardedBlock(old, "/var/www/alex/", ""); got != block {
 			t.Errorf("%q: the older block, its guards brought up to date, is not this version's:\n%s", preset, got)
 		}
-		if got := guardedBlock(block, "/var/www/alex"); got != block {
+		if got := guardedBlock(block, "/var/www/alex", ""); got != block {
 			t.Errorf("%q: this version's block changed", preset)
 		}
 	}
 	f.createSite(map[string]any{"domain": "app.example.com", "user": "alex", "mode": "proxy", "backend": "http://unix:/run/app.sock:", "ssl": "none"})
 	f.createSite(map[string]any{"domain": "httpd.example.com", "user": "alex", "mode": "apache", "php_version": "8.4", "ssl": "none"})
 	for _, d := range []string{"app.example.com", "httpd.example.com"} {
-		if block, _ := f.agent.File(siteBlockPath(d)); !strings.Contains(block, "proxy_pass http://") || guardedBlock(block, "/var/www/alex") != block {
-			t.Errorf("%s: a backend nginx is given goes:\n%s", d, guardedBlock(block, "/var/www/alex"))
+		if block, _ := f.agent.File(siteBlockPath(d)); !strings.Contains(block, "proxy_pass http://") || guardedBlock(block, "/var/www/alex", "") != block {
+			t.Errorf("%s: a backend nginx is given goes:\n%s", d, guardedBlock(block, "/var/www/alex", ""))
 		}
+	}
+}
+
+// What a block passes requests to stays where an override of the template
+// names it, and goes where it comes of a backend nginx is not given.
+func TestRefusedTarget(t *testing.T) {
+	const good, bad = "http://127.0.0.1:3000", "http://8.8.8.8:80"
+	for _, c := range []struct{ target, stored string }{
+		{good, good}, {good + "/app/", good}, {good + "$request_uri", good}, {"https://127.0.0.1:8443", good}, {"http://app_upstream", good},
+		{"http://unix:/run/app.sock:", good}, {"http://unix:/run/app.sock:/app/", good}, {"http://app_upstream", ""}, {bad, good},
+		{`"` + good + `/${uri}"`, good}, {"'" + good + "'", good}, {good + "/${uri}", good},
+	} {
+		if refusedTarget(c.target, c.stored) {
+			t.Errorf("%s, stored %q: goes", c.target, c.stored)
+		}
+	}
+	for _, c := range []struct{ target, stored string }{
+		{"", bad}, {"/app/", bad}, {bad, bad}, {bad + "/app/", bad},
+		{good + "; add_header X 1", good}, {"http://unix:/run/a;}}server{types{#:", good}, {"http://unix:/run/app.sock;#:", good},
+		{"http://unix:/var/www/$arg_u/data/app.sock:", good}, {"http://unix:/run/../etc/app.sock:", good}, {"http://unix:/run/app.sock:/{x}", good},
+		{"http://unix:/var/www/${arg_u}/data/app.sock:", good}, {`"` + bad + `"`, bad}, {`"http://unix:/run/$x:"`, good}, {`"/${uri}"`, bad}, {`"http://unix:/a";}}server{x "y"`, good},
+	} {
+		if !refusedTarget(c.target, c.stored) {
+			t.Errorf("%s, stored %q: stays", c.target, c.stored)
+		}
+	}
+}
+
+// olderTemplate is a built-in template with the guards of the version before
+// this one.
+func olderTemplate(t *testing.T, name string) string {
+	t.Helper()
+	b, err := templates.FS.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return olderBlock(string(b), "{{ .Home }}")
+}
+
+// An override of the site template or of a preset, copied from an older
+// built-in, has its lines: the sites get this version's guards all the
+// same, with what else the administrator wrote, and match what the panel
+// renders afterwards.
+func TestOverridesOfOlderTemplatesAreGuarded(t *testing.T) {
+	f := newSiteFixture(t)
+	f.override("nginx/site.conf.tmpl", strings.NewReplacer(
+		"{{- if .Backend }}\n", "", // no answer of its own to a backend left out
+		"{{- else }}\n\n    # The site's backend is not one nginx may be given: nothing is passed on\n    # until it is set again (mp site set {{ .Domain }} --backend ...).\n    location / { return 503; }\n{{- end }}\n", "",
+		"proxy_pass {{ .Backend }};", "proxy_pass \"{{ .Backend }}/${uri}\";",
+	).Replace(olderTemplate(t, "nginx/site.conf.tmpl")))
+	f.override("nginx/presets/wordpress.conf.tmpl", olderTemplate(t, "nginx/presets/wordpress.conf.tmpl"))
+	f.createSite(map[string]any{"domain": "wp.example.com", "user": "alex", "php_version": "8.4", "preset": "wordpress", "ssl": "none"})
+	f.createSite(map[string]any{"domain": "app.example.com", "user": "alex", "mode": "proxy", "backend": "http://127.0.0.1:3000", "ssl": "none"})
+	want := map[string]string{}
+	for d, line := range map[string]string{"wp.example.com": "location ~* (?s)^/wp-content/", "app.example.com": `proxy_pass "http://127.0.0.1:3000/${uri}";`} {
+		want[d], _ = f.agent.File(siteBlockPath(d))
+		if strings.Contains(want[d], rootOnlySymlinks) || !strings.Contains(want[d], "disable_symlinks if_not_owner from=/var/www/alex;") || !strings.Contains(want[d], line) {
+			t.Errorf("%s:\n%s", d, want[d])
+		}
+		f.writeAsAgent(siteBlockPath(d), olderBlock(want[d], "/var/www/alex"))
+	}
+
+	// The blocks an older version wrote from the same override: the first
+	// start brings them up to date, and the next finds nothing to do.
+	if job := f.firstStart(); job == nil || job.Status != store.JobDone {
+		t.Fatalf("the refresh: %+v", job)
+	}
+	for d, block := range want {
+		if got, _ := f.agent.File(siteBlockPath(d)); got != block {
+			t.Errorf("%s after the first start:\n%s", d, got)
+		}
+	}
+	if job := f.firstStart(); job != nil {
+		t.Errorf("applied once more:\n%s", job.Log)
+	}
+
+	// A stored backend in neither form: 503 from the override too.
+	site := mustSite(t, f, "app.example.com")
+	was := site.Clone()
+	site.Backend = "http://unix:/run/x;marker:"
+	if err := f.db.UpdateSiteChangesIfOwnerStays(f.ctx, was, site); err != nil {
+		t.Fatal(err)
+	}
+	if job := f.firstStart(); job == nil || job.Status != store.JobFailed || !strings.Contains(job.Log, "its stored backend") {
+		t.Fatalf("the refresh: %+v", job)
+	}
+	if got, _ := f.agent.File(siteBlockPath("app.example.com")); strings.Contains(got, "marker") || strings.Contains(got, "proxy_pass") || !strings.Contains(got, "return 503;") {
+		t.Errorf("a refused backend from an override:\n%s", got)
 	}
 }
 
@@ -339,6 +428,45 @@ func TestRefreshReloadRefused(t *testing.T) {
 	}
 }
 
+// The previous blocks go back only over those the refresh wrote: a site
+// applied by its owner, or removed, since then keeps what that left.
+func TestRefreshReloadRefusedLeavesLaterChanges(t *testing.T) {
+	f := newSiteFixture(t)
+	blocks := map[string]string{}
+	for _, d := range []string{"a.example.com", "changed.example.com", "gone.example.com"} {
+		f.createSite(map[string]any{"domain": d, "user": "alex", "php_version": "8.4", "ssl": "none"})
+		blocks[d], _ = f.agent.File(siteBlockPath(d))
+		f.writeAsAgent(siteBlockPath(d), blocks[d]+"# older\n")
+	}
+	// Between the refresh's applies and its reload, which nginx refuses.
+	once := false
+	f.refuseNginx(func(p string, body []byte) bool {
+		var req agent.ApplyConfigSetRequest
+		if once || p != "/v1/config/apply" || json.Unmarshal(body, &req) != nil || req.Origin != "sites.refresh" {
+			return false
+		}
+		once = true
+		f.writeAsAgent(siteBlockPath("changed.example.com"), "# the owner's\n")
+		if _, err := f.s.agent.RemovePaths(f.ctx, &agent.RemovePathsRequest{Paths: []string{siteBlockPath("gone.example.com")}}); err != nil {
+			t.Error(err)
+		}
+		return true
+	})
+	job := f.firstStart()
+	if job == nil || !strings.Contains(job.Log, "the previous server blocks are back; the new ones follow one by one") {
+		t.Fatalf("the refresh: %+v", job)
+	}
+	if got, _ := f.agent.File(siteBlockPath("a.example.com")); got != blocks["a.example.com"] {
+		t.Errorf("a.example.com is not this version's:\n%s", got)
+	}
+	if got, _ := f.agent.File(siteBlockPath("changed.example.com")); got != "# the owner's\n" {
+		t.Errorf("the owner's change is gone:\n%s", got)
+	}
+	if got, ok := f.agent.File(siteBlockPath("gone.example.com")); ok {
+		t.Errorf("the block of a removed site is back:\n%s", got)
+	}
+}
+
 // The webmail's server block on its port, which no site.apply renders, gets
 // this version's line at the first start.
 func TestFirstStartGuardsTheWebmail(t *testing.T) {
@@ -359,12 +487,31 @@ func TestFirstStartGuardsTheWebmail(t *testing.T) {
 	if last := sets[len(sets)-1]; !slices.Contains(last.Reload, "nginx.service") || len(last.Validate) == 0 {
 		t.Errorf("written without nginx -t and a reload: %+v", last)
 	}
+	// Where nginx did not take it, a later start of the same version tries
+	// again.
+	from := len(f.agent.ConfigSets())
+	f.s.refreshSiteConfigs(f.ctx)
+	if n := len(f.agent.ConfigSets()); n != from+1 {
+		t.Errorf("the next start wrote %d sets, want the webmail's block", n-from)
+	}
 	// Up to date: nothing is written.
 	f.hostFiles(map[string][]byte{conf: []byte(want)})
-	from := len(f.agent.ConfigSets())
+	from = len(f.agent.ConfigSets())
 	f.firstStart()
 	if n := len(f.agent.ConfigSets()); n != from {
 		t.Errorf("written again: %+v", f.agent.ConfigSets()[from:])
+	}
+}
+
+// The webmail's block from an override copied from an older version has this
+// version's line.
+func TestWebmailOverrideIsGuarded(t *testing.T) {
+	f, _, home := newWebmailFixture(t)
+	f.override("mail/webmail.conf.tmpl", "# the administrator's\n"+olderTemplate(t, "mail/webmail.conf.tmpl"))
+	installedWebmail(t, f, home, map[string]any{"port": 2096})
+	got, _ := f.agent.File(f.s.webmailConfPath())
+	if !strings.HasPrefix(got, "# the administrator's\n") || strings.Contains(got, rootOnlySymlinks) || !strings.Contains(got, "disable_symlinks if_not_owner from=/var/www/alex;") {
+		t.Errorf("the webmail's block:\n%s", got)
 	}
 }
 

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -212,8 +213,8 @@ func siteConfFiles(site *store.Site) int {
 // removed. A suspended or proxy site of a suspended account is not applied
 // (refreshable), but the pool it left running is stopped all the same
 // (poolStoppable), and the server block of any site not applied has its
-// guards brought up to date (guardedBlock), as has the webmail's. The
-// version is remembered once the job is queued. A site
+// guards brought up to date (guardedBlock), as has the webmail's, at every
+// start. The version is remembered once the job is queued. A site
 // that could not be compared — the agent slow or restarting while the API
 // starts — is compared again, alone, at the next starts, sitesCompareTries
 // in all: one that never can be (the doctor's drift line names it) does not
@@ -228,6 +229,7 @@ func (s *Server) refreshSiteConfigs(ctx context.Context) {
 		s.log.Warn("sites against the templates: not compared while the sites' nginx files are rendered for another IPv6 state than the host has; the next start compares them")
 		return
 	}
+	s.refreshWebmailGuards(ctx)
 	version := buildinfo.Version
 	var retry *uncomparedSites
 	if v, _ := s.db.GetSetting(ctx, settingSitesRendered); v == version {
@@ -241,7 +243,6 @@ func (s *Server) refreshSiteConfigs(ctx context.Context) {
 		return
 	}
 	if retry == nil {
-		s.refreshWebmailGuards(ctx)
 		links, _ := s.blockedRoots(ctx)
 		for _, l := range links {
 			s.log.Warn("a site's root lies behind a symlink nginx does not follow: the site answers 403", "link", l)
@@ -548,7 +549,11 @@ func (s *Server) jobSitesRefresh(ctx context.Context, jc *jobs.Context) error {
 				return rerr
 			}
 			applied = slices.DeleteFunc(applied, func(d string) bool { return slices.Contains(refused, d) })
-			failed = append(failed, refused...)
+			for _, d := range refused {
+				if !slices.Contains(failed, d) {
+					failed = append(failed, d)
+				}
+			}
 			// The set ended at nginx: the branches have not read the sites'
 			// pools yet.
 			nginx := s.profile.Web().NginxService
@@ -591,12 +596,56 @@ func (s *Server) jobSitesRefresh(ctx context.Context, jc *jobs.Context) error {
 // for the first reload it takes, and the error says so. It names the sites
 // that failed.
 func (s *Server) blocksNotTaken(ctx context.Context, jc *jobs.Context, r *siteReloads, err error) ([]string, error) {
-	web := s.profile.Web()
 	const what = "nginx did not take the sites' configuration on reload, although nginx -t passed"
+	if len(r.blocks) == 0 {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	back, rerr := s.putBlocksBack(ctx, r.blocks)
+	if rerr != nil {
+		return nil, fmt.Errorf("%s%w; %w", what, rerr, err)
+	}
+	jc.Logf("warning: %s: %v", what, err)
+	jc.Logf("the previous server blocks are back; the new ones follow one by one")
+	var failed []string
+	for _, b := range back {
+		if err := s.applyRefreshedBlock(ctx, b); err != nil {
+			jc.Logf("%s: %v", b.domain, err)
+			failed = append(failed, b.domain)
+		}
+	}
+	return failed, nil
+}
+
+// putBlocksBack writes the server blocks before over those a sites.refresh
+// wrote, in one set with a reload, and returns those it wrote. The sites are
+// locked meanwhile, each in turn, as their applies lock them: an apply or a
+// removal of a site's own since then has its say, and what it left stays.
+// Where nginx does not take the blocks before either, the new ones are
+// written again; the error goes on after what was refused.
+func (s *Server) putBlocksBack(ctx context.Context, blocks []refreshedBlock) ([]refreshedBlock, error) {
+	blocks = slices.Clone(blocks)
+	slices.SortFunc(blocks, func(a, b refreshedBlock) int { return cmp.Compare(a.siteID, b.siteID) })
+	for _, b := range blocks {
+		defer s.lockSite(b.siteID)()
+	}
+	// A job that is cancelled now would leave the block nginx refuses.
+	ctx, cancel := nginxRequestContext(ctx)
+	defer cancel()
+	var ours []refreshedBlock
+	for _, b := range blocks {
+		cur, err := s.siteBlock(ctx, b.file)
+		if err != nil {
+			return nil, fmt.Errorf("; the previous server blocks could not go back: %w", err)
+		}
+		if cur == b.next {
+			ours = append(ours, b)
+		}
+	}
+	web := s.profile.Web()
 	put := func(content func(refreshedBlock) string, reload []string) error {
 		set := &agent.ApplyConfigSetRequest{Validate: [][]string{web.NginxCheckArgv}, Reload: reload, Force: true, Origin: "sites.refresh:restore"}
 		var gone []string
-		for _, b := range r.blocks {
+		for _, b := range ours {
 			if c := content(b); c != "" {
 				set.Files = append(set.Files, agent.FileSpec{Path: b.file, Content: c, Mode: 0o644})
 			} else {
@@ -611,25 +660,13 @@ func (s *Server) blocksNotTaken(ctx context.Context, jc *jobs.Context, r *siteRe
 		_, err := s.agent.ApplyConfigSet(ctx, set)
 		return err
 	}
-	if len(r.blocks) == 0 {
-		return nil, fmt.Errorf("%s: %w", what, err)
-	}
-	if rerr := put(func(b refreshedBlock) string { return b.prev }, []string{web.NginxService}); rerr != nil {
+	if err := put(func(b refreshedBlock) string { return b.prev }, []string{web.NginxService}); err != nil {
 		if perr := put(func(b refreshedBlock) string { return b.next }, nil); perr != nil {
-			return nil, fmt.Errorf("%s, nor with the sites' previous server blocks, and the new ones could not be written again: %w; %w; %w", what, err, rerr, perr)
+			return nil, fmt.Errorf(", nor with the sites' previous server blocks, and the new ones could not be written again: %w; %w", err, perr)
 		}
-		return nil, fmt.Errorf("%s, nor with the sites' previous server blocks: what it refuses is elsewhere in its configuration (nginx's error log says what); the new blocks are in place for the first reload it takes: %w; %w", what, err, rerr)
+		return nil, fmt.Errorf(", nor with the sites' previous server blocks: what it refuses is elsewhere in its configuration (nginx's error log says what); the new blocks are in place for the first reload it takes: %w", err)
 	}
-	jc.Logf("warning: %s: %v", what, err)
-	jc.Logf("the previous server blocks are back; the new ones follow one by one")
-	var failed []string
-	for _, b := range r.blocks {
-		if err := s.applyRefreshedBlock(ctx, b); err != nil {
-			jc.Logf("%s: %v", b.domain, err)
-			failed = append(failed, b.domain)
-		}
-	}
-	return failed, nil
+	return ours, nil
 }
 
 // applyRefreshedBlock writes one new server block of blocksNotTaken with a

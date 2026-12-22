@@ -991,6 +991,8 @@ func (s *Server) applyWebmailPort(ctx context.Context, logf func(string, ...any)
 	if err != nil {
 		return err
 	}
+	// An override copied from an older version has that one's lines.
+	body = guardedRender(body, l.home)
 	// Next to the logs of the site it lives in, made before nginx opens them.
 	logs, err := s.ensureSiteLogs(ctx, owner.Login, webmailLogNames...)
 	if err != nil {
