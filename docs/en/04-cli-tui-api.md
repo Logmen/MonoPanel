@@ -35,7 +35,7 @@ mp doctor                            # diagnostics (restic's sandbox, the shared
 mp whoami                            # who you are to the panel: account, role, how you are authenticated, token, 2FA
 mp version
 mp update                            # what is installed and what is available; after a rollback, that the package database lists the version already
-mp update check | apply [--version v0.9.16] [--force-templates]   # apply installs a version whose install rolled back once more as well;
+mp update check | apply [--version v0.9.17] [--force-templates]   # apply installs a version whose install rolled back once more as well;
                                      # a template override that does not fit the new version stops the install
                                      # (its binary checks templates_dir before the install); --force-templates installs anyway
 mp update settings [--repo owner/name] [--channel stable|beta] [--check-hours 24] [--auto-apply] [--api …]
@@ -282,7 +282,7 @@ mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr
 mp mail install [--hostname …] [--no-pop3] [--listen public|local] | status | apply   # details in 06-mail.md
 mp mail settings [--hostname …] [--max-size MB] [--pop3 true|false] [--port25 true|false] [--dkim true|false]   # --dkim true after an install without DKIM: then mp mail install again (06 §12)
                  [--rbl …] [--webmail-port 2096] [--listen public|local]   # without flags: show the settings, nothing is sent
-                 [--send-limit N]    # after 0.9.16: recipients an hour per account, 0 — no limit (06 §12)
+                 [--send-limit N]    # 0.9.17: recipients an hour per account, 0 — no limit (06 §12)
                                      # --listen local: 127.0.0.1 and ::1 only, when every domain is send-only (06 §8)
 mp mail domain list | add <domain> --user <login> [--send-only] [--lenient] [--no-dkim] | dkim <domain> | dns <domain> | rm <domain>
 mp mail domain set <domain> [--active true|false] [--send-only true|false] [--lenient true|false]
