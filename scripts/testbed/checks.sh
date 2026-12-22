@@ -1327,6 +1327,27 @@ closed_section() {
 			pass "the file manager's /$d is its own"
 		fi
 	done
+	# what custom directives name beside them (auth_basic_user_file) nginx's workers open themselves
+	f=/etc/nginx/monopanel/sites/$DA.d/tbck-passwords
+	php=$(ps -o user= -C nginx | grep -vx root | head -1)
+	if ! install -m 644 /dev/null "$f"; then
+		fail "no file beside the custom directives of $DA"
+	elif ! as_user "$php" cat "$f" >/dev/null 2>&1; then
+		fail "nginx's workers ($php) do not read a file beside the custom directives: $(getfacl -cp "${f%/*/*}" 2>/dev/null | tr '\n' ' ')"
+	elif as_user "$A" cat "$f" >/dev/null 2>&1; then
+		fail "$A reads a file beside its site's custom directives"
+	else
+		pass "nginx's workers read a file beside the custom directives, $A does not"
+	fi
+	rm -f "$f"
+	# the token that hands an account over: for days, and not longer than the account
+	if timeout 60 mp token create --name tbck-forever --scopes "migrate:user:$A" </dev/null >"$tmp/out" 2>&1; then
+		fail "a migration token without a term was issued"
+	elif grep -q 'migrate grant' "$tmp/out"; then
+		pass "a migration token without a term is refused"
+	else
+		fail "a migration token without a term: $(last "$tmp/out")"
+	fi
 }
 
 # ------------------------------------------------------------- isolation ----
