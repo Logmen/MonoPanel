@@ -316,6 +316,14 @@ type Server struct {
 	// (writeSiteChange, PATCH /users, PUT /sites/{domain}/nginx): the test
 	// asks for a removal meanwhile.
 	beforeChangeWrite func()
+	// beforeSession, set by a test, runs in a sign-in between its check of
+	// the password and the one-time code and the session it makes: the test
+	// changes the account meanwhile.
+	beforeSession func()
+	// jobsPing is how often a job's event stream sends a ping and looks
+	// whether its reader is still signed in, consoleCheck how often a
+	// running console command does the latter. Tests shorten them.
+	jobsPing, consoleCheck time.Duration
 	// beforeMailRender, set by a test, runs in a request that changed the
 	// mail data or settings before it waits for its turn to render them
 	// (applyMailRequest): the test's client leaves there.
@@ -460,6 +468,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 			s.log.Warn("jobs: the workers start without the agent; jobs fail on it until it answers")
 		}
 	})
+	s.jobsPing, s.consoleCheck = 15*time.Second, time.Second
 	s.portStart = unprivilegedPortStart
 	s.restartDelay = 500 * time.Millisecond
 	s.activation = activation.Listeners

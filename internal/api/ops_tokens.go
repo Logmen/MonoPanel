@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -103,6 +104,36 @@ func (s *Server) revokeForgedMigrationTokens(ctx context.Context) {
 	}
 }
 
+// purgeTokens removes, at the API's start, the tokens of console commands —
+// none runs yet, so these outlived a process that was killed during one —
+// and the tokens whose term is over (hourly from then on).
+func (s *Server) purgeTokens(ctx context.Context) {
+	if n, err := s.db.DeleteConsoleTokens(ctx); err != nil {
+		s.log.Warn("tokens: cannot remove the tokens of ended console commands", "err", err)
+	} else if n > 0 {
+		s.log.Info("tokens: removed the tokens of console commands that ended with the last process", "tokens", n)
+	}
+	if n, err := s.db.DeleteExpiredAPITokens(ctx); err != nil {
+		s.log.Warn("tokens: cannot remove the expired tokens", "err", err)
+	} else if n > 0 {
+		s.log.Info("tokens: removed the expired tokens", "tokens", n)
+	}
+}
+
+// migrationTokenDays is the longest term of a token with a migration scope,
+// the 168 hours mp migrate grant has at most (MigrationGrantRequest).
+const migrationTokenDays = 7
+
+// checkMigrationTerm wants a term of a token that hands an account over:
+// without one it would open the account's files, databases and password
+// hashes long after the move.
+func checkMigrationTerm(scopes []string, days int) error {
+	if !hasMigrationScope(scopes) || days > 0 && days <= migrationTokenDays {
+		return nil
+	}
+	return huma.Error422UnprocessableEntity(fmt.Sprintf("a token with a migration scope needs a term of %d days at most (expires_in_days): issue it with mp migrate grant user:<login>, which gives 24 hours unless --hours says otherwise", migrationTokenDays))
+}
+
 // tokenOwner resolves which account a token belongs to. A normal user always
 // gets their own (naming it is as good as not naming it, naming another one
 // is refused); an administrator may name another account. Root on the local
@@ -181,6 +212,9 @@ func (s *Server) registerTokens() {
 		if err := checkTokenScopes(scopes, owner); err != nil {
 			return nil, err
 		}
+		if err := checkMigrationTerm(scopes, in.Body.ExpiresInDays); err != nil {
+			return nil, err
+		}
 		plain, err := auth.NewToken(32)
 		if err != nil {
 			return nil, err
@@ -193,7 +227,15 @@ func (s *Server) registerTokens() {
 		if err := s.db.CreateAPIToken(ctx, rec); err != nil {
 			return nil, err
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "token.create", Target: in.Body.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"id": rec.ID, "account": owner.Login}})
+		// What the token opens and for how long: no expires_at is no term.
+		details := map[string]any{"id": rec.ID, "account": owner.Login}
+		if len(scopes) > 0 {
+			details["scopes"] = scopes
+		}
+		if rec.ExpiresAt != nil {
+			details["expires_at"] = rec.ExpiresAt.UTC().Format(time.RFC3339)
+		}
+		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "token.create", Target: in.Body.Name, IP: requestInfo(ctx).IP, Details: details})
 		return &createTokenOutput{Status: http.StatusCreated, Body: apitypes.CreateTokenResponse{Token: plain, Record: rec}}, nil
 	})
 

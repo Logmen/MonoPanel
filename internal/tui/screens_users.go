@@ -390,7 +390,7 @@ func tokensScreen(m *model, login string) screen {
 		if err != nil {
 			return nil, err
 		}
-		res := &result{info: []string{styleMuted.Render(T("Токен показывается один раз при создании; scope migrate:user:<логин> ограничивает его переездом, остальные — пометки.", "A token is shown once, when it is created; the scope migrate:user:<login> limits it to a migration, any other is a label."))}}
+		res := &result{info: []string{styleMuted.Render(T("Токен показывается один раз при создании; scope migrate:user:<логин> ограничивает его переездом (срок — до 7 дней), остальные — пометки.", "A token is shown once, when it is created; the scope migrate:user:<login> limits it to a migration (7 days at most), any other is a label."))}}
 		for _, t := range list {
 			res.rows = append(res.rows, row{cells: []string{strconv.FormatInt(t.ID, 10), t.Name, strings.Join(t.Scopes, ","), whenPtr(t.ExpiresAt), whenPtr(t.LastUsedAt)},
 				tones: []tone{toneMuted}, vals: map[string]string{"id": strconv.FormatInt(t.ID, 10)}})

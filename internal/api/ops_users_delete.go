@@ -343,8 +343,15 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 	}
 
 	jc.Progress(95, "panel account")
-	if err := s.db.DeleteUser(context.WithoutCancel(ctx), u.ID); err != nil {
+	// The grants to hand the account over go with its row (DeleteUser): a
+	// later account by the login is not the one they were issued for.
+	revoked, err := s.db.DeleteUser(context.WithoutCancel(ctx), u.ID)
+	if err != nil {
 		return fail(err)
+	}
+	for _, t := range revoked {
+		jc.Logf("token #%d %s revoked: it was issued to hand this account over", t.ID, t.Name)
+		s.db.Audit(context.WithoutCancel(ctx), store.AuditEntry{Actor: "system", Action: "token.revoke", Target: t.Name, Details: map[string]any{"id": t.ID, "scopes": t.Scopes, "reason": "the account " + u.Login + " was deleted"}})
 	}
 	s.retireBackupScopes(context.WithoutCancel(ctx), "the account was deleted", jc.Logf, "user:"+u.Login)
 	// Its Apache's backend secret, should retiring it have kept the secret

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -466,5 +467,117 @@ func TestJobsLineForgetsAWebmailRefusedForAnAccountBeingRemoved(t *testing.T) {
 	}
 	if got := f.doctorCheck("jobs"); !strings.HasPrefix(got, "ok:") {
 		t.Fatalf("jobs line after the removal went through: %q", got)
+	}
+}
+
+// A job's event stream may stay open for hours. It ends at the next ping
+// once its reader is no longer signed in — the session or the API token is
+// gone, the account suspended — though the job goes on; a reader who still
+// is keeps it.
+func TestJobEventsEndWithTheReader(t *testing.T) {
+	f := newSiteFixture(t)
+	f.s.jobsPing = 20 * time.Millisecond
+	alex := f.alexWithPassword()
+	release := make(chan struct{})
+	var once sync.Once
+	letGo := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(letGo)
+	f.s.jobs.Register("test.wait", func(ctx context.Context, _ *jobs.Context) error {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil
+	})
+	job, err := f.s.jobs.Enqueue(f.ctx, "test.wait", struct{}{}, jobs.WithRequestedBy("alex"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// open starts reading the stream, as the fixture's session or with an
+	// API token, and returns once a ping came; the channel gets what the
+	// stream sent after that, when it has ended.
+	open := func(bearer string) chan string {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(f.ctx, http.MethodGet, f.ts.URL+"/api/v1/jobs/"+itoa(job.ID)+"/events", nil)
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		} else {
+			req.AddCookie(f.cookie)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { res.Body.Close() })
+		sc := bufio.NewScanner(res.Body)
+		for sc.Scan() && sc.Text() != "event: ping" {
+		}
+		if sc.Err() != nil || res.StatusCode != http.StatusOK {
+			t.Fatalf("stream: %d %v", res.StatusCode, sc.Err())
+		}
+		rest := make(chan string, 1)
+		go func() {
+			var b strings.Builder
+			for sc.Scan() {
+				b.WriteString(sc.Text() + "\n")
+			}
+			rest <- b.String()
+		}()
+		return rest
+	}
+	ends := func(how string, rest chan string) {
+		t.Helper()
+		select {
+		case out := <-rest:
+			if strings.Contains(out, "event: failed") || strings.Contains(out, "event: done") {
+				t.Errorf("%s: the stream tells an end of the job:\n%s", how, out)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: the stream goes on", how)
+		}
+	}
+
+	admin := f.cookie
+	kept := open("")
+	f.loginAs("alex", "alex-password")
+	signedOut := open("")
+	f.call(http.MethodPost, "/auth/logout", nil, http.StatusNoContent, nil)
+	ends("signed out", signedOut)
+
+	f.cookie = admin
+	var tok struct {
+		Token  string          `json:"token"`
+		Record *store.APIToken `json:"record"`
+	}
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "watch", "user": "alex"}, http.StatusCreated, &tok)
+	revoked := open(tok.Token)
+	f.call(http.MethodDelete, "/tokens/"+itoa(tok.Record.ID), nil, http.StatusNoContent, nil)
+	ends("token revoked", revoked)
+
+	// A suspension leaves the token where it is: the account's status alone
+	// ends the stream.
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "watch-2", "user": "alex"}, http.StatusCreated, &tok)
+	suspended := open(tok.Token)
+	if err := f.db.SetUserStatus(f.ctx, alex.ID, store.UserSuspended); err != nil {
+		t.Fatal(err)
+	}
+	ends("suspended", suspended)
+
+	select {
+	case out := <-kept:
+		t.Fatalf("the stream of a reader still signed in ended:\n%s", out)
+	default:
+	}
+	if j, err := f.db.GetJob(f.ctx, job.ID); err != nil || j.Status != store.JobRunning {
+		t.Fatalf("the job: %+v %v", j, err)
+	}
+	letGo()
+	select {
+	case out := <-kept:
+		if !strings.Contains(out, "event: done") {
+			t.Errorf("the kept stream: %s", out)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the kept stream did not tell the job's end")
 	}
 }

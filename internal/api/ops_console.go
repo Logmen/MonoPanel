@@ -23,7 +23,16 @@ import (
 
 // The web console runs the same mp binary an administrator would run over
 // ssh, as a client of this API: a one-off token carries the caller's own
-// rights and dies with the command, the output streams back as it comes.
+// rights and dies with the command, the output streams back as it comes. The
+// token belongs to the session (or the API token) the command was started
+// with: once that one ends, however it does, the token opens nothing and the
+// command is stopped.
+
+// consoleTerm is how long a console command may run.
+const consoleTerm = 30 * time.Minute
+
+// errSignedOut stops a console command whose caller is signed out.
+var errSignedOut = errors.New("the session or API token the command was started with has ended, or its account is suspended: the command is stopped")
 
 // consoleBinary is the mp binary to run — the panel itself.
 var consoleBinary = func() string {
@@ -370,9 +379,15 @@ func (s *Server) registerConsole() {
 		if err != nil {
 			return nil, err
 		}
-		exp := time.Now().Add(30 * time.Minute)
-		rec := &store.APIToken{UserID: p.UserID, Name: "console " + time.Now().UTC().Format("15:04:05"), Hash: auth.HashToken(plain), ExpiresAt: &exp}
-		if err := s.db.CreateAPIToken(ctx, rec); err != nil {
+		exp := time.Now().Add(consoleTerm)
+		if p.Expires != nil && p.Expires.Before(exp) {
+			exp = *p.Expires // nor does it outlive what it belongs to
+		}
+		rec := &store.APIToken{UserID: p.UserID, Name: "console " + time.Now().UTC().Format("15:04:05"), Hash: auth.HashToken(plain), ExpiresAt: &exp,
+			Console: true, SessionID: p.SessionID, ParentID: p.TokenID}
+		if err := s.db.CreateAPIToken(ctx, rec); errors.Is(err, store.ErrNotFound) {
+			return nil, huma.Error401Unauthorized("authentication required") // signed out meanwhile
+		} else if err != nil {
 			return nil, err
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "console.run", Target: consoleAuditLine(args), IP: requestInfo(ctx).IP})
@@ -383,8 +398,13 @@ func (s *Server) registerConsole() {
 			hctx.SetHeader("X-Content-Type-Options", "nosniff")
 			hctx.SetHeader("Cache-Control", "no-store")
 			out := &flushWriter{w: hctx.BodyWriter()}
-			cctx, cancel := context.WithTimeout(hctx.Context(), 30*time.Minute)
+			tctx, cancel := context.WithDeadline(hctx.Context(), exp)
 			defer cancel()
+			cctx, stop := context.WithCancelCause(tctx)
+			defer stop(nil)
+			// The command's own token is what to look at: it goes with the
+			// caller's session or token, and with the account.
+			go s.whileSignedIn(cctx, &principal{Principal: apitypes.Principal{UserID: p.UserID, Via: "token", TokenID: rec.ID}}, func() { stop(errSignedOut) })
 			cmd := exec.CommandContext(cctx, consoleBinary(), runArgs...)
 			if stdin != "" {
 				cmd.Stdin = strings.NewReader(stdin)
@@ -408,6 +428,9 @@ func (s *Server) registerConsole() {
 			// stays on screen, may be copied and shared.
 			fmt.Fprintf(out, "$ mp %s\n", consoleAuditLine(args))
 			err := cmd.Run()
+			if errors.Is(context.Cause(cctx), errSignedOut) {
+				fmt.Fprintf(out, "console: %v\n", errSignedOut)
+			}
 			code := 0
 			var ee *exec.ExitError
 			switch {
@@ -420,6 +443,24 @@ func (s *Server) registerConsole() {
 			fmt.Fprintf(out, "\n[exit %d]\n", code)
 		}}, nil
 	})
+}
+
+// whileSignedIn looks every consoleCheck whether p is still signed in, until
+// ctx ends, and calls ended once it is not.
+func (s *Server) whileSignedIn(ctx context.Context, p *principal, ended func()) {
+	t := time.NewTicker(s.consoleCheck)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if !s.stillSignedIn(ctx, p) {
+				ended()
+				return
+			}
+		}
+	}
 }
 
 // flushWriter pushes every write to the browser: the command's progress

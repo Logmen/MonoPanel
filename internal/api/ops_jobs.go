@@ -158,13 +158,18 @@ func (s *Server) registerJobs() {
 		if j.Status == store.JobDone || j.Status == store.JobFailed || j.Status == store.JobCancelled {
 			return
 		}
-		ping := time.NewTicker(15 * time.Second)
+		ping := time.NewTicker(s.jobsPing)
 		defer ping.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ping.C:
+				// A sign-out, a revoked token or a suspension ends the
+				// stream too: a job may run for hours.
+				if !s.stillSignedIn(ctx, principalFrom(ctx)) {
+					return
+				}
 				if err := send.Data(PingEvent{Time: time.Now()}); err != nil {
 					return
 				}

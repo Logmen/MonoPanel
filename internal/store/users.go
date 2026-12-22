@@ -203,16 +203,49 @@ func (d *DB) SetUserPassword(ctx context.Context, id int64, hash string) error {
 	return err
 }
 
-// DeleteUser removes a user and, through cascades, sessions and tokens.
-func (d *DB) DeleteUser(ctx context.Context, id int64) error {
-	res, err := d.sql.ExecContext(ctx, `DELETE FROM users WHERE id=?`, id)
+// DeleteUser removes a user and, through cascades, sessions and tokens. The
+// administrators' tokens that hand this account over (MigrationScope) go in
+// the same transaction and are returned: the scope names the login, and a
+// later account by the same login is another one. The whole token goes, even
+// if it has other scopes: a migration scope closes everything but /migrate
+// to it, and taken out alone it would leave a token without that limit.
+func (d *DB) DeleteUser(ctx context.Context, id int64) ([]*APIToken, error) {
+	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	// Read to the end before the next statement: the transaction is on one
+	// connection.
+	revoked, err := func() ([]*APIToken, error) {
+		rows, err := tx.QueryContext(ctx, `DELETE FROM api_tokens WHERE EXISTS (
+			SELECT 1 FROM json_each(CASE WHEN json_valid(api_tokens.scopes) THEN api_tokens.scopes ELSE '[]' END) AS scope
+			WHERE scope.value = (SELECT ? || users.login FROM users WHERE users.id = ?)) RETURNING `+tokenCols, MigrationScope(""), id)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []*APIToken
+		for rows.Next() {
+			t, err := scanToken(rows)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, t)
+		}
+		return out, rows.Err()
+	}()
+	if err != nil {
+		return nil, err
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id=?`, id)
+	if err != nil {
+		return nil, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+		return nil, ErrNotFound
 	}
-	return nil
+	return revoked, tx.Commit()
 }
 
 // UserChanges are the fields of an account a change sets; a nil one is

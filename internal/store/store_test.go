@@ -385,7 +385,7 @@ func TestSessionsTokensSettings(t *testing.T) {
 	if byAction, _ := db.ListAudit(ctx, AuditFilter{Action: "user."}); len(byAction) != 1 {
 		t.Fatalf("action prefix filter: %+v", byAction)
 	}
-	if err := db.DeleteUser(ctx, u.ID); err != nil {
+	if _, err := db.DeleteUser(ctx, u.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.GetAPITokenByHash(ctx, "h1"); !errors.Is(err, ErrNotFound) {

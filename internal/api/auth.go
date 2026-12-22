@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -24,6 +25,11 @@ type principalKey struct{}
 type principal struct {
 	apitypes.Principal
 	SessionID string
+	// ConsoleSession is the browser session a console's token belongs to: the
+	// command acts for whoever typed it there.
+	ConsoleSession string
+	// Expires is when the session or the token ends (nil: never).
+	Expires *time.Time
 }
 
 func principalFrom(ctx context.Context) *principal {
@@ -130,7 +136,7 @@ func (s *Server) authenticateWith(rctx context.Context, authorization string, se
 			return nil
 		}
 		go s.db.TouchAPIToken(context.Background(), tok.ID) //nolint:errcheck // last-used bookkeeping must not fail the request
-		return &principal{Principal: apitypes.Principal{UserID: u.ID, Login: u.Login, Role: u.Role, Via: "token", Scopes: tok.Scopes, TokenID: tok.ID, TokenName: tok.Name}}
+		return &principal{Principal: apitypes.Principal{UserID: u.ID, Login: u.Login, Role: u.Role, Via: "token", Scopes: tok.Scopes, TokenID: tok.ID, TokenName: tok.Name}, ConsoleSession: tok.SessionID, Expires: tok.ExpiresAt}
 	}
 	if v := sessionCookie(); v != "" {
 		sess, err := s.db.GetSession(rctx, v)
@@ -141,9 +147,32 @@ func (s *Server) authenticateWith(rctx context.Context, authorization string, se
 		if err != nil || u.Status != store.UserActive {
 			return nil
 		}
-		return &principal{Principal: apitypes.Principal{UserID: u.ID, Login: u.Login, Role: u.Role, Via: "session"}, SessionID: sess.ID}
+		return &principal{Principal: apitypes.Principal{UserID: u.ID, Login: u.Login, Role: u.Role, Via: "session"}, SessionID: sess.ID, Expires: &sess.ExpiresAt}
 	}
 	return nil
+}
+
+// stillSignedIn says whether what p came with holds now: its session or
+// token is there and has not expired, its account is active. A request is
+// checked once, as it comes in; one that goes on for long asks again. A
+// database that does not answer is no revocation.
+func (s *Server) stillSignedIn(ctx context.Context, p *principal) bool {
+	var err error
+	switch {
+	case p.UserID == 0:
+		return true // root over the local socket
+	case p.Via == "session":
+		_, err = s.db.GetSession(ctx, p.SessionID)
+	case p.Via == "token":
+		_, err = s.db.GetAPIToken(ctx, p.TokenID)
+	}
+	if err == nil {
+		var u *store.User
+		if u, err = s.db.GetUserByID(ctx, p.UserID); err == nil {
+			return u.Status == store.UserActive
+		}
+	}
+	return !errors.Is(err, store.ErrNotFound)
 }
 
 // socketRefusal says why the local socket, which knows the caller by the

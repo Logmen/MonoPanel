@@ -199,10 +199,16 @@ func (s *Server) registerUserUpdate() {
 		// A new password or a suspension ends the account's browser sessions;
 		// whoever changes their own password keeps the session they did it from.
 		// API tokens stay: they are separate credentials, revoked explicitly.
+		// The token of a console command goes with its session.
 		if b.Password != "" || b.Status == store.UserSuspended {
 			keep := ""
 			if p.UserID == u.ID && b.Status != store.UserSuspended {
 				keep = p.SessionID
+				if keep == "" {
+					// mp user set in the web console: the session it was
+					// typed in, and with it the running command's token.
+					keep = p.ConsoleSession
+				}
 			}
 			if n, err := s.db.DeleteUserSessions(ctx, u.ID, keep); err != nil {
 				s.log.Warn("users: cannot end sessions", "account", u.Login, "err", err)

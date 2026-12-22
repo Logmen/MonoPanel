@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -97,8 +98,24 @@ func newMigrateHTTP(req apitypes.MigrationSourceRequest) (*migrateHTTP, error) {
 	if err != nil || u.Host == "" {
 		return nil, huma.Error422UnprocessableEntity("the source address must look like https://panel.example.com:8443")
 	}
+	// The token opens the account's files, databases and password hashes, and
+	// they come back the same way: over a network only inside TLS.
+	if u.Scheme != "https" && (u.Scheme != "http" || !loopbackHost(u.Hostname())) {
+		return nil, huma.Error422UnprocessableEntity("the source must be an https:// address: the token and the account's data would travel unencrypted (http:// is taken for this machine's own loopback address only)")
+	}
 	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: req.Insecure, MinVersion: tls.VersionTLS12}} //nolint:gosec // явный флаг: у переезжающей панели сертификата может ещё не быть
-	return &migrateHTTP{base: u.String() + "/api/v1", token: strings.TrimSpace(req.Token), http: &http.Client{Transport: tr}}, nil
+	return &migrateHTTP{base: u.String() + "/api/v1", token: strings.TrimSpace(req.Token), http: &http.Client{Transport: tr, CheckRedirect: refuseRedirect}}, nil
+}
+
+// refuseRedirect hands the redirect itself back to get, which refuses it: the
+// source's API never redirects, and what would answer elsewhere is not the
+// panel the token was issued by.
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// loopbackHost says whether a URL's host is this machine's loopback.
+func loopbackHost(host string) bool {
+	ip := net.ParseIP(host)
+	return strings.EqualFold(host, "localhost") || ip != nil && ip.IsLoopback()
 }
 
 func (m *migrateHTTP) close() {}
@@ -115,6 +132,15 @@ func (m *migrateHTTP) get(ctx context.Context, path string, query url.Values) (*
 	res, err := m.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("the source is unreachable: %w", err)
+	}
+	if res.StatusCode >= 300 && res.StatusCode < 400 {
+		res.Body.Close()
+		target := res.Header.Get("Location")
+		if to, err := res.Location(); err == nil {
+			to.RawQuery = ""
+			target = to.String()
+		}
+		return nil, fmt.Errorf("the source redirects (%s) to %s, and the token goes to no other address: give the address of the panel itself", res.Status, shown(target))
 	}
 	if res.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))

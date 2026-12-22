@@ -95,8 +95,10 @@ func (s *Server) Listen(ctx context.Context) (_ *Listeners, err error) {
 // upgrade, the hourly tick). It returns when ctx ends or a server fails;
 // either way everything it started stops.
 func (s *Server) Serve(ctx context.Context, l *Listeners) error {
-	// Before the first request: a forged migration token must not get one.
+	// Before the first request: a forged migration token must not get one,
+	// nor the token of a console command that died with the last process.
 	s.revokeForgedMigrationTokens(ctx)
+	s.purgeTokens(ctx)
 	// Once: the names certificates of OpenSSL 4 listed twice.
 	s.repairCertNames(ctx)
 	s.tlsPQ.Store(s.postQuantum(ctx))
@@ -215,7 +217,8 @@ func (s *Server) Serve(ctx context.Context, l *Listeners) error {
 			case <-gctx.Done():
 				return nil
 			case <-t.C:
-				s.db.DeleteExpiredSessions(context.Background()) //nolint:errcheck // best effort; the caller reports the real failure
+				s.db.DeleteExpiredSessions(context.Background())  //nolint:errcheck // best effort; the caller reports the real failure
+				s.db.DeleteExpiredAPITokens(context.Background()) //nolint:errcheck // as above
 				s.retryMoves(gctx)
 				// An expired certificate of the mail name has no event of
 				// its own.

@@ -60,11 +60,17 @@ func (s *Server) registerAuth() {
 			s.log.Warn("login denied", "login", u.Login, "ip", info.IP)
 			return nil, huma.Error401Unauthorized("invalid login or password")
 		}
-		if s.totpEnabled(ctx, u.ID) {
+		verified := store.SignIn{PasswordHash: u.PasswordHash}
+		secretEnc, totpOn, err := s.db.TOTP(ctx, u.ID)
+		if err != nil {
+			return nil, err
+		}
+		if totpOn {
+			verified.TOTPSecretEnc = secretEnc
 			if in.Body.Code == "" {
 				return nil, huma.Error401Unauthorized("totp_required")
 			}
-			if err := s.verifyTOTP(ctx, u.ID, in.Body.Code); err != nil {
+			if err := s.verifyTOTP(ctx, u.ID, secretEnc, in.Body.Code); err != nil {
 				reason, detail := "totp", "invalid one-time code"
 				if errors.Is(err, errTOTPReused) {
 					reason, detail = "totp reused", err.Error()
@@ -79,7 +85,17 @@ func (s *Server) registerAuth() {
 			return nil, err
 		}
 		sess := &store.Session{ID: id, UserID: u.ID, ExpiresAt: time.Now().Add(sessionTTL), IP: info.IP, UA: info.UA}
-		if err := s.db.CreateSession(ctx, sess); err != nil {
+		if s.beforeSession != nil {
+			s.beforeSession()
+		}
+		if err := s.db.CreateSignInSession(ctx, sess, verified); errors.Is(err, store.ErrNotFound) {
+			// The password, two-factor sign-in or the account's status changed
+			// since the checks above, and that change ended the sessions there
+			// were: this one would have outlived it.
+			s.db.Audit(ctx, store.AuditEntry{Actor: u.Login, Action: "auth.login", IP: info.IP, Result: "denied", Details: map[string]any{"reason": "the account changed during the sign-in"}})
+			s.log.Warn("login denied", "login", u.Login, "ip", info.IP, "reason", "the account changed during the sign-in")
+			return nil, huma.Error401Unauthorized("invalid login or password")
+		} else if err != nil {
 			return nil, err
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: u.Login, Action: "auth.login", IP: info.IP})

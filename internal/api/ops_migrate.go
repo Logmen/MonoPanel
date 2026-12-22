@@ -74,7 +74,7 @@ func (s *Server) migrateLogin(ctx context.Context, scope string) (*store.User, e
 	if len(p.Scopes) > 0 {
 		allowed := false
 		for _, sc := range p.Scopes {
-			if sc == migrateScopePrefix+"user:"+login {
+			if sc == store.MigrationScope(login) {
 				allowed = true
 			}
 		}
@@ -138,6 +138,11 @@ func (s *Server) buildMigrationBundle(ctx context.Context, u *store.User, withSe
 	}
 	if b.Apps, err = s.db.ListApps(ctx, u.ID); err != nil {
 		return nil, err
+	}
+	if !withSecrets {
+		for _, a := range b.Apps {
+			a.Env = envNames(a.Env)
+		}
 	}
 	if b.Valkey, err = s.db.ListValkey(ctx, u.ID); err != nil {
 		return nil, err
@@ -243,6 +248,19 @@ func (s *Server) buildMigrationBundle(ctx context.Context, u *store.User, withSe
 	return b, nil
 }
 
+// envNames keeps the names of an app service's variables: their values are
+// passwords and keys as often as not, and only /migrate/state carries those.
+// Each stays a KEY=value pair with no value — a receiving panel, an older one
+// too, refuses an app whose environment is anything else.
+func envNames(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, e := range env {
+		name, _, _ := strings.Cut(e, "=")
+		out = append(out, name+"=")
+	}
+	return out
+}
+
 func (s *Server) registerMigrateSource() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "migrate-grant", Method: http.MethodPost, Path: "/migrate/grant", Summary: "Allow another panel to take an account", Tags: []string{"migrate"}, Security: secured, Metadata: adminOnly, DefaultStatus: http.StatusCreated,
@@ -282,7 +300,7 @@ func (s *Server) registerMigrateSource() {
 		exp := time.Now().Add(time.Duration(hours) * time.Hour)
 		rec := &store.APIToken{
 			UserID: owner, Name: "migration " + u.Login, Hash: auth.HashToken(plain),
-			Scopes: []string{migrateScopePrefix + "user:" + u.Login}, ExpiresAt: &exp,
+			Scopes: []string{store.MigrationScope(u.Login)}, ExpiresAt: &exp,
 		}
 		if err := s.db.CreateAPIToken(ctx, rec); err != nil {
 			return nil, err
@@ -305,6 +323,7 @@ func (s *Server) registerMigrateSource() {
 		if err != nil {
 			return nil, err
 		}
+		s.db.Audit(ctx, store.AuditEntry{Actor: principalFrom(ctx).Login, Action: "migrate.plan", Target: u.Login, IP: requestInfo(ctx).IP})
 		return &migrateBundleOutput{Body: b}, nil
 	})
 

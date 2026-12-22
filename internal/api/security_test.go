@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -104,7 +105,7 @@ func TestMigrationScopeIsForAdministrators(t *testing.T) {
 	var created struct {
 		Token string `json:"token"`
 	}
-	f.call(http.MethodPost, "/tokens", map[string]any{"name": "own-move", "scopes": []string{"migrate:user:bob"}}, http.StatusCreated, &created)
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "own-move", "scopes": []string{"migrate:user:bob"}, "expires_in_days": 7}, http.StatusCreated, &created)
 	if got := f.bearerGet(created.Token, "/migrate/plan?scope=user:bob"); got != http.StatusOK {
 		t.Fatalf("administrator's scoped token: %d", got)
 	}
@@ -359,7 +360,7 @@ func TestMigrationScopeSpellings(t *testing.T) {
 	f := newSiteFixture(t)
 	for _, sc := range []string{" migrate:user:alex", "MIGRATE:user:alex", "Migrate:User:alex "} {
 		var res apitypes.CreateTokenResponse
-		f.call(http.MethodPost, "/tokens", map[string]any{"name": "m", "scopes": []string{sc}}, http.StatusCreated, &res)
+		f.call(http.MethodPost, "/tokens", map[string]any{"name": "m", "scopes": []string{sc}, "expires_in_days": 1}, http.StatusCreated, &res)
 		if got := res.Record.Scopes; len(got) != 1 || !strings.HasPrefix(got[0], "migrate:") {
 			t.Errorf("%q stored as %q", sc, got)
 		}
@@ -369,6 +370,81 @@ func TestMigrationScopeSpellings(t *testing.T) {
 	}
 	if !hasMigrationScope([]string{" MIGRATE:user:x"}) {
 		t.Error("an old token spelled in capitals is not restricted")
+	}
+}
+
+// A sign-in checks the password, and then the one-time code, before it makes
+// the session; an account changed in between — a new password, 2FA switched
+// on, a suspension — has ended the sessions there were, and the sign-in under
+// way must not leave one more behind.
+func TestSignInDuringAChange(t *testing.T) {
+	f := newSiteFixture(t)
+	alex := f.alexWithPassword()
+	sessions := func() (n int) {
+		t.Helper()
+		if err := f.db.SQL().QueryRowContext(f.ctx, `SELECT count(*) FROM sessions WHERE user_id=?`, alex.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	signIn := func(body map[string]any) int {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		res, err := http.Post(f.ts.URL+"/api/v1/auth/login", "application/json", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if len(res.Cookies()) > 0 && res.StatusCode != http.StatusOK {
+			t.Errorf("a refused sign-in sets a cookie: %v", res.Cookies())
+		}
+		return res.StatusCode
+	}
+	password := "alex-password"
+	for _, c := range []struct {
+		how    string
+		change func()
+	}{
+		{"password reset", func() {
+			f.call(http.MethodPatch, "/users/alex", map[string]any{"password": "alex-password-2"}, http.StatusOK, nil)
+		}},
+		{"suspension", func() {
+			f.call(http.MethodPatch, "/users/alex", map[string]any{"status": "suspended"}, http.StatusOK, nil)
+		}},
+		{"2FA switched on", func() {
+			enc, err := f.s.secrets.Encrypt("JBSWY3DPEHPK3PXP")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.db.SetTOTP(f.ctx, alex.ID, enc, true); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		f.s.beforeSession = c.change
+		if got := signIn(map[string]any{"login": "alex", "password": password}); got != http.StatusUnauthorized {
+			t.Errorf("%s: the sign-in under way answers %d, want 401", c.how, got)
+		}
+		f.s.beforeSession = nil
+		if n := sessions(); n != 0 {
+			t.Errorf("%s: %d sessions left", c.how, n)
+		}
+		password = "alex-password-2"
+		if err := f.db.SetUserStatus(f.ctx, alex.ID, store.UserActive); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Action: "auth.login", Actor: "alex", Limit: 10})
+	if len(entries) != 3 || entries[0].Result != "denied" || entries[0].Details["reason"] == nil {
+		t.Errorf("audit: %+v", entries)
+	}
+	// With nothing changed meanwhile the account signs in, code and all.
+	code, err := totp.GenerateCode("JBSWY3DPEHPK3PXP", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := signIn(map[string]any{"login": "alex", "password": password, "totp_code": code}); got != http.StatusOK || sessions() != 1 {
+		t.Errorf("an ordinary sign-in with a code: %d, %d sessions", got, sessions())
 	}
 }
 

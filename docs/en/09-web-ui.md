@@ -516,7 +516,9 @@ password for signing in to the panel.
 `mp` commands as the administrator, with the output arriving as the command runs: the
 same binary and the same commands as over SSH, buttons for frequent commands, a history
 and an "Abort" button. Every command gets a one-time token that lives while it runs, 30
-minutes at most; it receives the panel's address and the token through the environment,
+minutes at most and no longer than the session it was started from: after a sign-out, a
+password change in another session, a password reset or a suspension the command is stopped
+(a job it queued goes on); it receives the panel's address and the token through the environment,
 and passwords and tokens typed in the line on stdin, not on its command line; the audit
 log and the command's echo hide their values. The binary's service roles (`api`,
 `agent`, `helper`, `fsop`, `update-run`, `app-exec`, `sandbox-exec`), `setup`, `update trust` and

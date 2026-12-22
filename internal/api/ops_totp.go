@@ -78,15 +78,11 @@ func (s *Server) useTOTP(ctx context.Context, userID int64, secret, code string)
 	return nil
 }
 
-// verifyTOTP checks a sign-in code against the user's stored secret and
-// spends it (useTOTP).
-func (s *Server) verifyTOTP(ctx context.Context, userID int64, code string) error {
+// verifyTOTP checks a sign-in code against the user's stored secret (enc,
+// encrypted) and spends it (useTOTP).
+func (s *Server) verifyTOTP(ctx context.Context, userID int64, enc, code string) error {
 	if s.secrets == nil {
 		return errors.New("secret key unavailable")
-	}
-	enc, enabled, err := s.db.TOTP(ctx, userID)
-	if err != nil || !enabled {
-		return errors.New("2FA is not on")
 	}
 	secret, err := s.secrets.Decrypt(enc)
 	if err != nil {

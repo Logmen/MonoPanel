@@ -511,7 +511,7 @@ func tokenCmd() *cobra.Command {
 	}}
 	create.Flags().StringVar(&req.Name, "name", "cli", T("название токена", "token name"))
 	create.Flags().StringVar(&req.User, "user", "", T("аккаунт, от имени которого выпустить токен (чужой — только для администратора, обычная учётная запись может указать только себя; по сокету от root — единственный администратор)", "account to issue the token for (another one for administrators only, an ordinary account may name only itself; as root over the socket, defaults to the only administrator)"))
-	create.Flags().StringVar(&scopes, "scopes", "", T("scope через запятую; migrate:user:<логин> ограничивает токен переездом, остальные — пометки", "comma-separated scopes; migrate:user:<login> limits the token to a migration, any other is just a label"))
+	create.Flags().StringVar(&scopes, "scopes", "", T("scope через запятую; migrate:user:<логин> ограничивает токен переездом и требует --expires от 1 до 7 (проще mp migrate grant), остальные — пометки", "comma-separated scopes; migrate:user:<login> limits the token to a migration and needs --expires of 1 to 7 (mp migrate grant is simpler), any other is just a label"))
 	create.Flags().IntVar(&req.ExpiresInDays, "expires", 0, T("срок в днях (0 = бессрочно)", "lifetime in days (0 = never expires)"))
 	var listUser string
 	list := &cobra.Command{Use: "list", Short: T("токены аккаунта (по умолчанию свои)", "an account's tokens (your own by default)"), RunE: func(cmd *cobra.Command, _ []string) error {

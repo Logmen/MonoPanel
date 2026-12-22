@@ -28,6 +28,35 @@ func (d *DB) CreateSession(ctx context.Context, s *Session) error {
 	return err
 }
 
+// SignIn is what a sign-in verified: the password hash and, with two-factor
+// sign-in on, the encrypted secret the one-time code was checked against
+// ("" with it off).
+type SignIn struct {
+	PasswordHash  string
+	TOTPSecretEnc string
+}
+
+// CreateSignInSession inserts the session of a sign-in, in one statement
+// with the look whether what was verified still holds: a password changed, a
+// two-factor sign-in switched on or an account suspended since then leaves
+// no session behind the DeleteUserSessions of that change. ErrNotFound then.
+func (d *DB) CreateSignInSession(ctx context.Context, s *Session, v SignIn) error {
+	ts := now()
+	res, err := d.sql.ExecContext(ctx, `INSERT INTO sessions(id, user_id, expires_at, ip, ua, created_at)
+		SELECT ?, id, ?, ?, ?, ? FROM users WHERE id=? AND password_hash=? AND status=? AND CASE WHEN totp_enabled<>0 THEN totp_secret_enc ELSE '' END = ?`,
+		s.ID, s.ExpiresAt.UTC().Format(timeFormat), s.IP, s.UA, ts, s.UserID, v.PasswordHash, UserActive, v.TOTPSecretEnc)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	s.CreatedAt = parseTime(ts)
+	return nil
+}
+
 // GetSession returns a live (unexpired) session.
 func (d *DB) GetSession(ctx context.Context, id string) (*Session, error) {
 	var s Session
