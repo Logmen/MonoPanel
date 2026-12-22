@@ -242,6 +242,9 @@ type Error struct {
 	Status  int    `json:"-"`
 	Message string `json:"error"`
 	Output  string `json:"output,omitempty"`
+	// ExitCode is how the tool of a stream ended (Client.StreamOut), 0 when
+	// the error is not a tool's.
+	ExitCode int `json:"-"`
 	// gone marks, at the client, a call the agent took and then went away
 	// in the middle of, without an answer (Client.call).
 	gone bool

@@ -43,6 +43,14 @@ import (
 // A variable, so a test need not write gigabytes.
 var migrateTarHoleBudget int64 = 4 << 30
 
+// What a source's archive that is not whole is called. Go's tar reader ends the
+// same way at the end mark (two zero blocks) and where the stream just stops
+// between two members, so the filter tells them apart (countingReader.ended).
+var (
+	errTarCut   = errors.New("the source's archive breaks off before its end: tar failed there or the connection was lost; a MonoPanel source has the reason in its log (journalctl -u monopanel-api)")
+	errTarEmpty = errors.New("the source sent nothing in place of an archive: the directory is not there or tar did not start; a MonoPanel source has the reason in its log (journalctl -u monopanel-api)")
+)
+
 // migrateTarStats says what the filter left out.
 type migrateTarStats struct {
 	dropped int
@@ -85,12 +93,40 @@ func (st *migrateTarStats) drop(name, why string) {
 type countingReader struct {
 	r io.Reader
 	n int64
+	// ended: the reader met the end of the stream. One that found the end
+	// mark did not read that far.
+	ended bool
+	// err is the source's own error.
+	err error
 }
 
 func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
+	switch {
+	case err == nil:
+	case !errors.Is(err, io.EOF):
+		c.err = err
+	case n > 0:
+		err = nil // the end comes with the next read
+	default:
+		c.ended = true
+	}
 	return n, err
+}
+
+// failure is why reading the archive stopped at err: the source's own word
+// first, the tar reader's when the stream is there but no archive.
+func (c *countingReader) failure(err error) error {
+	switch {
+	case c.err != nil:
+		return c.err
+	case c.ended && c.n == 0:
+		return errTarEmpty
+	case c.ended:
+		return errTarCut
+	}
+	return fmt.Errorf("the source's archive: %w", err)
 }
 
 func (st *migrateTarStats) copy(src io.Reader, dst io.Writer) error {
@@ -99,7 +135,13 @@ func (st *migrateTarStats) copy(src io.Reader, dst io.Writer) error {
 	links := map[string]bool{} // symlinks seen so far: nothing goes through them
 	for {
 		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
+		if errors.Is(err, io.EOF) && !in.ended {
+			// The end mark. How the source's tar did comes only with the real
+			// end of the stream, behind the padding: an archive of what could
+			// be read is whole too. tar here gets its own end mark last.
+			if _, err := io.Copy(io.Discard, in); err != nil {
+				return in.failure(err)
+			}
 			return tw.Close()
 		}
 		if errors.Is(err, tar.ErrInsecurePath) && h != nil {
@@ -108,7 +150,7 @@ func (st *migrateTarStats) copy(src io.Reader, dst io.Writer) error {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("the source's archive: %w", err)
+			return in.failure(err)
 		}
 		name, ok := tarMemberPath(h.Name)
 		if !ok {
@@ -192,7 +234,7 @@ func (st *migrateTarStats) copyData(tw io.Writer, tr io.Reader, in *countingRead
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("the source's archive: %w", err)
+			return in.failure(err)
 		}
 	}
 }

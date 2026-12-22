@@ -103,7 +103,7 @@ func (s *Server) planMySQLDump(c *toolCall) (*toolPlan, error) {
 	names := 0
 	for _, a := range c.args {
 		switch a {
-		case "--protocol=socket", "--single-transaction", "--routines", "--triggers", "--events", "--set-gtid-purged=OFF", "--databases":
+		case "--protocol=socket", "--single-transaction", "--routines", "--triggers", "--events", "--set-gtid-purged=OFF", "--comments", "--skip-compact", "--databases":
 			if seen[a] {
 				return nil, notAllowed("mysqldump "+a+" twice", "each option once")
 			}

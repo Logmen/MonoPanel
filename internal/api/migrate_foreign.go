@@ -177,9 +177,9 @@ func (f *foreignSource) dump(ctx context.Context, _, db string) (io.ReadCloser, 
 		}
 	}
 	cmd := strings.Replace(strings.Replace(f.mysql, "mysql", "mysqldump", 1), "mariadb", "mariadb-dump", 1)
-	// A 5.x server writes NO_AUTO_CREATE_USER into the sql_mode of every
-	// routine and trigger; MySQL 8 refuses the whole dump over it.
-	return f.conn.stream(ctx, cmd+" --single-transaction --quick --routines --triggers --events --databases "+shq(db)+" | sed -e 's/NO_AUTO_CREATE_USER,//g; s/,NO_AUTO_CREATE_USER//g'")
+	// --comments and --skip-compact: the last line of a whole dump is a
+	// comment, and an option file of the old server may switch those off.
+	return f.conn.stream(ctx, cmd+" --comments --skip-compact --single-transaction --quick --routines --triggers --events --databases "+shq(db))
 }
 
 // ------------------------------------------------------------- files ----
@@ -187,7 +187,7 @@ func (f *foreignSource) dump(ctx context.Context, _, db string) (io.ReadCloser, 
 // tarStream starts tar on the old server for the given members (relative
 // to dir), rewriting names and symlink targets with the sed expressions of
 // transforms. Exit status 1 ("file changed as we read it") is a live site,
-// not a failure.
+// not a failure (sshStream.outcome).
 func (f *foreignSource) tarStream(ctx context.Context, dir string, members, transforms, excludes []string) (io.ReadCloser, error) {
 	cmd := "tar -C " + shq(dir) + " --warning=no-file-changed --warning=no-file-removed"
 	for _, e := range excludes {
@@ -200,7 +200,7 @@ func (f *foreignSource) tarStream(ctx context.Context, dir string, members, tran
 	for _, m := range members {
 		cmd += " " + shq(m)
 	}
-	return f.conn.stream(ctx, cmd+" || [ $? -eq 1 ]")
+	return f.conn.stream(ctx, cmd)
 }
 
 // rewriteText replaces every old path inside a text (a config file, a cron

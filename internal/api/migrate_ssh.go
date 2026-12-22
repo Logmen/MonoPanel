@@ -170,7 +170,9 @@ func (c *sshConn) glob(ctx context.Context, pattern string) []string {
 
 // stream starts a command and hands its stdout back as a reader. A remote
 // failure surfaces as the reader's error instead of a clean EOF: an empty
-// mysqldump must not turn into an empty database on this side.
+// mysqldump must not turn into an empty database on this side. The command is
+// one tool, never a pipeline: the session has one exit status, and a pipeline
+// gives that of its last command.
 func (c *sshConn) stream(ctx context.Context, cmd string) (io.ReadCloser, error) {
 	sess, err := c.client.NewSession()
 	if err != nil {
@@ -181,8 +183,8 @@ func (c *sshConn) stream(ctx context.Context, cmd string) (io.ReadCloser, error)
 		sess.Close() //nolint:errcheck // сессия не понадобилась
 		return nil, err
 	}
-	st := &sshStream{sess: sess, out: stdout, done: make(chan error, 1), closed: make(chan struct{})}
-	sess.Stderr = &limitedBuffer{max: 4096, buf: &st.stderr}
+	st := &sshStream{tool: firstWord(cmd), sess: sess, out: stdout, stderr: tailText{max: 2048}, done: make(chan error, 1), closed: make(chan struct{})}
+	sess.Stderr = &st.stderr
 	if err := sess.Start(cmd); err != nil {
 		sess.Close() //nolint:errcheck // команда не запустилась
 		return nil, fmt.Errorf("%s: %w", firstWord(cmd), err)
@@ -199,33 +201,55 @@ func (c *sshConn) stream(ctx context.Context, cmd string) (io.ReadCloser, error)
 }
 
 type sshStream struct {
+	tool   string
 	sess   *ssh.Session
 	out    io.Reader
-	stderr bytes.Buffer
+	stderr tailText
 	done   chan error
 	closed chan struct{}
 	final  error
 	ended  bool
+	warn   bool
 }
 
 func (s *sshStream) Read(p []byte) (int, error) {
 	n, err := s.out.Read(p)
 	if errors.Is(err, io.EOF) && !s.ended {
 		s.ended = true
-		if werr := <-s.done; werr != nil {
-			msg := strings.TrimSpace(s.stderr.String())
-			if msg == "" {
-				msg = werr.Error()
-			}
-			s.final = errors.New(msg)
-			return n, s.final
-		}
+		s.final = s.outcome(<-s.done)
 	}
 	if s.final != nil && errors.Is(err, io.EOF) {
 		return n, s.final
 	}
 	return n, err
 }
+
+// outcome is the error a finished command stands for: none only for the exit
+// status 0, and for tar's 1, files that changed while it read a live site. A
+// session that ended without a status (the connection broke, sshd was
+// stopped) is a failure too: nobody knows how the tool did.
+func (s *sshStream) outcome(werr error) error {
+	if werr == nil {
+		return nil
+	}
+	how := "ended without an exit status (" + werr.Error() + ")"
+	var exit *ssh.ExitError
+	if errors.As(werr, &exit) {
+		if exit.Signal() != "" {
+			how = "was killed by the signal " + exit.Signal()
+		} else if s.warn = s.tool == "tar" && exit.ExitStatus() == tarChanged; s.warn {
+			return nil
+		} else {
+			how = fmt.Sprintf("exited with %d", exit.ExitStatus())
+		}
+	}
+	if said := toolOutput(s.stderr.String()); said != "" {
+		how += ": " + said
+	}
+	return errors.New("on the source " + s.tool + " " + how)
+}
+
+func (s *sshStream) changed() bool { return s.warn }
 
 // Close releases the session. The http transport closes a request body
 // after sending it, and a session whose channel the remote already closed
@@ -259,6 +283,23 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+// tailText keeps the end of a stream's stderr: a tool says last what it
+// failed over.
+type tailText struct {
+	max int
+	buf []byte
+}
+
+func (t *tailText) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	if n := len(t.buf) - t.max; n > 0 {
+		t.buf = append(t.buf[:0], t.buf[n:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailText) String() string { return strings.ToValidUTF8(string(t.buf), "") }
 
 // shq quotes one shell word.
 func shq(s string) string {

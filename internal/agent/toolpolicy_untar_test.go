@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -329,5 +330,43 @@ func TestStreamOutTarFromThePinnedDirectory(t *testing.T) {
 	}
 	if !names["./data/www/index.php"] || names["./data/logs/old.log"] {
 		t.Fatalf("archive: %v", names)
+	}
+}
+
+// tar that could not read everything still writes a whole archive: its exit
+// code and the end of what it said arrive, however much it said (Go's client
+// takes no trailer above 4 KB).
+func TestStreamOutTellsHowTarEnded(t *testing.T) {
+	if _, err := resolveTool("tar"); err != nil {
+		t.Skip("no tar")
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	s := policyServer(t, debian13)
+	home := filepath.Join(s.cfg.WWWRoot, "alex")
+	mkdirs(t, home)
+	for i := range 200 {
+		if err := os.WriteFile(filepath.Join(home, fmt.Sprintf("unreadable-%03d", i)), []byte("x"), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sock := filepath.Join(t.TempDir(), "a.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: s.Handler(), ConnContext: peercred.ConnContext}
+	go srv.Serve(&peercred.Listener{Listener: ln}) //nolint:errcheck // closed below
+	t.Cleanup(func() { srv.Close() })
+	var out bytes.Buffer
+	args := []string{"--create", "--file", "-", "--directory", home, "--sparse", "--warning=no-file-changed", "--warning=no-file-removed", "."}
+	err = NewClient(sock).StreamOut(context.Background(), &StreamRequest{Name: "tar", Args: args}, &out)
+	var ae *Error
+	if !errors.As(err, &ae) || ae.ExitCode != 2 || !strings.Contains(ae.Output, "Exiting with failure status") || len(ae.Output) > 4096 {
+		t.Fatalf("%v", err)
+	}
+	if n := out.Len(); n == 0 || n%10240 != 0 || len(bytes.Trim(out.Bytes()[n-1024:], "\x00")) != 0 {
+		t.Errorf("the archive: %d bytes", n)
 	}
 }

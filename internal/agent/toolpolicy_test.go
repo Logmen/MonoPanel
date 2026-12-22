@@ -197,7 +197,7 @@ func TestToolPolicyAcceptsThePanelsCallsDebian(t *testing.T) {
 		{"loadDump", tc(modeStreamIn, "mysql", "--protocol=socket", "--binary-mode", "--local-infile=0", "--user=alex_wp", "alex_wp")},
 		// ops_backup.go dumps, ops_migrate.go dump stream
 		{"backup dump", withOutput(tc(modeTool, "mysqldump", "--protocol=socket", "--single-transaction", "--routines", "--triggers", "--events", "--databases", "alex_wp"), filepath.Join(run, "alex_wp.sql"))},
-		{"migrate dump", tc(modeStreamOut, "mysqldump", "--protocol=socket", "--single-transaction", "--routines", "--triggers", "--events", "--set-gtid-purged=OFF", "--databases", "alex_wp")},
+		{"migrate dump", tc(modeStreamOut, "mysqldump", "--protocol=socket", "--single-transaction", "--routines", "--triggers", "--events", "--set-gtid-purged=OFF", "--comments", "--skip-compact", "--databases", "alex_wp")},
 		// ops_backup.go restic
 		{"snapshots", withEnv(tc(modeTool, "restic", "snapshots", "--json", "--tag", "monopanel"), repo...)},
 		{"cat config", withEnv(tc(modeTool, "restic", "cat", "config"), s3...)},

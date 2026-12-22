@@ -39,7 +39,8 @@ type migrateSource interface {
 	// keys and authentication strings the plan must not carry.
 	bundle(ctx context.Context, scope string, withSecrets bool) (*apitypes.MigrationBundle, error)
 	// files streams a tar whose members are relative to the destination
-	// directory of the part (home | mail).
+	// directory of the part (home | mail). Both streams end with an error
+	// when the source knows that its tool failed (see migrate_stream.go).
 	files(ctx context.Context, req migrateFilesRequest) (io.ReadCloser, error)
 	// dump streams mysqldump --databases of one database.
 	dump(ctx context.Context, scope, db string) (io.ReadCloser, error)
@@ -110,6 +111,7 @@ func (m *migrateHTTP) get(ctx context.Context, path string, query url.Values) (*
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+m.token)
+	req.Header.Set("TE", "trailers") // how a stream's tool ended (migrateBody)
 	res, err := m.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("the source is unreachable: %w", err)
@@ -118,6 +120,12 @@ func (m *migrateHTTP) get(ctx context.Context, path string, query url.Values) (*
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 		res.Body.Close()
 		msg := strings.TrimSpace(string(body))
+		var problem struct {
+			Detail string `json:"detail"`
+		}
+		if json.Unmarshal(body, &problem) == nil && problem.Detail != "" {
+			msg = toolOutput(problem.Detail)
+		}
 		if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
 			return nil, fmt.Errorf("the source rejected the token (%s): issue a new one with mp migrate grant", res.Status)
 		}
@@ -165,19 +173,19 @@ func (m *migrateHTTP) files(ctx context.Context, req migrateFilesRequest) (io.Re
 	if req.since != "" {
 		q.Set("since", req.since)
 	}
-	res, err := m.get(ctx, "/migrate/files", q)
+	res, err := m.get(ctx, "/migrate/files", q) //nolint:bodyclose // migrateBody.Close, by the reader of the stream
 	if err != nil {
 		return nil, err
 	}
-	return res.Body, nil
+	return &migrateBody{res: res, tool: "tar"}, nil
 }
 
 func (m *migrateHTTP) dump(ctx context.Context, scope, db string) (io.ReadCloser, error) {
-	res, err := m.get(ctx, "/migrate/dump", url.Values{"scope": {scope}, "db": {db}})
+	res, err := m.get(ctx, "/migrate/dump", url.Values{"scope": {scope}, "db": {db}}) //nolint:bodyclose // migrateBody.Close, by the reader of the stream
 	if err != nil {
 		return nil, err
 	}
-	return res.Body, nil
+	return &migrateBody{res: res, tool: "mysqldump"}, nil
 }
 
 type migratePlanInput struct {
@@ -507,7 +515,7 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 
 	jc.Progress(15, "files")
 	if err := s.migrateFiles(ctx, jc, src, p, u, "home", "", ""); err != nil {
-		return err
+		return fmt.Errorf("the home of %s did not arrive whole: %w; the account %s here has only the files unpacked until then, no databases and no sites — once the cause is gone, remove the account (mp user rm %s --purge) and run the move again", shown(b.User.Login), err, u.Login, u.Login)
 	}
 
 	jc.Progress(45, "databases")
@@ -520,6 +528,7 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 	legacy := legacyPHP(sites) != ""
 	created := map[string]bool{}
 	var imported []*store.Database
+	var partial, broken []string // databases whose load, or another step, failed
 	for _, d := range b.Databases {
 		if v.why(d) != "" {
 			continue
@@ -527,6 +536,11 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 		if err := s.migrateDatabase(ctx, jc, src, p, u, d, v, legacy, created); err != nil {
 			jc.Logf("database %s: %v", d.Name, err)
 			failed++
+			if errors.As(err, new(*partialDatabase)) {
+				partial = append(partial, d.Name)
+			} else {
+				broken = append(broken, d.Name)
+			}
 			continue
 		}
 		imported = append(imported, d)
@@ -694,9 +708,36 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 	jc.Progress(100, fmt.Sprintf("account %s moved: %d sites, %d databases, %d mailboxes", p.Login, len(moved), len(imported), mailboxes))
 	jc.Logf("DNS still points at the source. Check the sites at this server's IP, then switch the records.")
 	if n := len(v.conflicts) + failed; n > 0 {
-		return fmt.Errorf("account %s moved incompletely: %d problem(s) — values of the source this panel refuses, or items that failed to import; see the log", p.Login, n)
+		msg := fmt.Sprintf("account %s moved incompletely: %d problem(s) — values of the source this panel refuses, or items that failed to import; see the log", p.Login, n)
+		if len(partial) > 0 {
+			msg += "; INCOMPLETE here, with only the tables and rows that arrived before the failure: " + databaseList(partial)
+		}
+		if len(broken) > 0 {
+			msg += "; not moved, its line in the log says what is here: " + databaseList(broken)
+		}
+		if len(partial)+len(broken) > 0 {
+			msg += "; the rest of the account is here — once the cause is gone, remove the account (mp user rm " + p.Login + " --purge) and run the move again"
+		}
+		return errors.New(msg)
 	}
 	return nil
+}
+
+// partialDatabase is the error of a database that is here with its accounts,
+// but without the whole of its dump.
+type partialDatabase struct{ err error }
+
+func (e *partialDatabase) Error() string {
+	return "INCOMPLETE here, with only the tables and rows that arrived before the failure: " + e.err.Error()
+}
+
+func (e *partialDatabase) Unwrap() error { return e.err }
+
+func databaseList(names []string) string {
+	if len(names) == 1 {
+		return "database " + names[0]
+	}
+	return "databases " + strings.Join(names, ", ")
 }
 
 // siteID looks a freshly created site up; the bundle carries the source ids.
@@ -761,6 +802,9 @@ func (s *Server) migrateFiles(ctx context.Context, jc *jobs.Context, src migrate
 		return err
 	}
 	jc.Logf("%s: files unpacked into %s, ownership fixed on %d objects", part, dest, ch.Changed)
+	if t, ok := body.(sourceTool); ok && t.changed() {
+		jc.Logf("warning: %s: some files changed or went away while the source read them (its tar ended with %d): one of them may have arrived half-written — if the site was being written to, compare it with the source", part, tarChanged)
+	}
 	s.relabel(ctx, jc, dest, true)
 	return nil
 }
@@ -896,6 +940,7 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 		record(name, "localhost", importAccountAuth().effectivePlugin(legacy))
 	}
 	filter, loadErr := s.loadDump(ctx, src, p, d.Name, name)
+	var accErr error
 	if loader != nil {
 		a := v.auth[loader.Name+"@localhost"]
 		_, err := s.mysqlExec(ctx, fmt.Sprintf("ALTER USER %s %s;", sqlAccount(loader.Name, "localhost"), a.clause(legacy)))
@@ -911,13 +956,19 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 		if err != nil {
 			// Recorded already: mp db passwd gives it a password of the
 			// plugin it should have.
-			return fmt.Errorf("account %s@localhost did not get its password back after the load, it still signs in only for root on this server (auth_socket): set its password with mp db passwd %s and put it into the site's settings: %w", loader.Name, d.Name, err)
+			accErr = fmt.Errorf("account %s@localhost did not get its password back after the load, it still signs in only for root on this server (auth_socket): set its password with mp db passwd %s and put it into the site's settings: %w", loader.Name, d.Name, err)
 		}
-	} else if err := s.keepImportAccount(ctx, jc, row, name, legacy); err != nil {
-		return err
+	} else {
+		accErr = s.keepImportAccount(ctx, jc, row, name, legacy)
 	}
 	if loadErr != nil {
-		return loadErr
+		if accErr != nil {
+			loadErr = fmt.Errorf("%w; besides, %v", loadErr, accErr)
+		}
+		return &partialDatabase{loadErr}
+	}
+	if accErr != nil {
+		return accErr
 	}
 	if filter.definers > 0 || filter.dropped > 0 {
 		jc.Logf("database %s: DEFINER of %d views, routines or triggers set to the database's account, %d binlog/GTID lines of the source left out", d.Name, filter.definers, filter.dropped)
@@ -966,7 +1017,8 @@ func (s *Server) keepImportAccount(ctx context.Context, jc *jobs.Context, row *s
 }
 
 // loadDump streams the source's dump into a database as one of its accounts
-// (see migrate_dump.go for what keeps it there).
+// (see migrate_dump.go for what keeps it there). Without an error the whole
+// dump is in it: mysql is content with one that breaks off between statements.
 func (s *Server) loadDump(ctx context.Context, src migrateSource, p migratePayload, db, account string) (*dumpFilter, error) {
 	body, err := src.dump(ctx, p.Scope, db)
 	if err != nil {
@@ -978,6 +1030,12 @@ func (s *Server) loadDump(ctx context.Context, src migrateSource, p migratePaylo
 	// the dump would have the client, which runs as root, read a file of the
 	// dump's choosing (/etc/shadow, the panel's keys) into the database.
 	out, err := s.agent.StreamIn(ctx, &agent.StreamRequest{Name: "mysql", Args: []string{"--protocol=socket", "--binary-mode", "--local-infile=0", "--user=" + account, db}}, f)
+	// The source's own failure comes first: the agent only sees the stream
+	// break off, and mysql the statement it broke off in.
+	cut := f.verdict()
+	if cut != nil && !errors.Is(cut, errDumpUnread) {
+		return f, cut
+	}
 	if err != nil {
 		return f, err
 	}
@@ -986,7 +1044,7 @@ func (s *Server) loadDump(ctx context.Context, src migrateSource, p migratePaylo
 		// the source's, on its way to the job log and a terminal.
 		return f, fmt.Errorf("mysql: %s", toolOutput(out.Output))
 	}
-	return f, nil
+	return f, cut
 }
 
 // mysqlAccountExists tells whether MySQL has the account; false when it

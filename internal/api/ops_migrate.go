@@ -351,13 +351,13 @@ func (s *Server) registerMigrateSource() {
 			details["domain"] = in.Domain
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: principalFrom(ctx).Login, Action: "migrate.files", Target: u.Login, IP: requestInfo(ctx).IP, Details: details})
-		return &huma.StreamResponse{Body: func(hctx huma.Context) {
-			hctx.SetHeader("Content-Type", "application/x-tar")
-			if err := s.agent.StreamOut(ctx, &agent.StreamRequest{Name: "tar", Args: args}, hctx.BodyWriter()); err != nil {
-				// Поток уже пошёл: сказать об ошибке можно только в журнал,
-				// принимающая сторона увидит оборванный архив.
-				s.log.Error("migrate: files stream", "scope", in.Scope, "err", err)
+		if in.Part == "mail" {
+			if st, err := s.agent.Stat(ctx, dir); err == nil && len(st.Entries) == 1 && !st.Entries[0].Exists {
+				return &huma.StreamResponse{Body: emptyArchive}, nil
 			}
+		}
+		return &huma.StreamResponse{Body: func(hctx huma.Context) {
+			s.streamToReceiver(ctx, hctx, "application/x-tar", &agent.StreamRequest{Name: "tar", Args: args}, "migrate: files stream", "scope", in.Scope, "part", in.Part)
 		}}, nil
 	})
 
@@ -375,13 +375,12 @@ func (s *Server) registerMigrateSource() {
 		// The receiving side loads the dump as the database's own account:
 		// GTID lines (a server with gtid_mode=ON) would need SUPER there and
 		// mean nothing to a fresh database.
-		args := []string{"--protocol=socket", "--single-transaction", "--routines", "--triggers", "--events", "--set-gtid-purged=OFF", "--databases", db.Name}
+		// --comments and --skip-compact: the last line of a whole dump is a
+		// comment, and an option file of this server may switch those off.
+		args := []string{"--protocol=socket", "--single-transaction", "--routines", "--triggers", "--events", "--set-gtid-purged=OFF", "--comments", "--skip-compact", "--databases", db.Name}
 		s.db.Audit(ctx, store.AuditEntry{Actor: principalFrom(ctx).Login, Action: "migrate.dump", Target: u.Login, IP: requestInfo(ctx).IP, Details: map[string]any{"db": db.Name}})
 		return &huma.StreamResponse{Body: func(hctx huma.Context) {
-			hctx.SetHeader("Content-Type", "application/sql")
-			if err := s.agent.StreamOut(ctx, &agent.StreamRequest{Name: "mysqldump", Args: args}, hctx.BodyWriter()); err != nil {
-				s.log.Error("migrate: dump stream", "db", db.Name, "err", err)
-			}
+			s.streamToReceiver(ctx, hctx, "application/sql", &agent.StreamRequest{Name: "mysqldump", Args: args}, "migrate: dump stream", "db", db.Name)
 		}}, nil
 	})
 }

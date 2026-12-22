@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"monopanel/internal/agent"
+	"monopanel/internal/agent/agenttest"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/auth"
 	"monopanel/internal/config"
@@ -35,8 +36,14 @@ import (
 type fakeMonoPanel struct {
 	mu          sync.Mutex
 	plan, state *apitypes.MigrationBundle
-	dump        string
-	ts          *httptest.Server
+	// dump is what mysqldump wrote before its last line; dumpBreaks leaves
+	// that line out and ends the answer cleanly, as a source of 0.9.16 and
+	// older does when mysqldump failed.
+	dump       string
+	dumpBreaks bool
+	// home, when set, is the archive of the account's files, as it is.
+	home *string
+	ts   *httptest.Server
 	// onFiles runs when the run asks for the account's files: after its
 	// checks, before anything but the account is created.
 	onFiles func()
@@ -65,6 +72,10 @@ func newFakeMonoPanel(t *testing.T) *fakeMonoPanel {
 					f.onFiles()
 				}
 			}
+			if f.home != nil && part != "mail" {
+				io.WriteString(w, *f.home) //nolint:errcheck // test double
+				return
+			}
 			tw := tar.NewWriter(w)
 			if part == "mail" {
 				// A Maildir with the sieve link managesieve keeps, and a
@@ -82,6 +93,9 @@ func newFakeMonoPanel(t *testing.T) *fakeMonoPanel {
 			tw.Close()
 		case "/api/v1/migrate/dump":
 			io.WriteString(w, f.dump) //nolint:errcheck // test double
+			if !f.dumpBreaks {
+				io.WriteString(w, "\n"+agenttest.DumpEnd) //nolint:errcheck // test double
+			}
 		default:
 			http.NotFound(w, r)
 		}

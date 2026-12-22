@@ -293,7 +293,7 @@ func mysqlAnswers(f *fakeSSH, size string) {
 		case strings.Contains(cmd, "SHOW CREATE USER"):
 			return "CREATE USER 'shop_u'@'localhost' IDENTIFIED WITH 'mysql_native_password' AS '*94BDCEBE19083CE2A1F959FD02F964C7AF4CFC29' REQUIRE NONE PASSWORD EXPIRE DEFAULT ACCOUNT UNLOCK\n", 0
 		case strings.HasPrefix(cmd, "mysqldump "):
-			return "-- dump\nCREATE DATABASE IF NOT EXISTS `sitemanager`;\nUSE `sitemanager`;\nCREATE TABLE t (id int);\n", 0
+			return "-- dump\nCREATE DATABASE IF NOT EXISTS `sitemanager`;\nUSE `sitemanager`;\nCREATE TABLE t (id int);\n" + agenttest.DumpEnd, 0
 		case strings.HasPrefix(cmd, "du -sb "):
 			return "4096\t" + unq(strings.TrimSuffix(strings.TrimPrefix(cmd, "du -sb "), " 2>/dev/null")) + "\n", 0
 		}
@@ -721,13 +721,22 @@ func TestMigrationFromBitrixVM(t *testing.T) {
 		}
 	}
 	tarCmd := remote.command("tar -C '/home/bitrix'")
-	for _, want := range []string{"'www' 'ext_www/shop.example.com'", `s|^www\(/\|$\)|data/www/main.example.com\1|S`, `s|^ext_www/shop\.example\.com\(/\|$\)|data/www/shop.example.com\1|S`, `s|^/home/bitrix/www\(/\|$\)|` + target.s.cfg.WWWRoot + `/bitrix/data/www/main.example.com\1|R`, "--exclude='*/bitrix/cache/*'", "|| [ $? -eq 1 ]"} {
+	for _, want := range []string{"'www' 'ext_www/shop.example.com'", `s|^www\(/\|$\)|data/www/main.example.com\1|S`, `s|^ext_www/shop\.example\.com\(/\|$\)|data/www/shop.example.com\1|S`, `s|^/home/bitrix/www\(/\|$\)|` + target.s.cfg.WWWRoot + `/bitrix/data/www/main.example.com\1|R`, "--exclude='*/bitrix/cache/*'"} {
 		if !strings.Contains(tarCmd, want) {
 			t.Errorf("tar на источнике без %q: %s", want, tarCmd)
 		}
 	}
-	if dump := remote.command("mysqldump "); !strings.Contains(dump, "--databases 'sitemanager'") || !strings.Contains(dump, "NO_AUTO_CREATE_USER") {
-		t.Errorf("дамп без фильтра sql_mode для MySQL 5.7: %s", dump)
+	// Each stream is one tool: a pipeline or a list would answer with the
+	// status of its last command. The dump keeps its last line whatever the
+	// old server's option files say.
+	dump := remote.command("mysqldump ")
+	if !strings.HasSuffix(dump, " --databases 'sitemanager'") || !strings.Contains(dump, " --comments --skip-compact ") {
+		t.Errorf("дамп на источнике: %s", dump)
+	}
+	for _, cmd := range []string{dump, strings.ReplaceAll(tarCmd, "'", "")} {
+		if strings.Contains(cmd, " | ") || strings.Contains(cmd, "||") || strings.Contains(cmd, ";") {
+			t.Errorf("статус команды теряется: %s", cmd)
+		}
 	}
 	var tarIn, mysqlIn bool
 	for _, st := range target.agent.Streams() {

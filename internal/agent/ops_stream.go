@@ -46,6 +46,12 @@ type StreamResponse struct {
 // domain's Maildirs. The API's time limit of a migration counts in it.
 const StreamLimit = 6 * time.Hour
 
+// maxStreamError is how much of a failed tool's stderr the trailer carries,
+// its end. Go's HTTP client reads a trailer of 4 KB at most and fails the
+// whole stream over a longer one, with a word about the trailer in place of
+// the tool's.
+const maxStreamError = 2 << 10
+
 // streamPlan vets a streaming request and prepares the command, unless the
 // agent does the work itself (plan.native).
 func (s *Server) streamPlan(ctx context.Context, req *StreamRequest, mode toolMode) (*toolPlan, *exec.Cmd, context.Context, context.CancelFunc, error) {
@@ -143,6 +149,9 @@ func (s *Server) streamOut(w http.ResponseWriter, r *http.Request) {
 			msg = copyErr.Error() + " " + msg
 		}
 		s.log.Warn("stream failed", "tool", req.Name, "code", code, "err", msg)
+		if len(msg) > maxStreamError {
+			msg = strings.ToValidUTF8(msg[len(msg)-maxStreamError:], "")
+		}
 		w.Header().Set("X-Error", strings.ReplaceAll(msg, "\n", " "))
 	}
 }

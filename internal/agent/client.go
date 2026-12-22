@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -360,7 +361,8 @@ func (c *Client) StreamOut(ctx context.Context, req *StreamRequest, dst io.Write
 		return err
 	}
 	if code := res.Trailer.Get("X-Exit-Code"); code != "" && code != "0" {
-		return &Error{Message: req.Name + " exited with " + code, Output: res.Trailer.Get("X-Error")}
+		n, _ := strconv.Atoi(code)
+		return &Error{Message: req.Name + " exited with " + code, Output: res.Trailer.Get("X-Error"), ExitCode: n}
 	}
 	return nil
 }

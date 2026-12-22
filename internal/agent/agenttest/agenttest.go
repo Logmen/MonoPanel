@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -137,8 +138,13 @@ type Agent struct {
 	ModTime map[string]time.Time
 	// ToolOutput answers agent.Tool by tool name.
 	ToolOutput map[string]string
-	// StreamOutput answers agent.StreamOut by tool name.
+	// StreamOutput answers agent.StreamOut by tool name; at first a whole,
+	// empty archive for tar and a whole, empty dump for mysqldump.
 	StreamOutput map[string]string
+	// StreamExit is how a tool that streams out ends after its output, by
+	// tool name: the exit code and stderr the agent puts in the trailer (0
+	// for the rest).
+	StreamExit map[string]agent.StreamResponse
 	// MissingPackages are absent from every repository: "available" leaves
 	// them out and "query" reports them as not installed.
 	MissingPackages map[string]bool
@@ -354,7 +360,8 @@ func Start(t *testing.T) *Agent {
 		ReadFile:     map[string]string{},
 		KeptHomes:    map[string]bool{},
 		ToolOutput:   map[string]string{},
-		StreamOutput: map[string]string{},
+		StreamOutput: map[string]string{"tar": EmptyTar, "mysqldump": "-- MySQL dump 10.13  Distrib 8.4.11-11\n\n" + DumpEnd},
+		StreamExit:   map[string]agent.StreamResponse{},
 		DirEntries:   map[string][]string{},
 		Shadow:       map[string]string{},
 		UnitHost:     DefaultUnitHost(),
@@ -368,6 +375,13 @@ func Start(t *testing.T) *Agent {
 	t.Cleanup(a.srv.Close)
 	return a
 }
+
+// EmptyTar is what GNU tar writes for no members: the two zero blocks that
+// end an archive, filled up to a record.
+var EmptyTar = strings.Repeat("\x00", 10240)
+
+// DumpEnd is the last line mysqldump writes, only when it dumped everything.
+const DumpEnd = "-- Dump completed on 2026-12-22 14:28:23\n"
 
 // Stream is one recorded streaming call.
 type Stream struct {
@@ -418,10 +432,15 @@ func (a *Agent) handle(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		a.calls = append(a.calls, Call{Path: r.URL.Path, Body: body})
 		a.streams = append(a.streams, Stream{Direction: "out", Name: req.Name, Args: req.Args})
-		out := a.StreamOutput[req.Name]
+		out, end := a.StreamOutput[req.Name], a.StreamExit[req.Name]
 		a.mu.Unlock()
+		w.Header().Set("Trailer", "X-Exit-Code, X-Error")
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Write([]byte(out)) //nolint:errcheck // test double
+		w.Header().Set("X-Exit-Code", strconv.Itoa(end.ExitCode))
+		if end.ExitCode != 0 {
+			w.Header().Set("X-Error", strings.ReplaceAll(end.Output, "\n", " "))
+		}
 		return
 	case "/v1/stream/in":
 		var head bytes.Buffer

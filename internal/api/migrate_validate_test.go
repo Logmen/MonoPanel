@@ -98,6 +98,74 @@ func TestDumpFilter(t *testing.T) {
 	}
 }
 
+// What a 5.x server and mariadb-dump write: NO_AUTO_CREATE_USER leaves every
+// sql_mode, and table data keeps it, the rows mariadb-dump puts on lines of
+// their own included.
+func TestDumpFilterSQLMode(t *testing.T) {
+	long := "(3,'" + strings.Repeat("NO_AUTO_CREATE_USER,", 5000) + "'),\n"
+	in := "/*!50003 SET sql_mode              = 'STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION' */ ;\n" +
+		"SET sql_mode              = 'STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER';\n" +
+		"/*!50003 SET sql_mode = 'NO_AUTO_CREATE_USER' */ ;;\n" +
+		"INSERT INTO `a` VALUES (1,'STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER,X');\n" +
+		"INSERT INTO `b` VALUES\n" +
+		"(1,'NO_AUTO_CREATE_USER,X DEFINER=`x`@`y`'),\n" + long +
+		"(2,'s:19:\\\"NO_AUTO_CREATE_USER\\\"');\n" +
+		"CREATE DEFINER=`root`@`%` PROCEDURE `p`() SET sql_mode='NO_AUTO_CREATE_USER,ANSI' ;;\n"
+	want := "/*!50003 SET sql_mode              = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION' */ ;\n" +
+		"SET sql_mode              = 'STRICT_TRANS_TABLES';\n" +
+		"/*!50003 SET sql_mode = '' */ ;;\n" +
+		"INSERT INTO `a` VALUES (1,'STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER,X');\n" +
+		"INSERT INTO `b` VALUES\n" +
+		"(1,'NO_AUTO_CREATE_USER,X DEFINER=`x`@`y`'),\n" + long +
+		"(2,'s:19:\\\"NO_AUTO_CREATE_USER\\\"');\n" +
+		"CREATE DEFINER=CURRENT_USER PROCEDURE `p`() SET sql_mode='ANSI' ;;\n"
+	f := newDumpFilter(strings.NewReader(in))
+	out, err := io.ReadAll(f)
+	if err != nil || string(out) != want || f.definers != 1 {
+		t.Errorf("%v, %d definers\n%.900s", err, f.definers, out)
+	}
+}
+
+// A dump is whole when its last line is mysqldump's own and the source ended
+// the stream well: nothing else says that it did not break off.
+func TestDumpFilterVerdict(t *testing.T) {
+	row := "INSERT INTO `t` VALUES ('" + strings.Repeat("x", 3*dumpLineMax) + "');\n"
+	for name, c := range map[string]struct {
+		in   string
+		want error
+	}{
+		"mysqldump":              {row + "\n-- Dump completed on 2026-12-22 14:28:23\n", nil},
+		"without its date":       {row + "-- Dump completed\n\n \n", nil},
+		"without a line break":   {row + "-- Dump completed", nil},
+		"nothing":                {"", errDumpCut},
+		"cut between statements": {row, errDumpCut},
+		"cut in a row":           {row[:len(row)-5], errDumpCut},
+		"cut in the last line":   {row + "-- Dump comp", errDumpCut},
+		"more after it":          {"-- Dump completed\n" + row, errDumpCut},
+		"inside a long row":      {"INSERT INTO `t` VALUES ('" + strings.Repeat("x", dumpLineMax-25) + "-- Dump completed", errDumpCut},
+	} {
+		f := newDumpFilter(strings.NewReader(c.in))
+		if err := f.verdict(); !errors.Is(err, errDumpUnread) {
+			t.Errorf("%s, not read yet: %v", name, err)
+		}
+		if out, err := io.ReadAll(f); err != nil || string(out) != c.in {
+			t.Errorf("%s: %d of %d bytes, %v", name, len(out), len(c.in), err)
+		}
+		if err := f.verdict(); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+		if len(f.last) > len(dumpEndMark) {
+			t.Errorf("%s: %d bytes of the last line kept", name, len(f.last))
+		}
+	}
+	// The source's own error wins over a last line that is there.
+	f := newDumpFilter(io.MultiReader(strings.NewReader("-- Dump completed\n"), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	io.Copy(io.Discard, f) //nolint:errcheck // the verdict is what is tested
+	if err := f.verdict(); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("a broken stream: %v", err)
+	}
+}
+
 // The hashes a bundle carries: only the schemes the panel writes, with
 // parameters a sign-in can afford, nothing that adds a field or a line.
 func TestMigrateSecretFormats(t *testing.T) {
