@@ -200,6 +200,10 @@ func cleanPrivateTmpCmd() *cobra.Command {
 		}}
 }
 
+// privateTmp gives the client's command directories for temporary files of its
+// own; tests replace it.
+var privateTmp = sandbox.PrivateTmp
+
 func helperCmd() *cobra.Command {
 	var uid, gid int
 	var groups string
@@ -232,7 +236,7 @@ func helperCmd() *cobra.Command {
 			// what the client names there would be made among root's files.
 			// Where the kernel or a container refuses the namespace,
 			// PrivateTmp= is off as well, and /tmp is everybody's.
-			if err := sandbox.PrivateTmp("/tmp", "/var/tmp"); err != nil && !errors.Is(err, syscall.EPERM) {
+			if err := privateTmp("/tmp", "/var/tmp"); err != nil && !errors.Is(err, syscall.EPERM) && !errors.Is(err, syscall.EACCES) {
 				return fmt.Errorf("a /tmp of the client's own: %w", err)
 			}
 			if err := syscall.Setgroups(gids); err != nil {

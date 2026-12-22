@@ -154,6 +154,18 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 			return fail(err)
 		}
 	}
+	// And the ones of sites it had before: with the account's row gone they
+	// would pass for the panel's own, which serve anybody's site.
+	left, err := s.accountCerts(ctx, u)
+	if err != nil {
+		return fail(err)
+	}
+	for _, c := range left {
+		if c.Name != s.cfg.Web.Hostname && !seenCert[c.ID] {
+			seenCert[c.ID] = true
+			certs = append(certs, c)
+		}
+	}
 	// Backup targets whose schedule backed up one of the sites stop doing so.
 	var siteScopes []string
 	for _, site := range sites {
@@ -176,6 +188,14 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 		}
 		if len(users) > 0 {
 			jc.Logf("certificate %s kept: %s still serve it", c.Name, strings.Join(users, ", "))
+			// It goes on as the account's whose site is on it.
+			if c.UserID != nil && *c.UserID == u.ID && len(c.UsedBySites) > 0 {
+				if site, err := s.db.GetSiteByDomain(ctx, c.UsedBySites[0]); err != nil {
+					jc.Logf("certificate %s: its owner stays unset: %v", c.Name, err)
+				} else if err := s.db.SetCertificateOwner(ctx, c.ID, site.UserID); err != nil {
+					jc.Logf("certificate %s: its owner stays unset: %v", c.Name, err)
+				}
+			}
 			continue
 		}
 		if err := s.acme.Remove(c.Name); err != nil {

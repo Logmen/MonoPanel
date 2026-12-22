@@ -56,6 +56,9 @@ type Server struct {
 	// both.
 	lookupIP     LookupIP
 	daemonReload func(ctx context.Context) error
+	// closedDirs are the directories only root and the panel may enter:
+	// closedConfDirs but in tests.
+	closedDirs func() []DirSpec
 	// mainCFPath and procRootPath are postfix's main.cf and where
 	// proc/net is, for the mail policy's probe: the host's but in tests.
 	mainCFPath, procRootPath string
@@ -111,10 +114,12 @@ func NewServer(cfg config.Config, profile osprofile.Profile, log *slog.Logger) *
 		log = slog.Default()
 	}
 	abi, err := sandbox.ABI()
-	return &Server{cfg: cfg, profile: profile, log: log, rootUID: os.Geteuid(), unitDir: systemUnitDir,
+	s := &Server{cfg: cfg, profile: profile, log: log, rootUID: os.Geteuid(), unitDir: systemUnitDir,
 		lookupIP: net.DefaultResolver.LookupIPAddr, daemonReload: systemdReload, chownAt: chownNoFollow,
 		landlock: abi, landlockErr: err, sandboxExe: "/proc/self/exe", resticCache: resticCacheDir, resticTmp: resticTmpDir, restoreRoot: RestoreDir,
 		apacheLegacySites: confcheck.ApacheLegacySites}
+	s.closedDirs = s.closedConfDirs
+	return s
 }
 
 // Handler returns the RPC router.
@@ -333,9 +338,12 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 // while php/ or sites/ is not root's alone or sites/ not cleared
 // (vetRootDaemonTrees, vetPackageScripts).
 func (s *Server) prepareDirs(ctx context.Context) {
-	if os.Geteuid() != 0 {
-		return
+	if os.Geteuid() == 0 {
+		s.prepareRootDirs(ctx)
 	}
+}
+
+func (s *Server) prepareRootDirs(ctx context.Context) {
 	group := s.cfg.ServiceGroup
 	if s.serviceGID() < 0 {
 		group = ""
@@ -355,7 +363,7 @@ func (s *Server) prepareDirs(ctx context.Context) {
 	if err := s.prepareSiteLogTree(ctx); err != nil {
 		s.log.Error("site log tree: nginx, Apache and php-fpm are not started, restarted or reloaded until it is root's alone and cleared; the agent tries again before each", "dir", s.cfg.LogDir, "err", err)
 	}
-	s.closeConf()
+	s.closeConf(ctx)
 	s.removeForeignAPISocket()
 }
 

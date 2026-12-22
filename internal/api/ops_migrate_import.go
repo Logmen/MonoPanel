@@ -1251,15 +1251,17 @@ func (s *Server) importCertificate(ctx context.Context, u *store.User, mc apityp
 	if err != nil {
 		return err
 	}
-	// Another account's certificate, or the panel's own, is never replaced:
-	// one with this name may have appeared since the job started, and the
-	// panel's own files sit under its hostname without a record.
+	// A certificate somebody uses, or the panel's own, is never replaced: one
+	// with this name may have appeared since the job started, and the panel's
+	// own files sit under its hostname without a record. What another account
+	// left behind with a site it no longer has makes way (freeCertName).
 	if s.panelNames(ctx)[mc.Name] {
 		return errors.New("a hostname of this panel itself: the certificate is not installed")
 	}
-	if _, err := s.db.GetCertificateByName(ctx, mc.Name); err == nil {
+	left, err := s.db.GetCertificateByName(ctx, mc.Name)
+	if err == nil && !s.certLeftBehind(ctx, left, u.ID) {
 		return errors.New("this panel already has a certificate with this name; the one from the source is not installed")
-	} else if !errors.Is(err, store.ErrNotFound) {
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
 	// A site takes its certificate by name (certForSite): the site of this
@@ -1272,6 +1274,11 @@ func (s *Server) importCertificate(ctx context.Context, u *store.User, mc apityp
 	}
 	if !own(mc.Name) {
 		return errors.New("no site of the account has this name here (it did not arrive, or another account has it now): the certificate is not installed")
+	}
+	if left != nil {
+		if err := s.freeCertName(ctx, func(format string, args ...any) { s.log.Info(fmt.Sprintf(format, args...), "cert", mc.Name) }, left, 0); err != nil {
+			return err
+		}
 	}
 	names := info.Names
 	if mc.Kind == store.CertKindACME {

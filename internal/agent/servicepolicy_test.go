@@ -57,6 +57,7 @@ func TestServicePolicy(t *testing.T) {
 		{"dnf-system-upgrade-cleanup.service", "disable", false},
 		{"dnf-system-upgrade-cleanup.service", "status", true},
 		{"packagekit-offline-update.service", "start", false},
+		{"fwupd-offline-update.service", "enable", false},
 		{"selinux-autorelabel.service", "start", false},
 		{"systemd-sysupdate.service", "start", false},
 		{"systemd-sysupdate.timer", "enable", false},

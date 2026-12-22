@@ -242,7 +242,7 @@ func (s *Server) applyConfigSet(ctx context.Context, req *ApplyConfigSetRequest)
 	if err := s.vetRootDaemonTrees(ctx, append(append(append([]string{}, req.Reload...), req.Restart...), req.TryReload...), req.Validate); err != nil {
 		return nil, err
 	}
-	if err := s.closeConfDirs(req.Files); err != nil {
+	if err := s.closeConfDirs(ctx, req.Files); err != nil {
 		return nil, walkErr("the directory of the generated configuration", err)
 	}
 	tx := s.newFileTx()

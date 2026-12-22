@@ -44,6 +44,7 @@ var statusOnlyUnits = map[string]string{
 	"dnf-system-upgrade.service":            "it installs a prepared release upgrade and reboots the machine",
 	"dnf-system-upgrade-cleanup.service":    "it reboots the machine",
 	"packagekit-offline-update.service":     "it installs prepared updates and reboots the machine",
+	"fwupd-offline-update.service":          "it installs prepared firmware and reboots the machine",
 	"selinux-autorelabel.service":           "it relabels every file and reboots the machine",
 	"systemd-sysupdate.service":             "it replaces the system's image",
 	"systemd-sysupdate.timer":               "it starts systemd-sysupdate.service",

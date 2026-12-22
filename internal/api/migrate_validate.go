@@ -165,7 +165,7 @@ func (s *Server) vetBundle(ctx context.Context, req apitypes.MigrationSourceRequ
 	s.vetApps(v, b, path.Join(s.cfg.WWWRoot, login))
 	s.vetValkey(v, b)
 	s.vetMail(ctx, v, b, ownerID)
-	s.vetCerts(ctx, v, b, names)
+	s.vetCerts(ctx, v, b, names, ownerID)
 	return v
 }
 
@@ -1565,8 +1565,9 @@ var certSANRe = regexp.MustCompile(`^[a-z0-9*][a-z0-9*.:-]{0,252}$`)
 // vetCerts lets in the certificates of the sites that arrive. The name is a
 // path under the certificate store and every name it carries is a site name
 // here: a certificate with a name of another account's site, or one that
-// would replace a certificate this panel has, stays behind.
-func (s *Server) vetCerts(ctx context.Context, v *migrateVet, b *apitypes.MigrationBundle, siteNames map[string]bool) {
+// would replace a certificate this panel has, stays behind — unless another
+// account left it with a site it no longer has (certLeftBehind).
+func (s *Server) vetCerts(ctx context.Context, v *migrateVet, b *apitypes.MigrationBundle, siteNames map[string]bool, ownerID int64) {
 	seen := map[string]bool{}
 	own := s.panelNames(ctx)
 	// The custom certificates let in, by fingerprint: a source serves one
@@ -1643,7 +1644,7 @@ func (s *Server) vetCerts(ctx context.Context, v *migrateVet, b *apitypes.Migrat
 			v.skip(mc, "cert", mc.Name, "the certificate is not installed: it also names "+foreign+" here", "after the DNS switch: mp ssl issue "+mc.Name)
 			continue
 		}
-		if _, err := s.db.GetCertificateByName(ctx, mc.Name); err == nil {
+		if c, err := s.db.GetCertificateByName(ctx, mc.Name); err == nil && !s.certLeftBehind(ctx, c, ownerID) {
 			v.skip(mc, "cert", mc.Name, "the certificate is not installed: this panel already has a certificate with this name", "")
 			continue
 		}

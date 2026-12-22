@@ -24,6 +24,8 @@ func TestCloseFileAt(t *testing.T) {
 		{"closed.conf", pool, 0o600, 0o600}, // never opened further
 		{"own.conf", "[own]\nuser = www-data\n", 0o644, 0o644},
 		{"short.conf", ";", 0o644, 0o644},
+		{"override.conf", "# of our own\n[a.example.com]\n listen = /run/monopanel/php/a.example.com.sock\n", 0o644, 0o640},
+		{"beside.conf", "[b]\nlisten = /run/php/monopanel/php/b.sock\n", 0o644, 0o644},
 	} {
 		p := filepath.Join(dir, f.name)
 		if err := os.WriteFile(p, []byte(f.content), 0o600); err != nil {
@@ -51,12 +53,12 @@ func TestCloseFileAt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unix.Close(fd) //nolint:errcheck // a directory opened for reading
-	for _, n := range []string{"site.conf", "closed.conf", "own.conf", "short.conf", "link.conf", "fifo.conf", "missing.conf"} {
-		if err := closeFileAt(fd, n, closedPoolMode, generatedPool); err != nil {
+	for _, n := range []string{"site.conf", "closed.conf", "own.conf", "short.conf", "override.conf", "beside.conf", "link.conf", "fifo.conf", "missing.conf"} {
+		if err := closeFileAt(fd, n, closedPoolMode, (&Server{cfg: config.Default()}).ownPool()); err != nil {
 			t.Errorf("%s: %v", n, err)
 		}
 	}
-	for n, want := range map[string]os.FileMode{"site.conf": 0o640, "closed.conf": 0o600, "own.conf": 0o644, "short.conf": 0o644} {
+	for n, want := range map[string]os.FileMode{"site.conf": 0o640, "closed.conf": 0o600, "own.conf": 0o644, "short.conf": 0o644, "override.conf": 0o640, "beside.conf": 0o644} {
 		if st, err := os.Stat(filepath.Join(dir, n)); err != nil || st.Mode().Perm() != want {
 			t.Errorf("%s: mode %v %v, want %v", n, st.Mode().Perm(), err, want)
 		}
@@ -64,7 +66,7 @@ func TestCloseFileAt(t *testing.T) {
 	if st, _ := os.Stat(outside); st.Mode().Perm() != 0o644 {
 		t.Errorf("a file behind a symlink got the mode %v", st.Mode().Perm())
 	}
-	// without a head any plain file is the panel's (closedConfFiles)
+	// without a test any plain file is the panel's (closedConfFiles)
 	if err := closeFileAt(fd, "own.conf", 0o600, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -132,5 +134,59 @@ func TestHelperArgv(t *testing.T) {
 		if got := strings.Join(helperArgv("/usr/bin/monopanel", u, []string{args, "x"}), " "); got != want {
 			t.Errorf("%q, want %q", got, want)
 		}
+	}
+}
+
+// closedForTest makes dir the only closed directory of s.
+func closedForTest(s *Server, dir string) {
+	s.closedDirs = func() []DirSpec { return []DirSpec{{Path: dir, Mode: 0o750}} }
+}
+
+// config/apply closes the directory it makes for the first file: until the
+// agent's next start it would be open otherwise.
+func TestApplyClosesTheDirectoryItMakes(t *testing.T) {
+	allowed := t.TempDir()
+	s, _ := testServer(t, allowed)
+	dir := filepath.Join(allowed, "nginx", "sites")
+	closedForTest(s, dir)
+	old := unix.Umask(0o022)
+	defer unix.Umask(old)
+	if _, err := s.applyConfigSet(t.Context(), &ApplyConfigSetRequest{Files: []FileSpec{
+		{Path: filepath.Join(dir, "a.example.com.conf"), Content: "x", Mode: 0o644},
+		{Path: filepath.Join(allowed, "nginx", "other", "b.conf"), Content: "x", Mode: 0o644},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]os.FileMode{dir: 0o750, filepath.Join(allowed, "nginx", "other"): 0o755} {
+		if st, err := os.Stat(p); err != nil || st.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want %v", p, st, err, want)
+		}
+	}
+}
+
+// The agent's start closes what an older panel left open.
+func TestStartClosesTheConfiguration(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("as root it would work on this machine's own files")
+	}
+	root := t.TempDir()
+	s, _ := testServer(t, root)
+	s.cfg.RunDir, s.cfg.LogDir = filepath.Join(root, "run"), filepath.Join(root, "log")
+	for _, d := range []string{s.cfg.RunDir, s.cfg.LogDir} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(root, "sites")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	closedForTest(s, dir)
+	s.prepareRootDirs(t.Context())
+	if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o750 {
+		t.Errorf("%v %v", st, err)
 	}
 }

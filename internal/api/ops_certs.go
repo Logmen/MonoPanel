@@ -614,6 +614,7 @@ func (s *Server) issueCertificate(ctx context.Context, p *principal, req apitype
 		c.AutoRenew = *req.AutoRenew
 	}
 	c.Status, c.LastError = store.CertPending, ""
+	c.UserID = nil // root at the console: the panel's own, like an administrator's
 	if p.UserID != 0 {
 		uid := p.UserID
 		c.UserID = &uid

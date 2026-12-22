@@ -245,7 +245,8 @@ func TestCertificateLeftFromAnothersSiteIsOrderedAnew(t *testing.T) {
 // secondAccount is another ordinary account beside the fixture's alex.
 func (f *siteFixture) secondAccount(login string) *store.User {
 	f.t.Helper()
-	uid, gid := 1501, 1501
+	uid := 1501 + len(login) // bob 1504, carol 1506
+	gid := uid
 	u := &store.User{Login: login, Role: store.RoleUser, Status: store.UserActive, UnixUID: &uid, UnixGID: &gid, Home: "/var/www/" + login}
 	if err := f.db.CreateUser(f.ctx, u); err != nil {
 		f.t.Fatal(err)
@@ -267,7 +268,7 @@ func TestMigrationTakesASharedWildcardOnce(t *testing.T) {
 		siteNames[n] = true
 	}
 	v := &migrateVet{refused: map[any]string{}, skipped: map[any]string{}, auth: map[string]dbAuth{}}
-	f.s.vetCerts(f.ctx, v, b, siteNames)
+	f.s.vetCerts(f.ctx, v, b, siteNames, 0)
 	for i := range b.Certificates {
 		mc := &b.Certificates[i]
 		why := v.why(mc)
@@ -288,7 +289,7 @@ func TestMigrationTakesASharedWildcardOnce(t *testing.T) {
 		b.Certificates = append(b.Certificates, apitypes.MigrationCert{Name: n, Cert: c, Key: k})
 	}
 	v = &migrateVet{refused: map[any]string{}, skipped: map[any]string{}, auth: map[string]dbAuth{}}
-	f.s.vetCerts(f.ctx, v, b, siteNames)
+	f.s.vetCerts(f.ctx, v, b, siteNames, 0)
 	for i := range b.Certificates {
 		if why := v.why(&b.Certificates[i]); why != "" {
 			t.Errorf("%s: %s", b.Certificates[i].Name, why)

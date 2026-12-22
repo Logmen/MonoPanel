@@ -164,6 +164,11 @@ func (s *Server) buildMigrationBundle(ctx context.Context, u *store.User, withSe
 			if err != nil || seen[c.Name] || c.Status != store.CertValid || c.CertPath == "" {
 				continue
 			}
+			// Left from another account's site of this name: neither it nor
+			// its key goes along, unless the site is served by it.
+			if (site.CertificateID == nil || *site.CertificateID != c.ID) && !s.certOwnerFits(ctx, c, site) {
+				continue
+			}
 			seen[c.Name] = true
 			mc := apitypes.MigrationCert{Name: c.Name, Names: c.Names, Kind: c.Kind, AutoRenew: c.AutoRenew, NotAfter: c.NotAfter}
 			if _, cerr := os.Stat(c.CertPath); cerr == nil {

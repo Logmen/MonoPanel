@@ -1990,10 +1990,19 @@ func (s *Server) orderSiteCertificate(ctx context.Context, jc *jobs.Context, sit
 		c = &store.Certificate{Name: site.Domain, AutoRenew: true}
 	} else if !s.certOwnerFits(ctx, c, site) {
 		// Left from another account's site of this name. The record becomes
-		// this account's with the order; the certificate it holds, whose key
-		// is in the other account's hands, and that account's DNS provider
-		// do not come with it.
-		c.CertPath, c.KeyPath, c.ChainPath, c.NotBefore, c.NotAfter, c.DNSProvider = "", "", "", nil, nil, ""
+		// this account's with the order, renewed like any the panel orders;
+		// the certificate it holds, whose key is in the other account's
+		// hands, and that account's DNS provider do not come with it. A site
+		// that is on that certificate (extend: an earlier version put it
+		// there) stays on it until the new one is there.
+		if err := s.freeCertName(ctx, jc.Logf, c, site.ID); err != nil {
+			jc.Logf("certificate: %v", err)
+			return
+		}
+		c.DNSProvider, c.AutoRenew = "", true
+		if !extend {
+			c.CertPath, c.KeyPath, c.ChainPath, c.NotBefore, c.NotAfter = "", "", "", nil, nil
+		}
 	}
 	// An existing record keeps its key type (recordKeyType): the order
 	// moves it up to the minimum, an RSA one staying RSA.

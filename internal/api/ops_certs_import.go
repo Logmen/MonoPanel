@@ -157,6 +157,7 @@ func (s *Server) importCertificatePEM(ctx context.Context, p *principal, req api
 	c.Issuer, c.Serial = info.Issuer, info.Serial
 	c.NotBefore, c.NotAfter, c.LastAttempt = &nb, &na, &now
 	c.Status, c.LastError = store.CertValid, ""
+	c.UserID = nil // root at the console: the panel's own, like an administrator's
 	if p.UserID != 0 {
 		uid := p.UserID
 		c.UserID = &uid

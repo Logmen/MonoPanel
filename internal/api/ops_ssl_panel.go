@@ -78,7 +78,10 @@ func (s *Server) certUsers(ctx context.Context) (byID map[int64][]string, byName
 		case site.CertificateID != nil:
 			byID[*site.CertificateID] = append(byID[*site.CertificateID], site.Domain)
 		default:
-			byName[site.Domain] = append(byName[site.Domain], site.Domain)
+			// not a record left from another account's site of this name
+			if c, err := s.db.GetCertificateByName(ctx, site.Domain); err != nil || s.certOwnerFits(ctx, c, site) {
+				byName[site.Domain] = append(byName[site.Domain], site.Domain)
+			}
 			if c := s.certForSite(ctx, site); c != nil && c.Name != site.Domain {
 				byID[c.ID] = append(byID[c.ID], site.Domain)
 			}

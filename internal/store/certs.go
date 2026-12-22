@@ -275,6 +275,12 @@ func (d *DB) SetCertificateStatus(ctx context.Context, id int64, status, lastErr
 	return err
 }
 
+// SetCertificateOwner gives a certificate to another account.
+func (d *DB) SetCertificateOwner(ctx context.Context, id, userID int64) error {
+	_, err := d.sql.ExecContext(ctx, `UPDATE certificates SET user_id=?, updated_at=? WHERE id=?`, userID, now(), id)
+	return err
+}
+
 // DeleteCertificate removes the row. The sites that referenced it lose the
 // reference (the foreign key sets it to NULL) and with it their claim to it:
 // a site still marked as given it by hand would hold on to whatever its next
