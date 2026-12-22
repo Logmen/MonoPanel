@@ -34,7 +34,7 @@ var DNSProviderTypes = map[string][]string{
 // Whatever is stored becomes an environment variable of this process during
 // an order, so nothing else is taken — LEGO_*, which steers lego itself (the
 // CA certificates it trusts), and *_FILE, which reads a file of the server,
-// least of all: no list may have either.
+// least of all: no list may have either. dnsNoCNAME is the one exception.
 var dnsOptionalKeys = map[string][]string{
 	"cloudflare": append([]string{"CLOUDFLARE_ZONE_API_TOKEN", "CLOUDFLARE_EMAIL", "CLOUDFLARE_API_KEY", "CLOUDFLARE_BASE_URL",
 		"CF_DNS_API_TOKEN", "CF_ZONE_API_TOKEN", "CF_API_EMAIL", "CF_API_KEY"}, dnsTimings("CLOUDFLARE")...),
@@ -47,6 +47,11 @@ var dnsOptionalKeys = map[string][]string{
 	"rfc2136": append(rfc2136Settings("RFC2136"), rfc2136Settings("DNSUPDATE")...),
 }
 
+// dnsNoCNAME, true, has lego write the record into the zone itself instead of
+// following a CNAME at _acme-challenge: a zone whose wildcard is a CNAME
+// answers with it there. Every type takes it.
+const dnsNoCNAME = "LEGO_DISABLE_CNAME_SUPPORT"
+
 func dnsTimings(prefix string) []string {
 	return []string{prefix + "_PROPAGATION_TIMEOUT", prefix + "_POLLING_INTERVAL", prefix + "_TTL", prefix + "_HTTP_TIMEOUT"}
 }
@@ -58,7 +63,7 @@ func rfc2136Settings(prefix string) []string {
 // DNSProviderKeys are all the settings a provider of the type takes, the
 // expected ones first.
 func DNSProviderKeys(typ string) []string {
-	return slices.Concat(DNSProviderTypes[typ], dnsOptionalKeys[typ])
+	return slices.Concat(DNSProviderTypes[typ], dnsOptionalKeys[typ], []string{dnsNoCNAME})
 }
 
 // UnknownDNSKeys are the keys of creds a provider of the type does not take,

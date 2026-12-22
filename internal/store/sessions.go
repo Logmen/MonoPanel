@@ -39,7 +39,7 @@ type SignIn struct {
 // CreateSignInSession inserts the session of a sign-in, in one statement
 // with the look whether what was verified still holds: a password changed, a
 // two-factor sign-in switched on or an account suspended since then leaves
-// no session behind the DeleteUserSessions of that change. ErrNotFound then.
+// no session made on the strength of what was before. ErrNotFound then.
 func (d *DB) CreateSignInSession(ctx context.Context, s *Session, v SignIn) error {
 	ts := now()
 	res, err := d.sql.ExecContext(ctx, `INSERT INTO sessions(id, user_id, expires_at, ip, ua, created_at)

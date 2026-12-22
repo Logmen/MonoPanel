@@ -90,8 +90,9 @@ func (s *Server) registerAuth() {
 		}
 		if err := s.db.CreateSignInSession(ctx, sess, verified); errors.Is(err, store.ErrNotFound) {
 			// The password, two-factor sign-in or the account's status changed
-			// since the checks above, and that change ended the sessions there
-			// were: this one would have outlived it.
+			// since the checks above. A new password and a suspension ended the
+			// sessions there were, which this one would have outlived; with 2FA
+			// on, a password alone signs nobody in.
 			s.db.Audit(ctx, store.AuditEntry{Actor: u.Login, Action: "auth.login", IP: info.IP, Result: "denied", Details: map[string]any{"reason": "the account changed during the sign-in"}})
 			s.log.Warn("login denied", "login", u.Login, "ip", info.IP, "reason", "the account changed during the sign-in")
 			return nil, huma.Error401Unauthorized("invalid login or password")

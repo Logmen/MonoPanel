@@ -316,3 +316,41 @@ func TestStartRemovesLeftoverTokens(t *testing.T) {
 		t.Fatal("Serve did not return")
 	}
 }
+
+// Signed out while the command is being started: nothing starts.
+func TestConsoleStartAfterASignOut(t *testing.T) {
+	f := newSiteFixture(t)
+	waitingConsole(t)
+	f.s.beforeSession = func() {
+		if err := f.db.DeleteSession(f.ctx, f.cookie.Value); err != nil {
+			t.Error(err)
+		}
+	}
+	defer func() { f.s.beforeSession = nil }()
+	f.call(http.MethodPost, "/system/console", map[string]any{"args": []string{"doctor"}}, http.StatusUnauthorized, nil)
+}
+
+// The hourly round takes the tokens and the sessions whose term is over.
+func TestExpiredTokensAndSessionsGo(t *testing.T) {
+	f := newSiteFixture(t)
+	admin, err := f.db.GetUserByLogin(f.ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	past, future := time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
+	for name, exp := range map[string]*time.Time{"over": &past, "on": &future, "for good": nil} {
+		if err := f.db.CreateAPIToken(f.ctx, &store.APIToken{UserID: admin.ID, Name: name, Hash: auth.HashToken("made-up " + name), ExpiresAt: exp}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.db.CreateSession(f.ctx, &store.Session{ID: "over", UserID: admin.ID, ExpiresAt: past}); err != nil {
+		t.Fatal(err)
+	}
+	f.s.dropExpired(f.ctx)
+	for table, want := range map[string]int{"api_tokens": 2, "sessions": 1} {
+		var n int
+		if err := f.db.SQL().QueryRowContext(f.ctx, "SELECT count(*) FROM "+table).Scan(&n); err != nil || n != want {
+			t.Errorf("%s: %d left, want %d (%v)", table, n, want, err)
+		}
+	}
+}

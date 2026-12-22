@@ -772,3 +772,35 @@ func TestApacheUnitIsTheAgents(t *testing.T) {
 		t.Errorf("the template itself reads as the Apache of %q", login)
 	}
 }
+
+// A new password from mp setup ends the account's sessions, and no others.
+func TestResetPasswordEndsTheSessions(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ids := map[string]int64{}
+	for _, login := range []string{"admin", "other"} {
+		u := &store.User{Login: login, Role: store.RoleAdmin, Status: store.UserActive, PasswordHash: "old"}
+		if err := db.CreateUser(t.Context(), u); err != nil {
+			t.Fatal(err)
+		}
+		ids[login] = u.ID
+		if err := db.CreateSession(t.Context(), &store.Session{ID: "of " + login, UserID: u.ID, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := resetPassword(t.Context(), db, ids["admin"], "made-up-password"); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := db.GetUserByID(t.Context(), ids["admin"]); err != nil || u.PasswordHash == "old" {
+		t.Errorf("the password stays: %v", err)
+	}
+	if _, err := db.GetSession(t.Context(), "of admin"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a session outlived the new password: %v", err)
+	}
+	if _, err := db.GetSession(t.Context(), "of other"); err != nil {
+		t.Errorf("another account's session: %v", err)
+	}
+}

@@ -375,8 +375,8 @@ func TestMigrationScopeSpellings(t *testing.T) {
 
 // A sign-in checks the password, and then the one-time code, before it makes
 // the session; an account changed in between — a new password, 2FA switched
-// on, a suspension — has ended the sessions there were, and the sign-in under
-// way must not leave one more behind.
+// on, a suspension — is no account the sign-in under way was let into, and it
+// leaves no session.
 func TestSignInDuringAChange(t *testing.T) {
 	f := newSiteFixture(t)
 	alex := f.alexWithPassword()

@@ -11,3 +11,9 @@ ALTER TABLE api_tokens ADD COLUMN parent_id INTEGER REFERENCES api_tokens(id) ON
 -- gives a day at least, and a migration grant has another name.
 DELETE FROM api_tokens WHERE name GLOB 'console [0-9][0-9]:[0-9][0-9]:[0-9][0-9]'
     AND expires_at IS NOT NULL AND julianday(expires_at) - julianday(created_at) < 0.5;
+-- A grant to hand an account over goes with the account from now on
+-- (DeleteUser). One whose account an older panel removed would open the next
+-- account of that login. The scope is compared whole, as the handlers do.
+DELETE FROM api_tokens WHERE json_valid(scopes)
+    AND EXISTS (SELECT 1 FROM json_each(api_tokens.scopes) AS s WHERE s.value GLOB 'migrate:user:*')
+    AND NOT EXISTS (SELECT 1 FROM json_each(api_tokens.scopes) AS s JOIN users ON s.value = 'migrate:user:' || users.login);

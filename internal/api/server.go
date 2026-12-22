@@ -317,8 +317,9 @@ type Server struct {
 	// asks for a removal meanwhile.
 	beforeChangeWrite func()
 	// beforeSession, set by a test, runs in a sign-in between its check of
-	// the password and the one-time code and the session it makes: the test
-	// changes the account meanwhile.
+	// the password and the one-time code and the session it makes, and in the
+	// console before the token of a command: the test changes the account or
+	// signs it out meanwhile.
 	beforeSession func()
 	// jobsPing is how often a job's event stream sends a ping and looks
 	// whether its reader is still signed in, consoleCheck how often a

@@ -115,6 +115,12 @@ func TestMigrationConsoleTokens(t *testing.T) {
 		// Made by a person under such a name: a day at least, or no term.
 		`INSERT INTO api_tokens(id, user_id, name, hash, created_at, expires_at) VALUES(5, 7, 'console 10:11:13', 'h5', '2026-12-20T10:11:13Z', '2026-12-21T10:11:13Z')`,
 		`INSERT INTO api_tokens(id, user_id, name, hash, created_at) VALUES(6, 7, 'console 10:11:14', 'h6', '2026-12-20T10:11:14Z')`,
+		`INSERT INTO users(id, login, role, created_at, updated_at) VALUES(9, 'alex', 'user', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		// Of accounts an older panel removed, one of them beside alex's.
+		`INSERT INTO api_tokens(id, user_id, name, hash, scopes, created_at) VALUES(10, 7, 'migration gone', 'h10', '["migrate:user:gone"]', '2026-12-20T10:11:14Z')`,
+		`INSERT INTO api_tokens(id, user_id, name, hash, scopes, created_at) VALUES(11, 7, 'migration ale', 'h11', '["billing","migrate:user:ale"]', '2026-12-20T10:11:14Z')`,
+		`INSERT INTO api_tokens(id, user_id, name, hash, scopes, created_at) VALUES(12, 7, 'migration both', 'h12', '["migrate:user:gone","migrate:user:alex"]', '2026-12-20T10:11:14Z')`,
+		`INSERT INTO api_tokens(id, user_id, name, hash, scopes, created_at) VALUES(13, 7, 'odd', 'h13', 'not json', '2026-12-20T10:11:14Z')`,
 		`INSERT INTO api_tokens(id, user_id, name, hash, scopes, created_at, expires_at) VALUES(8, 7, 'migration alex', 'h8', '["migrate:user:alex"]', '2098-12-20T10:11:13Z', '2098-12-20T11:11:13Z')`,
 	}) {
 		if _, err := db.SQL().ExecContext(ctx, stmt); err != nil {
@@ -127,7 +133,7 @@ func TestMigrationConsoleTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if got, want := tokenNames(t, db), []string{"billing", "console 10:11:13", "console 10:11:14", "migration alex"}; !slices.Equal(got, want) {
+	if got, want := tokenNames(t, db), []string{"billing", "console 10:11:13", "console 10:11:14", "migration alex", "migration both", "odd"}; !slices.Equal(got, want) {
 		t.Fatalf("tokens after the upgrade: %v, want %v", got, want)
 	}
 	if tok, err := db.GetAPITokenByHash(ctx, "h3"); err != nil || tok.ID != 3 || tok.Console || tok.SessionID != "" || tok.ParentID != 0 || !slices.Equal(tok.Scopes, []string{"billing"}) {
@@ -137,7 +143,7 @@ func TestMigrationConsoleTokens(t *testing.T) {
 		t.Fatalf("session after the upgrade: %v", err)
 	}
 	next := &APIToken{UserID: 7, Name: "console", Hash: "h9", Console: true, SessionID: "s1"}
-	if err := db.CreateAPIToken(ctx, next); err != nil || next.ID <= 8 {
+	if err := db.CreateAPIToken(ctx, next); err != nil || next.ID <= 13 {
 		t.Fatalf("a console token after the upgrade: #%d %v", next.ID, err)
 	}
 }

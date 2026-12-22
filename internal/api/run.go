@@ -217,8 +217,7 @@ func (s *Server) Serve(ctx context.Context, l *Listeners) error {
 			case <-gctx.Done():
 				return nil
 			case <-t.C:
-				s.db.DeleteExpiredSessions(context.Background())  //nolint:errcheck // best effort; the caller reports the real failure
-				s.db.DeleteExpiredAPITokens(context.Background()) //nolint:errcheck // as above
+				s.dropExpired(context.Background())
 				s.retryMoves(gctx)
 				// An expired certificate of the mail name has no event of
 				// its own.
@@ -227,6 +226,13 @@ func (s *Server) Serve(ctx context.Context, l *Listeners) error {
 		}
 	})
 	return g.Wait()
+}
+
+// dropExpired deletes, every hour, the sessions and API tokens whose term is
+// over.
+func (s *Server) dropExpired(ctx context.Context) {
+	s.db.DeleteExpiredSessions(ctx)  //nolint:errcheck // best effort: none of them is let in anyway
+	s.db.DeleteExpiredAPITokens(ctx) //nolint:errcheck // as above
 }
 
 // refreshStopWait is how long a stopping API waits for its start-up

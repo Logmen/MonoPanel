@@ -358,6 +358,20 @@ const (
 	mailGuardUnitName  = mailpolicy.GuardUnit
 )
 
+// resetPassword gives an account a new password and ends its sessions, as an
+// administrator's reset in the panel does.
+func resetPassword(ctx context.Context, db *store.DB, id int64, password string) error {
+	h, err := auth.HashPassword(password)
+	if err != nil {
+		return err
+	}
+	if err := db.SetUserPassword(ctx, id, h); err != nil {
+		return err
+	}
+	_, err = db.DeleteUserSessions(ctx, id, "")
+	return err
+}
+
 // Run performs the setup.
 func Run(ctx context.Context, opts Options, out io.Writer) (*Result, error) {
 	if os.Geteuid() != 0 {
@@ -532,12 +546,7 @@ func Run(ctx context.Context, opts Options, out io.Writer) (*Result, error) {
 	switch {
 	case err == nil:
 		if password != "" {
-			h, err := auth.HashPassword(password)
-			if err != nil {
-				db.Close() //nolint:errcheck // cleanup
-				return nil, err
-			}
-			if err := db.SetUserPassword(ctx, existing.ID, h); err != nil {
+			if err := resetPassword(ctx, db, existing.ID, password); err != nil {
 				db.Close() //nolint:errcheck // cleanup
 				return nil, err
 			}

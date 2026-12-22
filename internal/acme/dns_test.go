@@ -35,7 +35,7 @@ func TestDNSProviderKeys(t *testing.T) {
 			t.Errorf("%s has no optional settings", typ)
 		}
 		for _, k := range DNSProviderKeys(typ) {
-			if strings.HasPrefix(k, "LEGO_") || strings.HasSuffix(k, "_FILE") {
+			if (strings.HasPrefix(k, "LEGO_") && k != dnsNoCNAME) || strings.HasSuffix(k, "_FILE") {
 				t.Errorf("%s takes %s", typ, k)
 			}
 		}
@@ -60,7 +60,7 @@ func TestDNSProviderKeys(t *testing.T) {
 // the log, by name alone; the rest is there for the order and gone after it.
 func TestDNSProviderLeavesStoredKeysOut(t *testing.T) {
 	stray := []string{"CLOUDFLARE_BASE_URL_FILE", "CLOUDFLARE_DNS_API_TOKEN_FILE", "HETZNER_API_KEY", "HTTPS_PROXY", "LEGO_CA_CERTIFICATES", "MP_DNS_TEST_STRAY", "SSL_CERT_FILE", "odd\nname"}
-	creds := map[string]string{"CLOUDFLARE_DNS_API_TOKEN": "made-up-token", "CLOUDFLARE_PROPAGATION_TIMEOUT": "300"}
+	creds := map[string]string{"CLOUDFLARE_DNS_API_TOKEN": "made-up-token", "CLOUDFLARE_PROPAGATION_TIMEOUT": "300", dnsNoCNAME: "true"}
 	for _, k := range stray {
 		creds[k] = "stray-value"
 	}
@@ -75,7 +75,7 @@ func TestDNSProviderLeavesStoredKeysOut(t *testing.T) {
 			t.Errorf("%q is in the environment during the order", k)
 		}
 	}
-	if os.Getenv("CLOUDFLARE_DNS_API_TOKEN") != "made-up-token" || os.Getenv("CLOUDFLARE_PROPAGATION_TIMEOUT") != "300" {
+	if os.Getenv("CLOUDFLARE_DNS_API_TOKEN") != "made-up-token" || os.Getenv("CLOUDFLARE_PROPAGATION_TIMEOUT") != "300" || os.Getenv(dnsNoCNAME) != "true" {
 		t.Error("the provider's own settings are not in the environment")
 	}
 	release()

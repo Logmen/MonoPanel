@@ -385,6 +385,9 @@ func (s *Server) registerConsole() {
 		}
 		rec := &store.APIToken{UserID: p.UserID, Name: "console " + time.Now().UTC().Format("15:04:05"), Hash: auth.HashToken(plain), ExpiresAt: &exp,
 			Console: true, SessionID: p.SessionID, ParentID: p.TokenID}
+		if s.beforeSession != nil {
+			s.beforeSession()
+		}
 		if err := s.db.CreateAPIToken(ctx, rec); errors.Is(err, store.ErrNotFound) {
 			return nil, huma.Error401Unauthorized("authentication required") // signed out meanwhile
 		} else if err != nil {
