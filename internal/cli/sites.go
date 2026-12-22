@@ -181,7 +181,7 @@ func siteCmd() *cobra.Command {
 	add.Flags().StringVar(&req.User, "user", "", T("владелец (логин); обязателен для администратора, обычная учётная запись может указать только себя", "owner (login); required for an administrator, an ordinary account may name only itself"))
 	add.Flags().StringVar(&req.PHPVersion, "php", "", T("версия PHP (по умолчанию новейшая установленная)", "PHP version (the newest installed by default)"))
 	add.Flags().StringVar(&req.Mode, "mode", "fpm", T("fpm (nginx → php-fpm), apache (nginx → Apache → php-fpm) или proxy (nginx → backend)", "fpm (nginx → php-fpm), apache (nginx → Apache → php-fpm) or proxy (nginx → backend)"))
-	add.Flags().StringVar(&req.Backend, "backend", "", T("для proxy: http://127.0.0.1:3000 или http://unix:/run/app.sock:", "for proxy: http://127.0.0.1:3000 or http://unix:/run/app.sock:"))
+	add.Flags().StringVar(&req.Backend, "backend", "", T("для proxy: http://127.0.0.1:3000 или http://unix:/var/www/<логин>/data/app.sock: (сокет вне дома аккаунта задаёт только администратор)", "for proxy: http://127.0.0.1:3000 or http://unix:/var/www/<login>/data/app.sock: (only an administrator sets a socket outside the account's home)"))
 	add.Flags().BoolVar(&req.WWW, "www", false, T("добавить алиас www.<domain>", "add the alias www.<domain>"))
 	add.Flags().StringSliceVar(&req.Aliases, "alias", nil, T("дополнительные имена (можно несколько раз)", "additional names (repeatable)"))
 	add.Flags().StringVar(&req.Docroot, "docroot", "", T("подкаталог docroot, например public", "docroot subdirectory, for example public"))
@@ -336,7 +336,7 @@ func siteCmd() *cobra.Command {
 	}}
 	set.Flags().StringVar(&upd.PHPVersion, "php", "", T("версия PHP", "PHP version"))
 	set.Flags().StringVar(&upd.Mode, "mode", "", T("fpm, apache или proxy", "fpm, apache or proxy"))
-	set.Flags().StringVar(&upd.Backend, "backend", "", T("backend для proxy", "backend for proxy"))
+	set.Flags().StringVar(&upd.Backend, "backend", "", T("backend для proxy, как в mp site add", "backend for proxy, as in mp site add"))
 	set.Flags().StringSliceVar(&addAlias, "alias", nil, T("добавить алиас", "add an alias"))
 	set.Flags().StringSliceVar(&rmAlias, "rm-alias", nil, T("убрать алиас", "remove an alias"))
 	set.Flags().BoolVar(&setWWW, "www", false, T("добавить www.<domain>", "add www.<domain>"))

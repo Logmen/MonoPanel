@@ -56,7 +56,11 @@ server {
     access_log {{ .LogDir }}/{{ .Domain }}.access.log main;
     error_log  {{ .LogDir }}/{{ .Domain }}.error.log;
     client_max_body_size {{ .ClientMaxBodySize }};
-    disable_symlinks if_not_owner from=$document_root;
+{{- /* Every part of a path below the account's home is looked at, the way to the
+        root included: the account may put a symlink in place of any of them, and
+        nginx, which reads every account's sites, follows one only to what the
+        link's owner owns. */}}
+    disable_symlinks if_not_owner from={{ .Home }};
 {{- if .RateLimit }}
     limit_req zone={{ .RateZone }} burst={{ .RateBurst }} nodelay;
     limit_req_status 429;
@@ -82,7 +86,7 @@ server {
     include {{ .IncludeDir }}/*.conf;
 {{- range .NoPHPPaths }}
     # Shared folder: files land here from another account, PHP in it never runs
-    location ~ ^/{{ . }}/.*\.(?:php|phtml|phar)(?:/|$) { return 403; }
+    location ~ (?s)^/{{ . }}/.*\.(?:php|phtml|phar)(?:/|$) { return 403; }
 {{- end }}
 {{- if eq .Mode "apache" }}
 {{- if .StaticByNginx }}
@@ -107,11 +111,18 @@ server {
         proxy_pass http://{{ .ApacheBackend }};
     }
 {{- else if eq .Mode "proxy" }}
+{{- if .Backend }}
 
     location / {
         include monopanel/snippets/proxy-app.conf;
         proxy_pass {{ .Backend }};
     }
+{{- else }}
+
+    # The site's backend is not one nginx may be given: nothing is passed on
+    # until it is set again (mp site set {{ .Domain }} --backend ...).
+    location / { return 503; }
+{{- end }}
 {{- else if eq .Preset "wordpress" }}
 {{- template "preset-wordpress" . }}
 {{- else if eq .Preset "joomla" }}

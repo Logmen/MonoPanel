@@ -146,6 +146,7 @@ func (s *Server) service(ctx context.Context, req *ServiceRequest) (*ServiceResp
 		st.BinaryReplaced = binaryReplaced(ctx, conn, unit, st)
 		if nginxUnit(unit) {
 			st.LibSSLDeleted = libsslDeleted(ctx, conn, unit, st)
+			st.ReloadRefused = s.nginxReloadRefused(ctx, conn, unit)
 		}
 		resp.Status = st
 	}

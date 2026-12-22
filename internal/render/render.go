@@ -76,6 +76,7 @@ func (r *Renderer) RenderSet(name string, data any, extra ...string) (string, er
 	if err := oneLineValues(data); err != nil {
 		return "", fmt.Errorf("render %s: %w", name, err)
 	}
+	data = plainBackend(data)
 	var used []overrideUse
 	var t *template.Template
 	for i, f := range append([]string{name}, extra...) {

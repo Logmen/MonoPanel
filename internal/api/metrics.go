@@ -503,6 +503,8 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 		switch {
 		case err != nil:
 			add(check("service "+u, "fail", err.Error()))
+		case st.Status.ActiveState == "active" && !st.Status.ReloadRefused.IsZero():
+			add(check("service "+u, "fail", fmt.Sprintf("%s, but it did not take its last reload (%s): it serves its previous configuration, and no change of a site or a certificate reaches it; its error log says why (tail /var/log/nginx/error.log) — do not restart it before that is fixed, a restart reads the same configuration", st.Status.SubState, st.Status.ReloadRefused.Local().Format("2006-01-02 15:04"))))
 		case st.Status.ActiveState == "active" && st.Status.BinaryReplaced:
 			// An upgrade (the panel's or the distribution's) replaced its
 			// binary: the old code, the vulnerable one, runs until a restart.
@@ -734,6 +736,13 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	}
 	// The sites' generated files against what the panel renders now.
 	if c := s.driftCheck(actx); c != nil {
+		add(*c)
+	}
+	// What nginx does not serve of a site, or passes to outside its account.
+	if c := s.rootLinksCheck(actx); c != nil {
+		add(*c)
+	}
+	if c := s.backendsCheck(actx); c != nil {
 		add(*c)
 	}
 	if c := s.apiSocketCheck(actx); c != nil {

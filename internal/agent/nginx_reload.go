@@ -163,6 +163,35 @@ func (s *Server) nginxRefuseBound() time.Duration {
 	return bound
 }
 
+// nginxRefusal is a reload a master of nginx refused, with the workers that
+// went on serving.
+type nginxRefusal struct {
+	at      time.Time
+	master  int
+	workers map[int]bool
+}
+
+// nginxReloadRefused is when nginx's master refused its last reload, the
+// zero time when it took it, or when none was refused since the agent
+// started. It holds while that master runs with a worker of then: a restart
+// makes another master, and a reload it took — one by hand too, which the
+// agent does not see — ends the old workers.
+func (s *Server) nginxReloadRefused(ctx context.Context, conn systemdConn, unit string) time.Time {
+	r := s.nginxRefusal.Load()
+	if r == nil {
+		return time.Time{}
+	}
+	if pid, err := conn.MainPID(ctx, unit); err != nil || int(pid) != r.master {
+		return time.Time{}
+	}
+	for pid := range nginxWorkers(r.master) {
+		if r.workers[pid] {
+			return r.at
+		}
+	}
+	return time.Time{}
+}
+
 // reloadSettled runs reload, a job that reloads unit, and for nginx waits
 // until the reload took effect, or fails when the master kept its previous
 // configuration (see above). For other units it is reload.
@@ -222,15 +251,18 @@ func (s *Server) reloadSettled(ctx context.Context, conn systemdConn, unit strin
 			}
 		}
 		if !old && fresh {
+			s.nginxRefusal.Store(nil)
 			return nil
 		}
 		waited := time.Since(start)
 		if fresh && waited > nginxSettleTimeout {
 			s.log.Warn("nginx was reloaded, but workers that ran before still take connections", "unit", unit, "waited", nginxSettleTimeout.String())
+			s.nginxRefusal.Store(nil)
 			return nil
 		}
 		if !fresh && waited > refuse {
 			s.log.Warn("nginx kept its previous configuration: no new worker after the reload", "unit", unit, "master", master, "waited", refuse.String())
+			s.nginxRefusal.Store(&nginxRefusal{at: time.Now(), master: master, workers: now})
 			// Not "restart nginx": a restart reads the same configuration,
 			// and what the master refused may stop it from starting at all.
 			return fmt.Errorf("%s: no new worker within %s of the reload; nginx's error log says why (a master started before a library upgrade takes it after systemctl restart %s; a port another program holds or a file the master may not read stops that restart as well)", NginxKeptConfig, refuse.Round(time.Millisecond), unit)

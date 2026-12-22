@@ -26,6 +26,7 @@ import (
 
 	"monopanel/internal/acme"
 	"monopanel/internal/apitypes"
+	"monopanel/internal/render"
 	"monopanel/internal/store"
 )
 
@@ -672,10 +673,14 @@ func (s *Server) vetSite(site *store.Site) (changed []string, err error) {
 	if site.Mode == store.ModeProxy {
 		site.PHPVersion = ""
 	}
-	// sites-create checks the backend in the proxy mode only, but a backend
-	// kept with another mode is rendered the moment the mode changes.
-	if (site.Mode == store.ModeProxy || site.Backend != "") && !backendRe.MatchString(site.Backend) {
-		return nil, fmt.Errorf("backend %q: the proxy mode needs a local backend like http://127.0.0.1:3000 or http://unix:/run/app.sock:", shown(site.Backend))
+	// In every mode, as sites-create: a backend kept with another mode is
+	// rendered the moment the mode changes. An administrator runs the
+	// migration, so a socket outside the home comes too, as one set by hand;
+	// the doctor names it.
+	if site.Mode == store.ModeProxy || site.Backend != "" {
+		if err := render.CheckBackend(site.Backend); err != nil {
+			return nil, fmt.Errorf("backend %q: the proxy mode needs a local backend: %w", shown(site.Backend), err)
+		}
 	}
 	site.Docroot = strings.Trim(site.Docroot, "/")
 	if site.Docroot != "" && (!docrootRe.MatchString(site.Docroot) || strings.Contains(site.Docroot, "..")) {

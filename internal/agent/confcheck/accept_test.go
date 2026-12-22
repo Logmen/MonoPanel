@@ -31,7 +31,7 @@ func renderT(t *testing.T, tmpl string, data any) string {
 func site(mode string, edit func(*render.Site)) render.Site {
 	s := render.Site{
 		Domain: "example.com", Aliases: []string{"www.example.com"}, Mode: mode, IP: "203.0.113.10",
-		RedirectWWW: "none", Docroot: "/var/www/alex/data/www/example.com", LogDir: "/var/log/monopanel/sites/alex",
+		RedirectWWW: "none", Home: "/var/www/alex", Docroot: "/var/www/alex/data/www/example.com", LogDir: "/var/log/monopanel/sites/alex",
 		IncludeDir: "monopanel/sites/example.com.d", ClientMaxBodySize: "64m", ApacheBackend: "127.100.3.233:81",
 		ApacheBackendConf: "monopanel/apache/alex.conf", FPMSocket: "/run/monopanel/php/example.com.sock", ProxyTimeout: 150,
 	}
@@ -103,6 +103,14 @@ func TestNginxContentPasses(t *testing.T) {
 	add("site to_www proxy unix", conf, renderT(t, "nginx/site.conf.tmpl", site("proxy", func(s *render.Site) {
 		s.RedirectWWW, s.Backend = "to_www", "http://unix:/run/app.sock:"
 	})))
+	add("site proxy unix in the home", conf, renderT(t, "nginx/site.conf.tmpl", site("proxy", func(s *render.Site) {
+		s.Backend = "http://unix:/var/www/Alex/data/run/app@1+dev-x.sock:"
+	})))
+	// A backend an older panel stored in neither form: the renderer leaves
+	// it out, and the block is one the agent writes.
+	add("site proxy without its backend", conf, renderT(t, "nginx/site.conf.tmpl", site("proxy", func(s *render.Site) {
+		s.Backend = "http://unix:/run/app.sock;x:"
+	})))
 	add("site README", "/etc/nginx/monopanel/sites/example.com.d/README", "Custom nginx directives for example.com (inside server {}): *.conf files here are included by the panel and never overwritten.\n")
 	// apache_backend.go: the secret nginx sends the Apache of alex (uid 1001,
 	// 127.100.3.233:81), and the site of shop's on its own Apache.
@@ -114,7 +122,7 @@ func TestNginxContentPasses(t *testing.T) {
 	for _, ip := range []string{"127.0.0.1", "203.0.113.10"} {
 		add("webmail "+ip, "/etc/nginx/monopanel/http.d/monopanel-webmail.conf", renderT(t, "mail/webmail.conf.tmpl", render.Webmail{
 			IP: ip, Port: 2096, ServerName: "mail.example.com", CertPath: "/var/lib/monopanel/mail/tls.crt", KeyPath: "/var/lib/monopanel/mail/tls.key",
-			Docroot: "/var/www/alex/data/www/webmail.example.com", LogDir: "/var/log/monopanel/sites/alex", Socket: "/run/monopanel/php/webmail.example.com.sock", ClientMaxBodySize: "64m",
+			Home: "/var/www/alex", Docroot: "/var/www/alex/data/www/webmail.example.com", LogDir: "/var/log/monopanel/sites/alex", Socket: "/run/monopanel/php/webmail.example.com.sock", ClientMaxBodySize: "64m",
 		}))
 	}
 	// ops_migrate_import.go saveMigratedNginx: the old server's directives,

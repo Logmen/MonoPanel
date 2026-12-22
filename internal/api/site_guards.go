@@ -1,0 +1,307 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+
+	"monopanel/internal/agent"
+	"monopanel/internal/apitypes"
+	"monopanel/internal/render"
+	"monopanel/internal/store"
+)
+
+// A site's server block guards the other accounts of the host as well:
+// nginx reads every account's sites, so the block says which symlinks it
+// follows (disable_symlinks), where PHP does not run (the shared folders'
+// and the presets' upload rules) and what a proxy site passes to. A fix of
+// one of these lines reaches a site with its next apply, which the first
+// start of a version queues (refreshSiteConfigs) — but not a site whose
+// apply fails, or one the start leaves to its owner because its last apply
+// failed: nginx serves such a site from the block it has. guardedBlock
+// brings these lines, and nothing else, up to date in the block as it is.
+
+// uploadRuleRe finds the location of a rule that keeps PHP from running
+// below a folder, written without (?s): "." did not match a line break then,
+// which a file's name may hold.
+var uploadRuleRe = regexp.MustCompile(`(?m)^(\s*location ~\*? )(\^/\S*/\.\*\\\.\(\?:php)`)
+
+// proxyPassRe is what the site template passes a proxy site's requests
+// with, and to.
+var proxyPassRe = regexp.MustCompile(`(?m)^(\s*include monopanel/snippets/proxy-app\.conf;\n\s*)proxy_pass (.*);$`)
+
+// rootOnlySymlinks is the line of the blocks before the way to the site's
+// root was looked at as well.
+const rootOnlySymlinks = "disable_symlinks if_not_owner from=$document_root;"
+
+// guardedBlock is a server block an older version may have written, with
+// the lines that guard the other accounts as this version writes them.
+func guardedBlock(block, home string) string {
+	block = strings.ReplaceAll(block, rootOnlySymlinks, "disable_symlinks if_not_owner from="+path.Clean(home)+";")
+	block = uploadRuleRe.ReplaceAllString(block, "${1}(?s)${2}")
+	return proxyPassRe.ReplaceAllStringFunc(block, func(m string) string {
+		p := proxyPassRe.FindStringSubmatch(m)
+		if render.CheckBackend(p[2]) == nil {
+			return m
+		}
+		return p[1] + "return 503;"
+	})
+}
+
+// siteBlock is a site's server block on the host, "" when it has none.
+func (s *Server) siteBlock(ctx context.Context, file string) (string, error) {
+	res, err := s.agent.ReadFile(ctx, file, driftMaxRead)
+	var ae *agent.Error
+	switch {
+	case errors.As(err, &ae) && ae.Status == http.StatusNotFound:
+		return "", nil
+	case err != nil:
+		return "", err
+	case res.Missing:
+		return "", nil
+	case res.Truncated:
+		return "", fmt.Errorf("%s is larger than %d bytes", file, driftMaxRead)
+	}
+	return res.Content, nil
+}
+
+// unguarded tells whether the server block a site has is one whose guards
+// guardedBlock brings up to date.
+func (s *Server) unguarded(ctx context.Context, site *store.Site) (bool, error) {
+	user, err := s.db.GetUserByID(ctx, site.UserID)
+	if err != nil {
+		return false, err
+	}
+	if user.UnixUID == nil || site.Status == store.SiteDeleting {
+		return false, nil
+	}
+	l := s.layoutFor(site, user)
+	cur, err := s.siteBlock(ctx, l.nginxConf)
+	return err == nil && guardedBlock(cur, l.home) != cur, err
+}
+
+// guardSiteBlock writes the guards of this version into the server block of
+// a site that is not applied, checked with nginx -t; nginx reloads with the
+// other sites' (reloads). It says whether it wrote any.
+func (s *Server) guardSiteBlock(ctx context.Context, id int64, reloads *siteReloads) (bool, error) {
+	defer s.lockSite(id)()
+	site, err := s.db.GetSite(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	user, err := s.db.GetUserByID(ctx, site.UserID)
+	if err != nil {
+		return false, err
+	}
+	if site.Status == store.SiteDeleting || user.Status == store.UserDeleting {
+		return false, nil // its removal takes the block away
+	}
+	l := s.layoutFor(site, user)
+	cur, err := s.siteBlock(ctx, l.nginxConf)
+	if err != nil {
+		return false, err
+	}
+	block := guardedBlock(cur, l.home)
+	if block == cur {
+		return false, nil
+	}
+	web := s.profile.Web()
+	check := [][]string{web.NginxCheckArgv}
+	if _, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{
+		Files: []agent.FileSpec{{Path: l.nginxConf, Content: block, Mode: 0o644}}, Validate: check, Origin: "site:" + site.Domain + ":guards",
+	}); err != nil {
+		return false, err
+	}
+	reloads.add(check, []string{web.NginxService})
+	return true, nil
+}
+
+// refreshWebmailGuards is guardSiteBlock for the webmail's server block on
+// its port, which serves the docroot of an account's site and which only a
+// change of the mail settings renders again.
+func (s *Server) refreshWebmailGuards(ctx context.Context) {
+	conf := s.webmailConfPath()
+	s.webmailMu.Lock()
+	defer s.webmailMu.Unlock()
+	cur, err := s.readNginxFile(conf)
+	if err != nil {
+		s.log.Warn("webmail: its server block cannot be read; mp mail apply writes it as this version does", "file", conf, "err", err)
+		return
+	}
+	if !strings.Contains(cur, rootOnlySymlinks) {
+		return
+	}
+	site, err := s.db.GetSiteByDomain(ctx, s.loadMailConfig(ctx).Webmail)
+	if err != nil {
+		s.log.Warn("webmail: its server block is an older version's, and its site is not known; mp mail apply writes it again", "file", conf, "err", err)
+		return
+	}
+	owner, err := s.db.GetUserByID(ctx, site.UserID)
+	if err != nil {
+		return
+	}
+	block := guardedBlock(cur, s.homeOf(owner))
+	nctx, cancel := nginxRequestContext(ctx)
+	defer cancel()
+	if _, err := s.writeNginxFile(nctx, conf, block, "mail:webmail", false); err != nil {
+		_, err = s.nginxNotTaken(nctx, conf, cur, block, "mail:webmail", err, nginxWords{
+			write:    "the write of the webmail's server block (" + conf + ")",
+			rejected: "nginx rejected the webmail's server block (previous version restored)",
+			written:  "nginx did not take the webmail's server block on reload, although nginx -t passed",
+			stays:    "the new server block is still in place",
+		})
+		s.log.Warn("webmail: its server block is not this version's; mp mail apply writes it again", "err", err)
+		return
+	}
+	s.log.Info("webmail: nginx follows a symlink on the way to its site's root only to what the link's owner owns", "file", conf)
+}
+
+// rootLink is a symlink on the way from an account's home to the root of a
+// site that nginx does not follow: the link's owner is not the one of what
+// it leads to.
+type rootLink struct {
+	path, target   string
+	owner, targets int
+}
+
+// linkHops bounds a chain of symlinks, as the kernel does.
+const linkHops = 40
+
+// rootLinks are the symlinks on the way to a site's root that keep nginx
+// from serving it. The home itself is not looked at, as nginx does not: an
+// account cannot replace it.
+func (s *Server) rootLinks(ctx context.Context, l *siteLayout) ([]rootLink, error) {
+	at := path.Clean(l.home)
+	parts := strings.Split(strings.TrimPrefix(l.docroot, at+"/"), "/")
+	way := make([]string, len(parts))
+	for i := range parts {
+		way[i] = path.Join(at, path.Join(parts[:i+1]...))
+	}
+	res, err := s.agent.Stat(ctx, way...)
+	if err != nil {
+		return nil, err
+	}
+	// No symlink, which is nearly every site: one call.
+	if !slices.ContainsFunc(res.Entries, func(e agent.StatEntry) bool { return e.Link != "" }) {
+		return nil, nil
+	}
+	stat := func(p string) (agent.StatEntry, error) {
+		res, err := s.agent.Stat(ctx, p)
+		if err != nil || len(res.Entries) == 0 {
+			return agent.StatEntry{}, err
+		}
+		return res.Entries[0], nil
+	}
+	var out []rootLink
+	hops := 0
+	for _, name := range parts {
+		p := path.Join(at, name)
+		e, err := stat(p)
+		if err != nil {
+			return nil, err
+		}
+		link := e
+		for e.Link != "" {
+			if hops++; hops > linkHops {
+				return out, nil
+			}
+			t := e.Link
+			if !path.IsAbs(t) {
+				t = path.Join(path.Dir(p), t)
+			}
+			p = path.Clean(t)
+			if e, err = stat(p); err != nil {
+				return nil, err
+			}
+		}
+		if !e.Exists {
+			return out, nil // no root there: another matter
+		}
+		if link.Link != "" && link.UID != e.UID {
+			out = append(out, rootLink{path: link.Path, target: p, owner: link.UID, targets: e.UID})
+		}
+		at = p
+	}
+	return out, nil
+}
+
+// blockedRoots are the links of rootLinks of every site with a server block
+// of its own, each with what to do about it, and the sites that could not
+// be looked at.
+func (s *Server) blockedRoots(ctx context.Context) (links, unread []string) {
+	sites, err := s.db.ListSites(ctx, 0)
+	if err != nil {
+		return nil, []string{err.Error()}
+	}
+	names := map[int]string{0: "root"}
+	users := map[int64]*store.User{}
+	if list, err := s.db.ListUsers(ctx); err == nil {
+		for _, u := range list {
+			users[u.ID] = u
+			if u.UnixUID != nil {
+				names[*u.UnixUID] = u.Login
+			}
+		}
+	}
+	seen := map[string]bool{} // one above data/www is on the way to every site of the account
+	for _, site := range sites {
+		u := users[site.UserID]
+		if u == nil || u.UnixUID == nil || (site.Status != store.SiteActive && site.Status != store.SiteError) {
+			continue
+		}
+		found, err := s.rootLinks(ctx, s.layoutFor(site, u))
+		if err != nil {
+			unread = append(unread, site.Domain+" ("+err.Error()+")")
+			continue
+		}
+		for _, l := range found {
+			if !seen[l.path] {
+				seen[l.path] = true
+				links = append(links, rootLinkHint(site, u, l, names))
+			}
+		}
+	}
+	return links, unread
+}
+
+// rootLinkHint is one link of blockedRoots and what to do about it. The
+// agent goes through no symlink below the web root, whoever made it, so
+// only a directory — a mounted one too — lets the panel apply the site.
+func rootLinkHint(site *store.Site, u *store.User, l rootLink, names map[int]string) string {
+	who := func(uid int) string {
+		if n := names[uid]; n != "" {
+			return n
+		}
+		return fmt.Sprintf("uid %d", uid)
+	}
+	at := fmt.Sprintf("%s: %s, a symlink of %s, leads to %s of %s", site.Domain, shellWord(l.path), who(l.owner), shellWord(l.target), who(l.targets))
+	if l.targets != *u.UnixUID {
+		return fmt.Sprintf("%s — not a directory of the account %s: put one of its own there", at, u.Login)
+	}
+	return fmt.Sprintf("%s — chown -h %s:%s %s has nginx follow it; a directory with the data mounted on it (mount --bind) in place of the link also lets mp site apply through", at, u.Login, u.Login, shellWord(l.path))
+}
+
+// rootLinksCheck is the doctor's "site links" line, nil when there is
+// nothing to say.
+func (s *Server) rootLinksCheck(ctx context.Context) *apitypes.Check {
+	links, unread := s.blockedRoots(ctx)
+	var parts []string
+	if len(links) > 0 {
+		parts = append(parts, "nginx answers 403 behind a symlink on the way to a site's root that leads to what the link's owner does not own: "+strings.Join(shortList(links, 10), "; "))
+	}
+	if len(unread) > 0 {
+		parts = append(parts, "not looked at: "+strings.Join(shortList(unread, 10), "; "))
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	c := check("site links", "warn", strings.Join(parts, "; "))
+	return &c
+}

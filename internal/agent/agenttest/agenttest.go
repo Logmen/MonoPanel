@@ -118,6 +118,9 @@ type Agent struct {
 	// StatLinks answers agent.Stat for these paths as symlinks to the given
 	// targets (the agent's Stat does not follow them).
 	StatLinks map[string]string
+	// StatUID is the owner agent.Stat answers for these paths; root for the
+	// rest.
+	StatUID map[string]int
 	// StatWritten makes agent.Stat also find what config/apply wrote and
 	// paths/remove has not taken away since, as the real agent finds it on
 	// disk: code that asks whether it wrote a file before.
@@ -211,6 +214,9 @@ type Agent struct {
 	// LibSSLDeleted answers the status of nginx with the OpenSSL library its
 	// master has loaded from a file an upgrade replaced (agent.Status).
 	LibSSLDeleted map[string]string
+	// ReloadRefused answers the status of nginx with the reload its master
+	// refused last (agent.Status).
+	ReloadRefused map[string]time.Time
 	// ToolHook, when set, may answer a tool call itself (nil = default).
 	ToolHook func(req agent.ToolRequest) *agent.ToolResponse
 	// MissingTools are not installed: a tool call answers as the agent does
@@ -929,7 +935,7 @@ func (a *Agent) respond(path string, body []byte) any {
 			load = l
 		}
 		a.restarted(unit, req.Action)
-		return agent.ServiceResponse{Status: systemd.Status{Unit: unit, LoadState: load, ActiveState: state, SubState: "running", UnitFileState: fileState, BinaryReplaced: a.BinaryReplaced[unit] && state == "active", ActiveSince: a.ActiveSince[unit], LibSSLDeleted: a.LibSSLDeleted[unit]}}
+		return agent.ServiceResponse{Status: systemd.Status{Unit: unit, LoadState: load, ActiveState: state, SubState: "running", UnitFileState: fileState, BinaryReplaced: a.BinaryReplaced[unit] && state == "active", ActiveSince: a.ActiveSince[unit], LibSSLDeleted: a.LibSSLDeleted[unit], ReloadRefused: a.ReloadRefused[unit]}}
 
 	case "/v1/pkg":
 		var req agent.PkgRequest
@@ -1096,7 +1102,7 @@ func (a *Agent) respond(path string, body []byte) any {
 				continue
 			}
 			if t, ok := a.StatLinks[p]; ok {
-				entries = append(entries, agent.StatEntry{Path: p, Exists: true, Mode: "Lrwxrwxrwx", Link: t})
+				entries = append(entries, agent.StatEntry{Path: p, Exists: true, Mode: "Lrwxrwxrwx", UID: a.StatUID[p], Link: t})
 				continue
 			}
 			isDir, exists := a.Stat[p]
@@ -1106,7 +1112,7 @@ func (a *Agent) respond(path string, body []byte) any {
 			if _, wrote := a.files[filepath.Clean(p)]; !exists && wrote && a.StatWritten {
 				exists = true
 			}
-			e := agent.StatEntry{Path: p, Exists: exists, IsDir: isDir, Mode: "0644"}
+			e := agent.StatEntry{Path: p, Exists: exists, IsDir: isDir, Mode: "0644", UID: a.StatUID[p]}
 			// What the fake made below the web root itself: a directory is
 			// root's when dirs/ensure made it so, and one with a folder
 			// mounted on it shows the folder, an account's.

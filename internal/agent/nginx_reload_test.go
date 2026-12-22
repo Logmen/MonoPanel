@@ -208,6 +208,57 @@ func TestNginxReloadThatTheMasterRefusedFails(t *testing.T) {
 	}
 }
 
+// The status of nginx says that its master refused the last reload, until
+// it takes one: the agent's, or one by hand, after which the workers of
+// then are gone. Another master has refused nothing.
+func TestNginxStatusTellsARefusedReload(t *testing.T) {
+	proc := withFakeProc(t)
+	proc.run(100, 1, "nginx: master process")
+	proc.run(101, 100, nginxWorkerTitle)
+	f := withFakeSystemd(t)
+	f.mainPID = map[string]uint32{"nginx.service": 100}
+	withNginxWaits(t, 50*time.Millisecond, 200*time.Millisecond)
+	s, _, _, _ := startLimitHost(t)
+	ctx := context.Background()
+	refused := func() bool {
+		t.Helper()
+		st, err := s.service(ctx, &ServiceRequest{Unit: "nginx", Action: "status"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return !st.Status.ReloadRefused.IsZero()
+	}
+	if refused() {
+		t.Fatal("nothing was reloaded yet")
+	}
+	refuse := func() {
+		t.Helper()
+		f.afterJob = nil
+		if err := s.startUnit(ctx, f, "reload-or-restart", "nginx.service"); err == nil || !refused() {
+			t.Fatalf("a refused reload is not told: %v", err)
+		}
+	}
+	refuse()
+	f.afterJob = func(_, _ string) {
+		proc.exit(101)
+		proc.run(102, 100, nginxWorkerTitle)
+	}
+	if err := s.startUnit(ctx, f, "reload-or-restart", "nginx.service"); err != nil || refused() {
+		t.Fatalf("a reload it took: %v", err)
+	}
+	refuse()
+	proc.exit(102)
+	proc.run(103, 100, nginxWorkerTitle)
+	if refused() {
+		t.Error("a reload by hand that it took is not seen")
+	}
+	refuse()
+	f.mainPID["nginx.service"] = 300
+	if refused() {
+		t.Error("another master refused nothing")
+	}
+}
+
 // A call that ends while nginx is waited for — the API's request went away
 // (a client that left a request of the API, an API that stops), its time
 // ran out — does not make a reload the master may have refused look taken:

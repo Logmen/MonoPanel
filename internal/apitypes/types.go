@@ -331,7 +331,7 @@ type SiteRequest struct {
 	Aliases         []string          `json:"aliases,omitempty"`
 	WWW             bool              `json:"www,omitempty" doc:"Add www.<domain> alias"`
 	Mode            string            `json:"mode,omitempty" enum:"fpm,apache,proxy"`
-	Backend         string            `json:"backend,omitempty" doc:"proxy mode: http://127.0.0.1:PORT or http://unix:/path.sock:"`
+	Backend         string            `json:"backend,omitempty" doc:"proxy mode: http://127.0.0.1:PORT or http://unix:/path.sock: — a socket in the account's home; only an administrator names one elsewhere"`
 	PHPVersion      string            `json:"php_version,omitempty"`
 	Docroot         string            `json:"docroot,omitempty" doc:"Subdirectory of the site root, e.g. public"`
 	IP              string            `json:"ip,omitempty"`

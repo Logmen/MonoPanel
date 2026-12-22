@@ -97,6 +97,9 @@ type Server struct {
 	// nanoseconds: the wait for a new worker after a reload grows with it
 	// (nginxRefuseBound).
 	nginxCheckTook atomic.Int64
+	// nginxRefusal is the last reload nginx's master refused, nil once it
+	// took one (nginxReloadRefused).
+	nginxRefusal atomic.Pointer[nginxRefusal]
 }
 
 // NewServer builds an agent.

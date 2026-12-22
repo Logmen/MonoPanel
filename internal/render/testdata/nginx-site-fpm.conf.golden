@@ -33,7 +33,7 @@ server {
     access_log /var/log/monopanel/sites/alex/example.com.access.log main;
     error_log  /var/log/monopanel/sites/alex/example.com.error.log;
     client_max_body_size 64m;
-    disable_symlinks if_not_owner from=$document_root;
+    disable_symlinks if_not_owner from=/var/www/alex;
     limit_req zone=mp_example_com burst=20 nodelay;
     limit_req_status 429;
     add_header Strict-Transport-Security "max-age=31536000" always;
@@ -44,7 +44,7 @@ server {
     include monopanel/snippets/deny-dotfiles.conf;
     include monopanel/sites/example.com.d/*.conf;
     # Shared folder: files land here from another account, PHP in it never runs
-    location ~ ^/upload/exchange/.*\.(?:php|phtml|phar)(?:/|$) { return 403; }
+    location ~ (?s)^/upload/exchange/.*\.(?:php|phtml|phar)(?:/|$) { return 403; }
 
     location ~ ^/[^/]+\.php(?:/|$) {
         if (!-f $document_root$fastcgi_script_name) { return 404; }

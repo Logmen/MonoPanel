@@ -149,6 +149,14 @@ func TestNginxRefusals(t *testing.T) {
 		{"include through bracket directories", nginxHTTP, "include monopanel/.[.]/.[.]/.[.]/var/lib/monopanel/x*.conf;\n", []string{"glob"}},
 		{"include of an escaped name", nginxCust, "include /etc/nginx/monopanel/x\\*.conf;\n", []string{"glob"}},
 	})
+	// A site's own server block names a unix backend as the panel stores it.
+	runRefusals(t, []refusal{
+		{"site backend with no colon after the path", nginxSite, "server { location / { proxy_pass http://unix:/run/app.sock; } }\n", []string{"proxy_pass", "http://unix:/run/app.sock"}},
+		{"site backend with a URI", nginxSite, "server { location / { proxy_pass http://unix:/run/app.sock:/x; } }\n", []string{"nothing after the last colon"}},
+		{"site backend walking up", nginxSite, "server { location / { proxy_pass http://unix:/run/../etc/app.sock:; } }\n", []string{"proxy_pass"}},
+		{"site backend of a variable", nginxSite, "server { location / { proxy_pass HTTP://unix:/run/$host.sock:; } }\n", []string{"proxy_pass"}},
+	})
+	pass(t, nginxSite, "server { location / { proxy_pass http://unix:/var/www/Alex/data/app_1@x+y-z.sock:; } location /a/ { proxy_pass http://127.0.0.1:3000; } location /b/ { proxy_pass http://app; } }\n")
 	// What the master binds right in /run is root's alone.
 	pass(t, nginxSite, "server { listen unix:/run/nginx-example.sock; }\n")
 	// A wildcard in the file name of an include, the distribution's

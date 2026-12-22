@@ -51,6 +51,19 @@ var nginxIncludeNames = map[string]bool{
 // MIME types, addresses. Only include is a directive inside them.
 var nginxDataBlocks = map[string]bool{"map": true, "geo": true, "types": true, "split_clients": true, "charset_map": true}
 
+// siteBlockRe is a site's generated server block, siteSocketRe the socket a
+// proxy site's names (unixTarget, in lower case), with the colon that ends it.
+var (
+	siteBlockRe  = regexp.MustCompile(`^/etc/nginx/monopanel/sites/[^/]+\.conf$`)
+	siteSocketRe = regexp.MustCompile(`^/[a-z0-9._/@+-]+:$`)
+)
+
+// unixTarget is what follows unix: in a proxy_pass target in lower case.
+func unixTarget(a string) (string, bool) {
+	_, rest, ok := strings.Cut(a, "://unix:")
+	return rest, ok
+}
+
 type ngxStmt struct {
 	name  string
 	args  []string
@@ -228,6 +241,14 @@ func (c *checker) nginxDirective(p string, s ngxStmt) error {
 			a := strings.ToLower(s.args[0])
 			if strings.HasPrefix(a, "unix:") || (strings.Contains(a, "$") && !strings.HasPrefix(a, "http://") && !strings.HasPrefix(a, "https://")) {
 				return notAllowed(fmt.Sprintf("%s %s", what, s.args[0]), "a stream proxy relays raw bytes, and to a unix socket only nginx's user reaches it would hand them to its server as that user; stream proxies go to TCP addresses")
+			}
+			// A site's own server block names its backend as the panel stores
+			// it (render.CheckBackend): a socket's plain path and the colon
+			// that ends it. A path that ends otherwise is one that went on in
+			// nginx's syntax. The custom directives (<domain>.d) are an
+			// administrator's, with URIs and variables of their own.
+			if sock, ok := unixTarget(a); ok && siteBlockRe.MatchString(p) && (!siteSocketRe.MatchString(sock) || strings.Contains(sock, "..")) {
+				return notAllowed(fmt.Sprintf("%s %s", what, s.args[0]), "a site's server block passes requests to http://unix:<socket>: with a plain absolute path and nothing after the last colon")
 			}
 		}
 		return nil

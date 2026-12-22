@@ -13,7 +13,7 @@
     location ~* ^/bitrix/html_pages/\.(?:config\.php|enabled)$ { deny all; return 404; }
     location ~* ^/upload/1c_[^/]+/ { deny all; return 404; }
     location ~* /\.\./ { deny all; return 404; }
-    location ~* ^/(?:upload|bitrix/images|bitrix/tmp)/.*\.(?:php[3-6]?|phtml|phar|pl|py|sh|cgi|asp|aspx|dll|exe|shtml?|fcgi?|fpl|asmx|pht|psp)$ { deny all; return 403; }
+    location ~* (?s)^/(?:upload|bitrix/images|bitrix/tmp)/.*\.(?:php[3-6]?|phtml|phar|pl|py|sh|cgi|asp|aspx|dll|exe|shtml?|fcgi?|fpl|asmx|pht|psp)$ { deny all; return 403; }
 
     # merged assets in the cache are public, the rest of the cache is not
     location ~* ^/bitrix/cache/(?:css/.+\.css|js/.+\.js)$ { expires 30d; access_log off; }

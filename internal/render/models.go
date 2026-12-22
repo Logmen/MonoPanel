@@ -41,6 +41,7 @@ type Site struct {
 	RedirectWWW       string // none | to_www | to_root
 	CertPath          string
 	KeyPath           string
+	Home              string // the account's home: nginx follows a symlink below it, the docroot's own path included, only to what the link's owner owns
 	Docroot           string
 	LogDir            string // <log_dir>/sites/<login>: root's, never in the account's home
 	IncludeDir        string
@@ -49,9 +50,9 @@ type Site struct {
 	ApacheBackend     string
 	ApacheBackendConf string // the header nginx proves itself to the owner's Apache with: monopanel/apache/<login>.conf, root's
 	FPMSocket         string
-	ProxyTimeout      int // Apache's ProxyTimeout to the pool, in seconds: a little over the pool's request_terminate_timeout
-	RequestTimeout    int // how long nginx waits for PHP (FastCGI, or the account's Apache), in seconds: a little over ProxyTimeout
-	Backend           string
+	ProxyTimeout      int      // Apache's ProxyTimeout to the pool, in seconds: a little over the pool's request_terminate_timeout
+	RequestTimeout    int      // how long nginx waits for PHP (FastCGI, or the account's Apache), in seconds: a little over ProxyTimeout
+	Backend           string   // a proxy site's, in one of the forms of CheckBackend: any other is left out of the render
 	AllowFrom         []string // IPs/CIDRs allowed to open the site; empty = everyone
 	HSTS              bool     // send Strict-Transport-Security (TLS + forced HTTPS)
 	Preset            string   // wordpress | joomla | bitrix | opencart | "" (generic php-fpm locations)
@@ -491,6 +492,7 @@ type Webmail struct {
 	ServerName        string
 	CertPath          string
 	KeyPath           string
+	Home              string // the site owner's home, as Site.Home
 	Docroot           string
 	LogDir            string // the site owner's <log_dir>/sites/<login>
 	Socket            string

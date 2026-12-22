@@ -27,7 +27,6 @@ import (
 )
 
 var (
-	backendRe  = regexp.MustCompile(`^http://(127\.0\.0\.1|localhost|10\.[0-9.]+|192\.168\.[0-9.]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9.]+):[0-9]{2,5}$|^http://unix:/[^\s:]+:$`)
 	iniKeyRe   = regexp.MustCompile(`^[a-z][a-z0-9_.]{1,63}$`)
 	iniValueRe = regexp.MustCompile(`^[A-Za-z0-9_./:@+, -]{0,255}$`)
 	docrootRe  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_./-]{0,127}$`)
@@ -402,11 +401,15 @@ func (s *Server) registerSites() {
 		if err != nil {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
+		// In every mode: one kept with another mode is what the site passes
+		// to once it becomes a proxy.
+		if b.Backend != "" || b.Mode == store.ModeProxy {
+			if err := checkBackend(b.Backend, s.homeOf(owner), p.Role == store.RoleAdmin); err != nil {
+				return nil, huma.Error422UnprocessableEntity("backend: " + err.Error())
+			}
+		}
 		phpVersion := b.PHPVersion
 		if b.Mode == store.ModeProxy {
-			if !backendRe.MatchString(b.Backend) {
-				return nil, huma.Error422UnprocessableEntity("proxy mode needs backend like http://127.0.0.1:3000 or http://unix:/run/app.sock:")
-			}
 			var given []string
 			if b.PHPVersion != "" {
 				given = append(given, "php_version")
@@ -571,13 +574,17 @@ func (s *Server) registerSites() {
 			site.Mode = b.Mode
 		}
 		if b.Backend != "" {
-			if !backendRe.MatchString(b.Backend) {
-				return nil, huma.Error422UnprocessableEntity("backend must be http://127.0.0.1:PORT or http://unix:/path.sock:")
-			}
 			site.Backend = b.Backend
 		}
 		if site.Mode == store.ModeProxy && site.Backend == "" {
 			return nil, huma.Error422UnprocessableEntity("proxy mode needs a backend")
+		}
+		owner, err := s.db.GetUserByID(ctx, site.UserID)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkBackendChange(was, site, s.homeOf(owner), p.Role == store.RoleAdmin); err != nil {
+			return nil, huma.Error422UnprocessableEntity("backend: " + err.Error())
 		}
 		if site.Mode != store.ModeProxy && site.PHPVersion == "" && b.PHPVersion == "" {
 			versions, _ := s.db.ListPHPVersions(ctx)
@@ -1510,16 +1517,26 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	if p.reloads != nil {
 		set.Reload, set.Force = nil, false
 	}
+	// The server block before, which goes back when nginx does not take this
+	// one on the reload (siteBlockNotTaken).
+	prev, prevErr := s.siteBlock(ctx, l.nginxConf)
+	prev = guardedBlock(prev, l.home)
 	// A branch whose master runs without process_control_timeout yet —
 	// the move of the logs right after an upgrade applies every site this
 	// way — waits for the requests that run before its reload, which marks
 	// it (guardFPMReload).
 	apply, err := s.guardedApply(ctx, jc.Logf, set)
 	if err != nil {
+		if p.reloads == nil && nginxKeptIts(err) {
+			err = s.siteBlockNotTaken(ctx, site.Domain, l.nginxConf, prev, conf.nginx, prevErr, err)
+		}
 		return s.siteFail(ctx, site, err)
 	}
 	if p.reloads != nil {
 		p.reloads.add(validate, reload)
+		if prevErr == nil && prev != conf.nginx {
+			p.reloads.blocks = append(p.reloads.blocks, refreshedBlock{siteID: site.ID, domain: site.Domain, file: l.nginxConf, prev: prev, next: conf.nginx})
+		}
 		jc.Logf("configuration: %d written, %d unchanged; %s reload once with the other sites", len(apply.Written), len(apply.Unchanged), strings.Join(reload, ", "))
 	} else {
 		jc.Logf("configuration: %d written, %d unchanged; reloaded %s", len(apply.Written), len(apply.Unchanged), strings.Join(apply.Reloaded, ", "))
@@ -1616,6 +1633,12 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		return s.siteFail(ctx, site, err)
 	}
 
+	// Its server block is in place and passes nothing on: the site is not
+	// live, and its record says what to do.
+	if conf.refused != nil {
+		return s.siteFail(ctx, site, conf.refused)
+	}
+
 	jc.Progress(90, "saving")
 	if suspended {
 		site.Status = store.SiteSuspended
@@ -1672,6 +1695,26 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	return nil
 }
 
+// siteBlockNotTaken is the error of a site's apply whose server block passed
+// nginx -t and was refused by the running nginx on the reload: the block
+// before (prev, "" none) goes back, so that nginx takes the later reloads of
+// the other sites (nginxNotTaken).
+func (s *Server) siteBlockNotTaken(ctx context.Context, domain, file, prev, block string, prevErr, err error) error {
+	const written = "nginx did not take the site's server block on reload, although nginx -t passed"
+	if prevErr != nil {
+		return fmt.Errorf("%s; the new block is still in place, as the one before could not be read (%w): %w", written, prevErr, err)
+	}
+	// A job that is cancelled now would leave the block nginx refuses.
+	nctx, cancel := nginxRequestContext(ctx)
+	defer cancel()
+	_, answer := s.nginxNotTaken(nctx, file, prev, block, "site:"+domain, err, nginxWords{
+		write:   "the write of the site's server block (" + file + ")",
+		written: written,
+		stays:   "the new server block is still in place",
+	})
+	return answer
+}
+
 func osprofileVersions() []string {
 	return []string{"5.6", "7.0", "7.1", "7.2", "7.3", "7.4", "8.0", "8.1", "8.2", "8.3", "8.4", "8.5"}
 }
@@ -1718,6 +1761,9 @@ type siteConfig struct {
 	// it came from.
 	timeout      int
 	maxExecution string
+	// refused is why the server block of a proxy site passes nothing on
+	// (backendRefused).
+	refused error
 }
 
 // renderSiteConfig renders a site's configuration as its apply writes it:
@@ -1758,7 +1804,7 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 	}
 	rs := render.Site{
 		Domain: site.Domain, Aliases: site.Aliases, Mode: site.Mode, IP: site.IP, TLS: tls, HTTP2: site.HTTP2, HTTP3: site.HTTP3 && tls,
-		RedirectHTTPS: site.RedirectHTTPS, RedirectWWW: site.RedirectWWW, Docroot: l.docroot, LogDir: s.siteLogDir(login),
+		RedirectHTTPS: site.RedirectHTTPS, RedirectWWW: site.RedirectWWW, Home: path.Clean(l.home), Docroot: l.docroot, LogDir: s.siteLogDir(login),
 		IncludeDir: "monopanel/sites/" + site.Domain + ".d", ClientMaxBodySize: strings.ToLower(site.ClientMaxBody), StaticByNginx: site.StaticByNginx,
 		FPMSocket: l.socket, ProxyTimeout: out.timeout + upstreamMargin, RequestTimeout: out.timeout + 2*upstreamMargin, Backend: site.Backend, AllowFrom: site.AllowFrom,
 		HSTS: tls && site.RedirectHTTPS, Preset: site.Preset, IPv6: s.siteIPv6(site), SecurityHeaders: site.SecurityHeaders, RateLimit: site.RateLimit,
@@ -1773,6 +1819,8 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 	nginxTmpl := "nginx/site.conf.tmpl"
 	if site.Status == store.SiteSuspended {
 		nginxTmpl = "nginx/site-suspended.conf.tmpl"
+	} else {
+		out.refused = backendRefused(site)
 	}
 	var err error
 	if out.nginx, err = s.renderSiteNginx(nginxTmpl, rs); err != nil {

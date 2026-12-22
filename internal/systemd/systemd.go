@@ -163,6 +163,10 @@ type Status struct {
 	// nginx alone, whose configuration the panel writes for the OpenSSL on
 	// disk (Status does not).
 	LibSSLDeleted string `json:"libssl_deleted,omitempty"`
+	// ReloadRefused is when nginx's master last refused a reload of the
+	// agent's and kept its previous configuration, while it has taken none
+	// since. The agent fills it in for nginx alone (Status does not).
+	ReloadRefused time.Time `json:"reload_refused,omitzero"`
 }
 
 // Status returns the state of a unit.

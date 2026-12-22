@@ -663,6 +663,9 @@ func printUnitStatus(st *systemd.Status) error {
 	if st.BinaryReplaced {
 		fmt.Fprintln(w, T("Бинарник:\tзаменён обновлением, работает старый код до перезапуска", "Binary:\treplaced by an upgrade, the old code runs until a restart"))
 	}
+	if !st.ReloadRefused.IsZero() {
+		fmt.Fprintf(w, T("Перечитывание:\t%s отклонено, работает прежняя конфигурация (причина — в журнале ошибок nginx)\n", "Reload:\trefused at %s, the previous configuration runs (nginx's error log says why)\n"), st.ReloadRefused.Local().Format("2006-01-02 15:04:05"))
+	}
 	return w.Flush()
 }
 

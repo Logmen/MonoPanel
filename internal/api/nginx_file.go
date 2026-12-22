@@ -96,6 +96,13 @@ func nginxChanged(err error) bool {
 	return errors.As(err, &ae) && (strings.HasPrefix(ae.Message, "files applied but") || strings.HasPrefix(ae.Message, "paths removed but"))
 }
 
+// nginxKeptIts says whether err is nginx's master not taking a reload after
+// the files changed: not another unit's reload of the same set, nor a call
+// that ended before nginx showed what it made of it.
+func nginxKeptIts(err error) bool {
+	return nginxChanged(err) && !agentNoAnswer(err) && strings.Contains(err.Error(), agent.NginxKeptConfig)
+}
+
 // agentNoAnswer says whether err is the agent client's own — the call ran
 // out of time or was cancelled, the agent could not be reached or went
 // away in the middle — rather than an answer of the agent, or an answer

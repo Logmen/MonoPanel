@@ -26,7 +26,7 @@ server {
     access_log /var/log/monopanel/sites/alex/webmail.access.log main;
     error_log  /var/log/monopanel/sites/alex/webmail.error.log;
     client_max_body_size 64m;
-    disable_symlinks if_not_owner from=$document_root;
+    disable_symlinks if_not_owner from=/var/www/alex;
     add_header Strict-Transport-Security "max-age=31536000" always;
 
     include monopanel/snippets/deny-dotfiles.conf;

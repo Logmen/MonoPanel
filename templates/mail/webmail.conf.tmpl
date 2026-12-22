@@ -29,7 +29,7 @@ server {
     access_log {{ .LogDir }}/webmail.access.log main;
     error_log  {{ .LogDir }}/webmail.error.log;
     client_max_body_size {{ .ClientMaxBodySize }};
-    disable_symlinks if_not_owner from=$document_root;
+    disable_symlinks if_not_owner from={{ .Home }};
     add_header Strict-Transport-Security "max-age=31536000" always;
 
     include monopanel/snippets/deny-dotfiles.conf;
