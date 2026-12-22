@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -132,9 +133,10 @@ type sourceTool interface {
 // migrateBody is the answer of a MonoPanel source with a stream in it. Its
 // end is a clean one only when the source did not say otherwise.
 type migrateBody struct {
-	res  *http.Response
-	tool string
-	warn bool
+	res    *http.Response
+	tool   string
+	warn   bool
+	closed atomic.Bool
 }
 
 func (b *migrateBody) Read(p []byte) (int, error) {
@@ -142,6 +144,10 @@ func (b *migrateBody) Read(p []byte) (int, error) {
 	switch {
 	case err == nil, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return n, err
+	case b.closed.Load():
+		// Closed here while a read was waiting (the agent or mysql gave up):
+		// what the read ends with is no word of the source's.
+		return n, io.ErrClosedPipe
 	case !errors.Is(err, io.EOF):
 		return n, fmt.Errorf("the source broke the stream off (%w): its %s failed or the connection was lost; the source's log has the reason (journalctl -u monopanel-api)", err, b.tool)
 	}
@@ -162,5 +168,9 @@ func (b *migrateBody) Read(p []byte) (int, error) {
 	}
 }
 
-func (b *migrateBody) Close() error  { return b.res.Body.Close() }
+func (b *migrateBody) Close() error {
+	b.closed.Store(true)
+	return b.res.Body.Close()
+}
+
 func (b *migrateBody) changed() bool { return b.warn }

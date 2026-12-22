@@ -145,6 +145,9 @@ type Agent struct {
 	// tool name: the exit code and stderr the agent puts in the trailer (0
 	// for the rest).
 	StreamExit map[string]agent.StreamResponse
+	// StreamQuits has a tool that streams in give up at once, by tool name:
+	// exit code 1 with this output, while the stream is still on its way.
+	StreamQuits map[string]string
 	// MissingPackages are absent from every repository: "available" leaves
 	// them out and "query" reports them as not installed.
 	MissingPackages map[string]bool
@@ -362,6 +365,7 @@ func Start(t *testing.T) *Agent {
 		ToolOutput:   map[string]string{},
 		StreamOutput: map[string]string{"tar": EmptyTar, "mysqldump": "-- MySQL dump 10.13  Distrib 8.4.11-11\n\n" + DumpEnd},
 		StreamExit:   map[string]agent.StreamResponse{},
+		StreamQuits:  map[string]string{},
 		DirEntries:   map[string][]string{},
 		Shadow:       map[string]string{},
 		UnitHost:     DefaultUnitHost(),
@@ -443,11 +447,20 @@ func (a *Agent) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	case "/v1/stream/in":
-		var head bytes.Buffer
-		n, _ := io.Copy(io.Discard, io.TeeReader(r.Body, &limitedWriter{w: &head, left: streamHeadMax}))
 		spec, _ := base64.StdEncoding.DecodeString(r.Header.Get("X-Stream-Spec"))
 		var req agent.StreamRequest
 		json.Unmarshal(spec, &req) //nolint:errcheck // test double
+		a.mu.Lock()
+		why, quits := a.StreamQuits[req.Name]
+		a.mu.Unlock()
+		if quits {
+			http.NewResponseController(w).EnableFullDuplex() //nolint:errcheck // HTTP/1 has it
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(agent.StreamResponse{ExitCode: 1, Output: why}) //nolint:errcheck // test double
+			return
+		}
+		var head bytes.Buffer
+		n, _ := io.Copy(io.Discard, io.TeeReader(r.Body, &limitedWriter{w: &head, left: streamHeadMax}))
 		a.mu.Lock()
 		a.calls = append(a.calls, Call{Path: r.URL.Path, Body: spec})
 		a.streams = append(a.streams, Stream{Direction: "in", Name: req.Name, Args: req.Args, Bytes: int(n), Head: head.Bytes()})

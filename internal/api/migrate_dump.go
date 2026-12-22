@@ -87,7 +87,7 @@ func (f *dumpFilter) verdict() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
-	case f.err == nil:
+	case f.err == nil, errors.Is(f.err, io.ErrClosedPipe):
 		return errDumpUnread
 	case !errors.Is(f.err, io.EOF):
 		return f.err

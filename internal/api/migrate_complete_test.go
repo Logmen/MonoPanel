@@ -3,13 +3,16 @@ package api
 import (
 	"archive/tar"
 	"bytes"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"monopanel/internal/agent"
 	"monopanel/internal/agent/agenttest"
@@ -199,10 +202,10 @@ func TestMigrationBetweenPanelsFailsWithItsTools(t *testing.T) {
 		never           string
 	}{
 		{"mysqldump dies late", "mysqldump", longDump(), agent.StreamResponse{ExitCode: 2, Output: brokenView}, store.JobFailed,
-			[]string{"account alex2 moved incompletely", "INCOMPLETE here", "database shopdb", "mp user rm alex2 --purge"},
+			[]string{"account alex2 moved incompletely", "INCOMPLETE here", "database shopdb (on the source mysqldump exited with 2: " + brokenView + ")", "mp user rm alex2 --purge"},
 			[]string{"database shopdb: INCOMPLETE here", "on the source mysqldump exited with 2: " + brokenView}, "database shopdb moved"},
 		{"mysqldump dies at once", "mysqldump", "", agent.StreamResponse{ExitCode: 2, Output: brokenView}, store.JobFailed,
-			[]string{"INCOMPLETE here", "database shopdb"}, []string{"mysqldump exited with 2: " + brokenView}, "database shopdb moved"},
+			[]string{"INCOMPLETE here", "database shopdb (", brokenView}, []string{"mysqldump exited with 2: " + brokenView}, "database shopdb moved"},
 		{"tar cannot read a file", "tar", gnuTar(t, true, homeDir, 300<<10), agent.StreamResponse{ExitCode: 2, Output: "tar: ./data/www/x: Cannot open: Input/output error"}, store.JobFailed,
 			[]string{"the home of alex did not arrive whole", "on the source tar exited with 2: tar: ./data/www/x: Cannot open: Input/output error", "no databases and no sites", "mp user rm alex2 --purge"}, nil, "home: files unpacked"},
 		{"files changed under tar", "tar", gnuTar(t, true, homeDir, 300<<10), agent.StreamResponse{ExitCode: 1}, store.JobDone,
@@ -283,6 +286,81 @@ func TestMigrationFromAnOldSourceNeedsTheEndMarks(t *testing.T) {
 	}
 }
 
+// Several databases that failed: all are named, with the reason of the first.
+func TestFailedDatabasesNamesThemAll(t *testing.T) {
+	var f failedDatabases
+	f.add("a", errors.New("one\nreason"))
+	if got := f.String(); got != "database a (one / reason)" {
+		t.Error(got)
+	}
+	f.add("b", errors.New("another"))
+	if got := f.String(); got != "databases a, b (a: one / reason)" {
+		t.Error(got)
+	}
+}
+
+// A stream that stops because of this server is not put down to the source,
+// which is still sending: its log has nothing, and the move does not wait for
+// what it sends next.
+func TestMigrationDoesNotBlameTheSourceForThisServer(t *testing.T) {
+	for _, c := range []struct{ tool, path, sent, says, err string }{
+		{"tar", "/api/v1/migrate/files", gnuTar(t, true, homeDir, 300<<10)[:200<<10], "tar: No space left on device", "the home of evil did not arrive whole: tar: tar: No space left on device"},
+		{"mysql", "/api/v1/migrate/dump", longDump(), "ERROR 1114 (HY000) at line 3: The table 'a_first' is full", "database evil_db (mysql: ERROR 1114"},
+	} {
+		t.Run(c.tool, func(t *testing.T) {
+			f := newMigrationTarget(t)
+			f.agent.StreamQuits[c.tool] = c.says
+			src := newFakeMonoPanel(t)
+			src.plan, src.state = evilBundle(t, false, false), evilBundle(t, false, true)
+			slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != c.path {
+					src.ts.Config.Handler.ServeHTTP(w, r)
+					return
+				}
+				io.WriteString(w, c.sent) //nolint:errcheck // test double
+				w.(http.Flusher).Flush()
+				<-r.Context().Done() // the rest takes its time
+			}))
+			t.Cleanup(slow.Close)
+			req := src.request()
+			req["source"] = slow.URL
+			var ref struct {
+				JobID int64 `json:"job_id"`
+			}
+			f.call(http.MethodPost, "/migrate/run", req, http.StatusAccepted, &ref)
+			checkMoveJob(t, f.waitJob(ref.JobID), store.JobFailed, []string{c.err}, nil, "the source broke the stream off")
+		})
+	}
+}
+
+// The same over ssh: a session closed here ends its command, which says
+// nothing about the command.
+func TestSSHStreamClosedHere(t *testing.T) {
+	remote := newFakeSSH(t)
+	hold := make(chan struct{})
+	t.Cleanup(func() { close(hold) })
+	remote.handler = func(string) (string, int) { <-hold; return "", 0 }
+	conn, err := dialSSH(t.Context(), "root@"+remote.addr, remote.password, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.close()
+	body, err := conn.stream(t.Context(), "tar -cf - www")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(body)
+		got <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // the read waits for the command
+	body.Close()
+	if err := <-got; !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("the read ended with %v", err)
+	}
+}
+
 // Over ssh the exit status of the tool itself decides: no pipeline hides it,
 // and an archive that is whole but lacks what tar could not read is a failure.
 func TestMigrationFromFastpanelFailsWithItsTools(t *testing.T) {
@@ -307,7 +385,7 @@ func TestMigrationFromFastpanelFailsWithItsTools(t *testing.T) {
 		never     string
 	}{
 		{"whole streams", 0, dump + agenttest.DumpEnd, 0, store.JobDone, nil, []string{"home: files unpacked", "database good_db moved"}, "warning: home"},
-		{"mysqldump fails", 0, dump, 2, store.JobFailed, []string{"INCOMPLETE here", "database good_db", "mp user rm shop --purge"},
+		{"mysqldump fails", 0, dump, 2, store.JobFailed, []string{"INCOMPLETE here", "database good_db (on the source mysqldump exited with 2: fake: exit 2)", "mp user rm shop --purge"},
 			[]string{"database good_db: INCOMPLETE here", "on the source mysqldump exited with 2: fake: exit 2"}, "database good_db moved"},
 		{"no mysqldump there", 0, "", 127, store.JobFailed, []string{"INCOMPLETE here", "database good_db"}, []string{"on the source mysqldump exited with 127"}, "database good_db moved"},
 		{"mysqldump writes no last line", 0, dump, 0, store.JobFailed, []string{"INCOMPLETE here", "database good_db"}, []string{"breaks off before its last line"}, "database good_db moved"},

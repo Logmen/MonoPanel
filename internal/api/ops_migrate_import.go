@@ -528,7 +528,7 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 	legacy := legacyPHP(sites) != ""
 	created := map[string]bool{}
 	var imported []*store.Database
-	var partial, broken []string // databases whose load, or another step, failed
+	var partial, broken failedDatabases // the load failed, or another step
 	for _, d := range b.Databases {
 		if v.why(d) != "" {
 			continue
@@ -536,10 +536,11 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 		if err := s.migrateDatabase(ctx, jc, src, p, u, d, v, legacy, created); err != nil {
 			jc.Logf("database %s: %v", d.Name, err)
 			failed++
-			if errors.As(err, new(*partialDatabase)) {
-				partial = append(partial, d.Name)
+			var part *partialDatabase
+			if errors.As(err, &part) {
+				partial.add(d.Name, part.err)
 			} else {
-				broken = append(broken, d.Name)
+				broken.add(d.Name, err)
 			}
 			continue
 		}
@@ -709,13 +710,13 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 	jc.Logf("DNS still points at the source. Check the sites at this server's IP, then switch the records.")
 	if n := len(v.conflicts) + failed; n > 0 {
 		msg := fmt.Sprintf("account %s moved incompletely: %d problem(s) — values of the source this panel refuses, or items that failed to import; see the log", p.Login, n)
-		if len(partial) > 0 {
-			msg += "; INCOMPLETE here, with only the tables and rows that arrived before the failure: " + databaseList(partial)
+		if len(partial.names) > 0 {
+			msg += "; INCOMPLETE here, with only the tables and rows that arrived before the failure: " + partial.String()
 		}
-		if len(broken) > 0 {
-			msg += "; not moved, its line in the log says what is here: " + databaseList(broken)
+		if len(broken.names) > 0 {
+			msg += "; not moved, its line in the log says what is here: " + broken.String()
 		}
-		if len(partial)+len(broken) > 0 {
+		if len(partial.names)+len(broken.names) > 0 {
 			msg += "; the rest of the account is here — once the cause is gone, remove the account (mp user rm " + p.Login + " --purge) and run the move again"
 		}
 		return errors.New(msg)
@@ -733,11 +734,25 @@ func (e *partialDatabase) Error() string {
 
 func (e *partialDatabase) Unwrap() error { return e.err }
 
-func databaseList(names []string) string {
-	if len(names) == 1 {
-		return "database " + names[0]
+// failedDatabases names databases in the job's error, with the reason of the
+// first: one cause mostly fails them all, and the log has the reason of each.
+type failedDatabases struct {
+	names []string
+	first string
+}
+
+func (f *failedDatabases) add(name string, why error) {
+	if len(f.names) == 0 {
+		f.first = toolOutput(why.Error())
 	}
-	return "databases " + strings.Join(names, ", ")
+	f.names = append(f.names, name)
+}
+
+func (f *failedDatabases) String() string {
+	if len(f.names) == 1 {
+		return "database " + f.names[0] + " (" + f.first + ")"
+	}
+	return "databases " + strings.Join(f.names, ", ") + " (" + f.names[0] + ": " + f.first + ")"
 }
 
 // siteID looks a freshly created site up; the bundle carries the source ids.
@@ -1030,6 +1045,9 @@ func (s *Server) loadDump(ctx context.Context, src migrateSource, p migratePaylo
 	// the dump would have the client, which runs as root, read a file of the
 	// dump's choosing (/etc/shadow, the panel's keys) into the database.
 	out, err := s.agent.StreamIn(ctx, &agent.StreamRequest{Name: "mysql", Args: []string{"--protocol=socket", "--binary-mode", "--local-infile=0", "--user=" + account, db}}, f)
+	// mysql that gave up leaves a read of the source waiting: closing the
+	// stream ends it.
+	body.Close()
 	// The source's own failure comes first: the agent only sees the stream
 	// break off, and mysql the statement it broke off in.
 	cut := f.verdict()

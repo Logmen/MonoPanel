@@ -217,6 +217,15 @@ func (s *sshStream) Read(p []byte) (int, error) {
 	if errors.Is(err, io.EOF) && !s.ended {
 		s.ended = true
 		s.final = s.outcome(<-s.done)
+		select {
+		case <-s.closed:
+			// Closed here in the middle of the stream: that is why the
+			// command ended, not what became of it.
+			if s.final != nil {
+				s.final = io.ErrClosedPipe
+			}
+		default:
+		}
 	}
 	if s.final != nil && errors.Is(err, io.EOF) {
 		return n, s.final
