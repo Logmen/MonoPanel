@@ -30,6 +30,7 @@ import (
 
 	"monopanel/internal/acme"
 	"monopanel/internal/agent"
+	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/mailpolicy"
 	"monopanel/internal/osprofile"
 	"monopanel/internal/render"
@@ -493,12 +494,13 @@ func (s *Server) mailMaps(ctx context.Context, c mailConfig, hostLocal bool) ([]
 	maps := []string{"domains", "mailboxes", "aliases", "senders", "lenient"}
 	content := [][]string{domainLines, boxLines, aliasLines, senderLines, lenientLines}
 	for i, name := range maps {
-		files = append(files, agent.FileSpec{Path: postfixMapsDir + "/" + name, Content: header + strings.Join(content[i], "\n") + "\n", Mode: 0o644})
+		files = append(files, daemonTable(postfixMapsDir+"/"+name, header+strings.Join(content[i], "\n")+"\n"))
 	}
 	files = append(files,
+		// It names nobody: every account may read it.
 		agent.FileSpec{Path: postfixMapsDir + "/submission_header_checks", Mode: 0o644,
 			Content: header + "# Mail a client sends through 587/465 must not reveal the client's address.\n/^Received:.*with ESMTPSA/ IGNORE\n/^X-Originating-IP:/ IGNORE\n"},
-		agent.FileSpec{Path: postfixMapsDir + "/" + hostnameRecipientsMap, Content: header + hostnameRecipients(c.Hostname, hostLocal), Mode: 0o644},
+		daemonTable(postfixMapsDir+"/"+hostnameRecipientsMap, header+hostnameRecipients(c.Hostname, hostLocal)),
 		agent.FileSpec{Path: dovecotUsers, Content: header + strings.Join(users, "\n") + "\n", Mode: 0o640, Owner: "root", Group: "dovecot"},
 		// The mail policy reads the sender of a local submission from the
 		// copy of pickup's header this table makes (mailpolicy).
@@ -506,17 +508,55 @@ func (s *Server) mailMaps(ctx context.Context, c mailConfig, hostLocal bool) ([]
 	)
 	if c.DKIM {
 		files = append(files,
-			agent.FileSpec{Path: dkimDir + "/KeyTable", Content: header + strings.Join(keyTable, "\n") + "\n", Mode: 0o644},
-			agent.FileSpec{Path: dkimDir + "/SigningTable", Content: header + strings.Join(signingTable, "\n") + "\n", Mode: 0o644},
+			daemonTable(dkimDir+"/KeyTable", header+strings.Join(keyTable, "\n")+"\n"),
+			daemonTable(dkimDir+"/SigningTable", header+strings.Join(signingTable, "\n")+"\n"),
 			agent.FileSpec{Path: dkimDir + "/TrustedHosts", Content: header + strings.Join(trusted, "\n") + "\n", Mode: 0o644},
 		)
 	}
 	return files, maps, nil
 }
 
+// settingMailTables is who may read the lookup tables the last render wrote
+// (mailTables): up to 0.9.16 every account of the server could.
+const (
+	settingMailTables = "mail.tables"
+	mailTables        = "1"
+)
+
+// closeMailTables renders the mail configuration once more on a host whose
+// lookup tables an earlier version wrote, readable by every account
+// (daemonTable): at the first start of this one, and within the hour after a
+// render that failed (retryMoves). The same render puts the limits on the
+// queue of the built-in main.cf in place. A render, not a job: postfix and
+// dovecot are reloaded at most.
+func (s *Server) closeMailTables(ctx context.Context) {
+	if c := s.loadMailConfig(ctx); !c.Installed {
+		return
+	}
+	if v, _ := s.db.GetSetting(ctx, settingMailTables); v == mailTables {
+		return
+	}
+	logf := func(format string, args ...any) { s.log.Info(fmt.Sprintf(format, args...)) }
+	logf("mail: the lookup tables of postfix and opendkim, which name every mailbox and forwarding address, become root's and their daemon's to read; the mail configuration is applied again")
+	if err := s.applyMailConfig(ctx, logf, false); err != nil && !mailConfigApplied(err) {
+		s.log.Warn("mail: the mail configuration was not applied again; the next start or the hourly retry tries again", "err", err)
+	}
+}
+
+// daemonTable is a table that names domains, mailboxes or the addresses
+// mail is forwarded to: root's, of the group of the daemon that reads it,
+// closed to the accounts, each of which would read the others' in it. The
+// tables postmap compiles from them take their mode (the agent's
+// postmapRun).
+func daemonTable(p, content string) agent.FileSpec {
+	return agent.FileSpec{Path: p, Content: content, Mode: confcheck.DaemonTableMode, Owner: "root", Group: confcheck.DaemonTables[p]}
+}
+
 // applyMail regenerates every mail configuration file and reloads what the
 // change actually touched. It runs after each edit, so it must be cheap:
-// adding a mailbox writes two files and must not drop anybody's IMAP session.
+// adding a mailbox writes two files and must not drop anybody's IMAP
+// session. The sessions of a mailbox whose own sign-in the edit ended are
+// another matter (endMailSessions).
 func (s *Server) applyMail(ctx context.Context, logf func(string, ...any)) error {
 	return s.renderMail(ctx, logf, false, false)
 }
@@ -653,6 +693,9 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	if err != nil {
 		return err
 	}
+	// Right after the users file, which dovecot reads by itself: whatever
+	// fails further down, a password that no longer signs in reads no mail.
+	s.endMailSessions(ctx, logf, data.SignInsEnded)
 	// Таблицы ключей opendkim читает при старте: пока его не перезагрузить,
 	// письма нового домена уйдут без подписи.
 	dkimChanged, mapsChanged := false, false
@@ -816,6 +859,10 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 		logf("warning: %v", err)
 	}
 	if err := s.db.SetSetting(ctx, settingMailLocalGuard, mailLocalGuard); err != nil {
+		logf("warning: %v", err)
+	}
+	// And who may read the lookup tables (closeMailTables).
+	if err := s.db.SetSetting(ctx, settingMailTables, mailTables); err != nil {
 		logf("warning: %v", err)
 	}
 	// opendkim re-reads its tables on a reload but keeps the socket it started

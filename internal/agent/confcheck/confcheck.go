@@ -375,6 +375,25 @@ func inertName(p string) bool {
 	return b == "README" || strings.HasSuffix(b, ".migrated")
 }
 
+// DaemonTables are the mail server's lookup tables that name the domains,
+// the mailboxes, the forwarding addresses or the host's own names, by path
+// with the group of the daemon that reads them. An account of the server has
+// no business in another one's: they are root's, DaemonTableMode. The rest of
+// both directories (submission_header_checks, TrustedHosts) names nobody.
+var DaemonTables = map[string]string{
+	postfixDir + "/monopanel/domains":             "postfix",
+	postfixDir + "/monopanel/mailboxes":           "postfix",
+	postfixDir + "/monopanel/aliases":             "postfix",
+	postfixDir + "/monopanel/senders":             "postfix",
+	postfixDir + "/monopanel/lenient":             "postfix",
+	postfixDir + "/monopanel/hostname_recipients": "postfix",
+	dkimDir + "/KeyTable":                         "opendkim",
+	dkimDir + "/SigningTable":                     "opendkim",
+}
+
+// DaemonTableMode is the mode of DaemonTables.
+const DaemonTableMode = 0o640
+
 // CheckOwnership refuses an owner, a group or a mode that would make a file
 // root reads someone else's to change: the content checks vouch for what is
 // written now, and a file the API's account owns, or one anybody may write,
@@ -406,6 +425,11 @@ func CheckOwnership(p, owner, group string, mode uint32) error {
 		// milter reads it, the accounts do not.
 		if !ownerOK || group != mailpolicy.User || mode != mailpolicy.PolicyMode {
 			return notAllowed(fmt.Sprintf("owner %q, group %q, mode %04o for %s", owner, group, mode, p), "the mail policy is root's, of the group %s, %04o: its milter reads it and nobody else changes it", mailpolicy.User, mailpolicy.PolicyMode)
+		}
+		return nil
+	case DaemonTables[p] != "":
+		if !ownerOK || group != DaemonTables[p] || mode != DaemonTableMode {
+			return notAllowed(fmt.Sprintf("owner %q, group %q, mode %04o for %s", owner, group, mode, p), "the table names other accounts' domains and addresses: it is root's, of the group %s, %04o, and its daemon alone reads it", DaemonTables[p], DaemonTableMode)
 		}
 		return nil
 	}

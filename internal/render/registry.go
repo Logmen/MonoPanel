@@ -42,6 +42,7 @@ var models = map[string]model{
 	"mail/master.cf.tmpl":                  modelOf[PostfixMaster](),
 	"mail/opendkim.conf.tmpl":              modelOf[OpenDKIM](),
 	"mail/roundcube.inc.php.tmpl":          modelOf[Roundcube](),
+	"mail/roundcube_visitor.php.tmpl":      modelOf[RoundcubeVisitor](),
 	"mail/webmail.conf.tmpl":               modelOf[Webmail](),
 	"memcached/memcached.conf.tmpl":        modelOf[Memcached](),
 	"memcached/sysconfig.tmpl":             modelOf[Memcached](),

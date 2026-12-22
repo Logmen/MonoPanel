@@ -95,6 +95,7 @@ func newFixture(t *testing.T, tweak func(*config.Config)) *siteFixture {
 		return "", &probeDialError{errors.New("no TLS server behind the fake agent")}
 	}
 	s.mailTLSProbe = func(context.Context) error { return nil }
+	s.signInsSettle = func(time.Time) time.Duration { return 0 }
 	runner.Start(ctx)
 	// A job a test only had accepted (202) may still run as the test ends: a
 	// certificate's issue makes acme/webroot in DataDir. The workers stop

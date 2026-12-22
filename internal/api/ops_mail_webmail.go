@@ -210,12 +210,22 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 		jc.Logf("the DES key stays: sessions and the settings encrypted with it remain readable")
 	}
 	plugins := slices.Clone(roundcubePlugins)
+	visitors := s.mailOnLoopback()
+	if visitors {
+		if err := s.writeVisitorPlugin(ctx, l.siteRoot, host); err != nil {
+			return err
+		}
+		plugins = append(plugins, roundcubeVisitorPlugin)
+	} else {
+		jc.Logf("warning: the mail server does not answer on 127.0.0.1 (ports 143, 587 and 4190): the webmail's visitors count as one client there, where one who guesses passwords slows down the rest, until it does")
+	}
+	own := len(plugins)
 	for _, name := range kept.plugins {
-		if !slices.Contains(plugins, name) {
+		if !slices.Contains(plugins, name) && name != roundcubeVisitorPlugin {
 			plugins = append(plugins, name)
 		}
 	}
-	if extra := plugins[len(roundcubePlugins):]; len(extra) > 0 {
+	if extra := plugins[own:]; len(extra) > 0 {
 		jc.Logf("plugins added by hand stay on: %s", strings.Join(extra, ", "))
 	}
 	conf, err := s.render.Render("mail/roundcube.inc.php.tmpl", render.Roundcube{
@@ -234,6 +244,15 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	if err != nil {
 		return err
 	}
+	if visitors {
+		// An overridden template may list the plugins itself.
+		if with, err := withVisitorPlugin(conf); err != nil {
+			visitors = false
+			jc.Logf("warning: %s is not switched on in config.inc.php of the overridden template: %v", roundcubeVisitorPlugin, err)
+		} else {
+			conf = with
+		}
+	}
 	// The account changes only now, right before the file that names its
 	// password: nothing that can fail sits between the two any more. Should
 	// the write still fail, the next run finds the old file and sets the
@@ -244,6 +263,9 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	if _, err := s.agent.EnsureFile(ctx, &agent.EnsureFileRequest{
 		Path: path.Join(l.siteRoot, "config", "config.inc.php"), Content: conf, Mode: 0o640, Owner: owner.Login, Group: owner.Login,
 	}); err != nil {
+		return err
+	}
+	if err := s.webmailVisitorsDone(ctx, site, visitors); err != nil {
 		return err
 	}
 	if db.behind {

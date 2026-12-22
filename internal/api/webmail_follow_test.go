@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"monopanel/internal/agent"
 	"monopanel/internal/store"
 )
 
@@ -177,5 +178,121 @@ func TestWebmailPortWaitsForItsSite(t *testing.T) {
 	}
 	if !after {
 		t.Fatal("no mail.apply after the site's apply")
+	}
+}
+
+const (
+	webmailConfigFile = "/var/www/alex/data/www/webmail.example.com/config/config.inc.php"
+	webmailPluginFile = "/var/www/alex/data/www/webmail.example.com/plugins/monopanel_visitor/monopanel_visitor.php"
+)
+
+// A new webmail has the panel's plugin, root's file like the rest of
+// Roundcube's code: each visitor connects to the mail server from an address
+// of their own, and one who guesses passwords slows down only themselves.
+// Another plugin an administrator added stays beside it on a rerun.
+func TestWebmailTellsItsVisitorsApart(t *testing.T) {
+	f, _, home := newWebmailFixture(t)
+	conf := installedWebmail(t, f, home)
+	if n := strings.Count(conf, "'monopanel_visitor'"); n != 1 {
+		t.Fatalf("config.inc.php names the plugin %d times:\n%s", n, conf)
+	}
+	code, _ := f.agent.File(webmailPluginFile)
+	if spec, _ := f.agent.FileSpec(webmailPluginFile); !strings.Contains(code, "class monopanel_visitor extends rcube_plugin") || !strings.Contains(code, "MAIL_HOST = 'mail.example.com';") || spec.Owner != "root" || spec.Mode != 0o644 {
+		t.Fatalf("the plugin, %04o of %s:\n%s", spec.Mode, spec.Owner, code)
+	}
+	runs, sets := webmailRuns(f), len(f.agent.Calls())
+	f.s.webmailTellsVisitorsApart(f.ctx)
+	if n := len(f.agent.Calls()); n != sets || webmailRuns(f) != runs {
+		t.Fatalf("the next start did something about a webmail that has it: %v", f.agent.Calls()[sets:])
+	}
+
+	home.with(func(o *ownerSide) {
+		o.files["data/www/webmail.example.com/config/config.inc.php"] = strings.Replace(conf, "'archive',", "'archive',\n    'markasjunk',", 1)
+	})
+	if job := f.webmailJob(map[string]any{"domain": "webmail.example.com", "user": "alex"}); job.Status != store.JobDone || !strings.Contains(job.Log, "plugins added by hand stay on: markasjunk\n") {
+		t.Fatalf("the rerun: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	f.settle()
+	again, _ := f.agent.File(webmailConfigFile)
+	if strings.Count(again, "'monopanel_visitor'") != 1 || !strings.Contains(again, "'markasjunk'") {
+		t.Fatalf("config.inc.php after the rerun:\n%s", again)
+	}
+}
+
+// A webmail an earlier version installed gets the plugin at the first start
+// of this one: its file and one line at the end of config.inc.php, whose
+// other lines — an administrator's too — stay as they are. No job runs, and
+// a plugin taken out afterwards stays out.
+func TestAnOlderWebmailGetsTheVisitorPlugin(t *testing.T) {
+	f, _, home := newWebmailFixture(t)
+	conf := installedWebmail(t, f, home)
+	older := strings.Replace(conf, "    'monopanel_visitor',\n", "", 1) + "$config['skin'] = 'larry'; // by hand\n"
+	const rel = "data/www/webmail.example.com/config/config.inc.php"
+	age := func(conf string) {
+		t.Helper()
+		home.with(func(o *ownerSide) { o.files[rel] = conf })
+		if _, err := f.agent.Client().RemovePaths(f.ctx, &agent.RemovePathsRequest{Paths: []string{webmailPluginFile}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.DeleteSetting(f.ctx, settingWebmailVisitors); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age(older)
+	runs := webmailRuns(f)
+
+	// The mail server listens elsewhere, or does not run: the webmail that
+	// signs in today is left as it is, and the hourly look tries again.
+	loopback := false
+	f.s.SetPortProbe(func(port int, _ bool) (bool, string) { return loopback || port != 587, "" })
+	f.s.webmailTellsVisitorsApart(f.ctx)
+	if now, _ := f.agent.File(webmailConfigFile); now != conf {
+		t.Fatalf("config.inc.php was written though nothing answers on 127.0.0.1:587:\n%s", now)
+	}
+	loopback = true
+	f.s.refreshed.Store(true)
+	f.s.retryMoves(f.ctx)
+	now, _ := f.agent.File(webmailConfigFile)
+	if !strings.HasPrefix(now, older) || strings.Count(now, "$config['plugins'][] = 'monopanel_visitor';\n") != 1 {
+		t.Fatalf("config.inc.php after the start:\n%s\nbefore it:\n%s", now, older)
+	}
+	if spec, _ := f.agent.FileSpec(webmailConfigFile); spec.Mode != 0o640 || spec.Owner != "alex" {
+		t.Fatalf("config.inc.php is %04o of %q now", spec.Mode, spec.Owner)
+	}
+	if code, _ := f.agent.File(webmailPluginFile); !strings.Contains(code, "MAIL_HOST = 'mail.example.com';") {
+		t.Fatalf("the plugin:\n%s", code)
+	}
+	if n := webmailRuns(f); n != runs {
+		t.Fatalf("mail.webmail ran %d times", n-runs)
+	}
+	home.with(func(o *ownerSide) { o.files[rel] = older })
+	calls := len(f.agent.Calls())
+	f.s.webmailTellsVisitorsApart(f.ctx)
+	if n := len(f.agent.Calls()); n != calls {
+		t.Fatalf("the next start put the plugin back: %v", f.agent.Calls()[calls:])
+	}
+
+	// A file that is no configuration is not written over.
+	age("")
+	f.s.webmailTellsVisitorsApart(f.ctx)
+	if v, _ := f.db.GetSetting(f.ctx, settingWebmailVisitors); v != "" {
+		t.Fatal("an empty config.inc.php counts as done")
+	}
+}
+
+func TestWithVisitorPlugin(t *testing.T) {
+	const line = "$config['plugins'][] = 'monopanel_visitor';\n"
+	for _, c := range []struct{ name, conf, want string }{
+		{"the panel's", "<?php\n$config = [];\n", "<?php\n$config = [];\n\n// Added by MonoPanel: a visitor who guesses passwords slows down only themselves.\n" + line},
+		{"with a closing tag", "<?php\n$config = [];\n?>\n\n", "<?php\n$config = [];\n\n// Added by MonoPanel: a visitor who guesses passwords slows down only themselves.\n" + line},
+		{"with the plugin", "<?php\n$config['plugins'] = ['archive', 'monopanel_visitor'];\n", "<?php\n$config['plugins'] = ['archive', 'monopanel_visitor'];\n"},
+		{"empty", "", ""},
+		{"no PHP", "$config = 1;", ""},
+		{"text after the PHP", "<?php $config = []; ?>\n<html>", ""},
+	} {
+		got, err := withVisitorPlugin(c.conf)
+		if got != c.want || (err != nil) != (c.want == "") {
+			t.Errorf("%s: %q %v, want %q", c.name, got, err, c.want)
+		}
 	}
 }

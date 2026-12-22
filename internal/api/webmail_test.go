@@ -400,7 +400,7 @@ func TestWebmailRerunRepairsTheAccountPassword(t *testing.T) {
 		t.Fatalf("run with an added plugin: %s %s", job.Status, job.Error)
 	}
 	again, _ := f.agent.File("/var/www/alex/data/www/webmail.example.com/config/config.inc.php")
-	if !strings.Contains(again, "    'newmail_notifier',\n    'markasjunk',\n];") || strings.Contains(again, "'password'") {
+	if !strings.Contains(again, "    'newmail_notifier',\n    'monopanel_visitor',\n    'markasjunk',\n];") || strings.Contains(again, "'password'") {
 		t.Fatalf("the added plugin is not kept (or the commented one came back):\n%s", again)
 	}
 }

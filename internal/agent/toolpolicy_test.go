@@ -276,6 +276,9 @@ func TestToolPolicyAcceptsThePanelsCallsDebian(t *testing.T) {
 		{"postmap lmdb", tc(modeTool, "postmap", "lmdb:/etc/postfix/monopanel/virtual_mailboxes")},
 		{"postconf", tc(modeTool, "postconf", "-m")},
 		{"newaliases", tc(modeTool, "newaliases")},
+		// mail_sessions.go
+		{"doveadm kick", tc(modeTool, "doveadm", "kick", "ivan@example.com")},
+		{"doveadm kick, a plus and dots", tc(modeTool, "doveadm", "kick", "ivan.petrov+shop_1@mail.xn--e1afmkfd.xn--p1ai")},
 	})
 }
 
@@ -625,9 +628,31 @@ func TestToolPolicyRefusesTheRest(t *testing.T) {
 		{"postconf edit", tc(modeTool, "postconf", "-e", "daemon_directory=/tmp")},
 		{"postconf config", tc(modeTool, "postconf", "-c", "/tmp")},
 		{"newaliases options", tc(modeTool, "newaliases", "-oA/tmp/aliases")},
+		// doveadm takes masks, options and addresses of the network where
+		// the panel names one mailbox, and reads and deletes mail besides
+		{"doveadm kick all", tc(modeTool, "doveadm", "kick", "*")},
+		{"doveadm kick a domain", tc(modeTool, "doveadm", "kick", "*@example.com")},
+		{"doveadm kick a mask", tc(modeTool, "doveadm", "kick", "iva?@example.com")},
+		{"doveadm kick a mask in the domain", tc(modeTool, "doveadm", "kick", "ivan@*.com")},
+		{"doveadm kick a network", tc(modeTool, "doveadm", "kick", "10.0.0.0/8")},
+		{"doveadm kick no address", tc(modeTool, "doveadm", "kick", "ivan")},
+		{"doveadm kick an option", tc(modeTool, "doveadm", "kick", "-f@example.com")},
+		{"doveadm kick with an option", tc(modeTool, "doveadm", "kick", "-a", "/tmp/anvil", "ivan@example.com")},
+		{"doveadm kick with a network", tc(modeTool, "doveadm", "kick", "ivan@example.com", "0.0.0.0/0")},
+		{"doveadm kick a line break", tc(modeTool, "doveadm", "kick", "ivan@example.com\n")},
+		{"doveadm kick a blank", tc(modeTool, "doveadm", "kick", "ivan @example.com")},
+		{"doveadm kick two domains", tc(modeTool, "doveadm", "kick", "ivan@example.com@example.net")},
+		{"doveadm kick nobody", tc(modeTool, "doveadm", "kick")},
+		{"doveadm kick, empty", tc(modeTool, "doveadm", "kick", "")},
+		{"doveadm config", tc(modeTool, "doveadm", "-c", "/tmp/x.conf", "kick", "ivan@example.com")},
+		{"doveadm who", tc(modeTool, "doveadm", "who")},
+		{"doveadm fetch", tc(modeTool, "doveadm", "fetch", "-u", "ivan@example.com", "text", "all")},
+		{"doveadm expunge", tc(modeTool, "doveadm", "expunge", "-u", "ivan@example.com", "mailbox", "INBOX", "all")},
+		{"doveadm kick with an environment", withEnv(tc(modeTool, "doveadm", "kick", "ivan@example.com"), "DOVECOT_CONFIG=/tmp/x")},
 		// a tool through a channel the panel does not use for it
 		{"du stream", tc(modeStreamOut, "du", "-sb", home)},
 		{"crontab stream", tc(modeStreamIn, "crontab", "-u", "alex", "-")},
+		{"doveadm stream", tc(modeStreamOut, "doveadm", "kick", "ivan@example.com")},
 		{"nul byte", tc(modeTool, "du", "-sb", home+"\x00/etc")},
 	})
 }

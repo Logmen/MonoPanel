@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -129,8 +130,16 @@ var fileOwners = []struct{ below, owner, group string }{
 }
 
 // fileGroups are single files of a daemon's group: the mail policy's file,
-// which its milter (and postfix) read.
-var fileGroups = map[string]string{mailpolicy.PolicyFile: mailpolicy.User}
+// which its milter (and postfix) read, and the lookup tables that name the
+// server's domains, mailboxes and forwarding addresses, which are postfix's
+// and opendkim's to read and no account's (confcheck.DaemonTables).
+var fileGroups = func() map[string]string {
+	m := map[string]string{mailpolicy.PolicyFile: mailpolicy.User}
+	for p, g := range confcheck.DaemonTables {
+		m[p] = g
+	}
+	return m
+}()
 
 // checkFileSpec refuses an owner, a group or a mode config/apply must not
 // give a file: someone besides root (or the daemon the file is for) as its
@@ -263,6 +272,12 @@ func (s *Server) applyConfigSet(ctx context.Context, req *ApplyConfigSetRequest)
 		}
 		resp.Validated++
 	}
+	for _, e := range tx.entries {
+		if e.path == dovecotUsersFile {
+			i := slices.IndexFunc(req.Files, func(f FileSpec) bool { return f.Path == e.path })
+			resp.SignInsEnded = EndedSignIns(string(e.oldContent), string(contents[i]))
+		}
+	}
 	tx.commitHistory()
 	s.restorecon(ctx, append(append([]string{}, resp.Written...), req.Restore...)...)
 	s.log.Info("config applied", "origin", req.Origin, "written", len(resp.Written), "unchanged", len(resp.Unchanged))
@@ -390,7 +405,11 @@ func (t *fileTx) write(f FileSpec, content []byte, follow int) (bool, error) {
 		(uid == -1 || uid == int(st.Uid)) && (gid == -1 || gid == int(st.Gid)) {
 		return false, nil
 	}
-	if err := writeFileAt(w.fd, w.resolved, name, content, mode, uid, gid); err != nil {
+	var times []unix.Timespec
+	if existed && f.Path == dovecotUsersFile {
+		times = laterThan(st.Mtim, time.Now())
+	}
+	if err := writeFileTimesAt(w.fd, w.resolved, name, content, mode, uid, gid, times); err != nil {
 		return false, err
 	}
 	t.entries = append(t.entries, e)

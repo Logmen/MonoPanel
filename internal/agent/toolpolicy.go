@@ -75,6 +75,7 @@ var toolBinaries = map[string][]string{
 	"firewall-cmd":    {"/usr/bin/firewall-cmd"},
 	"postmap":         {"/usr/sbin/postmap"},
 	"postconf":        {"/usr/sbin/postconf"},
+	"doveadm":         {"/usr/bin/doveadm"},
 	"newaliases":      {"/usr/bin/newaliases", "/usr/sbin/newaliases"},
 	"valkey-cli":      {"/usr/bin/valkey-cli", "/usr/bin/redis-cli"},
 }
@@ -200,6 +201,7 @@ func init() {
 		"setenforce":      (*Server).planSetenforce,
 		"postmap":         (*Server).planPostmap,
 		"postconf":        (*Server).planPostconf,
+		"doveadm":         (*Server).planDoveadm,
 		"newaliases":      (*Server).planNewaliases,
 		"valkey-cli":      (*Server).planValkeyCLI,
 	}

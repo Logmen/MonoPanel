@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 
 	"monopanel/internal/osprofile"
 	"monopanel/internal/phpmyadmin"
@@ -493,15 +496,114 @@ func (s *Server) planPostmap(c *toolCall) (*toolPlan, error) {
 	}
 	if len(c.args) == 1 {
 		if m := postmapArgRe.FindStringSubmatch(c.args[0]); m != nil && cleanAbs(m[2]) {
-			return &toolPlan{args: c.args}, nil
+			return &toolPlan{args: c.args, wrap: s.postmapRun(c.args, m[1], m[2])}, nil
 		}
 	}
 	return nil, refuseArgs("postmap", c.args, "the panel only builds tables below /etc/postfix (postmap <type>:<file>)")
 }
 
+// postmapSuffix is the file postmap compiles a table of the type into, next
+// to its source.
+var postmapSuffix = map[string]string{"hash": ".db", "btree": ".db", "lmdb": ".lmdb", "cdb": ".cdb"}
+
+// postmapRun runs postmap and keeps the compiled table as closed as its
+// source. postmap gives a table it makes the source's group and read
+// permissions, but writes into one that is there without touching its mode:
+// a table that 0.9.16 or an earlier panel compiled, readable by every
+// account, would stay so for good. It is closed before the run, while it
+// still holds what it held, and looked at again after it.
+func (s *Server) postmapRun(args []string, typ, source string) func(context.Context, toolRun, io.Writer) (int, error) {
+	compiled := source + postmapSuffix[typ]
+	return func(_ context.Context, run toolRun, _ io.Writer) (int, error) {
+		if err := s.modeOf(source, compiled); err != nil {
+			return 0, err
+		}
+		code, err := run(args, nil)
+		if err != nil || code != 0 {
+			return code, err
+		}
+		return code, s.modeOf(source, compiled)
+	}
+}
+
+// modeOf gives the file the owner, the group and the mode of source, its
+// neighbour in the same directory. A file that is not there is left to
+// whoever makes it; neither name is followed if it is a symlink.
+func (s *Server) modeOf(source, file string) error {
+	w, err := walkDir("/", filepath.Dir(source), walkOpts{trust: s.trust(), follow: s.managedDepth(source), uid: -1, gid: -1})
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer w.close()
+	open := func(p string) (int, unix.Stat_t, error) {
+		var st unix.Stat_t
+		fd, err := unix.Openat(w.fd, filepath.Base(p), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return -1, st, &os.PathError{Op: "open", Path: p, Err: err}
+		}
+		if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+			unix.Close(fd) //nolint:errcheck // a file opened for reading
+			return -1, st, fmt.Errorf("%s is not a plain file", p)
+		}
+		return fd, st, nil
+	}
+	src, want, err := open(source)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // postmap says so itself
+	}
+	if err != nil {
+		return err
+	}
+	unix.Close(src) //nolint:errcheck // a file opened for reading
+	fd, st, err := open(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd) //nolint:errcheck // a file opened for reading
+	// The mode first where it closes the file, so that no moment is left in
+	// which the new group reads what it should not.
+	if mode := want.Mode & 0o777; st.Mode&0o7777 != mode {
+		if err := unix.Fchmod(fd, mode); err != nil {
+			return &os.PathError{Op: "chmod", Path: file, Err: err}
+		}
+	}
+	if st.Uid != want.Uid || st.Gid != want.Gid {
+		if err := unix.Fchown(fd, int(want.Uid), int(want.Gid)); err != nil {
+			return &os.PathError{Op: "chown", Path: file, Err: err}
+		}
+	}
+	return nil
+}
+
 // planPostconf: which lookup table types postfix has (ops_mail_install.go).
 func (s *Server) planPostconf(c *toolCall) (*toolPlan, error) {
 	return exactShapes(c, []string{"-m"})
+}
+
+// doveadmUserRe is a mailbox's address as doveadm kick takes it. The argument
+// is a mask to doveadm: "*" and "?" would end the sessions of others, and an
+// address (or a network) of the client's side is told from a user by its
+// look — an "@" with a name on each side is always a user. The first
+// character keeps an option out.
+var doveadmUserRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+=-]{0,63}@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+// planDoveadm: the end of the open IMAP, POP3 and ManageSieve sessions of
+// one mailbox, whose password changed or which went (internal/api/
+// mail_sessions.go). Nothing else of doveadm, which reads and deletes mail.
+func (s *Server) planDoveadm(c *toolCall) (*toolPlan, error) {
+	if err := onlyTool(c); err != nil {
+		return nil, err
+	}
+	if len(c.args) == 2 && c.args[0] == "kick" && len(c.args[1]) <= 320 && doveadmUserRe.MatchString(c.args[1]) {
+		return &toolPlan{args: c.args}, nil
+	}
+	return nil, refuseArgs("doveadm", c.args, "the panel only ends the sessions of one mailbox, named by its full address (doveadm kick <address>)")
 }
 
 // planNewaliases: the alias database of /etc/aliases, with no option at all

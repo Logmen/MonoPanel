@@ -88,7 +88,7 @@ func TestMailInstallRendersConfiguration(t *testing.T) {
 	// Проверка «отправитель равен логину» нужна только на портах отправки,
 	// поэтому она в master.cf, а не в main.cf.
 	master, _ := f.agent.File("/etc/postfix/master.cf")
-	for _, want := range []string{"smtp         inet", "submission   inet", "smtpd_tls_wrappermode=yes", "submission-header-cleanup", "reject_sender_login_mismatch"} {
+	for _, want := range []string{"smtp         inet", "submission   inet", "smtpd_peername_lookup=no", "smtpd_tls_wrappermode=yes", "submission-header-cleanup", "reject_sender_login_mismatch"} {
 		if !strings.Contains(master, want) {
 			t.Errorf("master.cf без %q", want)
 		}

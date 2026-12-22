@@ -98,3 +98,9 @@ milter_protocol = 6
 milter_connect_macros = j {daemon_name} {daemon_addr} {daemon_port} v _
 smtpd_milters = { unix:/var/spool/postfix/private/monopanel-mailpolicy, default_action=tempfail }, local:/run/opendkim/opendkim.sock
 non_smtpd_milters = { unix:/var/spool/postfix/private/monopanel-mailpolicy, default_action=tempfail }, local:/run/opendkim/opendkim.sock
+
+# The queue holds the senders and recipients of every account: root alone
+# lists it (mailq, postqueue -p) and has it tried again (postqueue -f). Who
+# may send through sendmail is not changed by it.
+authorized_mailq_users = root
+authorized_flush_users = root

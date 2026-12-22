@@ -488,6 +488,14 @@ type Roundcube struct {
 	Plugins     []string
 }
 
+// RoundcubeVisitor feeds mail/roundcube_visitor.php.tmpl, the panel's own
+// plugin of the webmail.
+type RoundcubeVisitor struct {
+	// MailHost is the mail server as config.inc.php names it, in lower case:
+	// a host name or localhost.
+	MailHost string
+}
+
 // Webmail feeds mail/webmail.conf.tmpl: Roundcube on a port of the mail host,
 // so a webmail needs no DNS record of its own.
 type Webmail struct {

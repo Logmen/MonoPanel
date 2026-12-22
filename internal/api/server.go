@@ -345,6 +345,10 @@ type Server struct {
 	// that changed its group list (doveconf -n cannot tell); tests answer
 	// themselves.
 	mailTLSProbe func(ctx context.Context) error
+	// signInsSettle is how long after a change of dovecot's users file it
+	// may still sign in by the one before (untilNextSecond); tests need no
+	// wait.
+	signInsSettle func(now time.Time) time.Duration
 	// tlsProbe dials a TLS endpoint for the doctor and says which group it
 	// negotiated; tests answer themselves.
 	tlsProbe func(ctx context.Context, ep tlsProbeTarget) (string, error)
@@ -434,6 +438,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	s.tlsPQ.Store(true)
 	s.fipsFile, s.cryptoPolicyState, s.cryptoPolicySSH = fipsEnabledFile, cryptoPolicyStateFile, cryptoPolicySSHFile
 	s.mailTLSProbe, s.tlsProbe = s.dovecotTLSProbe, s.cachedTLSProbe
+	s.signInsSettle = untilNextSecond
 	// A reload of php-fpm lets the requests that run finish first, for
 	// process_control_timeout (30 s, php_pools.go): only then do the new
 	// pools listen and the removed ones stop.

@@ -4,8 +4,12 @@
 smtp         inet  n       -       n      -      -       smtpd
 {{- end }}
 {{- if .TLS }}
+# The webmail signs in here from an address of 127.0.0.0/8 of its own for each
+# visitor: a client's name, which nothing on this port goes by, is not asked
+# of DNS, whose answer every message would wait for.
 submission   inet  n       -       n      -      -       smtpd
   -o syslog_name=postfix/submission
+  -o smtpd_peername_lookup=no
   -o smtpd_tls_security_level=encrypt
   -o smtpd_sasl_auth_enable=yes
   -o smtpd_tls_auth_only=yes

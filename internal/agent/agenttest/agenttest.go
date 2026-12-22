@@ -612,10 +612,14 @@ func (a *Agent) respond(path string, body []byte) any {
 		// Like the agent: a file it already wrote just so stays as it is,
 		// and a set that changed nothing reloads nothing unless forced.
 		written, unchanged := make([]string, 0, len(req.Files)), []string{}
+		var ended []string // dovecot's sign-ins a new users file ends
 		for _, f := range req.Files {
 			if old, ok := a.files[f.Path]; ok && sameFileSpec(old, f) {
 				unchanged = append(unchanged, f.Path)
 				continue
+			}
+			if f.Path == "/etc/dovecot/monopanel/users" {
+				ended = agent.EndedSignIns(a.files[f.Path].Content, f.Content)
 			}
 			a.files[f.Path] = f
 			if a.WriteThrough != nil && a.WriteThrough(f.Path) {
@@ -646,7 +650,7 @@ func (a *Agent) respond(path string, body []byte) any {
 			a.units[u] = "reload"
 			reloaded = append(reloaded, u)
 		}
-		return agent.ApplyConfigSetResponse{Written: written, Unchanged: unchanged, Validated: len(req.Validate), Reloaded: reloaded}
+		return agent.ApplyConfigSetResponse{Written: written, Unchanged: unchanged, Validated: len(req.Validate), Reloaded: reloaded, SignInsEnded: ended}
 
 	case "/v1/units/apply":
 		// Checked with the real agent's rules, kept where the real agent

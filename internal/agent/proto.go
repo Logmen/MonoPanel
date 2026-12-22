@@ -107,6 +107,11 @@ type ApplyConfigSetResponse struct {
 	Unchanged []string `json:"unchanged"`
 	Validated int      `json:"validated"`
 	Reloaded  []string `json:"reloaded"`
+	// SignInsEnded are the mailboxes whose password dovecot's users file,
+	// written by this set, changed or no longer has (EndedSignIns): only
+	// the agent reads what the file held before. New sign-ins follow the
+	// file at once; the sessions that are open are the caller's to end.
+	SignInsEnded []string `json:"sign_ins_ended,omitempty"`
 }
 
 // EnsureGroupRequest creates a group when missing.

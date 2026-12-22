@@ -176,6 +176,13 @@ func TestCheckOwnership(t *testing.T) {
 		{"/etc/monopanel/apps/monopanel-app-alex-web.env", "root", "root", 0o600},
 		{"/etc/opendkim/keys/example.com/mail.private", "opendkim", "opendkim", 0o600},
 		{"/etc/dovecot/monopanel/users", "root", "dovecot", 0o640},
+		{"/etc/postfix/monopanel/aliases", "root", "postfix", 0o640},
+		{"/etc/postfix/monopanel/hostname_recipients", "root", "postfix", 0o640},
+		{"/etc/opendkim/KeyTable", "root", "opendkim", 0o640},
+		{"/etc/opendkim/SigningTable", "", "opendkim", 0o640},
+		// They name no account's domain or address.
+		{"/etc/opendkim/TrustedHosts", "", "", 0o644},
+		{"/etc/postfix/monopanel/submission_header_checks", "", "", 0o644},
 		{"/usr/local/bin/composer", "", "", 0o755},
 		{"/usr/local/lib/monopanel/composer.phar", "", "", 0o755},
 	} {
@@ -193,6 +200,21 @@ func TestCheckOwnership(t *testing.T) {
 		{"/etc/nginx/monopanel/sites/example.com.conf", "", "", 0o664},
 		{"/usr/local/bin/composer", "", "", 0o4755},
 		{"/etc/opendkim/KeyTable", "opendkim", "", 0o644},
+		// The tables that name every account's domains and addresses are
+		// their daemon's to read: never everybody's, nor another group's.
+		{"/etc/postfix/monopanel/aliases", "", "", 0o644},
+		{"/etc/postfix/monopanel/aliases", "root", "postfix", 0o644},
+		{"/etc/postfix/monopanel/aliases", "root", "postfix", 0},
+		{"/etc/postfix/monopanel/aliases", "root", "postfix", 0o660},
+		{"/etc/postfix/monopanel/aliases", "root", "opendkim", 0o640},
+		{"/etc/postfix/monopanel/aliases", "postfix", "postfix", 0o640},
+		{"/etc/postfix/monopanel/mailboxes", "", "", 0o640},
+		{"/etc/opendkim/KeyTable", "", "", 0o644},
+		{"/etc/opendkim/SigningTable", "root", "postfix", 0o640},
+		// No other file of the same directories gets the group.
+		{"/etc/postfix/main.cf", "root", "postfix", 0o640},
+		{"/etc/postfix/monopanel/submission_header_checks", "root", "postfix", 0o640},
+		{"/etc/opendkim/TrustedHosts", "root", "opendkim", 0o640},
 		{"/etc/dovecot/monopanel/users", "dovecot", "dovecot", 0o640},
 		{"/etc/opendkim/keys/../../nginx/nginx.conf", "opendkim", "", 0o644},
 	} {

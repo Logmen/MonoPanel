@@ -409,6 +409,12 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// The mail server's host name as a local destination (0.9.16): after
 	// /etc/aliases, which local(8) needs for the mail to root it takes.
 	step(s.followMailHostname)
+	// Once, unless the step before has just rendered: the lookup tables an
+	// earlier version left readable by every account.
+	step(s.closeMailTables)
+	// Once: the webmail's visitors get an address each towards the mail
+	// server (monopanel_visitor).
+	step(s.webmailTellsVisitorsApart)
 	// Once: the mail ports an earlier version opened in firewalld become
 	// the panel's, closed with a switch to localhost only.
 	step(s.adoptMailFirewalld)
@@ -452,6 +458,10 @@ func (s *Server) retryMoves(ctx context.Context) {
 	s.refreshMailPolicy(ctx)
 	// So is a render for the host name's place in mydestination.
 	s.followMailHostname(ctx)
+	// And one that failed to close the lookup tables, and a webmail whose
+	// plugin was not put in place.
+	s.closeMailTables(ctx)
+	s.webmailTellsVisitorsApart(ctx)
 	// A branch whose run of the package manager went on after the start.
 	s.settleKeptFPM(ctx)
 }
