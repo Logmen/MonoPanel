@@ -645,10 +645,12 @@ func TestRestoreMapsACLs(t *testing.T) {
 	if !strings.Contains(out.String(), "3 ACL entries of users or groups the snapshot does not name or this server does not have") {
 		t.Errorf("what the restore says:\n%s", out.String())
 	}
-	// two numbers of one account are one entry
-	o := newRestoreOwners(s, &ownerNames{users: map[int]string{1001: "alice", 1002: "alice"}})
+	// two numbers of one account are one entry; neither is the number the tests
+	// run under (1001 on GitHub's runners), which stands for root and stays
+	was := os.Getuid() + 1
+	o := newRestoreOwners(s, &ownerNames{users: map[int]string{was: "alice", was + 1: "alice"}})
 	h := &homeOwners{dir: home, login: "alice", uid: 1010, gid: 1010, wasUID: -1, wasGID: -1, wasWeb: -1}
-	if got, dropped := o.acl(h, base(aclEntry{aclUser, x, 1001}, aclEntry{aclUser, 4, 1002})); dropped != 0 || !slices.Equal(got, base(aclEntry{aclUser, rx, 1010})) {
+	if got, dropped := o.acl(h, base(aclEntry{aclUser, x, uint32(was)}, aclEntry{aclUser, 4, uint32(was + 1)})); dropped != 0 || !slices.Equal(got, base(aclEntry{aclUser, rx, 1010})) {
 		t.Errorf("merged: %v, %d dropped", got, dropped)
 	}
 }
