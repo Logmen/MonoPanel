@@ -1149,6 +1149,9 @@ func (a *Agent) respond(path string, body []byte) any {
 				exists = true
 			}
 			e := agent.StatEntry{Path: p, Exists: exists, IsDir: isDir, Mode: "0644", UID: a.StatUID[p]}
+			if spec, wrote := a.files[filepath.Clean(p)]; wrote && a.StatWritten {
+				e.Mode = os.FileMode(spec.Mode).String()
+			}
 			// What the fake made below the web root itself: a directory is
 			// root's when dirs/ensure made it so, and one with a folder
 			// mounted on it shows the folder, an account's.
@@ -1420,6 +1423,17 @@ func (a *Agent) FileSpec(path string) (agent.FileSpec, bool) {
 	defer a.mu.Unlock()
 	f, ok := a.files[path]
 	return f, ok
+}
+
+// Chmod gives a written file another mode, as another version of the panel
+// or an administrator would.
+func (a *Agent) Chmod(path string, mode uint32) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if f, ok := a.files[path]; ok {
+		f.Mode = mode
+		a.files[path] = f
+	}
 }
 
 // FileContaining returns the content of the first written file whose path

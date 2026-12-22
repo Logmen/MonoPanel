@@ -40,11 +40,12 @@ func (s *Server) endMailSessions(ctx context.Context, logf func(string, ...any),
 	for i, box := range boxes {
 		res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "doveadm", Args: []string{"kick", box}, TimeoutSeconds: 15})
 		switch {
+		case err != nil && ctx.Err() != nil:
+			// The change's time is over: none of the rest is reached.
+			s.mailSessionsStay(logf, strings.Join(boxes[i:], ", "), err)
+			return
 		case err != nil:
 			s.mailSessionsStay(logf, box, err)
-			if ctx.Err() != nil {
-				return
-			}
 		case res.ExitCode != 0 && res.ExitCode != doveadmNoUser:
 			// dovecot itself does not answer: it will not for the next one
 			// either. One that is stopped has no session open.

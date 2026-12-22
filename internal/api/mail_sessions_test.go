@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -244,5 +246,108 @@ func TestMailTablesAreTheirDaemonsToRead(t *testing.T) {
 	f.s.retryMoves(f.ctx)
 	if v, _ := f.db.GetSetting(f.ctx, settingMailTables); v != mailTables {
 		t.Fatal("the hourly retry did not render")
+	}
+}
+
+// mailRenders counts the renders of the mail configuration from the n-th
+// config/apply on.
+func mailRenders(f *siteFixture, n int) int { return len(setsOf(f, n, "mail:data")) }
+
+// The start of the API closes the tables an earlier version left, and does
+// it again when that version came back meanwhile: a rollback's next mail
+// change writes them for every account to read, and the upgrade after it
+// finds the first one's work marked done.
+func TestTheStartClosesTheMailTables(t *testing.T) {
+	f := newMailFixture(t)
+	f.agent.StatWritten = true
+	table := postfixMapsDir + "/mailboxes"
+	open := func() bool {
+		spec, _ := f.agent.FileSpec(table)
+		return spec.Mode != confcheck.DaemonTableMode
+	}
+
+	f.agent.Chmod(table, 0o644)
+	if err := f.db.DeleteSetting(f.ctx, settingMailTables); err != nil {
+		t.Fatal(err)
+	}
+	sets := len(f.agent.ConfigSets())
+	f.s.startupRefresh(f.ctx)
+	if n := mailRenders(f, sets); n != 1 || open() {
+		t.Fatalf("the first start: %d renders, the table open: %v", n, open())
+	}
+	sets = len(f.agent.ConfigSets())
+	f.s.startupRefresh(f.ctx)
+	if n := mailRenders(f, sets); n != 0 {
+		t.Fatalf("the next start rendered %d times with nothing to close", n)
+	}
+
+	f.agent.Chmod(table, 0o644)
+	sets = len(f.agent.ConfigSets())
+	f.s.startupRefresh(f.ctx)
+	if n := mailRenders(f, sets); n != 1 || open() {
+		t.Fatalf("the start after a rollback: %d renders, the table open: %v", n, open())
+	}
+}
+
+// With signing switched off opendkim's tables are no longer rendered: what
+// they held, the domains of all accounts, goes, and they are closed. They
+// stay for an opendkim that still runs on them, and a server that never
+// signed gets none.
+func TestSigningOffEmptiesTheKeyTables(t *testing.T) {
+	f := newMailFixture(t)
+	f.agent.StatWritten = true
+	f.call(http.MethodPost, "/mail/domains", map[string]any{"name": "example.com", "user": "alex"}, http.StatusCreated, nil)
+	tables := []string{dkimDir + "/KeyTable", dkimDir + "/SigningTable"}
+	for _, p := range tables {
+		if text, _ := f.agent.File(p); !strings.Contains(text, "example.com") {
+			t.Fatalf("%s names no domain to begin with:\n%s", p, text)
+		}
+		f.agent.Chmod(p, 0o644)
+	}
+	f.call(http.MethodPut, "/mail/settings", map[string]any{"dkim": false}, http.StatusOK, nil)
+	for _, p := range tables {
+		spec, ok := f.agent.FileSpec(p)
+		if !ok || strings.Contains(spec.Content, "example.com") || spec.Mode != confcheck.DaemonTableMode || spec.Group != "opendkim" {
+			t.Errorf("%s with signing off: %v %04o %s\n%s", p, ok, spec.Mode, spec.Group, spec.Content)
+		}
+	}
+	f.call(http.MethodPut, "/mail/settings", map[string]any{"dkim": true}, http.StatusOK, nil)
+	for _, p := range tables {
+		if text, _ := f.agent.File(p); !strings.Contains(text, "example.com") {
+			t.Errorf("%s with signing on again:\n%s", p, text)
+		}
+	}
+
+	g := newSiteFixture(t)
+	g.agent.StatWritten = true
+	g.s.closeKeyTables(g.ctx)
+	for _, p := range tables {
+		if _, ok := g.agent.File(p); ok {
+			t.Errorf("a server that never signed got %s", p)
+		}
+	}
+}
+
+// When the time of the change ends between two mailboxes, the log names
+// every one whose sessions go on, not only the one at hand.
+func TestMailSessionsLeftAreAllNamed(t *testing.T) {
+	f := newMailFixture(t)
+	logs := &logBuffer{}
+	f.s.log = slog.New(slog.NewTextHandler(logs, nil))
+	ctx, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
+		if req.Name == "doveadm" && req.Args[1] == "anna@example.com" {
+			cancel()
+		}
+		return nil
+	}
+	var said []string
+	f.s.endMailSessions(ctx, func(format string, args ...any) { said = append(said, fmt.Sprintf(format, args...)) },
+		[]string{"anna@example.com", "boris@example.com", "clara@example.com"})
+	for where, text := range map[string]string{"the journal": logs.String(), "the job's log": strings.Join(said, "\n")} {
+		if !strings.Contains(text, "boris@example.com, clara@example.com") {
+			t.Errorf("%s does not name the mailboxes left:\n%s", where, text)
+		}
 	}
 }
