@@ -2886,8 +2886,10 @@ http3_section() {
 
 # --------------------------------------------------------------- selinux ----
 # avc_expected <AVC record>: why the denial is one the run means to happen,
-# and true; false when it is not. Only after an upgrade, and only the
-# seed's own: under the previous release, upgrade-seed.sh has tbupown swap
+# and true; false when it is not. With a mail server: postfix's local(8)
+# looks for ~/.forward of the account it delivers cron's mail to, and the
+# targeted policy lets it into no web directory; the mail arrives all the
+# same. Otherwise only after an upgrade, and only the seed's own: under the previous release, upgrade-seed.sh has tbupown swap
 # the folder of its share for a symlink and restarts the share's mount unit,
 # and PID 1 (init_t) is refused to read that symlink as it starts the unit —
 # the mount follows it all the same: the exposure the upgrade has to close,
@@ -2901,6 +2903,10 @@ http3_section() {
 # its own to restart: the seed leaves no window then, and expects none.
 avc_expected() {
 	local line=$1 dir ino label from to at
+	if [[ "$line " == *"avc:  denied  { search } for "*" comm=\"local\" name=\"www\" "*" scontext=system_u:system_r:postfix_local_t:s0 tcontext=system_u:object_r:httpd_sys_content_t:s0 tclass=dir permissive=0 "* ]]; then
+		echo "postfix's local(8) looked for the account's ~/.forward, which the targeted policy refuses; the mail is delivered"
+		return 0
+	fi
 	if [ "$context" != upgrade ] || [ ! -r /root/tbup.env ]; then return 1; fi
 	dir=$(sed -n 's/^attack_dir=//p' /root/tbup.env | tail -1)
 	ino=$(sed -n 's/^attack_ino=//p' /root/tbup.env | tail -1)

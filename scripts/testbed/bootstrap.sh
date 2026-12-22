@@ -129,12 +129,7 @@ for x in $TB_EXTRA; do
 	case "$x" in
 	apache | fail2ban) installed "$x" || step "mp stack install $x" mp stack install "$x" ;;
 	firewall) step "mp firewall enable" mp firewall enable ;;
-	mail)
-		# the machine's own name is a short one, which mail does not take
-		mailname=()
-		case "$addr" in *[a-z]*.*) mailname=(--hostname "$addr") ;; esac
-		step "mp mail install" mp mail install "${mailname[@]}"
-		;;
+	mail) ;; # below, after the panel's certificate
 	*) echo "unknown extra: $x" >&2; exit 2 ;;
 	esac
 done
@@ -162,6 +157,19 @@ if [ -n "${TB_CF_TOKEN:-}" ]; then
 		;;
 	esac
 fi
+
+# ---------------------------------------------------------------- mail ----
+# After the certificate: the mail server takes the panel's one, which covers
+# its name. Without one it would order its own over HTTP, and the VMs cannot
+# be reached from the Internet. The machine's own name is a short one, which
+# mail does not take.
+case " $TB_EXTRA " in
+*" mail "*)
+	mailname=()
+	case "$addr" in *[a-z]*.*) mailname=(--hostname "$addr") ;; esac
+	step "mp mail install" mp mail install "${mailname[@]}"
+	;;
+esac
 
 # -------------------------------------------------------------- report ----
 log "mp doctor"
