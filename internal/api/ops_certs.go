@@ -425,9 +425,23 @@ func (s *Server) jobCertIssue(ctx context.Context, jc *jobs.Context) error {
 	// Another order may have changed the names while this one ran (an alias
 	// added, mp site tls): its job is queued behind this one and must find
 	// the names it asked for, not the ones this job started with. The key
-	// type stays the record's, as it is now.
-	if cur, err := s.db.GetCertificate(ctx, c.ID); err == nil {
-		c.KeyType = cur.KeyType
+	// type stays the record's, as it is now, and so do its owner — the name
+	// may have gone to another account's site (freeCertName) — and how it is
+	// renewed.
+	cur, err := s.db.GetCertificate(ctx, c.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		// Its account was removed, or somebody deleted it: it does not come
+		// back. Under a new record of the name the files are that one's.
+		if _, err := s.db.GetCertificateByName(ctx, c.Name); errors.Is(err, store.ErrNotFound) {
+			if err := s.acme.Remove(c.Name); err != nil {
+				jc.Logf("files of %s not removed: %v", c.Name, err)
+			}
+		}
+		jc.Logf("certificate %s was deleted while it was ordered: nothing is kept", c.Name)
+		return nil
+	}
+	if err == nil {
+		c.KeyType, c.UserID, c.DNSProvider, c.AutoRenew = cur.KeyType, cur.UserID, cur.DNSProvider, cur.AutoRenew
 		if !sameNames(cur.Names, c.Names) {
 			jc.Logf("names changed to %s meanwhile: the queued order issues them", strings.Join(cur.Names, ", "))
 			c.Names, c.Status = cur.Names, cur.Status

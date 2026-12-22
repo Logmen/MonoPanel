@@ -1950,14 +1950,18 @@ func uncoveredNames(c *store.Certificate, site *store.Site) []string {
 // when it would carry more names (an alias was added and points here).
 func (s *Server) orderSiteCertificate(ctx context.Context, jc *jobs.Context, site *store.Site, extend bool) {
 	existing, err := s.db.GetCertificateByName(ctx, site.Domain)
-	if err == nil && existing.Status == store.CertPending {
+	// What another account's record is at — a renewal under way, a failure a
+	// while ago — is no answer for this site: the record is taken over, and
+	// the order waits for the one under way.
+	foreign := err == nil && !s.certOwnerFits(ctx, existing, site)
+	if err == nil && existing.Status == store.CertPending && !foreign {
 		jc.Logf("certificate order for %s is already in progress", site.Domain)
 		return
 	}
 	// An early renewal that waits (a name that did not point here) ordered
 	// nothing and failed nothing: a new alias is ordered at once, the names
 	// that point here with it.
-	if err == nil && (existing.CertPath == "" || extend) && renewalBackoff(existing) && !strings.HasPrefix(existing.LastError, earlyWaitPrefix) {
+	if err == nil && !foreign && (existing.CertPath == "" || extend) && renewalBackoff(existing) && !strings.HasPrefix(existing.LastError, earlyWaitPrefix) {
 		jc.Logf("certificate: last attempt failed (%s); retry after %s", existing.LastError, existing.LastAttempt.Add(renewRetryBackoff).Format("15:04"))
 		return
 	}
@@ -1988,7 +1992,7 @@ func (s *Server) orderSiteCertificate(ctx context.Context, jc *jobs.Context, sit
 	c := existing
 	if c == nil {
 		c = &store.Certificate{Name: site.Domain, AutoRenew: true}
-	} else if !s.certOwnerFits(ctx, c, site) {
+	} else if foreign {
 		// Left from another account's site of this name. The record becomes
 		// this account's with the order, renewed like any the panel orders;
 		// the certificate it holds, whose key is in the other account's

@@ -2,6 +2,8 @@ package agent
 
 import (
 	"os"
+	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"monopanel/internal/config"
+	"monopanel/internal/phpmyadmin"
 )
 
 // closeFileAt takes away what a mode grants too much and nothing else.
@@ -117,9 +120,9 @@ func TestClosedConfDirs(t *testing.T) {
 		if d.Mode != 0o750 || d.Owner != "root" {
 			t.Errorf("%+v", d)
 		}
-		got = append(got, d.Path)
+		got = append(got, strings.TrimSpace(d.Path+" "+d.pass))
 	}
-	if want := []string{"/etc/nginx/monopanel/sites", "/etc/apache2/monopanel"}; !slices.Equal(got, want) {
+	if want := []string{"/etc/nginx/monopanel/sites monopanel-web", "/etc/apache2/monopanel"}; !slices.Equal(got, want) {
 		t.Errorf("%v, want %v", got, want)
 	}
 }
@@ -139,7 +142,7 @@ func TestHelperArgv(t *testing.T) {
 
 // closedForTest makes dir the only closed directory of s.
 func closedForTest(s *Server, dir string) {
-	s.closedDirs = func() []DirSpec { return []DirSpec{{Path: dir, Mode: 0o750}} }
+	s.closedDirs = func() []closedDir { return []closedDir{{DirSpec{Path: dir, Mode: 0o750}, ""}} }
 }
 
 // config/apply closes the directory it makes for the first file: until the
@@ -177,16 +180,94 @@ func TestStartClosesTheConfiguration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	dir := filepath.Join(root, "sites")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		t.Fatal(err)
+	dir, pools, logs := filepath.Join(root, "sites"), filepath.Join(root, "pool.d"), filepath.Join(root, "nginx")
+	jail, pool, log := filepath.Join(root, "jail.local"), filepath.Join(pools, "a.conf"), filepath.Join(logs, phpmyadmin.Logs()[0])
+	for _, d := range []string{dir, pools, logs} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Chmod(dir, 0o755); err != nil {
-		t.Fatal(err)
+	for _, f := range []string{jail, pool, log} {
+		if err := os.WriteFile(f, []byte(generatedPool+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
+	for p, mode := range map[string]os.FileMode{dir: 0o755, jail: 0o644, pool: 0o644, log: 0o644} {
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, logDir := closedConfFiles, pmaLogDir
+	defer func() { closedConfFiles, pmaLogDir = files, logDir }()
+	closedConfFiles = files[:1:1]
+	closedConfFiles = append(closedConfFiles[:0:0], closedConfFiles...)
+	closedConfFiles[0].path, pmaLogDir = jail, logs
+	s.poolDirs = func() []string { return []string{pools} }
 	closedForTest(s, dir)
 	s.prepareRootDirs(t.Context())
-	if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o750 {
-		t.Errorf("%v %v", st, err)
+	for p, want := range map[string]os.FileMode{dir: 0o750, jail: 0o600, pool: 0o640, log: 0o640} {
+		if st, err := os.Stat(p); err != nil || st.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want %v", p, st, err, want)
+		}
 	}
+}
+
+// The group nginx's workers are in passes through the closed directory and
+// does not list it: after a write there, after a start, beside an entry an
+// administrator made, and once.
+func TestNginxPassesTheClosedDirectory(t *testing.T) {
+	if _, err := exec.LookPath("setfacl"); err != nil {
+		t.Skip("no setfacl here")
+	}
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := user.LookupGroupId(me.Gid)
+	if err != nil {
+		t.Skip(err)
+	}
+	allowed := t.TempDir()
+	s, _ := testServer(t, allowed)
+	dir := filepath.Join(allowed, "sites")
+	s.closedDirs = func() []closedDir { return []closedDir{{DirSpec{Path: dir, Mode: 0o750}, g.Name}} }
+	passes := func(when string) {
+		t.Helper()
+		out, err := exec.Command("getfacl", "-cpE", dir).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(out), "group:"+g.Name+":--x\n") || !strings.Contains(string(out), "other::---\n") {
+			t.Errorf("%s:\n%s", when, out)
+		}
+		if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0o750 {
+			t.Errorf("%s: %v %v", when, st, err)
+		}
+	}
+	write := func(content string) {
+		t.Helper()
+		if _, err := s.applyConfigSet(t.Context(), &ApplyConfigSetRequest{Files: []FileSpec{{Path: filepath.Join(dir, "a.conf"), Content: content, Mode: 0o644}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("x")
+	passes("made")
+	changed := func() int64 {
+		var st unix.Stat_t
+		if err := unix.Stat(dir, &st); err != nil {
+			t.Fatal(err)
+		}
+		return st.Ctim.Nano()
+	}
+	before := changed()
+	if err := s.letPass(t.Context(), s.closedDirs()[0]); err != nil || changed() != before {
+		t.Errorf("the entry is made again (%v)", err)
+	}
+	if out, err := exec.Command("setfacl", "-b", "-m", "u:0:r-x", dir).CombinedOutput(); err != nil {
+		t.Skipf("setfacl: %v %s", err, out)
+	}
+	s.closeConf(t.Context())
+	passes("beside another entry")
+	write("y")
+	passes("written again")
 }

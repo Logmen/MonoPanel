@@ -1294,15 +1294,22 @@ func (s *Server) importCertificate(ctx context.Context, u *store.User, mc apityp
 	// name must be the account's now. The plan saw it arrive, but while the
 	// files were copied another account may have added a site of that name,
 	// and it would be served the source's certificate and key.
+	var siteID int64
 	own := func(name string) bool {
 		sites, err := s.db.FindSitesByName(ctx, name)
-		return err == nil && len(sites) > 0 && sites[0].UserID == u.ID
+		if err != nil || len(sites) == 0 || sites[0].UserID != u.ID {
+			return false
+		}
+		if name == mc.Name {
+			siteID = sites[0].ID
+		}
+		return true
 	}
 	if !own(mc.Name) {
 		return errors.New("no site of the account has this name here (it did not arrive, or another account has it now): the certificate is not installed")
 	}
 	if left != nil {
-		if err := s.freeCertName(ctx, func(format string, args ...any) { s.log.Info(fmt.Sprintf(format, args...), "cert", mc.Name) }, left, 0); err != nil {
+		if err := s.freeCertName(ctx, func(format string, args ...any) { s.log.Info(fmt.Sprintf(format, args...), "cert", mc.Name) }, left, siteID); err != nil {
 			return err
 		}
 	}

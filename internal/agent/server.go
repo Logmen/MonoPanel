@@ -58,7 +58,10 @@ type Server struct {
 	daemonReload func(ctx context.Context) error
 	// closedDirs are the directories only root and the panel may enter:
 	// closedConfDirs but in tests.
-	closedDirs func() []DirSpec
+	closedDirs func() []closedDir
+	// poolDirs are the directories with php-fpm's pools: phpPoolDirs but in
+	// tests.
+	poolDirs func() []string
 	// mainCFPath and procRootPath are postfix's main.cf and where
 	// proc/net is, for the mail policy's probe: the host's but in tests.
 	mainCFPath, procRootPath string
@@ -118,7 +121,7 @@ func NewServer(cfg config.Config, profile osprofile.Profile, log *slog.Logger) *
 		lookupIP: net.DefaultResolver.LookupIPAddr, daemonReload: systemdReload, chownAt: chownNoFollow,
 		landlock: abi, landlockErr: err, sandboxExe: "/proc/self/exe", resticCache: resticCacheDir, resticTmp: resticTmpDir, restoreRoot: RestoreDir,
 		apacheLegacySites: confcheck.ApacheLegacySites}
-	s.closedDirs = s.closedConfDirs
+	s.closedDirs, s.poolDirs = s.closedConfDirs, s.phpPoolDirs
 	return s
 }
 

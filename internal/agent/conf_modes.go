@@ -29,16 +29,26 @@ import (
 // line, before the API compares them with what it would write.
 
 // closedConfDirs are the directories only root and the panel may enter.
-func (s *Server) closedConfDirs() []DirSpec {
+func (s *Server) closedConfDirs() []closedDir {
 	group := "root" // no service group yet: mp setup makes it
 	if s.serviceGID() >= 0 {
 		group = s.cfg.ServiceGroup
 	}
-	return []DirSpec{
-		// the API shows the generated block and the custom directives
-		{Path: nginxSitesDir, Mode: 0o750, Owner: "root", Group: group},
-		{Path: "/etc/apache2/monopanel", Mode: 0o750, Owner: "root", Group: "root"},
+	return []closedDir{
+		// The API shows the generated block and the custom directives, and
+		// nginx's workers open a file the directives name beside them
+		// themselves: the passwords of an auth_basic_user_file. They are in
+		// the web group; no account is.
+		{DirSpec{Path: "/etc/nginx/monopanel/sites", Mode: 0o750, Owner: "root", Group: group}, s.cfg.WebGroup},
+		{DirSpec{Path: "/etc/apache2/monopanel", Mode: 0o750, Owner: "root", Group: "root"}, ""},
 	}
+}
+
+// closedDir is a directory only root and the panel may enter, and pass a
+// group that may go through it to a file it knows, and not list it.
+type closedDir struct {
+	DirSpec
+	pass string
 }
 
 // closedConfFiles are single files, each with the most its mode may be.
@@ -73,9 +83,9 @@ func (s *Server) ownPool() func([]byte) bool {
 // panel down.
 func (s *Server) closeConf(ctx context.Context) {
 	for _, d := range s.closedDirs() {
-		err := s.closeConfDir(d, false)
+		err := s.closeConfDir(d.DirSpec, false)
 		if err == nil {
-			err = s.letNginxPass(ctx, d.Path)
+			err = s.letPass(ctx, d)
 		}
 		if err != nil {
 			s.log.Warn("generated configuration stays readable to the accounts", "dir", d.Path, "err", err)
@@ -90,16 +100,25 @@ func (s *Server) closeConf(ctx context.Context) {
 	if _, err := s.pmaLogs(false); err != nil {
 		s.log.Warn("phpmyadmin: its logs may be readable by every account", "err", err)
 	}
-	if s.profile == nil {
-		return
-	}
-	for _, v := range osprofile.PHPVersions(s.profile) {
-		if l := osprofile.PHP(s.profile, v.Version); l != nil {
-			if err := s.closePools(l.PoolDir); err != nil {
-				s.log.Warn("php-fpm pools stay readable to the accounts", "dir", l.PoolDir, "err", err)
-			}
+	for _, dir := range s.poolDirs() {
+		if err := s.closePools(dir); err != nil {
+			s.log.Warn("php-fpm pools stay readable to the accounts", "dir", dir, "err", err)
 		}
 	}
+}
+
+// phpPoolDirs are the pool directories of the PHP branches of this system.
+func (s *Server) phpPoolDirs() []string {
+	if s.profile == nil {
+		return nil
+	}
+	var dirs []string
+	for _, v := range osprofile.PHPVersions(s.profile) {
+		if l := osprofile.PHP(s.profile, v.Version); l != nil {
+			dirs = append(dirs, l.PoolDir)
+		}
+	}
+	return dirs
 }
 
 // closeConfDirs makes the closed directories the files go to before
@@ -109,10 +128,10 @@ func (s *Server) closeConfDirs(ctx context.Context, files []FileSpec) error {
 	for _, d := range s.closedDirs() {
 		for _, f := range files {
 			if strings.HasPrefix(f.Path, d.Path+"/") {
-				if err := s.closeConfDir(d, true); err != nil {
+				if err := s.closeConfDir(d.DirSpec, true); err != nil {
 					return err
 				}
-				if err := s.letNginxPass(ctx, d.Path); err != nil {
+				if err := s.letPass(ctx, d); err != nil {
 					s.log.Warn("nginx's workers cannot read what custom directives name beside them (auth_basic_user_file)", "dir", d.Path, "err", err)
 				}
 				break
@@ -122,32 +141,26 @@ func (s *Server) closeConfDirs(ctx context.Context, files []FileSpec) error {
 	return nil
 }
 
-// letNginxPass lets nginx's workers go through the directory of the server
-// blocks to a file they open themselves: the passwords of an
-// auth_basic_user_file an administrator put beside a site's custom
-// directives. The web group, which they are in and no account is, may pass
-// and not list. The entry is made once.
-func (s *Server) letNginxPass(ctx context.Context, dir string) error {
-	if dir != nginxSitesDir {
+// letPass gives the group d.pass the way through d, beside whatever else an
+// administrator added; setfacl changes nothing where it has it.
+func (s *Server) letPass(ctx context.Context, d closedDir) error {
+	if d.pass == "" {
 		return nil
 	}
-	if n, err := unix.Getxattr(dir, "system.posix_acl_access", nil); err == nil && n > 0 || errors.Is(err, unix.ENOENT) {
-		return nil
-	}
-	if _, err := lookupGID(s.cfg.WebGroup); err != nil {
+	if _, err := lookupGID(d.pass); err != nil {
 		return nil //nolint:nilerr // no web group yet: mp setup makes it before nginx runs
 	}
-	fd, err := unix.Open(dir, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open(d.Path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	e := &treeEntry{fd: fd, path: dir, dir: true}
+	e := &treeEntry{fd: fd, path: d.Path, dir: true}
 	defer e.close()
-	return runACL(ctx, []string{"-m", "g:" + s.cfg.WebGroup + ":--x"}, []*treeEntry{e})
+	return runACL(ctx, []string{"-m", "g:" + d.pass + ":--x"}, []*treeEntry{e})
 }
-
-// nginxSitesDir holds the sites' server blocks and custom directives.
-const nginxSitesDir = "/etc/nginx/monopanel/sites"
 
 // closeConfDir gives d its owner and mode; a missing one is made with create
 // and left alone without.
