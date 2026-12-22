@@ -1,17 +1,21 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"monopanel/internal/apitypes"
 	"monopanel/internal/auth"
 	"monopanel/internal/config"
+	"monopanel/internal/jobs"
 	"monopanel/internal/store"
 )
 
@@ -124,6 +128,129 @@ func TestWildcardServesOnlyItsOwnersSites(t *testing.T) {
 	if got := f.s.certForSite(f.ctx, site); got == nil || got.ID != exact.ID {
 		t.Errorf("served %v, want the site's own", got)
 	}
+}
+
+// A certificate one account brought along names a site of another: neither
+// its import again nor its renewal moves that site to it, whether the site
+// has a certificate of its own or none. The account's own site takes it, and
+// one that is on it already keeps it.
+func TestCertificateNamingAnothersSiteStaysOffIt(t *testing.T) {
+	f := newSiteFixture(t)
+	bob := f.secondAccount("bob")
+	alex := f.createSite(map[string]any{"domain": "blog.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	bobs := f.createSite(map[string]any{"domain": "shop.example.net", "user": "bob", "php_version": "8.4", "ssl": "none"})
+	for _, site := range []*store.Site{alex, bobs} {
+		site.SSL = "auto"
+		if err := f.db.UpdateSite(f.ctx, site); err != nil {
+			t.Fatal(err)
+		}
+	}
+	until := time.Now().Add(60 * 24 * time.Hour)
+	c := &store.Certificate{Name: "shop.example.net", Names: []string{"shop.example.net", "blog.example.com"}, Kind: store.CertKindCustom, Status: store.CertValid,
+		CertPath: "/x/fullchain.pem", KeyPath: "/x/privkey.pem", NotAfter: &until, UserID: &bob.ID}
+	if err := f.db.UpsertCertificate(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	served := func(site *store.Site) int64 {
+		t.Helper()
+		got, err := f.db.GetSite(f.ctx, site.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.CertificateID == nil {
+			return 0
+		}
+		return *got.CertificateID
+	}
+	f.s.reapplySitesForCert(f.ctx, t.Logf, c)
+	if got := served(alex); got != 0 {
+		t.Errorf("a site without a certificate got another account's (#%d)", got)
+	}
+	if got := served(bobs); got != c.ID {
+		t.Errorf("the account's own site is on %d, want %d", got, c.ID)
+	}
+
+	own := &store.Certificate{Name: "blog.example.com", Names: []string{"blog.example.com"}, Kind: store.CertKindCustom, Status: store.CertValid,
+		CertPath: "/y/fullchain.pem", KeyPath: "/y/privkey.pem", NotAfter: &until, UserID: &alex.UserID}
+	if err := f.db.UpsertCertificate(f.ctx, own); err != nil {
+		t.Fatal(err)
+	}
+	f.s.reapplySitesForCert(f.ctx, t.Logf, own)
+	f.s.reapplySitesForCert(f.ctx, t.Logf, c)
+	if got := served(alex); got != own.ID {
+		t.Errorf("the site left its own certificate for %d", got)
+	}
+
+	// A server an earlier version put on it: no certificate to change to is
+	// no reason to fall back to HTTP.
+	on, _ := f.db.GetSite(f.ctx, alex.ID)
+	on.CertificateID = &c.ID
+	if err := f.db.UpdateSite(f.ctx, on); err != nil {
+		t.Fatal(err)
+	}
+	f.s.reapplySitesForCert(f.ctx, t.Logf, c)
+	if got := served(alex); got != c.ID {
+		t.Errorf("a site that was on the certificate lost it: %d", got)
+	}
+}
+
+// The record left from an account's site of a name does not serve the site
+// another account makes under that name: a new certificate is ordered, and
+// the record starts empty — without the old key and the old account's DNS
+// provider.
+func TestCertificateLeftFromAnothersSiteIsOrderedAnew(t *testing.T) {
+	f := newSiteFixture(t)
+	bob := f.secondAccount("bob")
+	until := time.Now().Add(60 * 24 * time.Hour)
+	c := &store.Certificate{Name: "left.example.com", Names: []string{"left.example.com"}, Kind: store.CertKindCustom, Status: store.CertValid,
+		CertPath: "/x/fullchain.pem", KeyPath: "/x/privkey.pem", ChainPath: "/x/chain.pem", NotAfter: &until, UserID: &bob.ID, DNSProvider: "bobs"}
+	if err := f.db.UpsertCertificate(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	site := f.createSite(map[string]any{"domain": "left.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	if got := f.s.certForSite(f.ctx, site); got != nil {
+		t.Fatalf("the site is served certificate #%d of another account", got.ID)
+	}
+
+	// The name points here when the site asks; to the job it resolves no
+	// more, so nothing is ordered from a real CA.
+	var asked atomic.Int32
+	f.s.SetHostIPs(func() []string { return []string{"203.0.113.10"} })
+	f.s.SetLookup(func(context.Context, string) ([]string, error) {
+		if asked.Add(1) == 1 {
+			return []string{"203.0.113.10"}, nil
+		}
+		return nil, errors.New("no such host")
+	})
+	f.s.jobs.Register("test.order", func(ctx context.Context, jc *jobs.Context) error {
+		f.s.orderSiteCertificate(ctx, jc, site, false)
+		return nil
+	})
+	if _, err := f.s.jobs.Enqueue(f.ctx, "test.order", struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	f.waitJobOfType("cert.issue")
+	got, err := f.db.GetCertificate(f.ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.UserID == nil || *got.UserID != site.UserID || got.CertPath != "" || got.KeyPath != "" || got.ChainPath != "" || got.NotAfter != nil || got.DNSProvider != "" {
+		t.Errorf("the ordered record: %+v", got)
+	}
+	if served := f.s.certForSite(f.ctx, site); served != nil {
+		t.Errorf("served before it is issued: %+v", served)
+	}
+}
+
+// secondAccount is another ordinary account beside the fixture's alex.
+func (f *siteFixture) secondAccount(login string) *store.User {
+	f.t.Helper()
+	uid, gid := 1501, 1501
+	u := &store.User{Login: login, Role: store.RoleUser, Status: store.UserActive, UnixUID: &uid, UnixGID: &gid, Home: "/var/www/" + login}
+	if err := f.db.CreateUser(f.ctx, u); err != nil {
+		f.t.Fatal(err)
+	}
+	return u
 }
 
 // A source that serves one wildcard file on four sites: the certificate is

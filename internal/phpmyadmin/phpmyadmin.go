@@ -70,6 +70,18 @@ const (
 	SessionTTL = 8 * time.Hour
 )
 
+// LogDir is where phpMyAdmin's server block logs (templates/phpmyadmin),
+// beside nginx's own logs, which the package's logrotate turns over.
+const LogDir = "/var/log/nginx"
+
+// Logs are the server block's two logs in LogDir.
+func Logs() []string {
+	return []string{"monopanel-phpmyadmin.access.log", "monopanel-phpmyadmin.error.log"}
+}
+
+// LogRe is one of Logs or a file logrotate made of it.
+var LogRe = regexp.MustCompile(`^monopanel-phpmyadmin\.(access|error)\.log([.-][A-Za-z0-9.-]+)?$`)
+
 // Tree is the directory of a release.
 func Tree(version string) string { return path.Join(Root, version) }
 

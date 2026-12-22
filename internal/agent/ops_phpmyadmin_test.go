@@ -20,15 +20,16 @@ func pmaHost(t *testing.T) (s *Server, c *Client, root, run string) {
 	s, c = testServer(t, t.TempDir())
 	base := t.TempDir()
 	root, run = filepath.Join(base, "pma"), filepath.Join(base, "run")
-	for _, d := range []string{root, run} {
+	logs := filepath.Join(base, "log")
+	for _, d := range []string{root, run, logs} {
 		if err := os.Mkdir(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	prevRoot, prevRun, prevAcct := pmaRoot, pmaRunDir, pmaAccount
-	pmaRoot, pmaRunDir = root, run
+	prevRoot, prevRun, prevLogs, prevAcct := pmaRoot, pmaRunDir, pmaLogDir, pmaAccount
+	pmaRoot, pmaRunDir, pmaLogDir = root, run, logs
 	pmaAccount = func() (int, int, error) { return os.Getuid(), os.Getgid(), nil }
-	t.Cleanup(func() { pmaRoot, pmaRunDir, pmaAccount = prevRoot, prevRun, prevAcct })
+	t.Cleanup(func() { pmaRoot, pmaRunDir, pmaLogDir, pmaAccount = prevRoot, prevRun, prevLogs, prevAcct })
 	return s, c, root, run
 }
 
@@ -46,6 +47,7 @@ func TestPhpMyAdminRequestChecks(t *testing.T) {
 		{Action: "files", Version: "5.2.3", Config: "<?php\n", Signon: "<?php\n"},
 		{Action: "ticket", Name: strings.Repeat("a1", 32), Content: "{}"},
 		{Action: "sweep"},
+		{Action: "logs"},
 		{Action: "prune", Version: "5.2.3"},
 	}
 	for _, r := range ok {
@@ -226,6 +228,88 @@ func TestTarIntoThePhpMyAdminTree(t *testing.T) {
 		if plan, err := s.planTool(&toolCall{name: "tar", mode: modeTool, args: []string{"-xzf", archive, "-C", dest, "--no-same-owner"}}); err == nil {
 			plan.close()
 			t.Errorf("extracting into %s passed", dest)
+		}
+	}
+}
+
+// phpMyAdmin's logs are there and closed to other accounts before nginx
+// opens them; the sweep closes the ones an earlier version left open, with
+// what logrotate made of them, and makes none. nginx's own logs, a symlink
+// and a file with a second name stay as they are.
+func TestPhpMyAdminLogsAreClosed(t *testing.T) {
+	ctx := context.Background()
+	_, c, _, _ := pmaHost(t)
+	mode := func(name string) os.FileMode {
+		t.Helper()
+		st, err := os.Stat(filepath.Join(pmaLogDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.Mode().Perm()
+	}
+	write := func(name string, perm os.FileMode) {
+		t.Helper()
+		p := filepath.Join(pmaLogDir, name)
+		if err := os.WriteFile(p, []byte("GET /\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, perm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.PhpMyAdmin(ctx, &PhpMyAdminRequest{Action: "sweep"}); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := os.ReadDir(pmaLogDir); len(left) != 0 {
+		t.Fatalf("the sweep made logs: %v", left)
+	}
+
+	access, errlog := phpmyadmin.Logs()[0], phpmyadmin.Logs()[1]
+	write(access, 0o644)
+	res, err := c.PhpMyAdmin(ctx, &PhpMyAdminRequest{Action: "logs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Written) != 2 || mode(access) != 0o640 || mode(errlog) != 0o640 {
+		t.Fatalf("written %v, modes %v %v", res.Written, mode(access), mode(errlog))
+	}
+	if b, _ := os.ReadFile(filepath.Join(pmaLogDir, access)); string(b) != "GET /\n" {
+		t.Errorf("the log lost its lines: %q", b)
+	}
+	if again, err := c.PhpMyAdmin(ctx, &PhpMyAdminRequest{Action: "logs"}); err != nil || len(again.Written) != 0 {
+		t.Errorf("a second run: %v %v", again, err)
+	}
+
+	rotated := []string{access + ".1", access + ".2.gz", access + "-20261222", errlog + "-20261222.gz"}
+	for _, n := range append([]string{"access.log", "monopanel-phpmyadmin.access.logs"}, rotated...) {
+		write(n, 0o644)
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	for _, p := range []string{outside, outside + "2"} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(pmaLogDir, access+".3")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(outside+"2", filepath.Join(pmaLogDir, access+".4")); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	if _, err := c.PhpMyAdmin(ctx, &PhpMyAdminRequest{Action: "sweep"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range rotated {
+		if m := mode(n); m != 0o640 {
+			t.Errorf("%s: %v", n, m)
+		}
+	}
+	for _, n := range []string{"access.log", "monopanel-phpmyadmin.access.logs", access + ".3", access + ".4"} {
+		if m := mode(n); m != 0o644 {
+			t.Errorf("%s was changed: %v", n, m)
 		}
 	}
 }

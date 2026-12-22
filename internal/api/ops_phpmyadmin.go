@@ -530,6 +530,11 @@ func (s *Server) pmaWriteServer(ctx context.Context, logf func(string, ...any), 
 	if err != nil {
 		return false, fmt.Errorf("phpMyAdmin's server block stays as it is: the panel cannot read %s, which it would put back if nginx did not take a new one: %w", file, err)
 	}
+	// The logs first: nginx makes a missing one readable by every account of
+	// the server, and the addresses in it hold the SQL of phpMyAdmin's pages.
+	if _, err := s.agent.PhpMyAdmin(ctx, &agent.PhpMyAdminRequest{Action: "logs"}); err != nil {
+		logf("warning: phpMyAdmin's logs in %s may be readable by the server's accounts: %v", phpmyadmin.LogDir, err)
+	}
 	written, err := s.writeNginxFile(ctx, file, body, "phpmyadmin", force)
 	if err != nil {
 		holds, answer := s.nginxNotTaken(ctx, file, prev, body, "phpmyadmin", err, nginxWords{

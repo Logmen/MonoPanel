@@ -752,8 +752,12 @@ type MailPolicyProbeResponse struct {
 //     root's 0644;
 //   - "ticket": a one-time ticket Name (the sha256 of its token) with
 //     Content, the pool user's 0400 in the ticket directory;
+//   - "logs": the server block's two logs are there and closed to others
+//     (0640) before nginx opens them: made by nginx they would be 0644, and
+//     a request's address holds the SQL of whoever is signed in;
 //   - "sweep": tickets past their life and stray entries go; the sign-out
-//     marks of temporary accounts are answered (Logouts) and go;
+//     marks of temporary accounts are answered (Logouts) and go; logs an
+//     earlier version left open to others are closed;
 //   - "prune": the trees of other releases than Version go.
 type PhpMyAdminRequest struct {
 	Action  string `json:"action"`

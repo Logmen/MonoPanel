@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"monopanel/internal/agent"
+	"monopanel/internal/agent/agenttest"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/phpmyadmin"
 	"monopanel/internal/store"
@@ -168,6 +169,23 @@ func TestPMAInstallAndMove(t *testing.T) {
 	if !ok || !strings.Contains(block, "listen 2083 ssl;") || !strings.Contains(block, "root  "+tree+";") || !strings.Contains(block, "fastcgi_pass unix:"+f.s.pmaSocket()+";") ||
 		!strings.Contains(block, "ssl_certificate     "+f.s.cfg.TLSCertPath()+";") {
 		t.Fatalf("server block:\n%s", block)
+	}
+	// Its logs are made, closed, before nginx would make them: the ones the
+	// server block names.
+	calls := f.agent.Calls()
+	logs := slices.IndexFunc(calls, func(c agenttest.Call) bool {
+		return c.Path == "/v1/phpmyadmin" && strings.Contains(string(c.Body), `"action":"logs"`)
+	})
+	server := slices.IndexFunc(calls, func(c agenttest.Call) bool {
+		return strings.Contains(string(c.Body), `"path":"`+f.s.pmaNginxConf()+`","content"`)
+	})
+	if logs < 0 || server < 0 || logs > server {
+		t.Errorf("the logs are made in call %d, the server block is written in call %d", logs, server)
+	}
+	for _, m := range regexp.MustCompile(`(?m)^\s*(?:access|error)_log\s+(\S+?);?(?:\s|$)`).FindAllStringSubmatch(block, -1) {
+		if path.Dir(m[1]) != phpmyadmin.LogDir || !slices.Contains(phpmyadmin.Logs(), path.Base(m[1])) {
+			t.Errorf("the server block logs to %s, which nothing closes", m[1])
+		}
 	}
 	conf := f.pmaFiles().Config
 	for _, want := range []string{

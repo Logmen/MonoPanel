@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,11 +26,13 @@ import (
 // it is a system account of its own (checkEnsureSystemUser), whose PHP the
 // panel runs, and nothing root does there follows what it may put there.
 
-// pmaRoot, pmaRunDir and pmaAccount are phpmyadmin.Root, phpmyadmin.RunDir
-// and the pool user's ids — others in tests.
+// pmaRoot, pmaRunDir, pmaLogDir and pmaAccount are phpmyadmin.Root,
+// phpmyadmin.RunDir, phpmyadmin.LogDir and the pool user's ids — others in
+// tests.
 var (
 	pmaRoot    = phpmyadmin.Root
 	pmaRunDir  = phpmyadmin.RunDir
+	pmaLogDir  = phpmyadmin.LogDir
 	pmaAccount = func() (uid, gid int, err error) {
 		if uid, err = lookupUID(phpmyadmin.User); err != nil {
 			return -1, -1, err
@@ -69,7 +72,7 @@ func CheckPhpMyAdminRequest(req *PhpMyAdminRequest) error {
 		if req.Content == "" || len(req.Content) > phpmyadmin.MaxTicket || strings.IndexByte(req.Content, 0) >= 0 {
 			return bad(fmt.Sprintf("a ticket is text of at most %d bytes", phpmyadmin.MaxTicket))
 		}
-	case "sweep":
+	case "sweep", "logs":
 	case "prune":
 		if !phpmyadmin.VersionRe.MatchString(req.Version) {
 			return bad(fmt.Sprintf("the release %q is no version", req.Version))
@@ -91,6 +94,8 @@ func (s *Server) phpMyAdmin(_ context.Context, req *PhpMyAdminRequest) (*PhpMyAd
 		return s.pmaTicket(req)
 	case "prune":
 		return s.pmaPrune(req.Version)
+	case "logs":
+		return s.pmaLogs(true)
 	}
 	return s.pmaSweep()
 }
@@ -207,6 +212,91 @@ func pmaEntries(fd int) ([]string, error) {
 	return f.Readdirnames(-1)
 }
 
+// pmaLogs closes phpMyAdmin's logs, the ones logrotate made of them
+// included, to everyone but root and the group they have; with create it
+// makes the two nginx is about to open (0640, group adm like nginx's own
+// where the system has that group). nginx's master makes a missing log 0644
+// and keeps the mode of one that is there.
+//
+// The files are changed through their descriptors: the directory is root's
+// or, with some packages, the worker user's, who could put a symlink or a
+// second name of another file there. Rights are only taken away, never given.
+func (s *Server) pmaLogs(create bool) (*PhpMyAdminResponse, error) {
+	resp := &PhpMyAdminResponse{}
+	dir, err := unix.Open(pmaLogDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) && !create {
+		return resp, nil
+	}
+	if err != nil {
+		return nil, &Error{Message: "open " + pmaLogDir, Output: err.Error()}
+	}
+	defer unix.Close(dir) //nolint:errcheck // a directory opened for reading
+	names, err := pmaEntries(dir)
+	if err != nil {
+		return nil, &Error{Message: "list " + pmaLogDir, Output: err.Error()}
+	}
+	var made []string
+	if create {
+		for _, name := range phpmyadmin.Logs() {
+			if slices.Contains(names, name) {
+				continue
+			}
+			fd, err := unix.Openat(dir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o640)
+			if errors.Is(err, unix.EEXIST) {
+				names = append(names, name) // nginx was faster: closed below
+				continue
+			}
+			if err != nil {
+				return nil, &Error{Message: "create " + filepath.Join(pmaLogDir, name), Output: err.Error()}
+			}
+			if gid, err := lookupGID("adm"); err == nil && s.rootUID == 0 {
+				unix.Fchown(fd, -1, gid) //nolint:errcheck // root's group reads it then, which is as closed
+			}
+			unix.Close(fd) //nolint:errcheck // nothing was written
+			made = append(made, filepath.Join(pmaLogDir, name))
+		}
+	}
+	for _, name := range names {
+		if !phpmyadmin.LogRe.MatchString(name) {
+			continue
+		}
+		p := filepath.Join(pmaLogDir, name)
+		changed, err := closeToOthers(dir, name)
+		if err != nil {
+			return nil, &Error{Message: "chmod " + p, Output: err.Error()}
+		}
+		if changed {
+			resp.Written = append(resp.Written, p)
+		}
+	}
+	s.restorecon(context.Background(), made...)
+	resp.Written = append(resp.Written, made...)
+	return resp, nil
+}
+
+// closeToOthers takes the rights of others, and the group's right to write,
+// from the plain file name in dir. Anything else by that name, and a file
+// with a second name, stays as it is.
+func closeToOthers(dir int, name string) (changed bool, err error) {
+	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENXIO) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer unix.Close(fd) //nolint:errcheck // opened for reading
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return false, err
+	}
+	mode := st.Mode & 0o7777
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || mode&0o027 == 0 {
+		return false, nil
+	}
+	return true, unix.Fchmod(fd, mode&^0o027)
+}
+
 // pmaSweep takes away the tickets nobody signed in with (past twice their
 // life) and whatever else stands in the ticket directory, and answers and
 // removes the sign-out marks of temporary accounts. A directory that is
@@ -216,6 +306,9 @@ func (s *Server) pmaSweep() (*PhpMyAdminResponse, error) {
 	uid, _, err := pmaAccount()
 	if err != nil {
 		return resp, nil //nolint:nilerr // no pool user: phpMyAdmin was never installed, nothing of it to sweep
+	}
+	if _, err := s.pmaLogs(false); err != nil {
+		s.log.Warn("phpmyadmin: its logs may be readable by every account", "err", err)
 	}
 	now := time.Now()
 	for _, sub := range []string{"tickets", "logout"} {

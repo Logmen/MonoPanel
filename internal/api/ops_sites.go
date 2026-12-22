@@ -913,7 +913,9 @@ func (s *Server) siteFail(ctx context.Context, site *store.Site, err error) erro
 
 // certForSite returns a valid certificate covering the site, if any: the
 // one on the site's record, else the best of the others (certRank) — a
-// wildcard like *.example.com serves www.example.com too.
+// wildcard like *.example.com serves www.example.com too — that may serve it
+// (certOwnerFits). The record of the site's very name is no exception: it
+// may be left from another account's site of that name.
 func (s *Server) certForSite(ctx context.Context, site *store.Site) *store.Certificate {
 	if site.CertificateID != nil {
 		if c, err := s.db.GetCertificate(ctx, *site.CertificateID); err == nil && certUsable(c) && acme.CertCovers(c.Names, site.Domain) {
@@ -931,7 +933,7 @@ func (s *Server) certForSite(ctx context.Context, site *store.Site) *store.Certi
 		if r == 0 || !certUsable(c) || (best != nil && (r > bestRank || (r == bestRank && !c.NotAfter.After(*best.NotAfter)))) {
 			continue
 		}
-		if r > 1 && !s.certOwnerFits(ctx, c, site) {
+		if !s.certOwnerFits(ctx, c, site) {
 			continue
 		}
 		best, bestRank = c, r
@@ -1977,6 +1979,12 @@ func (s *Server) orderSiteCertificate(ctx context.Context, jc *jobs.Context, sit
 	c := existing
 	if c == nil {
 		c = &store.Certificate{Name: site.Domain, AutoRenew: true}
+	} else if !s.certOwnerFits(ctx, c, site) {
+		// Left from another account's site of this name. The record becomes
+		// this account's with the order; the certificate it holds, whose key
+		// is in the other account's hands, and that account's DNS provider
+		// do not come with it.
+		c.CertPath, c.KeyPath, c.ChainPath, c.NotBefore, c.NotAfter, c.DNSProvider = "", "", "", nil, nil, ""
 	}
 	// An existing record keeps its key type (recordKeyType): the order
 	// moves it up to the minimum, an RSA one staying RSA.
@@ -2000,10 +2008,10 @@ func (s *Server) orderSiteCertificate(ctx context.Context, jc *jobs.Context, sit
 }
 
 // reapplySitesForCert re-applies every auto-SSL site covered by a freshly
-// issued or imported certificate. A site it names (by its domain or an
-// alias) takes it, as before; a site only its wildcard covers takes it when
-// the site has no valid certificate of its own — one for its very name stays
-// — and the certificate may serve it (certOwnerFits).
+// issued or imported certificate that may serve it (certOwnerFits). A site it
+// names (by its domain or an alias) takes it; a site only its wildcard covers
+// takes it when the site has no valid certificate of its own — one for its
+// very name stays. A site that is on the certificate already keeps it.
 func (s *Server) reapplySitesForCert(ctx context.Context, logf func(string, ...any), c *store.Certificate) {
 	sites, err := s.db.ListSites(ctx, 0)
 	if err != nil {
@@ -2045,12 +2053,8 @@ func (s *Server) reapplySitesForCert(ctx context.Context, logf func(string, ...a
 
 // certTakes says whether a site moves to certificate c (reapplySitesForCert).
 func (s *Server) certTakes(ctx context.Context, c *store.Certificate, site *store.Site) bool {
-	for _, n := range append([]string{site.Domain}, site.Aliases...) {
-		if containsName(c.Names, n) {
-			return true
-		}
-	}
-	if !acme.CertCovers(c.Names, site.Domain) {
+	named := slices.ContainsFunc(append([]string{site.Domain}, site.Aliases...), func(n string) bool { return containsName(c.Names, n) })
+	if !named && !acme.CertCovers(c.Names, site.Domain) {
 		return false
 	}
 	if site.CertificateID != nil && *site.CertificateID == c.ID {
@@ -2058,6 +2062,9 @@ func (s *Server) certTakes(ctx context.Context, c *store.Certificate, site *stor
 	}
 	if !s.certOwnerFits(ctx, c, site) {
 		return false
+	}
+	if named {
+		return true
 	}
 	cur := s.certForSite(ctx, site)
 	// None yet, this one already, or another wildcard that runs out sooner.
