@@ -79,7 +79,7 @@ func TestSelfSignedMailCertificateIsLabelledOnEL(t *testing.T) {
 	// The start of the API after the upgrade: once.
 	f.agent.Reset()
 	f.s.refreshSELinuxMailTLS(f.ctx)
-	if v, _ := f.db.GetSetting(f.ctx, settingSELinuxMailTLS); v != "1" {
+	if v, _ := f.db.GetSetting(f.ctx, settingSELinuxMailTLS); v != selinuxMailTLSDone {
 		t.Fatalf("flag %q", v)
 	}
 	if got := mailTLSLabelCalls(f); !slices.Equal(got, []string{"fcontext", "restorecon"}) {
@@ -120,5 +120,83 @@ func TestSelfSignedMailCertificateNoLabelsOffEL(t *testing.T) {
 		if tool.Name == "semanage" || tool.Name == "restorecon" || strings.Contains(strings.Join(tool.Args, " "), "tls.crt") {
 			t.Fatalf("on Debian: %s %v", tool.Name, tool.Args)
 		}
+	}
+}
+
+// certStoreLabelCalls are the agent's semanage and restorecon calls on the
+// certificate store, in order.
+func certStoreLabelCalls(f *siteFixture) []string {
+	certs := filepath.Join(f.s.cfg.DataDir, "certs")
+	var out []string
+	for _, tool := range f.agent.Tools() {
+		switch {
+		case tool.Name == "semanage" && slices.Equal(tool.Args, []string{"fcontext", "-a", "-t", "cert_t", certs + "(/.*)?"}):
+			out = append(out, "fcontext")
+		case tool.Name == "restorecon" && slices.Equal(tool.Args, []string{"-RF", certs}):
+			out = append(out, "restorecon")
+		}
+	}
+	return out
+}
+
+// A mail server installed before the first certificate: the store is made
+// and labelled by the install, so that what is ordered later inherits
+// cert_t. A host an older panel set up gets it once at the next start, also
+// one that has the self-signed pair's label already.
+func TestCertificateStoreIsLabelledBeforeTheFirstCertificate(t *testing.T) {
+	old := fixtureOSRelease
+	fixtureOSRelease = "ID=almalinux\nID_LIKE=\"rhel centos fedora\"\nVERSION_ID=9.6\n"
+	defer func() { fixtureOSRelease = old }()
+
+	f := newSiteFixture(t)
+	f.s.SetPortProbe(func(int, bool) (bool, string) { return true, "220 mx.example.com ESMTP" })
+	certs := filepath.Join(f.s.cfg.DataDir, "certs")
+	if err := os.RemoveAll(certs); err != nil {
+		t.Fatal(err)
+	}
+	there := false
+	f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
+		if req.Name == "restorecon" && slices.Equal(req.Args, []string{"-RF", certs}) {
+			_, err := os.Stat(certs)
+			there = err == nil
+		}
+		return nil
+	}
+	var out struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodPost, "/mail/install", map[string]any{"hostname": "mx.example.com"}, http.StatusAccepted, &out)
+	if job := f.waitJob(out.JobID); job.Status != store.JobDone {
+		t.Fatalf("mail install: %s %s", job.Status, job.Error)
+	}
+	if got := certStoreLabelCalls(f); !slices.Equal(got, []string{"fcontext", "restorecon"}) || !there {
+		t.Fatalf("the install: %v, the store there to label: %v", got, there)
+	}
+
+	// Set up by an older panel, the self-signed pair labelled ("1").
+	if err := f.db.SetSetting(f.ctx, settingSELinuxMailTLS, "1"); err != nil {
+		t.Fatal(err)
+	}
+	fail := true
+	f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
+		if fail && req.Name == "restorecon" && slices.Contains(req.Args, certs) {
+			return &agent.ToolResponse{ExitCode: 1, Output: "restorecon: Operation not permitted"}
+		}
+		return nil
+	}
+	f.s.refreshSELinuxMailTLS(f.ctx)
+	if v, _ := f.db.GetSetting(f.ctx, settingSELinuxMailTLS); v != "1" {
+		t.Fatalf("the label failed, but the flag is %q", v)
+	}
+	fail = false
+	f.agent.Reset()
+	f.s.refreshSELinuxMailTLS(f.ctx)
+	if got := certStoreLabelCalls(f); !slices.Equal(got, []string{"fcontext", "restorecon"}) {
+		t.Fatalf("the first start: %v", got)
+	}
+	f.agent.Reset()
+	f.s.refreshSELinuxMailTLS(f.ctx)
+	if got := certStoreLabelCalls(f); len(got) != 0 {
+		t.Fatalf("the next start: %v", got)
 	}
 }

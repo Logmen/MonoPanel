@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -773,18 +774,37 @@ func (s *Server) selinuxMailPolicy(ctx context.Context, jc *jobs.Context) error 
 	if _, err := s.agent.Pkg(ctx, "install", "policycoreutils-python-utils"); err != nil {
 		return fmt.Errorf("install semanage: %w", err)
 	}
-	certs := filepath.Join(s.cfg.DataDir, "certs")
-	if err := s.selinuxFileContext(ctx, certs+"(/.*)?", "cert_t"); err != nil {
+	if err := s.selinuxMailCerts(ctx); err != nil {
 		return err
 	}
-	if _, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "restorecon", Args: []string{"-RF", certs}}); err != nil {
-		return fmt.Errorf("restorecon: %w", err)
-	}
-	jc.Logf("selinux: %s is labelled cert_t so that postfix reads the certificate", certs)
+	jc.Logf("selinux: %s is labelled cert_t so that postfix reads the certificate", filepath.Join(s.cfg.DataDir, "certs"))
 	if err := s.selinuxMailTLS(ctx); err != nil {
 		return err
 	}
 	jc.Logf("selinux: the self-signed pair %s is labelled cert_t", filepath.Join(s.cfg.DataDir, "mail", "tls.{crt,key}"))
+	return nil
+}
+
+// selinuxMailCerts adds the file context of the certificate store and labels
+// it. The store is made here if there is none yet: a mail server installed
+// before the first certificate had nothing to label, and the order that made
+// the directory later gave it var_lib_t — smtpd could not read the
+// certificate, and 25, 465 and 587 had no TLS.
+func (s *Server) selinuxMailCerts(ctx context.Context) error {
+	certs := filepath.Join(s.cfg.DataDir, "certs")
+	if err := os.MkdirAll(certs, 0o755); err != nil {
+		return err
+	}
+	if err := s.selinuxFileContext(ctx, certs+"(/.*)?", "cert_t"); err != nil {
+		return err
+	}
+	res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "restorecon", Args: []string{"-RF", certs}})
+	if err != nil {
+		return fmt.Errorf("restorecon: %w", err)
+	}
+	if res.ExitCode != 0 {
+		return fmt.Errorf("restorecon: %s", strings.TrimSpace(res.Output))
+	}
 	return nil
 }
 
@@ -832,24 +852,29 @@ func (s *Server) relabelMailTLS(ctx context.Context) {
 }
 
 // settingSELinuxMailTLS records that a host whose mail server an older
-// panel set up has the file context of the self-signed pair.
-const settingSELinuxMailTLS = "selinux.mail_tls"
+// panel set up has the file contexts of the mail server's certificates;
+// selinuxMailTLSDone is its value ("1": the self-signed pair alone).
+const (
+	settingSELinuxMailTLS = "selinux.mail_tls"
+	selinuxMailTLSDone    = "2"
+)
 
 // refreshSELinuxMailTLS gives, once, an EL host whose mail server an older
-// panel installed the file context of the self-signed pair and labels it
-// (selinuxMailTLS): a fresh install does it in selinuxMailPolicy. A failure
-// leaves the flag unset, and the next start tries again.
+// panel installed the file contexts of the self-signed pair (selinuxMailTLS)
+// and of the certificate store (selinuxMailCerts), and labels both: a fresh
+// install does it in selinuxMailPolicy. A failure leaves the flag as it was,
+// and the next start tries again.
 func (s *Server) refreshSELinuxMailTLS(ctx context.Context) {
 	if s.profile.MAC() != "selinux" || !s.loadMailConfig(ctx).Installed {
 		return
 	}
-	if v, _ := s.db.GetSetting(ctx, settingSELinuxMailTLS); v != "" {
+	if v, _ := s.db.GetSetting(ctx, settingSELinuxMailTLS); v == selinuxMailTLSDone {
 		return
 	}
-	if err := s.selinuxMailTLS(ctx); err != nil {
-		s.log.Warn("selinux: the mail server's self-signed certificate is not labelled cert_t yet; the next start tries again", "err", err)
+	if err := errors.Join(s.selinuxMailTLS(ctx), s.selinuxMailCerts(ctx)); err != nil {
+		s.log.Warn("selinux: the mail server's certificates are not labelled cert_t yet; the next start tries again", "err", err)
 		return
 	}
-	s.db.SetSetting(ctx, settingSELinuxMailTLS, "1") //nolint:errcheck // retried at the next start
-	s.log.Info("selinux: the mail server's self-signed certificate is labelled cert_t (smtpd reads it)")
+	s.db.SetSetting(ctx, settingSELinuxMailTLS, selinuxMailTLSDone) //nolint:errcheck // retried at the next start
+	s.log.Info("selinux: the mail server's certificates are labelled cert_t (smtpd reads them)")
 }

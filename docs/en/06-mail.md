@@ -190,7 +190,7 @@ An account does not send mail as another account's domain. Postfix asks the pane
   - postfix 3.5 in EL 9 knows neither `compatibility_level = 3.6` nor `>=TLSv1.2` — it gets `2` and an exclusion list;
   - postfix in EL 10 is built without Berkeley DB — the maps and the TLS session caches are `lmdb:` there instead of `hash:` and `btree:` (the panel asks `postconf -m`);
   - opendkim listens on `127.0.0.1:8891` rather than a unix socket: the EL 10 policy has no domain for it and smtpd is kept away from its socket, but not from the port;
-  - the panel's certificate directory is labelled `cert_t`, otherwise smtpd cannot read the certificate and STARTTLS answers "TLS not available";
+  - the panel's certificate directory is labelled `cert_t`, otherwise smtpd cannot read the certificate and STARTTLS answers "TLS not available". The mail install makes the directory and labels it even while the panel has no certificate yet; where an earlier version installed mail before the first certificate, the panel's first start after the upgrade corrects the label;
   - the mail server's self-signed pair (`<data_dir>/mail/tls.crt` and `tls.key`, §5) is `cert_t` as well, those two files alone: while the mail server's name has no certificate, STARTTLS on 587 works and the webmail sends mail. A host whose mail server an earlier version installed gets the label at the panel's first start after the upgrade;
   - the webmail port (`--port`) is labelled `http_port_t` and opened in firewalld.
 - **Anti-spam** — only postfix's own tools: HELO/sender checks, connection limits and optional RBLs. There is no full content filter (rspamd) yet; incoming messages go through DKIM verification, but nothing is rejected based on its result.
