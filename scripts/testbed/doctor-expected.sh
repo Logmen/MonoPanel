@@ -37,6 +37,13 @@ expect 'el[0-9]+uek' 'restic sandbox' '^no Landlock' "UEK boots without landlock
 # postfix brings sendmail, and the same warning is a failure.
 expect ' mail=none$' 'sendmail' '^PHP sites send mail through /usr/sbin/sendmail, which is not there' "no mail server on this VM (mp mail install brings postfix and its sendmail): PHP's mail() has nothing to hand mail to"
 
+# Up to 0.9.16 every PHP branch came with APCu switched on, and its cache is
+# common to all accounts of the branch. A new branch no longer gets it, but an
+# upgrade does not switch it off where it is on: a site may rely on it. The
+# doctor names it once sites of two accounts are on the branch, as the checks'
+# are. Only after an upgrade: on a fresh deploy the same line is a failure.
+expect ' upgrade ' 'php shared cache' ': PHP [0-9.]+ apcu, [0-9]+ accounts' "APCu came switched on with the PHP branches of 0.9.16 and an upgrade leaves it (mp php ext disable <version> apcu)"
+
 # No rule for a certificate that a migration from a foreign source brings
 # along and that nears its end ("certificate wp.fastpanel… expires …" on the
 # FASTPANEL target): it is the source's Let's Encrypt certificate, issued
