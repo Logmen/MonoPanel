@@ -19,21 +19,26 @@ const (
 	// settingFail2banTrusted is the JSON list of addresses fail2ban never bans.
 	settingFail2banTrusted = "fail2ban.trusted"
 	fail2banJailPath       = "/etc/fail2ban/jail.d/monopanel.local"
-	fail2banFilterPath     = "/etc/fail2ban/filter.d/monopanel.conf"
+	fail2banFilterDir      = "/etc/fail2ban/filter.d"
 	fail2banService        = "fail2ban.service"
 )
+
+// fail2banFilters are the filters the panel ships; the ones for mail include
+// the distribution's.
+var fail2banFilters = []string{"monopanel", "monopanel-dovecot", "monopanel-postfix"}
 
 // fail2banPackages is what to install and the package whose version says
 // fail2ban is there. On EL the fail2ban meta package also brings
 // fail2ban-sendmail, which needs some /usr/sbin/sendmail — dnf picks exim on a
 // host without postfix — and fail2ban-firewalld with firewalld itself. The
 // panel bans through nftables and sends no mail, so the server alone is
-// installed there.
+// installed there. nftables is named: fail2ban only recommends it, and without
+// nft its jails count, report bans and close no port.
 func (s *Server) fail2banPackages() (install []string, version string) {
 	if s.profile.Family() == osprofile.FamilyDebian {
-		return []string{"fail2ban", "python3-systemd"}, "fail2ban"
+		return []string{"fail2ban", "python3-systemd", "nftables"}, "fail2ban"
 	}
-	return []string{"fail2ban-server", "python3-systemd"}, "fail2ban-server"
+	return []string{"fail2ban-server", "python3-systemd", "nftables"}, "fail2ban-server"
 }
 
 // fail2banTrusted lists the addresses in ignoreip besides loopback.
@@ -145,48 +150,86 @@ func (s *Server) fail2banLists(ctx context.Context, files []string) bool {
 	return false
 }
 
-// applyFail2ban writes the jails from the panel's state: the sites' logs and
-// the trusted addresses. fail2ban is restarted only when the file changed
-// (restart forces it: the package has just been installed, or fail2ban is
-// down — refreshFail2ban).
+// applyFail2ban writes the jails from the panel's state: the sites' logs, the
+// mail server and the trusted addresses. fail2ban is restarted only when a
+// file changed (restart forces it: the package has just been installed, or
+// fail2ban is down — refreshFail2ban).
 func (s *Server) applyFail2ban(ctx context.Context, restart bool) error {
 	nginx := false
 	if q, err := s.agent.Pkg(ctx, "query", "nginx"); err == nil {
 		_, nginx = q.Installed["nginx"]
 	}
+	mail, postfixUID := s.fail2banMail(ctx)
+	own := s.ownAddresses()
 	access, errs := s.fail2banSiteLogs(ctx)
 	jail, err := s.render.Render("fail2ban/jail.local.tmpl", render.Fail2ban{
 		BanTime: "1h", FindTime: "10m", MaxRetry: 5, PanelPort: strconv.Itoa(s.panelPort()), Nginx: nginx,
-		IgnoreIPs: s.fail2banTrusted(ctx), AccessLogs: access, ErrorLogs: errs,
+		IgnoreIPs: s.fail2banTrusted(ctx), OwnAddresses: own, AccessLogs: access, ErrorLogs: errs, Mail: mail, PostfixUID: postfixUID,
 	})
 	if err != nil {
 		return err
 	}
-	filter, _, err := s.render.Source("fail2ban/filter-monopanel.conf")
-	if err != nil {
-		return err
+	files := []agent.FileSpec{{Path: fail2banJailPath, Content: jail, Mode: 0o600}}
+	for _, name := range fail2banFilters {
+		filter, _, err := s.render.Source("fail2ban/filter-" + name + ".conf")
+		if err != nil {
+			return err
+		}
+		files = append(files, agent.FileSpec{Path: path.Join(fail2banFilterDir, name+".conf"), Content: string(filter), Mode: 0o644})
 	}
-	req := &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{
-		{Path: fail2banJailPath, Content: jail, Mode: 0o600},
-		{Path: fail2banFilterPath, Content: string(filter), Mode: 0o644},
+	req := &agent.ApplyConfigSetRequest{
+		Files: files,
 		// A restart, not a reload: the unit reloads through fail2ban-client,
 		// which SELinux confines to its own domain (fail2ban_client_t) — it
 		// cannot look into the accounts' directories, finds no site logs and
 		// drops them from the jails without a word. The server reads the
 		// configuration itself at start and may. Bans survive the restart:
 		// fail2ban keeps them in its database.
-	}, Validate: [][]string{{"/usr/bin/fail2ban-client", "-t"}}, Restart: []string{fail2banService}, Force: restart, Origin: "fail2ban"}
-	_, err = s.agent.ApplyConfigSet(ctx, req)
+		Validate: [][]string{{"/usr/bin/fail2ban-client", "-t"}}, Restart: []string{fail2banService}, Force: restart, Origin: "fail2ban"}
+	if _, err = s.agent.ApplyConfigSet(ctx, req); err == nil {
+		s.fail2banOwn.Store(&own)
+	}
 	return err
 }
 
-// refreshFail2ban brings the jails up to date after the sites changed, and at
-// startup on a host that got its jails from an older panel. Without fail2ban
-// it does nothing. A fail2ban that should run and does not — enabled, but
-// stopped or failed: a restart systemd refused for the start limit (every
-// new site restarts it, and an import creates them back to back), a crash —
-// is restarted, once a refresh, even when the jails stay as they are: the
-// agent restarts it only for jails that changed, and so nothing else would.
+// followFail2banAddrs writes the jails again once the host's addresses are
+// others than those they leave out: after a boot an IPv6 address comes from
+// the router when the start-up refresh has written them already, and an
+// address can be added to a server that runs. It looks at the end of that
+// refresh and once an hour.
+func (s *Server) followFail2banAddrs(ctx context.Context) {
+	if own := s.fail2banOwn.Load(); own != nil && !sameAddrs(*own, s.ownAddresses()) {
+		s.refreshFail2ban(ctx)
+	}
+}
+
+// fail2banMail tells whether the panel's mail server is installed, whose
+// sign-ins get jails of their own, and the uid postfix logs as (0: no such
+// user, and no jail for it). Mail the panel did not install stays the
+// administrator's to watch: the jails are left out then, not turned off, or
+// one of the same name in jail.local would be.
+func (s *Server) fail2banMail(ctx context.Context) (mail bool, postfixUID int) {
+	if !s.loadMailConfig(ctx).Installed {
+		return false, 0
+	}
+	u, err := lookupSystemUser("postfix")
+	if err == nil {
+		postfixUID, err = strconv.Atoi(u.Uid)
+	}
+	if err != nil {
+		s.log.Warn("fail2ban: no jail for the sign-ins postfix refuses: its user is not to be found", "err", err)
+		return true, 0
+	}
+	return true, postfixUID
+}
+
+// refreshFail2ban brings the jails up to date after the sites or the mail
+// server changed, and at startup on a host that got its jails from an older
+// panel. Without fail2ban it does nothing. A fail2ban that should run and does
+// not — enabled, but stopped or failed: a restart systemd refused for the start
+// limit (every new site restarts it, and an import creates them back to back),
+// a crash — is restarted, once a refresh, even when the jails stay as they are:
+// the agent restarts it only for jails that changed, and so nothing else would.
 func (s *Server) refreshFail2ban(ctx context.Context) {
 	if v, _ := s.db.GetSetting(ctx, settingFail2ban); v != "installed" {
 		return
@@ -198,6 +241,24 @@ func (s *Server) refreshFail2ban(ctx context.Context) {
 	}
 	if err := s.applyFail2ban(ctx, restart); err != nil {
 		s.log.Warn("fail2ban jails", "err", err)
+	}
+}
+
+// ensureFail2banNft installs nft on a Debian host an older panel put fail2ban
+// on without it (fail2banPackages). A ban calls it by name, so fail2ban needs
+// no restart. It runs once a start: an apt that fails is not tried again with
+// every site. A fail2ban the administrator took away, which the setting does
+// not know, leaves the host's packages alone.
+func (s *Server) ensureFail2banNft(ctx context.Context) {
+	if v, _ := s.db.GetSetting(ctx, settingFail2ban); v != "installed" {
+		return
+	}
+	_, pkg := s.fail2banPackages()
+	if q, err := s.agent.Pkg(ctx, "query", pkg); err != nil || q.Installed[pkg] == "" {
+		return
+	}
+	if err := s.ensurePackages(ctx, nil, "nftables"); err != nil {
+		s.log.Warn("fail2ban cannot ban anyone: the nftables package is not there and did not install", "err", err)
 	}
 }
 

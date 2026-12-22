@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"log/slog"
 	"net"
@@ -62,6 +63,9 @@ type Server struct {
 	// and postfix may talk to the milter.
 	TrustPeers bool
 
+	// counts are what the accounts sent within their hour (limit.go).
+	counts counts
+
 	addrMu  sync.Mutex
 	addrs   []netip.Addr
 	addrsAt time.Time
@@ -100,8 +104,8 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	})
 	ms := milter.NewServer(
 		milter.WithMilter(func() milter.Milter { return &session{srv: s} }),
-		milter.WithProtocols(milter.OptNoHelo|milter.OptNoRcptTo|milter.OptNoData|milter.OptNoBody|milter.OptNoUnknown|
-			milter.OptNoConnReply|milter.OptNoHeaderReply),
+		milter.WithProtocols(milter.OptNoHelo|milter.OptNoData|milter.OptNoBody|milter.OptNoUnknown|
+			milter.OptNoConnReply|milter.OptNoRcptReply|milter.OptNoHeaderReply),
 		milter.WithActions(0),
 		milter.WithMacroRequest(milter.StageConnect, []milter.MacroName{milter.MacroMTAFQDN, milter.MacroDaemonName, milter.MacroDaemonAddr, milter.MacroDaemonPort}),
 		milter.WithMacroRequest(milter.StageMail, []milter.MacroName{milter.MacroAuthAuthen}),
@@ -158,6 +162,9 @@ func (s *Server) defaults() {
 	}
 	if s.Idle <= 0 {
 		s.Idle = DefaultIdle
+	}
+	if s.counts.now == nil {
+		s.counts.now = time.Now
 	}
 }
 
@@ -365,6 +372,8 @@ type session struct {
 	null         bool
 	auth         string
 	id           *Identity
+	recipients   int
+	mark         maphash.Hash
 	queue        string
 	headers      int
 	pickupUID    int
@@ -414,6 +423,8 @@ func (s *session) Connect(host string, family string, port uint16, addr string, 
 func (s *session) resetMessage() {
 	s.ix, s.checksOK, s.envelope, s.null, s.auth, s.id, s.queue = nil, false, "", false, "", nil, ""
 	s.headers, s.pickupUID, s.pickupSeen, s.sieve, s.redirectFrom = 0, 0, false, false, ""
+	s.recipients = 0
+	s.mark.SetSeed(markSeed)
 	s.autoSeen, s.autoValue, s.fromHeaders, s.from, s.fromSeen, s.fromBad = false, "", 0, nil, nil, false
 }
 
@@ -428,6 +439,7 @@ func (s *session) MailFrom(from string, _ string, m milter.Modifier) (*milter.Re
 	}
 	s.ix, s.checksOK = s.srv.Loader.Current()
 	if s.pickup {
+		s.markText(s.envelope)
 		return milter.RespContinue, nil
 	}
 	id := s.smtpIdentity()
@@ -435,9 +447,20 @@ func (s *session) MailFrom(from string, _ string, m milter.Modifier) (*milter.Re
 	return s.decide(id, s.envelopeAddress(), nil, true)
 }
 
+// RcptTo counts the recipients postfix takes: those of an SMTP session as
+// it accepts them, those of a local submission before its first header.
+func (s *session) RcptTo(to string, _ string, _ milter.Modifier) (*milter.Response, error) {
+	s.recipients++
+	if s.pickup {
+		s.markText(to)
+	}
+	return milter.RespContinue, nil
+}
+
 func (s *session) Header(name, value string, _ milter.Modifier) (*milter.Response, error) {
 	s.headers++
 	if s.pickup {
+		s.markHeader(name, value)
 		switch {
 		case s.headers == 1:
 			s.pickupUID, s.pickupSeen = pickupHeader(name, value, s.host)
@@ -493,10 +516,17 @@ func (s *session) Headers(m milter.Modifier) (*milter.Response, error) {
 		}
 		return s.decide(*s.id, nil, s.from, !s.fromBad)
 	}
-	return s.decide(s.pickupIdentity(), s.envelopeAddress(), s.from, !s.fromBad)
+	id := s.pickupIdentity()
+	s.id = &id
+	return s.decide(id, s.envelopeAddress(), s.from, !s.fromBad)
 }
 
+// EndOfMessage lets a message go that the policy found nothing against, as
+// long as its sender stays within the hour's limit.
 func (s *session) EndOfMessage(milter.Modifier) (*milter.Response, error) {
+	if r, err := s.overLimit(); r != nil || err != nil {
+		return r, err
+	}
 	return milter.RespAccept, nil
 }
 
@@ -582,12 +612,12 @@ func (s *session) pickupIdentity() Identity {
 	switch {
 	case s.redirectFrom != "":
 		if login := s.ix.AddressAccount(s.redirectFrom); login != "" {
-			return Identity{Kind: KindAccount, Login: login, Delivery: true, Via: "sieve redirect of " + s.redirectFrom}
+			return Identity{Kind: KindAccount, Login: login, Delivery: true, Sieve: true, Via: "sieve redirect of " + s.redirectFrom}
 		}
-		return Identity{Kind: KindNobody, Login: id.Login, Via: "sieve redirect of " + s.redirectFrom + ", no account's address"}
+		return Identity{Kind: KindNobody, Login: id.Login, Sieve: true, Via: "sieve redirect of " + s.redirectFrom + ", no account's address"}
 	case strings.HasPrefix(s.autoValue, "auto-replied") && !s.null:
 		if login := s.ix.AddressAccount(s.envelope); login != "" {
-			return Identity{Kind: KindAccount, Login: login, Via: "sieve auto-reply of " + s.envelope}
+			return Identity{Kind: KindAccount, Login: login, Sieve: true, Via: "sieve auto-reply of " + s.envelope}
 		}
 	}
 	return id

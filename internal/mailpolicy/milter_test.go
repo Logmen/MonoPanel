@@ -96,6 +96,8 @@ type message struct {
 	auth    string
 	from    string
 	headers [][2]string
+	// rcpts is the number of its recipients, 0 for one.
+	rcpts int
 }
 
 // outcome is how the milter answered: "mail" or "eoh" with the reply of a
@@ -157,7 +159,9 @@ func (ts *testServer) session(t *testing.T, c conn, msgs ...message) []outcome {
 			out = append(out, outcome{stage: "mail", reply: a.SMTPReply})
 			continue
 		}
-		must(s.Rcpt("someone@example.org", ""))
+		for n := range max(m.rcpts, 1) {
+			must(s.Rcpt(fmt.Sprintf("someone%d@example.org", n), ""))
+		}
 		must(s.DataStart())
 		for _, h := range m.headers {
 			must(s.HeaderField(h[0], h[1], nil))
@@ -171,6 +175,10 @@ func (ts *testServer) session(t *testing.T, c conn, msgs ...message) []outcome {
 		_, a, err = s.End()
 		if err != nil {
 			t.Fatal(err)
+		}
+		if a.Type != milter.ActionAccept {
+			out = append(out, outcome{stage: "eom", reply: a.SMTPReply})
+			continue
 		}
 		out = append(out, outcome{stage: "eom", reply: a.String()})
 	}

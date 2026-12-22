@@ -395,6 +395,7 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// The sites whose files an older version rendered differently: after
 	// the moves above, which apply what they move themselves.
 	step(s.refreshSiteConfigs)
+	step(s.ensureFail2banNft)
 	step(s.refreshFail2ban)
 	// The table file the next boot loads, where 0.9.13 left one nft refuses.
 	step(s.refreshFirewallBootFile)
@@ -438,6 +439,8 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// After it, once IPv6 came back at this start: opendkim's trusted hosts
 	// wait for the host's IPv6 addresses from router advertisements.
 	step(s.followIPv6Addrs)
+	// And the jails, with any address that came since they were written.
+	step(s.followFail2banAddrs)
 	switch {
 	case skipped:
 		s.log.Info("start-up refresh stopped with the API; the steps it did not reach run at the next start")
@@ -471,6 +474,8 @@ func (s *Server) retryMoves(ctx context.Context) {
 	// plugin was not put in place.
 	s.closeMailTables(ctx)
 	s.webmailTellsVisitorsApart(ctx)
+	// The jails follow the host's addresses.
+	s.followFail2banAddrs(ctx)
 	// A branch whose run of the package manager went on after the start.
 	s.settleKeptFPM(ctx)
 }

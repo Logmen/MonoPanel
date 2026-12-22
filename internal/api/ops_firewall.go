@@ -876,7 +876,8 @@ func (s *Server) fail2banComponent(ctx context.Context) apitypes.StackComponent 
 	return c
 }
 
-// installFail2ban installs fail2ban with jails for sshd, nginx and the panel.
+// installFail2ban installs fail2ban with jails for sshd, nginx, mail and the
+// panel.
 func (s *Server) installFail2ban(ctx context.Context, jc *jobs.Context) error {
 	jc.Progress(10, "installing fail2ban")
 	pkgs, _ := s.fail2banPackages()
@@ -906,7 +907,8 @@ func (s *Server) installFail2ban(ctx context.Context, jc *jobs.Context) error {
 	if err != nil {
 		return err
 	}
-	jc.Logf("fail2ban.service: %s (%s); jails: sshd, monopanel, nginx=%v", st.Status.ActiveState, st.Status.SubState, nginx)
+	mail, _ := s.fail2banMail(ctx)
+	jc.Logf("fail2ban.service: %s (%s); jails: sshd, monopanel, nginx=%v, mail=%v", st.Status.ActiveState, st.Status.SubState, nginx, mail)
 	if st.Status.ActiveState != "active" {
 		return fmt.Errorf("fail2ban is %s after install", st.Status.ActiveState)
 	}

@@ -282,6 +282,7 @@ mp firewall rm <id> | ban <ip> | unban <ip> | trust <ip|cidr> | untrust <ip|cidr
 mp mail install [--hostname …] [--no-pop3] [--listen public|local] | status | apply   # details in 06-mail.md
 mp mail settings [--hostname …] [--max-size MB] [--pop3 true|false] [--port25 true|false] [--dkim true|false]   # --dkim true after an install without DKIM: then mp mail install again (06 §12)
                  [--rbl …] [--webmail-port 2096] [--listen public|local]   # without flags: show the settings, nothing is sent
+                 [--send-limit N]    # after 0.9.16: recipients an hour per account, 0 — no limit (06 §12)
                                      # --listen local: 127.0.0.1 and ::1 only, when every domain is send-only (06 §8)
 mp mail domain list | add <domain> --user <login> [--send-only] [--lenient] [--no-dkim] | dkim <domain> | dns <domain> | rm <domain>
 mp mail domain set <domain> [--active true|false] [--send-only true|false] [--lenient true|false]

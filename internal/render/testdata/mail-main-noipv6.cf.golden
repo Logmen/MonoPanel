@@ -104,3 +104,11 @@ non_smtpd_milters = { unix:/var/spool/postfix/private/monopanel-mailpolicy, defa
 # may send through sendmail is not changed by it.
 authorized_mailq_users = root
 authorized_flush_users = root
+
+# Sign-ins one address may try a minute on the submission ports, right and
+# wrong ones alike: an office behind one address sends far less, a program
+# that guesses passwords is cut short also where fail2ban is not installed.
+# The host's own addresses, from which its sites sign in, are left out of
+# this and of the other limits per client.
+smtpd_client_auth_rate_limit = 60
+smtpd_client_event_limit_exceptions = $mynetworks

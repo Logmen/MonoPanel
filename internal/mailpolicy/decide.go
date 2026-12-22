@@ -39,6 +39,9 @@ type Identity struct {
 	// notification), or relaying a redirect of an account's script:
 	// postmaster@ and mailer-daemon@ the host name are its.
 	Delivery bool
+	// Sieve: an account's sieve script sent it, a redirect or a vacation
+	// reply (sender.sieve).
+	Sieve bool
 	// Via says how the identity was found, for the log.
 	Via string
 }

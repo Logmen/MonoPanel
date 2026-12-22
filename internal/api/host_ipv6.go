@@ -342,10 +342,11 @@ func (s *Server) followIPv6Site(ctx context.Context, site *store.Site, on bool) 
 // as they are — the panel's firewall and firewalld open the same ones with
 // IPv6 or without —, so neither is touched: the way of a switch of listen
 // (mailListenCatchUp) would open again in firewalld every mail port an
-// administrator closed there. IPv6 back, opendkim's trusted hosts were
-// rendered from the host's IPv6 addresses of now, which may not have all
-// come yet: the start-up refresh's last step waits for back, the addresses
-// the sites listen on again (followIPv6Addrs).
+// administrator closed there. IPv6 back, opendkim's trusted hosts and the
+// addresses postfix's limits leave out were rendered from the host's IPv6
+// addresses of now, which may not have all come yet: the start-up refresh
+// waits at its end for back, the addresses the sites listen on again
+// (followIPv6Addrs).
 func (s *Server) followIPv6Mail(ctx context.Context, on bool, back []string) error {
 	c := s.loadMailConfig(ctx)
 	if !c.Installed {
@@ -361,7 +362,7 @@ func (s *Server) followIPv6Mail(ctx context.Context, on bool, back []string) err
 			return fmt.Errorf("%s did not start again on its configuration for the change: %w", unit, err)
 		}
 	}
-	if on && c.DKIM {
+	if on {
 		s.ipv6Addrs = &ipv6AddrsWanted{rendered: rendered, want: back, since: time.Now()}
 	}
 	return nil
@@ -386,14 +387,15 @@ type ipv6AddrsWanted struct {
 // (followIPv6Mail). opendkim signs the mail of the host's own addresses
 // (TrustedHosts, mailMaps), and the follow rendered them right after boot,
 // where an address from router advertisements is not there yet: mail the
-// host sent from it would go unsigned until the mail changed again. So the
-// step waits — ipv6AddrsWait from the follow at most — for the sites' IPv6
-// addresses, or for any global one where no site has any, and renders the
-// mail again once the host's addresses differ from those rendered: the file
-// that changed is written, and opendkim starts again on it. An address is
-// trusted only once the host has it: one that never comes, or went to
-// another host since, is no client whose mail this server signs. It is the
-// last step: the rest of the refresh does not wait for the router.
+// host sent from it would go unsigned until the mail changed again, and
+// postfix's limits per client would count the host itself. So the step waits
+// — ipv6AddrsWait from the follow at most — for the sites' IPv6 addresses, or
+// for any global one where no site has any, and renders the mail again once
+// the host's addresses differ from those rendered: the files that changed are
+// written, and opendkim starts again on its own. An address is trusted only
+// once the host has it: one that never comes, or went to another host since,
+// is no client whose mail this server signs. The rest of the refresh does not
+// wait for the router.
 func (s *Server) followIPv6Addrs(ctx context.Context) {
 	w := s.ipv6Addrs
 	s.ipv6Addrs = nil
@@ -407,10 +409,10 @@ func (s *Server) followIPv6Addrs(ctx context.Context) {
 			if sameAddrs(have, w.rendered) {
 				return
 			}
-			s.log.Info("IPv6 is back: opendkim's trusted hosts take the host's IPv6 addresses that came after the panel's start", "addresses", strings.Join(have, ", "))
+			s.log.Info("IPv6 is back: the mail server takes the host's IPv6 addresses that came after the panel's start for its own", "addresses", strings.Join(have, ", "))
 			logf := func(format string, args ...any) { s.log.Info("IPv6 addresses: mail: " + fmt.Sprintf(format, args...)) }
 			if err := s.applyMail(ctx, logf); err != nil && ctx.Err() == nil {
-				s.log.Warn("IPv6 addresses: opendkim's trusted hosts did not take them; mp mail apply does", "err", err)
+				s.log.Warn("IPv6 addresses: the mail server did not take them for its own; mp mail apply does", "err", err)
 			}
 			return
 		}

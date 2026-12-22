@@ -81,9 +81,10 @@ func TestIPv6UsableReadsTheKernelAndEveryInterface(t *testing.T) {
 // suspended one on 2001:db8::11 — whose stub listens on IPv4 alone.
 func ipv6Host(t *testing.T) *siteFixture {
 	t.Helper()
-	f := newMailFixture(t)
-	f.s.SetHostIPs(func() []string { return []string{"203.0.113.10"} })
-	f.s.SetHostIPv6s(func() []string { return []string{"2001:db8::10", "2001:db8::11"} })
+	f := newMailFixtureOn(t, nil, func(f *siteFixture) {
+		f.s.SetHostIPs(func() []string { return []string{"203.0.113.10"} })
+		f.s.SetHostIPv6s(func() []string { return []string{"2001:db8::10", "2001:db8::11"} })
+	})
 	for _, d := range []string{"live.example.com", "broken.example.com"} {
 		if site := f.createSite(map[string]any{"domain": d, "user": "alex", "php_version": "8.4", "ssl": "none"}); site.IPv6 != "2001:db8::10" {
 			t.Fatalf("%s: ipv6 %q", d, site.IPv6)
@@ -248,7 +249,8 @@ func TestIPv6FollowOffAndBack(t *testing.T) {
 	}
 	main, _ = f.agent.File("/etc/postfix/main.cf")
 	dove, _ = f.agent.File("/etc/dovecot/dovecot.conf")
-	if main != mainBefore || dove != doveBefore {
+	// Postfix's limits leave the address out once it comes (followIPv6Addrs).
+	if main != strings.Replace(mainBefore, " [2001:db8::10] [2001:db8::11]\n", "\n", 1) || main == mainBefore || dove != doveBefore {
 		t.Errorf("the mail server with IPv6 back differs from before:\n%s\n%s", main, dove)
 	}
 	if !restarted(f, acts, postfixService) || !restarted(f, acts, dovecotService) {
@@ -649,6 +651,9 @@ func TestIPv6BackTrustsTheAddressOnceItComes(t *testing.T) {
 	f.s.followIPv6Addrs(f.ctx)
 	if trusted := trustedHosts(f); !strings.Contains(trusted, "\n2001:db8::10\n") || !strings.Contains(trusted, "\n2001:db8::99\n") {
 		t.Errorf("opendkim's trusted hosts once the address came:\n%s", trusted)
+	}
+	if main, _ := f.agent.File("/etc/postfix/main.cf"); !strings.Contains(main, "$mynetworks 203.0.113.10 [2001:db8::99] [2001:db8::10]\n") {
+		t.Errorf("postfix's limits count the host itself:\n%s", main)
 	}
 	if !slices.Contains(f.agent.ServiceActions()[acts:], dkimService+" reload-or-restart") {
 		t.Errorf("opendkim did not start again on its trusted hosts: %v", f.agent.ServiceActions()[acts:])

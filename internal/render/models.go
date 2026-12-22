@@ -238,6 +238,14 @@ type Fail2ban struct {
 	PanelPort string
 	Nginx     bool
 	IgnoreIPs []string
+	// OwnAddresses are the host's own addresses besides loopback, never
+	// banned: its sites sign in to its mailboxes from them.
+	OwnAddresses []string
+	// Mail adds the jails for the sign-ins to the mailboxes, where the
+	// panel's mail server is; PostfixUID is the uid its smtpd logs as, 0
+	// when the host has none.
+	Mail       bool
+	PostfixUID int
 	// AccessLogs and ErrorLogs are the sites' own nginx logs, which the nginx
 	// jails read besides the shared ones.
 	AccessLogs []string
@@ -387,6 +395,9 @@ type Postfix struct {
 	CertPath         string
 	KeyPath          string
 	RBL              []string
+	// OwnAddresses are the host's own addresses besides loopback, which the
+	// limits per client address leave out: 192.0.2.10, [2001:db8::10].
+	OwnAddresses []string
 	// Milters are smtpd_milters and non_smtpd_milters: the panel's mail
 	// policy first, with default_action=tempfail of its own, then opendkim
 	// when DKIM is on.

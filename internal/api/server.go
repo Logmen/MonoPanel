@@ -282,6 +282,9 @@ type Server struct {
 	// IPv6 came back (followIPv6Addrs); the refresh alone reads and writes
 	// it.
 	ipv6Addrs *ipv6AddrsWanted
+	// fail2banOwn are the host's own addresses the jails were last written
+	// with (followFail2banAddrs).
+	fail2banOwn atomic.Pointer[[]string]
 	// lookup resolves a name in public DNS; tests answer themselves.
 	lookup func(ctx context.Context, name string) ([]string, error)
 	// acmeProbe and acmeIssue are the ACME client's HTTP-01 check and

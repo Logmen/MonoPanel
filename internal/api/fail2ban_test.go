@@ -27,6 +27,8 @@ func (f *siteFixture) installFail2ban(t *testing.T) {
 // and follow the sites as they come and go.
 func TestFail2banReadsSiteLogs(t *testing.T) {
 	f := newSiteFixture(t)
+	f.s.SetHostIPs(func() []string { return nil })
+	f.s.SetHostIPv6s(func() []string { return nil })
 	f.createSite(map[string]any{"domain": "shop.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
 	f.installFail2ban(t)
 
@@ -70,6 +72,8 @@ func TestFail2banReadsSiteLogs(t *testing.T) {
 // installed and written when it is.
 func TestFail2banTrustedAddresses(t *testing.T) {
 	f := newSiteFixture(t)
+	f.s.SetHostIPs(func() []string { return nil })
+	f.s.SetHostIPv6s(func() []string { return nil })
 	var st apitypes.FirewallStatus
 	f.call(http.MethodPost, "/firewall/trust", map[string]any{"ip": "198.51.100.7"}, http.StatusOK, &st)
 	f.call(http.MethodPost, "/firewall/trust", map[string]any{"ip": "not-an-address"}, http.StatusUnprocessableEntity, nil)

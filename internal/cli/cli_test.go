@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2071,7 +2072,7 @@ func TestMailDomainAsksForTheRecord(t *testing.T) {
 // saved"); --listen goes to the settings and to the install, and a value
 // the API does not know is refused before anything is sent.
 func TestMailSettingsShowAndListen(t *testing.T) {
-	status := map[string]any{"installed": true, "hostname": "mail.example.com", "listen": "local", "pop3": false, "dkim": true, "port25": true, "max_size_mb": 50, "rbl": []any{"zen.spamhaus.org"}}
+	status := map[string]any{"installed": true, "hostname": "mail.example.com", "listen": "local", "pop3": false, "dkim": true, "port25": true, "max_size_mb": 50, "send_limit": 300, "rbl": []any{"zen.spamhaus.org"}}
 	routes := map[string]fakeResp{
 		"GET /mail":          {body: status},
 		"PUT /mail/settings": {body: status},
@@ -2084,7 +2085,7 @@ func TestMailSettingsShowAndListen(t *testing.T) {
 	}
 	f.none(t, http.MethodPut, "/mail/settings")
 	f.call(t, http.MethodGet, "/mail")
-	for _, want := range []string{"--hostname", "mail.example.com", "--listen", "local", "--pop3", "false", "zen.spamhaus.org"} {
+	for _, want := range []string{"--hostname", "mail.example.com", "--listen", "local", "--pop3", "false", "zen.spamhaus.org", "--send-limit", "300 recipients an hour"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("mp mail settings without flags does not show %q:\n%s", want, out)
 		}
@@ -2101,6 +2102,15 @@ func TestMailSettingsShowAndListen(t *testing.T) {
 		t.Errorf("mp mail settings --listen local: %v\n%s", err, out)
 	}
 	wantBody(t, f.call(t, http.MethodPut, "/mail/settings"), map[string]any{"listen": "local"})
+
+	// 0 lifts the limit: it is sent, not taken for a flag left out.
+	for _, n := range []int{250, 0} {
+		f = newFakeAPI(t, routes)
+		if _, err := mp(t, "", "mail", "settings", "--send-limit", strconv.Itoa(n)); err != nil {
+			t.Errorf("mp mail settings --send-limit %d: %v", n, err)
+		}
+		wantBody(t, f.call(t, http.MethodPut, "/mail/settings"), map[string]any{"send_limit": float64(n)})
+	}
 
 	f = newFakeAPI(t, routes)
 	if _, err := mp(t, "", "mail", "install", "--listen", "local", "--no-wait"); err != nil {

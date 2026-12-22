@@ -26,6 +26,9 @@ func mailStatusLines(st *apitypes.MailStatus) []string {
 	}
 	out = append(out, fmt.Sprintf(T("TLS: %s · доменов %d · ящиков %d · алиасов %d · лимит письма %d МБ", "TLS: %s · domains %d · mailboxes %d · aliases %d · message limit %d MB"), tls, st.Domains, st.Mailboxes, st.Aliases, st.MaxSizeMB))
 	out = append(out, fmt.Sprintf(T("POP3 %s · DKIM %s · порт 25 %s · RBL: %s", "POP3 %s · DKIM %s · port 25 %s · RBL: %s"), yesNo(st.POP3), yesNo(st.DKIM), yesNo(st.Port25), dash(strings.Join(st.RBL, ", "))))
+	if st.SendLimit > 0 {
+		out = append(out, fmt.Sprintf(T("Отправка: до %d получателей в час на аккаунт", "Sending: up to %d recipients an hour per account"), st.SendLimit))
+	}
 	if st.Listen == "local" {
 		out = append(out, T("Слушает только localhost: сайты шлют через sendmail и 127.0.0.1:25, порты почты в файрволе закрыты", "Listens on localhost only: the sites send through sendmail and 127.0.0.1:25, the mail ports are closed in the firewall"))
 	}
@@ -74,7 +77,7 @@ func openMail(m *model, a *area) screen {
 		if err != nil {
 			return nil, err
 		}
-		vals := map[string]string{"installed": tf(st.Installed), "hostname": st.Hostname, "max-size": strconv.Itoa(st.MaxSizeMB), "pop3": tf(st.POP3), "dkim": tf(st.DKIM),
+		vals := map[string]string{"installed": tf(st.Installed), "hostname": st.Hostname, "max-size": strconv.Itoa(st.MaxSizeMB), "send-limit": strconv.Itoa(st.SendLimit), "pop3": tf(st.POP3), "dkim": tf(st.DKIM),
 			"port25": tf(st.Port25), "rbl": joinList(st.RBL), "webmail-port": strconv.Itoa(st.WebmailPort), "webmail": st.Webmail, "listen": st.Listen}
 		return &result{info: mailStatusLines(st), vals: vals}, nil
 	}
@@ -82,7 +85,7 @@ func openMail(m *model, a *area) screen {
 		{label: T("Домены", "Domains"), key: "d", open: mailDomainsScreen},
 		{label: T("Ящики", "Mailboxes"), key: "b", open: func(m *model) screen { return mailboxesScreen(m, "") }},
 		{label: T("Алиасы", "Aliases"), key: "a", open: func(m *model) screen { return aliasesScreen(m, "") }},
-		{act: &act{path: "mail settings", prefill: same("hostname", "max-size", "pop3", "dkim", "port25", "rbl", "webmail-port", "listen"), change: true}, key: "s"},
+		{act: &act{path: "mail settings", prefill: same("hostname", "max-size", "send-limit", "pop3", "dkim", "port25", "rbl", "webmail-port", "listen"), change: true}, key: "s"},
 		{act: &act{path: "mail apply", quick: true}, key: "p"},
 		{act: &act{path: "mail webmail"}, key: "w"},
 		{act: &act{path: "mail install"}, key: "i"},

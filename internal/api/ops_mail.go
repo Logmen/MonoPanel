@@ -73,18 +73,21 @@ var (
 type mailConfig struct {
 	// Булевы поля пишутся всегда: с omitempty выключенный порт 25 исчезал бы
 	// из JSON и при следующей загрузке снова становился включённым.
-	Installed      bool     `json:"installed"`
-	Hostname       string   `json:"hostname,omitempty"`
-	MaxSizeMB      int      `json:"max_size_mb,omitempty"`
-	POP3           bool     `json:"pop3"`
-	DKIM           bool     `json:"dkim"`
-	Port25         bool     `json:"port25"`
-	RBL            []string `json:"rbl,omitempty"`
-	VmailUID       int      `json:"vmail_uid,omitempty"`
-	VmailGID       int      `json:"vmail_gid,omitempty"`
-	Webmail        string   `json:"webmail,omitempty"`
-	WebmailPort    int      `json:"webmail_port,omitempty"`
-	WebmailVersion string   `json:"webmail_version,omitempty"`
+	Installed bool     `json:"installed"`
+	Hostname  string   `json:"hostname,omitempty"`
+	MaxSizeMB int      `json:"max_size_mb,omitempty"`
+	POP3      bool     `json:"pop3"`
+	DKIM      bool     `json:"dkim"`
+	Port25    bool     `json:"port25"`
+	RBL       []string `json:"rbl,omitempty"`
+	// SendLimit is how many recipients an account's mail may have within an
+	// hour (the mail policy's HourlyRecipients); 0, the default, is no limit.
+	SendLimit      int    `json:"send_limit,omitempty"`
+	VmailUID       int    `json:"vmail_uid,omitempty"`
+	VmailGID       int    `json:"vmail_gid,omitempty"`
+	Webmail        string `json:"webmail,omitempty"`
+	WebmailPort    int    `json:"webmail_port,omitempty"`
+	WebmailVersion string `json:"webmail_version,omitempty"`
 	// WebmailServer is the server the webmail's config.inc.php names, as
 	// the webmail job wrote it: the mail server's name (its certificate
 	// checked) or localhost (webmailFollowsCertificate).
@@ -328,12 +331,7 @@ func (s *Server) mailMaps(ctx context.Context, c mailConfig, hostLocal bool) ([]
 	if c.Hostname != "" && !mapToken(c.Hostname) {
 		return nil, nil, badMapEntry(fmt.Sprintf("the mail server hostname %q", c.Hostname), badMapName)
 	}
-	trusted := []string{"127.0.0.1", "::1"}
-	for _, ip := range append(s.hostIPs(), s.hostIPv6s()...) {
-		if a, err := netip.ParseAddr(ip); err == nil && !a.IsLoopback() && !slices.Contains(trusted, a.String()) {
-			trusted = append(trusted, a.String())
-		}
-	}
+	trusted := append([]string{"127.0.0.1", "::1"}, s.ownAddresses()...)
 	files := []agent.FileSpec{}
 	for _, d := range domains {
 		byID[d.ID] = d
@@ -541,6 +539,17 @@ func (s *Server) closeMailTables(ctx context.Context) {
 	if err := s.applyMailConfig(ctx, logf, false); err != nil && !mailConfigApplied(err) {
 		s.log.Warn("mail: the mail configuration was not applied again; the next start or the hourly retry tries again", "err", err)
 	}
+}
+
+// ownAddresses are the host's own addresses, the loopback ones aside.
+func (s *Server) ownAddresses() []string {
+	var out []string
+	for _, ip := range append(s.hostIPs(), s.hostIPv6s()...) {
+		if a, err := netip.ParseAddr(ip); err == nil && !a.IsLoopback() && !slices.Contains(out, a.String()) {
+			out = append(out, a.String())
+		}
+	}
+	return out
 }
 
 // daemonTable is a table that names domains, mailboxes or the addresses
@@ -761,12 +770,16 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	if s.profile.Family() != osprofile.FamilyDebian {
 		ca = "smtp_tls_CAfile = /etc/pki/tls/certs/ca-bundle.crt"
 	}
+	own := s.ownAddresses()
+	for i, ip := range own {
+		own[i] = bracket(ip)
+	}
 	main, err := s.render.Render("mail/main.cf.tmpl", render.Postfix{
 		Hostname: c.Hostname, HostnameLocal: hostLocal, MapsDir: postfixMapsDir, MailBase: mailBase,
 		MessageSizeBytes: int64(c.MaxSizeMB) * 1024 * 1024, VmailUID: c.VmailUID, VmailGID: c.VmailGID,
 		TLS: tls, CertPath: certPath, KeyPath: keyPath, RBL: c.RBL, Milters: s.mailMilters(c),
 		CompatLevel: compat, MapType: c.mapType(), CacheType: cacheType, CA: ca, TLSProtocols: tlsProtocols, TLSGroups: pfGroups,
-		LoopbackOnly: c.local(), IPv4Only: !s.ipv6On(),
+		LoopbackOnly: c.local(), IPv4Only: !s.ipv6On(), OwnAddresses: own,
 	})
 	if err != nil {
 		return err

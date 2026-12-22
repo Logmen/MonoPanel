@@ -1075,6 +1075,7 @@ type MailStatus struct {
 	Port25      bool              `json:"port25"`
 	Listen      string            `json:"listen" enum:"public,local" doc:"Where postfix and dovecot listen: public — every address; local — 127.0.0.1 and ::1 only (the sites send through sendmail and 127.0.0.1:25, no port is opened in the firewall)"`
 	MaxSizeMB   int               `json:"max_size_mb"`
+	SendLimit   int               `json:"send_limit" doc:"Recipients the mail of one account may have within an hour, over all its mailboxes and sites; 0 — no limit"`
 	RBL         []string          `json:"rbl,omitempty"`
 	Webmail     string            `json:"webmail,omitempty"`
 	WebmailURL  string            `json:"webmail_url,omitempty"`
@@ -1101,6 +1102,7 @@ type MailPort struct {
 type MailSettingsRequest struct {
 	Hostname  string    `json:"hostname,omitempty" doc:"Mail server hostname (MX, HELO, certificate name)"`
 	MaxSizeMB int       `json:"max_size_mb,omitempty" minimum:"1" maximum:"512"`
+	SendLimit *int      `json:"send_limit,omitempty" minimum:"0" maximum:"1000000" doc:"Recipients the mail of one account may have within an hour, over all its mailboxes and sites; past it mail is answered 451 and waits. 0 — no limit"`
 	POP3      *bool     `json:"pop3,omitempty"`
 	DKIM      *bool     `json:"dkim,omitempty"`
 	Port25    *bool     `json:"port25,omitempty" doc:"Accept mail on port 25"`

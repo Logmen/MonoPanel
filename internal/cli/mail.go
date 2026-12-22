@@ -172,10 +172,15 @@ func mailCmd() *cobra.Command {
 	settings.Flags().StringVar(&set.Listen, "listen", "", listenHelp())
 	var webmailPort int
 	settings.Flags().IntVar(&webmailPort, "webmail-port", 0, T("порт для вебпочты на имени почтового сервера (0 — выключить)", "webmail port on the mail server's hostname (0 turns it off)"))
+	var sendLimit int
+	settings.Flags().IntVar(&sendLimit, "send-limit", 0, T("сколько получателей в час может быть у писем одного аккаунта — со всех его ящиков и сайтов вместе (0 — без ограничения)", "recipients per hour the mail of one account may have, over all its mailboxes and sites (0 — no limit)"))
 	settingsRunE := settings.RunE
 	settings.RunE = func(cmd *cobra.Command, args []string) error {
 		if cmd.Flags().Changed("webmail-port") {
 			set.WebmailPort = &webmailPort
+		}
+		if cmd.Flags().Changed("send-limit") {
+			set.SendLimit = &sendLimit
 		}
 		return settingsRunE(cmd, args)
 	}
@@ -233,12 +238,21 @@ func printMailSettings(st *apitypes.MailStatus) {
 		{"--dkim", strconv.FormatBool(st.DKIM)},
 		{"--port25", strconv.FormatBool(st.Port25)},
 		{"--max-size", fmt.Sprintf(T("%d МБ", "%d MB"), st.MaxSizeMB)},
+		{"--send-limit", sendLimitText(st.SendLimit)},
 		{"--rbl", rbl},
 		{"--webmail-port", webmail},
 	}
 	for _, r := range rows {
 		fmt.Printf("%-15s %s\n", r[0], r[1])
 	}
+}
+
+// sendLimitText says how many recipients an hour an account's mail may have.
+func sendLimitText(n int) string {
+	if n == 0 {
+		return T("0 (без ограничения)", "0 (no limit)")
+	}
+	return fmt.Sprintf(T("%d получателей в час на аккаунт", "%d recipients an hour per account"), n)
 }
 
 // mailName is a domain or an address the way the panel keeps it — lower case,

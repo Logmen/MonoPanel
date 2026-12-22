@@ -153,9 +153,13 @@ type Policy struct {
 	// also before a policy names it (a new account, a write that failed),
 	// and owns nothing then — never a system user, free to send as
 	// anything.
-	AccountHomes string             `json:"account_homes,omitempty"`
-	Accounts     map[string]Account `json:"accounts"`
-	Mailboxes    map[string]string  `json:"mailboxes"`
+	AccountHomes string `json:"account_homes,omitempty"`
+	// HourlyRecipients is how many recipients an account's mail may have
+	// within an hour, over all its mailboxes and sites; 0 is no limit
+	// (limit.go).
+	HourlyRecipients int                `json:"hourly_recipients,omitempty"`
+	Accounts         map[string]Account `json:"accounts"`
+	Mailboxes        map[string]string  `json:"mailboxes"`
 }
 
 // Account is one panel account's part of the policy.
@@ -228,6 +232,9 @@ func (p *Policy) Validate() error {
 	}
 	if h := p.AccountHomes; h != "" && (!path.IsAbs(h) || path.Clean(h) != h || h == "/" || strings.ContainsAny(h, "\x00\n")) {
 		return fmt.Errorf("the accounts' homes %q are not an absolute, clean path below /", h)
+	}
+	if n := p.HourlyRecipients; n < 0 || n > MaxHourlyRecipients {
+		return fmt.Errorf("the limit of %d recipients an hour is not between 0 and %d", n, MaxHourlyRecipients)
 	}
 	if p.Accounts == nil || p.Mailboxes == nil {
 		return errors.New("the policy has no accounts or no mailboxes (empty ones are {})")
@@ -304,6 +311,7 @@ type Index struct {
 	hostname string
 	delivery string
 	homes    string
+	hourly   int
 	accounts map[string]bool
 	// owners are the accounts of each domain; one name may be several
 	// accounts' (an administrator can give a site of one account the name
@@ -318,6 +326,7 @@ func NewIndex(p *Policy) *Index {
 		hostname:  p.Hostname,
 		delivery:  p.Delivery,
 		homes:     p.AccountHomes,
+		hourly:    p.HourlyRecipients,
 		accounts:  make(map[string]bool, len(p.Accounts)),
 		owners:    map[string][]string{},
 		mailboxes: make(map[string]string, len(p.Mailboxes)),
@@ -344,6 +353,10 @@ func (ix *Index) Hostname() string { return ix.hostname }
 
 // Delivery is dovecot's mail user.
 func (ix *Index) Delivery() string { return ix.delivery }
+
+// HourlyRecipients is how many recipients an account's mail may have within
+// an hour; 0 is no limit.
+func (ix *Index) HourlyRecipients() int { return ix.hourly }
 
 // IsAccount reports whether login is a panel account.
 func (ix *Index) IsAccount(login string) bool { return ix.accounts[login] }

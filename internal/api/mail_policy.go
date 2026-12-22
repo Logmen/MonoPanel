@@ -60,10 +60,11 @@ func (s *Server) mailPolicy(ctx context.Context, c mailConfig) (*mailpolicy.Poli
 		return nil, err
 	}
 	p := &mailpolicy.Policy{
-		Version:   mailpolicy.Version,
-		Delivery:  vmailUser,
-		Accounts:  map[string]mailpolicy.Account{},
-		Mailboxes: map[string]string{},
+		Version:          mailpolicy.Version,
+		Delivery:         vmailUser,
+		HourlyRecipients: c.SendLimit,
+		Accounts:         map[string]mailpolicy.Account{},
+		Mailboxes:        map[string]string{},
 	}
 	if homes := path.Clean(s.cfg.WWWRoot); path.IsAbs(homes) && homes != "/" {
 		p.AccountHomes = homes

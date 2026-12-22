@@ -232,6 +232,9 @@ func (s *Server) registerMail() {
 			if b.MaxSizeMB > 0 {
 				cur.MaxSizeMB = b.MaxSizeMB
 			}
+			if b.SendLimit != nil {
+				cur.SendLimit = *b.SendLimit
+			}
 			if b.POP3 != nil {
 				cur.POP3 = *b.POP3
 			}

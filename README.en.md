@@ -242,7 +242,7 @@ Under each heading are that area's `mp` commands.
 
 - The nftables table `inet monopanel` with a drop policy; SSH, 80, 443 and the panel port are always open, the mail, webmail and phpMyAdmin ports while those are installed (`mp firewall status` names them all); the `monopanel-firewall` unit. A rule is applied before it is stored: a table `nft -c` refuses is rolled back by the agent, and nothing changes. A port is 1–65535 (`N-M` with N ≤ M), and a rule needs a port or a source.
 - Allows with a source are checked before denies: `deny --port 8443` + `allow --port 8443 --source <VPN>` limits the panel to the VPN. A deny that would lock you out (SSH or the panel with no per-source allow, or your own current address) is refused, as is a ban or a deny of an address that an allow with a source lets in whole anyway; where it lets a part in, `mp firewall status` names that allow.
-- fail2ban jails for sshd, nginx and the panel itself. The nginx jails read every site's own logs (the list follows the sites), not only the shared log. Trusted addresses (`mp firewall trust <ip|network>`) go to `ignoreip`. Your own settings live in `/etc/fail2ban/jail.d/zz-local.local`, which the panel never touches.
+- fail2ban jails for sshd, nginx, the panel itself and, with the mail server, sign-ins to mailboxes. The nginx jails read every site's own logs (the list follows the sites), not only the shared log. Trusted addresses (`mp firewall trust <ip|network>`) go to `ignoreip`. Your own settings live in `/etc/fail2ban/jail.d/zz-local.local`, which the panel never touches.
 - Trusted proxies for nginx `real_ip` (Cloudflare ranges built in), so allow-lists and logs see the visitor rather than the proxy.
 - The kernel modules sctp, dccp, rds and tipc never load: hosting needs none of these protocols, and any local account has the kernel load a protocol's module by opening a socket of it. The rule is the package's `/usr/lib/modprobe.d/monopanel.conf` (without the package, `mp setup` writes `/etc/modprobe.d/monopanel.conf`); a file of that name in `/etc/modprobe.d` replaces it, which is how a module is allowed to load again. `mp doctor` names a module that is loaded already.
 
@@ -850,6 +850,11 @@ the newer one: then the package's script says what breaks and what to do. After
 `apt remove` or `dnf remove` the script cannot know that an older version follows: it
 keeps the accounts' Apache template and the php-fpm socket directory's line all the same,
 but names only what stops — the steps below are needed then too.
+
+Going back to 0.9.16 or earlier with a sending limit set (`mp mail settings
+--send-limit`): the older version does not know this field of the mail policy file, and
+the accounts' mail waits (answered 451) until it writes the file its own way — `mp mail
+apply` does so at once. Without a limit there is nothing to do.
 
 Going back from 0.9.0 or later to a version older than 0.9.0 takes steps: the older
 version does not know what 0.9.0 changed on the server. The package script of 0.9.0 and

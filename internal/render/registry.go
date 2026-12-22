@@ -73,7 +73,7 @@ var models = map[string]model{
 // in a format where a line that starts with staticComment is a comment —
 // nginx's, fail2ban's filters (configparser), systemd's units — which an
 // override's base line is (a test holds new ones to that).
-var static = []string{"fail2ban/filter-monopanel.conf", "nginx/snippets/", "systemd/monopanel-php-fpm@.service"}
+var static = []string{"fail2ban/filter-monopanel.conf", "fail2ban/filter-monopanel-dovecot.conf", "fail2ban/filter-monopanel-postfix.conf", "nginx/snippets/", "systemd/monopanel-php-fpm@.service"}
 
 // staticComment starts a comment line in every static file.
 const staticComment = "#"
