@@ -170,17 +170,21 @@
       if (p) proof = { ...p, domain, run }; else fail(e);
     }
   }
-  // «Проверить снова»: окно остаётся, пока запись не нашлась, — и после
-  // другого отказа (проверки чаще нескольких в минуту сервер отклоняет).
-  // Закрытое, пока шёл запрос, оно не открывается снова.
+  // «Проверить снова»: окно остаётся, пока запись не нашлась, — и когда сервер
+  // просит подождать (429) или не ответил. Другой отказ уже не о записи: окно
+  // закрывается, причина видна на странице. Ответ — только своему окну: пока
+  // шёл запрос, его могли закрыть и открыть для другого домена.
   async function proofAgain() {
     if (!proof || proofBusy) return;
     const run = proof.run;
+    const mine = () => proof?.run === run;
     proofBusy = true; error = '';
-    try { await run(); proof = null; } catch (e) {
+    try { await run(); if (mine()) proof = null; } catch (e) {
       const p = proofOf(e);
-      if (!p) fail(e);
-      else if (proof) { proof = { ...proof, ...p }; notify(proofWhy(p.status), 'err'); }
+      if (!p) {
+        fail(e);
+        if (mine() && e instanceof ApiError && e.status !== 429) proof = null;
+      } else if (proof && mine()) { proof = { ...proof, ...p }; notify(proofWhy(p.status), 'err'); }
     } finally { proofBusy = false; }
   }
   const proofWhy = (s: string) => t(s === 'mismatch' ? 'mail.proofMismatch' : s === 'unknown' ? 'mail.proofUnknown' : 'mail.proofMissing');
