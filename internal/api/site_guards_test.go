@@ -555,8 +555,8 @@ func TestDoctorNamesTheLinksNginxDoesNotFollow(t *testing.T) {
 	}
 	got := f.doctorCheck("site links")
 	for _, want := range []string{
-		"warn: ",
-		"moved.example.com: " + www + "moved.example.com, a symlink of root, leads to /disk2/alex/moved of alex — chown -h alex:alex " + www + "moved.example.com has nginx follow it",
+		"warn: nginx answers 404 behind a symlink",
+		"moved.example.com: " + www + "moved.example.com, a symlink of root, leads to /disk2/alex/moved of alex — chown -h alex:alex " + www + "moved.example.com has nginx follow it (gnuchown -h on Ubuntu 26.04",
 		"mount --bind",
 		"other.example.com: " + www + "other.example.com, a symlink of alex, leads to /var/www/maria/data/www/shop of maria — not a directory of the account alex",
 		"deep.example.com: /disk2/deep/public, a symlink of root, leads to /disk2/alex/public of alex",

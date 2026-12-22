@@ -326,7 +326,7 @@ func rootLinkHint(site *store.Site, u *store.User, l rootLink, names map[int]str
 	if l.targets != *u.UnixUID {
 		return fmt.Sprintf("%s — not a directory of the account %s: put one of its own there", at, u.Login)
 	}
-	return fmt.Sprintf("%s — chown -h %s:%s %s has nginx follow it; a directory with the data mounted on it (mount --bind) in place of the link also lets mp site apply through", at, u.Login, u.Login, shellWord(l.path))
+	return fmt.Sprintf("%s — chown -h %s:%s %s has nginx follow it (gnuchown -h on Ubuntu 26.04, whose chown goes to what the link leads to); a directory with the data mounted on it (mount --bind) in place of the link also lets mp site apply through", at, u.Login, u.Login, shellWord(l.path))
 }
 
 // rootLinksCheck is the doctor's "site links" line, nil when there is
@@ -335,7 +335,7 @@ func (s *Server) rootLinksCheck(ctx context.Context) *apitypes.Check {
 	links, unread := s.blockedRoots(ctx)
 	var parts []string
 	if len(links) > 0 {
-		parts = append(parts, "nginx answers 403 behind a symlink on the way to a site's root that leads to what the link's owner does not own: "+strings.Join(shortList(links, 10), "; "))
+		parts = append(parts, "nginx answers 404 behind a symlink on the way to a site's root that leads to what the link's owner does not own: "+strings.Join(shortList(links, 10), "; "))
 	}
 	if len(unread) > 0 {
 		parts = append(parts, "not looked at: "+strings.Join(shortList(unread, 10), "; "))

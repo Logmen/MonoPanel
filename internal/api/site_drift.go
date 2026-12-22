@@ -245,7 +245,7 @@ func (s *Server) refreshSiteConfigs(ctx context.Context) {
 	if retry == nil {
 		links, _ := s.blockedRoots(ctx)
 		for _, l := range links {
-			s.log.Warn("a site's root lies behind a symlink nginx does not follow: the site answers 403", "link", l)
+			s.log.Warn("a site's root lies behind a symlink nginx does not follow: the site answers 404", "link", l)
 		}
 	}
 	var p sitesRefreshPayload
