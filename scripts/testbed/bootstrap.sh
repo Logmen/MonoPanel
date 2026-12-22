@@ -129,7 +129,12 @@ for x in $TB_EXTRA; do
 	case "$x" in
 	apache | fail2ban) installed "$x" || step "mp stack install $x" mp stack install "$x" ;;
 	firewall) step "mp firewall enable" mp firewall enable ;;
-	mail) step "mp mail install" mp mail install ;;
+	mail)
+		# the machine's own name is a short one, which mail does not take
+		mailname=()
+		case "$addr" in *[a-z]*.*) mailname=(--hostname "$addr") ;; esac
+		step "mp mail install" mp mail install "${mailname[@]}"
+		;;
 	*) echo "unknown extra: $x" >&2; exit 2 ;;
 	esac
 done
