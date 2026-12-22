@@ -900,8 +900,9 @@ func (s *Server) waitOldMaster(ctx context.Context, unit string, now systemd.Sta
 // started during the upgrade (restartedSince) runs the new php-fpm and every
 // extension of the run already — apt unpacks all the packages of one run
 // before it configures php-fpm, and rpm's trigger comes after the whole
-// transaction. The others are reloaded (settleFPM). settled are the
-// branches it brought onto the upgrade, or found nothing to do for.
+// transaction. The others are reloaded (settleFPM). The php-fpm the accounts
+// have of their own on the branch follow it (settleAccountFPMs). settled are
+// the branches it brought onto the upgrade, or found nothing to do for.
 func (s *Server) settlePHP(ctx context.Context, jc *jobs.Context, ts []upgradeTarget, before map[string]systemd.Status, changed map[string]bool) (settled []string, err error) {
 	var errs []string
 	for _, t := range ts {
@@ -921,6 +922,11 @@ func (s *Server) settlePHP(ctx context.Context, jc *jobs.Context, ts []upgradeTa
 		was, seen := before[l.FPMService]
 		switch {
 		case !changed[t.name] && !now.BinaryReplaced:
+			// The accounts' own php-fpm may still have to come onto an
+			// upgrade the branch's is on already.
+			if err := s.settleAccountFPMs(ctx, jc.Logf, l); err != nil {
+				errs = append(errs, fmt.Sprintf("PHP %s: %v", t.php, err))
+			}
 			continue
 		case now.ActiveState != "active" && was.ActiveState != "active":
 			jc.Logf("%s did not run before the upgrade and stays so", l.FPMService)
@@ -935,6 +941,10 @@ func (s *Server) settlePHP(ctx context.Context, jc *jobs.Context, ts []upgradeTa
 				errs = append(errs, fmt.Sprintf("PHP %s: %v", t.php, err))
 				continue
 			}
+		}
+		if err := s.settleAccountFPMs(ctx, jc.Logf, l); err != nil {
+			errs = append(errs, fmt.Sprintf("PHP %s: %v", t.php, err))
+			continue
 		}
 		s.recordPHPPackage(ctx, t.php, l.FPMPackage)
 		settled = append(settled, t.php)

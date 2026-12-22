@@ -30,6 +30,30 @@ contents:
     dst: /usr/lib/systemd/system/monopanel-api.socket
   - src: ./packaging/systemd/monopanel-apache@.service
     dst: /usr/lib/systemd/system/monopanel-apache@.service
+  - src: ./packaging/systemd/monopanel-php5.6-fpm@.service
+    dst: /usr/lib/systemd/system/monopanel-php5.6-fpm@.service
+  - src: ./packaging/systemd/monopanel-php7.0-fpm@.service
+    dst: /usr/lib/systemd/system/monopanel-php7.0-fpm@.service
+  - src: ./packaging/systemd/monopanel-php7.1-fpm@.service
+    dst: /usr/lib/systemd/system/monopanel-php7.1-fpm@.service
+  - src: ./packaging/systemd/monopanel-php7.2-fpm@.service
+    dst: /usr/lib/systemd/system/monopanel-php7.2-fpm@.service
+  - src: ./packaging/systemd/monopanel-php7.3-fpm@.service
+    dst: /usr/lib/systemd/system/monopanel-php7.3-fpm@.service
+  - src: ./packaging/systemd/monopanel-php7.4-fpm@.service
+    dst: /usr/lib/systemd/system/monopanel-php7.4-fpm@.service
+  - src: ./packaging/systemd/monopanel-php8.0-fpm@.service
+    dst: /usr/lib/systemd/system/monopanel-php8.0-fpm@.service
+  - src: ./packaging/systemd/monopanel-php8.1-fpm@.service
+    dst: /usr/lib/systemd/system/monopanel-php8.1-fpm@.service
+  - src: ./packaging/systemd/monopanel-php8.2-fpm@.service
+    dst: /usr/lib/systemd/system/monopanel-php8.2-fpm@.service
+  - src: ./packaging/systemd/monopanel-php8.3-fpm@.service
+    dst: /usr/lib/systemd/system/monopanel-php8.3-fpm@.service
+  - src: ./packaging/systemd/monopanel-php8.4-fpm@.service
+    dst: /usr/lib/systemd/system/monopanel-php8.4-fpm@.service
+  - src: ./packaging/systemd/monopanel-php8.5-fpm@.service
+    dst: /usr/lib/systemd/system/monopanel-php8.5-fpm@.service
   - src: ./packaging/systemd/monopanel-mailpolicy.service
     dst: /usr/lib/systemd/system/monopanel-mailpolicy.service
   - src: ./packaging/systemd/monopanel-mailpolicy-unix.socket

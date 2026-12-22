@@ -270,5 +270,8 @@ func (s *Server) settleKeptBranch(ctx context.Context, logf func(string, ...any)
 		return nil
 	}
 	logf("PHP %s: the run of the package manager that kept its php-fpm running is over (%s), and the panel did not see its end: bringing php-fpm onto it", version, units)
-	return s.settleFPM(ctx, logf, version, l, cur.Status)
+	if err := s.settleFPM(ctx, logf, version, l, cur.Status); err != nil {
+		return err
+	}
+	return s.settleAccountFPMs(ctx, logf, l)
 }

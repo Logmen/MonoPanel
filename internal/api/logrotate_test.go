@@ -183,7 +183,7 @@ func TestSiteConfigsLogOutsideTheHome(t *testing.T) {
 	dir := "/var/log/monopanel/sites/alex/"
 	for file, wants := range map[string][]string{
 		"/etc/nginx/monopanel/sites/example.com.conf":                 {"access_log " + dir + "example.com.access.log main;", "error_log  " + dir + "example.com.error.log;"},
-		"/etc/php/8.4/fpm/pool.d/example.com.conf":                    {"slowlog = " + dir + "example.com.php.slow.log", "php_admin_value[error_log]         = " + dir + "example.com.php.error.log"},
+		"/etc/php/8.4/fpm/monopanel/alex/pool.d/example.com.conf":     {"slowlog = " + dir + "example.com.php.slow.log", "php_admin_value[error_log]         = " + dir + "example.com.php.error.log"},
 		"/etc/apache2/monopanel/accounts/alex/sites/example.com.conf": {"ErrorLog  " + dir + "example.com.apache.error.log", "CustomLog " + dir + "example.com.apache.access.log combined"},
 		"/etc/apache2/monopanel/accounts/alex/httpd.conf":             {"ErrorLog " + dir + "apache.error.log\n"},
 	} {

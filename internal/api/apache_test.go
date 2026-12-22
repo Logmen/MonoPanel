@@ -596,8 +596,13 @@ func TestSiteApplyCarriesTheSharedCustomDirectives(t *testing.T) {
 	// The agent refuses one: the site stays where it was, nginx untouched.
 	g := newApacheFixture(t)
 	g.sharedLayout(map[string]string{"b.example.com": "Include /etc/apache2/conf-available/extra.conf\n"})
-	g.agent.Fail["/v1/config/apply"] = "Include is not allowed"
 	g.agent.FailStatus = map[string]int{"/v1/config/apply": http.StatusForbidden}
+	g.agent.SetBefore(func(p string, body []byte) {
+		if p == "/v1/config/apply" && strings.Contains(string(body), "conf-available/extra.conf") {
+			g.agent.SetFail(p, "Include is not allowed")
+		}
+	})
+	t.Cleanup(func() { g.agent.SetBefore(nil) })
 	var out struct {
 		JobID int64 `json:"job_id"`
 	}

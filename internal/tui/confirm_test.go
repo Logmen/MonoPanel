@@ -117,6 +117,7 @@ func TestConfirmLikeTheWeb(t *testing.T) {
 		// Services: stopping anything, switching autostart off, restarting the panel itself.
 		{path: "service stop", args: []string{"nginx.service"}, note: "Every site"},
 		{path: "service stop", args: []string{"php8.4-fpm.service"}, note: "PHP version"},
+		{path: "service stop", args: []string{"monopanel-php8.4-fpm@alex.service"}, note: "This account's sites in apache mode"},
 		{path: "service stop", args: []string{"mysql.service"}, note: "databases"},
 		{path: "service stop", args: []string{"monopanel-api"}, note: "systemctl start monopanel-api"},
 		{path: "service stop", args: []string{"cron.service"}, note: "stays stopped"},

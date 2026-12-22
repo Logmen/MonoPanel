@@ -435,8 +435,12 @@ func (a *Agent) restarted(unit, action string) {
 }
 
 // fpmUnit tells a PHP branch's php-fpm by its unit's name: Sury's
-// php8.4-fpm.service, Remi's php84-php-fpm.service.
+// php8.4-fpm.service, Remi's php84-php-fpm.service; an account's own is one
+// as well.
 func fpmUnit(unit string) bool {
+	if _, _, ok := osprofile.FPMAccountOf(unit); ok {
+		return true
+	}
 	return strings.HasPrefix(unit, "php") && strings.HasSuffix(unit, "-fpm.service")
 }
 

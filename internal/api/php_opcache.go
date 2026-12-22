@@ -41,9 +41,10 @@ import (
 // that is there to root when the pool's file does (internal/agent,
 // poolsockets.go); a site made before that gets such a pool as every change
 // of a template reaches it (refreshSiteConfigs). In Apache mode the account's
-// Apache has to open the socket, and it runs as the account: there the check
-// holds back nobody who means to get past it, and the doctor says so where
-// the branch serves other accounts (openPools).
+// Apache has to open the socket, and it runs as the account: such a site has
+// its pool in a php-fpm of the account's own, with an OPcache of its own
+// (php_accounts.go). A site whose pool is still one of the branch's and open
+// to its account the doctor names (openPools).
 //
 // APCu has no such setting. A branch gets it only on request
 // (osprofile.SharedCacheExtension), and the doctor names a branch where it is
@@ -455,41 +456,39 @@ func (s *Server) phpOpcacheCheck(ctx context.Context) *apitypes.Check {
 	return &c
 }
 
-// openPools are the sites of the branches given whose pools' sockets their
-// accounts can open, a line a branch and cause, for the branches that serve
-// more than one account: those in Apache mode, whose account's Apache connects
-// as the account, and those in fpm mode whose pool is still one of before —
-// an apply that failed, a template of the administrator's.
+// openPools are the sites of the branches given whose pools in the branch's
+// php-fpm have a socket their accounts can open, a line a branch, for the
+// branches whose php-fpm serves more than one account: a pool of before that
+// an apply which failed left, a template of the administrator's.
 func (s *Server) openPools(ctx context.Context, branches map[string]bool) []string {
 	sites, err := s.db.ListSites(ctx, 0)
 	if err != nil {
 		return nil
 	}
 	accounts := branchAccounts(sites)
-	apache, stale := map[string][]string{}, map[string][]string{}
+	stale := map[string][]string{}
 	for _, site := range sites {
-		if !branches[site.PHPVersion] || len(accounts[site.PHPVersion]) < 2 || !runsPool(site) {
+		if !branches[site.PHPVersion] || !runsPool(site) {
 			continue
 		}
 		u, err := s.db.GetUserByID(ctx, site.UserID)
 		if err != nil || u.UnixUID == nil {
 			continue
 		}
-		if uid, ok := s.poolSocketUID(s.layoutFor(site, u).socket); !ok || uid != *u.UnixUID {
+		if uid, ok := s.poolSocketUID(s.sharedPoolSocket(site.Domain)); !ok || uid != *u.UnixUID {
 			continue
 		}
-		if site.Mode == store.ModeApache {
-			apache[site.PHPVersion] = append(apache[site.PHPVersion], site.Domain)
-		} else {
-			stale[site.PHPVersion] = append(stale[site.PHPVersion], site.Domain)
+		stale[site.PHPVersion] = append(stale[site.PHPVersion], site.Domain)
+		// One in Apache mode is still in the branch's php-fpm, with its
+		// account.
+		if accounts[site.PHPVersion] == nil {
+			accounts[site.PHPVersion] = map[int64]bool{}
 		}
+		accounts[site.PHPVersion][site.UserID] = true
 	}
 	var out []string
 	for _, v := range slices.Sorted(maps.Keys(branches)) {
-		if len(apache[v]) > 0 {
-			out = append(out, fmt.Sprintf("PHP %s: %s in Apache mode, where the account's own Apache needs the socket (mp site set <domain> --mode fpm closes it; so does a PHP branch no other account uses)", v, firstFew(apache[v])))
-		}
-		if len(stale[v]) > 0 {
+		if len(stale[v]) > 0 && len(accounts[v]) > 1 {
 			fix := "mp site apply <domain>"
 			if _, override, _ := s.render.Source("php-fpm/pool.conf.tmpl"); override {
 				fix = "the override " + path.Join(s.cfg.TemplatesDir, "php-fpm/pool.conf.tmpl") + " may give it to the account: listen.owner = {{ .ListenOwner }} there, then mp site apply <domain>"
@@ -527,11 +526,12 @@ func runsPool(site *store.Site) bool {
 	return site.PHPVersion != "" && site.Mode != store.ModeProxy && site.Status != store.SiteDeleting && site.Status != store.SiteSuspended
 }
 
-// branchAccounts are the accounts with a pool on each PHP branch.
+// branchAccounts are the accounts with a pool in the php-fpm of each PHP
+// branch; a site in a php-fpm of its account's own shares nothing with them.
 func branchAccounts(sites []*store.Site) map[string]map[int64]bool {
 	out := map[string]map[int64]bool{}
 	for _, site := range sites {
-		if !runsPool(site) {
+		if !runsPool(site) || ownsFPM(site) {
 			continue
 		}
 		if out[site.PHPVersion] == nil {

@@ -53,6 +53,7 @@ var models = map[string]model{
 	"nginx/real-ip.conf.tmpl":              modelOf[RealIP](),
 	"nginx/site.conf.tmpl":                 modelOf[Site](siteSet...),
 	"nginx/site-suspended.conf.tmpl":       modelOf[Site](siteSet...),
+	"php-fpm/account.conf.tmpl":            modelOf[FPMAccount](),
 	"php-fpm/pool.conf.tmpl":               modelOf[Pool](),
 	"php/monopanel.ini.tmpl":               modelOf[PHPIni](),
 	"phpmyadmin/config.inc.php.tmpl":       modelOf[PhpMyAdmin](),

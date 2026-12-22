@@ -622,8 +622,8 @@ func firstOf(list []string) []string {
 }
 
 // rootDaemonTrees tells which of the trees the root master of unit acts on
-// by name: php-fpm on both (its pools' sockets, their slow and access
-// logs), nginx and Apache — the distribution's or an account's — on the
+// by name: php-fpm, a branch's or an account's own, on both (its pools'
+// sockets, their slow and access logs), nginx and Apache — the distribution's or an account's — on the
 // site logs.
 func rootDaemonTrees(unit string) (php, logs bool) {
 	if _, ok := confcheck.ApacheInstanceLoginOf(unit); ok {
@@ -655,7 +655,7 @@ func (s *Server) validatorOpensSiteLogs(argv []string) bool {
 	if s.profile == nil {
 		return false
 	}
-	if s.apacheInstanceCheck(argv) || equalArgs(argv, s.profile.Web().NginxCheckArgv) || equalArgs(argv, confcheck.ApacheSharedCheck()) {
+	if s.apacheInstanceCheck(argv) || s.accountFPMCheck(argv) || equalArgs(argv, s.profile.Web().NginxCheckArgv) || equalArgs(argv, confcheck.ApacheSharedCheck()) {
 		return true
 	}
 	for _, v := range osprofile.PHPVersions(s.profile) {

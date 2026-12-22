@@ -29,6 +29,14 @@ func checkPHP(c *checker, p string, content []byte) error {
 		}
 		return notAllowed("writing "+p, "the distribution's own pool of the branch holds the panel's idle pool and nothing else: as the web server's account (www-data, apache) its PHP reaches the root master's run and log directories")
 	}
+	if f, err := c.accountFPMFile(p); err != nil {
+		return err
+	} else if f != nil {
+		if err := c.checkFPM(p, content, f.main); err != nil {
+			return err
+		}
+		return c.checkAccountFPM(f, content)
+	}
 	switch {
 	case strings.HasSuffix(p, ".ini"):
 		return checkPHPIni(content)

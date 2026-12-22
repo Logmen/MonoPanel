@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"monopanel/internal/config"
+	"monopanel/internal/osprofile"
 	"monopanel/internal/phpmyadmin"
 )
 
@@ -113,7 +115,8 @@ func TestCloseConfDir(t *testing.T) {
 }
 
 // The directories with the accounts' server blocks and virtual hosts are
-// closed; nginx's own above them stay as they are.
+// closed, and on Debian every PHP branch's with the accounts' own php-fpm;
+// nginx's own above them stay as they are.
 func TestClosedConfDirs(t *testing.T) {
 	var got []string
 	for _, d := range (&Server{cfg: config.Default()}).closedConfDirs() {
@@ -124,6 +127,42 @@ func TestClosedConfDirs(t *testing.T) {
 	}
 	if want := []string{"/etc/nginx/monopanel/sites monopanel-web", "/etc/apache2/monopanel"}; !slices.Equal(got, want) {
 		t.Errorf("%v, want %v", got, want)
+	}
+	own := func(release string) (n int, named bool) {
+		s := policyServer(t, release)
+		for _, d := range s.closedConfDirs() {
+			if strings.HasSuffix(d.Path, "/fpm/monopanel") {
+				n++
+				named = named || d.Path == "/etc/php/8.4/fpm/monopanel" && d.Mode == 0o750 && d.Owner == "root" && d.Group == "root" && d.pass == ""
+			}
+		}
+		return n, named
+	}
+	if n, named := own(debian13); n != len(osprofile.FPMAccountVersions()) || !named {
+		t.Errorf("Debian: %d directories of the accounts' php-fpm, 8.4's among them: %v", n, named)
+	}
+	if n, _ := own(alma9); n != 0 {
+		t.Errorf("EL: %d directories of the accounts' php-fpm", n)
+	}
+}
+
+// The accounts' own php-fpm of a branch can be listed, the pools of one too;
+// nothing else there.
+func TestAccountFPMListing(t *testing.T) {
+	allowed := func(p string) bool {
+		return slices.ContainsFunc(listDirAllowed, func(re *regexp.Regexp) bool { return re.MatchString(p) })
+	}
+	for p, want := range map[string]bool{
+		"/etc/php/8.4/fpm/monopanel":                     true,
+		"/etc/php/8.4/fpm/monopanel/alex/pool.d":         true,
+		"/etc/php/8.4/fpm/monopanel/alex":                false,
+		"/etc/php/8.4/fpm/monopanel/../../../ssl/pool.d": false,
+		"/etc/php/8.4/fpm/monopanel/alex/pool.d/x":       false,
+		"/etc/php/8.4/fpm":                               false,
+	} {
+		if got := allowed(p); got != want {
+			t.Errorf("%s: %v, want %v", p, got, want)
+		}
 	}
 }
 

@@ -3,6 +3,8 @@ package tui
 import (
 	"fmt"
 	"strings"
+
+	"monopanel/internal/osprofile"
 )
 
 // What the confirmations say. The web UI asks before the same actions (its
@@ -220,6 +222,7 @@ func serviceNote(verb, unit string) string {
 
 // unitStopNote says what stops working with the unit, by what the unit is.
 func unitStopNote(u string) string {
+	isAccountPHP := func(u string) bool { _, _, ok := osprofile.FPMAccountOf(u + ".service"); return ok }
 	switch {
 	case u == "monopanel-api":
 		return T("API панели остановится, а с ним веб-интерфейс и команды этого меню. Сама панель не поднимется: запустите её на сервере — systemctl start monopanel-api.", "The panel API stops, and with it the web UI and the commands of this menu. It does not come back by itself: start it on the server with systemctl start monopanel-api.")
@@ -231,6 +234,8 @@ func unitStopNote(u string) string {
 		return T("Все сайты сервера перестанут отвечать, пока nginx не запустят снова. Сама панель продолжит работать: она слушает свой порт.", "Every site on this server stops answering until nginx is started again. The panel itself keeps working: it listens on its own port.")
 	case strings.HasPrefix(u, "monopanel-apache@"):
 		return T("Сайты этого аккаунта в режиме apache будут отвечать 502, пока его Apache не запустят снова; сайты других аккаунтов продолжат работать.", "This account's sites in apache mode answer 502 until its Apache is started again; the sites of other accounts keep working.")
+	case isAccountPHP(u):
+		return T("Сайты этого аккаунта в режиме apache на этой версии PHP будут отвечать ошибкой 503, пока его php-fpm не запустят снова; остальные сайты продолжат работать.", "This account's sites in apache mode on this PHP version answer 503 until its php-fpm is started again; the other sites keep working.")
 	case u == "apache2" || u == "httpd":
 		return T("Это Apache дистрибутива: сайты панели в режиме apache работают на Apache своих аккаунтов (monopanel-apache@<логин>) и продолжат работать.", "This is the distribution's Apache: the panel's sites in apache mode run on their accounts' own Apaches (monopanel-apache@<login>) and keep working.")
 	case u == "mysql" || u == "mysqld" || u == "mariadb":

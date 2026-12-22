@@ -25,6 +25,9 @@ func TestValidatorAllowed(t *testing.T) {
 		{deb, []string{"/usr/sbin/apache2ctl", "-t"}},
 		{deb, []string{"/usr/sbin/php-fpm8.4", "-t", "-y", "/etc/php/8.4/fpm/php-fpm.conf"}},
 		{deb, []string{"/usr/sbin/php-fpm5.6", "-t", "-y", "/etc/php/5.6/fpm/php-fpm.conf"}},
+		// an account's own php-fpm (Debian)
+		{deb, []string{"/usr/sbin/php-fpm8.4", "-t", "-y", "/etc/php/8.4/fpm/monopanel/alex/php-fpm.conf"}},
+		{deb, []string{"/usr/sbin/php-fpm5.6", "-t", "-y", "/etc/php/5.6/fpm/monopanel/shop_2/php-fpm.conf"}},
 		{el, []string{"/opt/remi/php83/root/usr/sbin/php-fpm", "-t", "-y", "/etc/opt/remi/php83/php-fpm.conf"}},
 		{deb, []string{"/usr/sbin/sshd", "-t"}},
 		{deb, []string{"/usr/sbin/mysqld", "--validate-config", "--user=mysql"}},
@@ -63,6 +66,13 @@ func TestValidatorAllowed(t *testing.T) {
 		{"/usr/sbin/apache2", "-t"},
 		{"/usr/sbin/php-fpm8.4", "-t", "-y", "/tmp/php-fpm.conf"},
 		{"/usr/sbin/php-fpm8.4", "-t", "-y", "/etc/php/8.4/fpm/php-fpm.conf", "-d", "extension=/tmp/x.so"},
+		{"/usr/sbin/php-fpm8.4", "-t", "-y", "/etc/php/8.4/fpm/monopanel/root/php-fpm.conf"},
+		{"/usr/sbin/php-fpm8.3", "-t", "-y", "/etc/php/8.4/fpm/monopanel/alex/php-fpm.conf"},
+		{"/usr/sbin/php-fpm8.4", "-t", "-y", "/etc/php/8.4/fpm/monopanel/alex/pool.d/example.com.conf"},
+		{"/usr/sbin/php-fpm8.4", "-t", "-y", "/etc/php/8.4/fpm/monopanel/../../../../tmp/alex/php-fpm.conf"},
+		{"/usr/sbin/php-fpm8.4", "-t", "-y", "/tmp/alex/php-fpm.conf"},
+		{"/usr/sbin/php-fpm8.4", "-t", "-y", "/etc/php/8.4/fpm/monopanel/alex/php-fpm.conf", "-d", "extension=/tmp/x.so"},
+		{"/usr/sbin/php-fpm8.4", "-F", "-y", "/etc/php/8.4/fpm/monopanel/alex/php-fpm.conf"},
 		{"/usr/bin/php8.4", "-r", "system('id');"},
 		{"/usr/sbin/sshd", "-t", "-f", "/tmp/sshd_config"},
 		{"/usr/sbin/sshd", "-D", "-o", "PermitRootLogin=yes"},
@@ -85,6 +95,9 @@ func TestValidatorAllowed(t *testing.T) {
 	// EL has no Apache mode, and no shared Apache of the panel's.
 	if err := el.validatorAllowed([]string{"/usr/sbin/apache2", "-t", "-f", "/etc/apache2/monopanel/accounts/alex/httpd.conf"}); err == nil {
 		t.Error("the check of an account's Apache passed on EL")
+	}
+	if err := el.validatorAllowed([]string{"/usr/sbin/php-fpm8.4", "-t", "-y", "/etc/php/8.4/fpm/monopanel/alex/php-fpm.conf"}); err == nil {
+		t.Error("the check of an account's own php-fpm passed on EL")
 	}
 	if err := el.validatorAllowed([]string{"/usr/sbin/apache2ctl", "-t"}); err == nil {
 		t.Error("the check of the shared Apache passed on EL")

@@ -233,7 +233,7 @@ func TestDBFilesMustBePlain(t *testing.T) {
 // mp setup writes the units the package ships, word for word: an install
 // from the binary alone and one from the package behave the same.
 func TestUnitsAreThePackages(t *testing.T) {
-	for file, want := range map[string]string{
+	units := map[string]string{
 		"monopanel-agent.service":   unitText(agentUnit, "/usr/bin/monopanel"),
 		"monopanel-api.service":     fmt.Sprintf(apiUnit, "/usr/bin/monopanel"),
 		"monopanel-api.socket":      apiSocketUnit,
@@ -242,7 +242,12 @@ func TestUnitsAreThePackages(t *testing.T) {
 		mailPolicyUnixName:          mailPolicyUnixSocketUnit,
 		mailPolicyInetName:          mailPolicyInetSocketUnit,
 		mailGuardUnitName:           unitText(mailGuardUnit, "/usr/bin/monopanel"),
-	} {
+	}
+	fpm := accountFPMUnits()
+	for _, u := range fpm {
+		units[u.name] = u.text
+	}
+	for file, want := range units {
 		b, err := os.ReadFile(filepath.Join("..", "..", "packaging", "systemd", file))
 		if err != nil {
 			t.Fatal(err)
@@ -261,7 +266,11 @@ func TestUnitsAreThePackages(t *testing.T) {
 	if !strings.Contains(string(nfpm), "src: ./packaging/systemd/monopanel-apache@.service\n    dst: /usr/lib/systemd/system/monopanel-apache@.service\n") {
 		t.Error("the package does not ship monopanel-apache@.service")
 	}
-	for _, u := range []string{mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName} {
+	shipped := []string{mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName}
+	for _, u := range fpm {
+		shipped = append(shipped, u.name)
+	}
+	for _, u := range shipped {
 		if !strings.Contains(string(nfpm), "src: ./packaging/systemd/"+u+"\n    dst: /usr/lib/systemd/system/"+u+"\n") {
 			t.Errorf("the package does not ship %s", u)
 		}
@@ -354,7 +363,7 @@ func TestInstallUnitsWritesTheSocket(t *testing.T) {
 	}
 
 	res := install(false)
-	if res.SocketErr != nil || !slices.Equal(res.Wrote, []string{agentService, apiSocket, apacheUnitName, mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName}) || !res.Moved || reloads != 2 {
+	if res.SocketErr != nil || !slices.Equal(res.Wrote, append([]string{agentService, apiSocket, apacheUnitName, mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName}, fpmTemplates()...)) || !res.Moved || reloads != 2 {
 		t.Fatalf("first: %+v, %d reloads", res, reloads)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, agentService)); string(b) != unitText(agentUnit, "/usr/bin/monopanel") {
@@ -376,7 +385,7 @@ func TestInstallUnitsWritesTheSocket(t *testing.T) {
 	if res := install(false); res.SocketErr != nil || len(res.Wrote) != 0 || res.Moved || reloads != 2 {
 		t.Fatalf("again: %+v, %d reloads", res, reloads)
 	}
-	if res := install(true); res.SocketErr != nil || !slices.Equal(res.Wrote, []string{agentService, apiSocket, apiService, apacheUnitName, mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName}) {
+	if res := install(true); res.SocketErr != nil || !slices.Equal(res.Wrote, append([]string{agentService, apiSocket, apiService, apacheUnitName, mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName}, fpmTemplates()...)) {
 		t.Fatalf("--install-units: %+v", res)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, apiService)); string(b) != fmt.Sprintf(apiUnit, "/usr/bin/monopanel") {
@@ -635,6 +644,8 @@ func TestUnitHistoryKeepsEveryRelease(t *testing.T) {
 		mailPolicyUnixSocketUnit: "37b3be281a4f9f069f0e7e9ae441558898c581526321d604e00fa27dd7182b2a",
 		mailPolicyInetSocketUnit: "fe9ca75d9cc69bad18492f844fef1994eeac83baf1ab792edc34b5ee1fd1741e",
 		mailGuardUnit:            "31fe4555b30a7c8fce0d69e8cd9eb6dc0224949dd9dca56d8f51625e0a95b583",
+		// The accounts' own php-fpm, one template a PHP branch.
+		accountFPMUnitText: "66dbebdd5e5deba09bd56f2be862da062550c6c7ee7a63f330caadce270b2d86",
 	} {
 		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(text))); got != want {
 			t.Errorf("a unit's text changed (sha256 %s, pinned %s): keep the former one in unitHistory and pin the new one\n%s", got, want, text)

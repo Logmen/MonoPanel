@@ -861,9 +861,12 @@ func (s *Server) registerSites() {
 
 // siteLayout is everything the templates need for one site.
 type siteLayout struct {
-	site       *store.Site
-	user       *store.User
-	php        *osprofile.PHPLayout
+	site *store.Site
+	user *store.User
+	php  *osprofile.PHPLayout // the branch
+	// fpm is the php-fpm that runs the site's pool: the branch's, or its
+	// account's own on the branch (php_accounts.go).
+	fpm        *osprofile.PHPLayout
 	home       string
 	data       string
 	siteRoot   string
@@ -872,8 +875,12 @@ type siteLayout struct {
 	nginxConf  string
 	nginxDir   string
 	poolConf   string
+	sharedConf string // its pool file in the branch's php-fpm: poolConf, but with a php-fpm of its account's own
 	apacheConf string // the shared Apache's virtual host of 0.8.19; the account's own Apache has apacheInstance.vhost
 }
+
+// own says that the site's pool runs in a php-fpm of its account's own.
+func (l *siteLayout) own() bool { return l.fpm != nil && l.fpm.Account != "" }
 
 func (s *Server) layoutFor(site *store.Site, user *store.User) *siteLayout {
 	web := s.profile.Web()
@@ -887,13 +894,20 @@ func (s *Server) layoutFor(site *store.Site, user *store.User) *siteLayout {
 	if site.Docroot != "" {
 		l.docroot = path.Join(l.siteRoot, site.Docroot)
 	}
-	l.socket = path.Join(s.cfg.RunDir, "php", site.Domain+".sock")
+	l.socket = s.sharedPoolSocket(site.Domain)
 	l.nginxConf = s.siteNginxConf(site.Domain)
 	l.nginxDir = path.Join(web.NginxConfDir, "monopanel", "sites", site.Domain+".d")
 	l.apacheConf = path.Join(web.ApacheConfDir, "monopanel", "sites", site.Domain+".conf")
 	if site.PHPVersion != "" {
 		if l.php = osprofile.PHP(s.profile, site.PHPVersion); l.php != nil {
-			l.poolConf = path.Join(l.php.PoolDir, site.Domain+".conf")
+			l.fpm = l.php
+			if ownsFPM(site) {
+				if own := l.php.OfAccount(user.Login); own != nil {
+					l.fpm, l.socket = own, s.ownPoolSocket(site.Domain, site.PHPVersion)
+				}
+			}
+			l.poolConf = path.Join(l.fpm.PoolDir, site.Domain+".conf")
+			l.sharedConf = path.Join(l.php.PoolDir, site.Domain+".conf")
 		}
 	}
 	return l
@@ -1398,16 +1412,20 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	reload := []string{web.NginxService}
 	remove := []string{}
 	live := !suspended && !proxy
+	// own: the pool is one of the account's own php-fpm, which gets it before
+	// the account's Apache is sent there (applyAccountPool), not with nginx's
+	// set; the pools the site had in the branches' go afterwards.
+	own := live && l.own()
 	// poolGone, poolSame: the site's pool file of its branch before this
 	// apply — not there yet (a new site, a switch of the PHP version), or
 	// what the apply writes again. php-fpm is reloaded below only for a pool
 	// that changes.
 	poolGone, poolSame := false, false
 	if suspended || proxy {
-		if l.poolConf != "" {
-			remove = append(remove, l.poolConf)
+		if l.sharedConf != "" {
+			remove = append(remove, l.sharedConf)
 		}
-	} else {
+	} else if !own {
 		poolGone, poolSame = s.poolFileState(ctx, l.poolConf, conf.pool)
 		files = append(files, agent.FileSpec{Path: l.poolConf, Content: conf.pool, Mode: 0o640})
 		validate = append(validate, l.php.FPMCheckArgv)
@@ -1427,7 +1445,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	}
 	// stale pools of other PHP branches (after a version switch)
 	for _, v := range osprofileVersions() {
-		if v != site.PHPVersion {
+		if v != site.PHPVersion && !own {
 			if other := osprofile.PHP(s.profile, v); other != nil {
 				remove = append(remove, path.Join(other.PoolDir, site.Domain+".conf"))
 			}
@@ -1445,8 +1463,8 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		// The pool file gone now, or gone before while a master still
 		// listens on its socket: a suspension under 0.9.13 removed the file
 		// and reloaded nginx alone, and the master kept the pool.
-		if (suspended || proxy) && l.poolConf != "" {
-			for _, h := range s.poolHolders(ctx, site, l, slices.Contains(probe.Removed, l.poolConf)) {
+		if (suspended || proxy) && l.sharedConf != "" {
+			for _, h := range s.poolHolders(ctx, site, l, slices.Contains(probe.Removed, l.sharedConf)) {
 				poolReload = append(poolReload, h.FPMService)
 				validate = append(validate, h.FPMCheckArgv)
 				reload = append(reload, h.FPMService)
@@ -1476,7 +1494,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	// taken: another master held the socket the site's branch is about to
 	// listen on; the branch is looked at after its reload (settle).
 	taken := false
-	if live {
+	if live && !own {
 		if taken, err = s.freePoolSocket(ctx, jc, site, l, staleReload, poolGone); err != nil {
 			return s.siteFail(ctx, site, err)
 		}
@@ -1509,6 +1527,20 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		jc.Logf("removed default servers of gone addresses: %s", strings.Join(gone, ", "))
 	}
 	jc.Progress(75, "applying")
+	switch {
+	case own:
+		// The pool first: the account's Apache is sent there next.
+		if err := s.applyAccountPool(ctx, jc.Logf, l, conf.pool); err != nil {
+			return s.siteFail(ctx, site, err)
+		}
+	case live && poolGone && p.reloads == nil && s.ownPoolListens(ctx, site.Domain, "") != "":
+		// The site leaves its account's own php-fpm, which serves it until
+		// nginx is sent to the branch's.
+		if err := s.raiseSharedPool(ctx, jc.Logf, l, conf.pool); err != nil {
+			return s.siteFail(ctx, site, err)
+		}
+		reload = slices.DeleteFunc(reload, func(u string) bool { return u == l.php.FPMService })
+	}
 	if apacheMode {
 		// The account's Apache gets the site, and answers, before nginx is
 		// sent there: until nginx's reload below the site is served where it
@@ -1577,6 +1609,25 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 			jc.Logf("removed %s: the shared Apache of 0.8.19 does not serve the site any more", l.apacheConf)
 		}
 	}
+	// Every server in front of the site is sent to the pool it has now: the
+	// ones it had elsewhere go — in the branches' php-fpm, whose OPcache an
+	// account whose Apache opens a pool there could read, and in its
+	// account's own.
+	if live {
+		s.webmailPoolMoved(ctx, jc.Logf, l)
+	}
+	if own {
+		if err := s.dropSharedPools(ctx, jc.Logf, site, p.reloads); err != nil {
+			return s.siteFail(ctx, site, err)
+		}
+	}
+	keep := (*osprofile.PHPLayout)(nil)
+	if own {
+		keep = l.fpm
+	}
+	if err := s.dropAccountPools(ctx, jc.Logf, user, site.Domain, keep); err != nil {
+		jc.Logf("warning: %v", err)
+	}
 	// The configuration in place is this version's: logs in the tree and, in
 	// Apache mode, the account's Apache. A site an older panel set up has
 	// moved (siteMoves), and fail2ban's refresh below lists its logs now.
@@ -1585,7 +1636,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	}
 	settle := func() error {
 		appeared := true
-		if live && s.poolSocketWait > 0 {
+		if live && !own && s.poolSocketWait > 0 {
 			// systemd's reload returns once the signal is sent; give php-fpm a
 			// moment to open the pool socket (a reload waits for the requests
 			// that run, process_control_timeout, before the new pools listen).
@@ -1604,7 +1655,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		// the socket before (freePoolSocket), the branch may have failed to
 		// take it — php-fpm stops when it finds the socket taken — and every
 		// site of it is down. Its state says.
-		if live && (taken || len(staleReload) > 0 || !appeared) {
+		if live && !own && (taken || len(staleReload) > 0 || !appeared) {
 			if st, err := s.agent.Service(ctx, l.php.FPMService, "status"); err == nil && st.Status.ActiveState != "active" {
 				return fmt.Errorf("%s is %s after its reload, so the pool of %s is not served (journalctl -u %s; another php-fpm master may still hold %s)", l.php.FPMService, st.Status.ActiveState, site.Domain, l.php.FPMService, l.socket)
 			}
@@ -1613,13 +1664,8 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 			// The reload of php-fpm returns once the signal is sent too: the
 			// master re-reads its pools a moment later — once the requests
 			// running finish —, stops the site's workers and its socket.
-			deadline := time.Now().Add(s.poolSocketWait)
-			for s.poolListens(l.socket) {
-				if time.Now().After(deadline) {
-					jc.Logf("warning: pool socket %s still listens after %s", l.socket, s.poolSocketWait)
-					break
-				}
-				time.Sleep(200 * time.Millisecond)
+			if sock := s.sharedPoolSocket(site.Domain); !s.waitPoolListens(ctx, sock, false) {
+				jc.Logf("warning: pool socket %s still listens after %s", sock, s.poolSocketWait)
 			}
 		}
 		if len(poolReload) > 0 {
@@ -1803,7 +1849,8 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 	// a FastCGI request of its own would carry PHP_ADMIN_VALUE, and with it
 	// the site would switch off what the branch's ini sets for everybody
 	// (php_opcache.go). In Apache mode the account's Apache is the one that
-	// connects, and it runs as the account.
+	// connects, and it runs as the account: such a pool is one of a php-fpm
+	// of the account's own, which nobody else shares (php_accounts.go).
 	socketOwner := "root"
 	if site.Mode == store.ModeApache {
 		socketOwner = login
@@ -2224,7 +2271,7 @@ func (s *Server) removeSiteConfig(ctx context.Context, jc *jobs.Context, site *s
 			fpm = append(fpm, unit)
 		}
 	}
-	if len(fpm) == 0 && s.poolListens(l.socket) {
+	if len(fpm) == 0 && s.poolListens(s.sharedPoolSocket(site.Domain)) {
 		// No pool file, and a master still runs the pool (a site suspended
 		// under 0.9.13): whichever branch runs may hold it.
 		for _, b := range s.runningBranches(ctx, "") {
@@ -2241,6 +2288,10 @@ func (s *Server) removeSiteConfig(ctx context.Context, jc *jobs.Context, site *s
 	// its custom directives; the Apache reloads, or stops with no site left
 	// (an account's removal comes here for every site before the account goes).
 	if err := s.settleApacheInstance(ctx, jc.Logf, user, site, true); err != nil {
+		jc.Logf("warning: %v", err)
+	}
+	// Nor is anything sent to its pool in the account's own php-fpm.
+	if err := s.dropAccountPools(ctx, jc.Logf, user, site.Domain, nil); err != nil {
 		jc.Logf("warning: %v", err)
 	}
 	switch {

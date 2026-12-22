@@ -148,6 +148,15 @@ type KV struct {
 	Value string
 }
 
+// FPMAccount feeds php-fpm/account.conf.tmpl: the php-fpm.conf of the
+// php-fpm an account has of its own on a PHP branch
+// (monopanel-php<branch>-fpm@<login>.service).
+type FPMAccount struct {
+	Login   string
+	Version string // the PHP branch
+	PoolDir string // the account's pool files, one per site
+}
+
 // Pool feeds php-fpm/pool.conf.tmpl.
 type Pool struct {
 	Name             string

@@ -21,8 +21,8 @@ import (
 // administrator wrote there. Root's daemons read them as root and the API
 // as the service group; an account with a shell has no business there.
 //
-// The server blocks and the virtual hosts are closed by their directory,
-// which covers what somebody puts there by hand as well. The pool
+// The server blocks, the virtual hosts and the accounts' own php-fpm are
+// closed by their directory, which covers what somebody puts there by hand as well. The pool
 // directories are the distribution's, so there the files carry the mode, as
 // do the single files of closedConfFiles: config/apply writes them with it
 // (internal/api), and the agent's start brings those of an older panel in
@@ -34,7 +34,7 @@ func (s *Server) closedConfDirs() []closedDir {
 	if s.serviceGID() >= 0 {
 		group = s.cfg.ServiceGroup
 	}
-	return []closedDir{
+	dirs := []closedDir{
 		// The API shows the generated block and the custom directives, and
 		// nginx's workers open a file the directives name beside them
 		// themselves: the passwords of an auth_basic_user_file. They are in
@@ -42,6 +42,26 @@ func (s *Server) closedConfDirs() []closedDir {
 		{DirSpec{Path: "/etc/nginx/monopanel/sites", Mode: 0o750, Owner: "root", Group: group}, s.cfg.WebGroup},
 		{DirSpec{Path: "/etc/apache2/monopanel", Mode: 0o750, Owner: "root", Group: "root"}, ""},
 	}
+	// The accounts' own php-fpm: their directories are named after them.
+	for _, p := range s.accountFPMDirs() {
+		dirs = append(dirs, closedDir{DirSpec{Path: p, Mode: 0o750, Owner: "root", Group: "root"}, ""})
+	}
+	return dirs
+}
+
+// accountFPMDirs are the directories of the PHP branches of this system
+// that hold the accounts' own php-fpm configurations.
+func (s *Server) accountFPMDirs() []string {
+	if s.profile == nil || s.profile.Family() != osprofile.FamilyDebian {
+		return nil
+	}
+	var dirs []string
+	for _, v := range osprofile.PHPVersions(s.profile) {
+		if l := osprofile.PHP(s.profile, v.Version); l != nil {
+			dirs = append(dirs, l.FPMAccountsDir())
+		}
+	}
+	return dirs
 }
 
 // closedDir is a directory only root and the panel may enter, and pass a

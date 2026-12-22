@@ -91,6 +91,19 @@ func TestServicePolicy(t *testing.T) {
 		{"apache2@alex.service", "start", false},
 		{"monopanel-valkey@alex.service", "start", false},
 		{"monopanel-apache@root.service", "status", true},
+		// an account's php-fpm, of a branch the panel knows
+		{"monopanel-php8.4-fpm@alex.service", "start", true},
+		{"monopanel-php5.6-fpm@shop-2.service", "restart", true},
+		{"monopanel-php8.4-fpm@alex.service", "disable", true},
+		{"monopanel-php8.4-fpm@root.service", "start", false},
+		{"monopanel-php8.4-fpm@.service", "start", false},
+		{"monopanel-php8.4-fpm@Alex.service", "start", false},
+		{"monopanel-php8.4-fpm@a\\x2fb.service", "start", false},
+		{"monopanel-php8.4-fpm@alex.socket", "start", false},
+		{"monopanel-php9.9-fpm@alex.service", "start", false},
+		{"monopanel-php8.4-fpm@alex.service@b.service", "start", false},
+		{"php8.4-fpm@alex.service", "start", false},
+		{"monopanel-php8.4-fpm@root.service", "status", true},
 		// arguments of the caller's choosing
 		{"modprobe@dccp.service", "start", false},
 		{"systemd-nspawn@box.service", "start", false},
@@ -116,6 +129,12 @@ func TestServicePolicy(t *testing.T) {
 	}
 	if err := CheckReloads([]string{"monopanel-apache@alex.service"}); err != nil {
 		t.Errorf("config/apply reloads the Apache of alex: %v", err)
+	}
+	if err := CheckReloads([]string{"monopanel-php8.4-fpm@alex.service"}); err != nil {
+		t.Errorf("config/apply reloads the php-fpm of alex: %v", err)
+	}
+	if err := CheckReloads([]string{"monopanel-php8.4-fpm@root.service"}); err == nil {
+		t.Error("config/apply must not start a php-fpm of root")
 	}
 	if err := CheckReloads([]string{"monopanel-apache@root.service"}); err == nil {
 		t.Error("config/apply must not start an Apache of root")

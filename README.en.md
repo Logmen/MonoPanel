@@ -117,7 +117,7 @@ Under each heading are that area's `mp` commands.
 
 `mp site add|set|list|show|apply|fix|suspend|unsuspend|rm|logs|presets|move-ip`, `mp site nginx|php|tls`, `mp selinux`
 
-- Three modes: `fpm` (nginx → php-fpm), `apache` (nginx → the account's own Apache → php-fpm via mod_proxy_fcgi: every account with sites in this mode has an Apache of its own, `monopanel-apache@<login>`, on an address of its own, `127.100.x.y:81`, its children running as the account) and `proxy` (nginx → your own backend).
+- Three modes: `fpm` (nginx → php-fpm), `apache` (nginx → the account's own Apache → php-fpm via mod_proxy_fcgi: every account with sites in this mode has an Apache of its own, `monopanel-apache@<login>`, on an address of its own, `127.100.x.y:81`, its children running as the account, and a php-fpm of its own with a separate OPcache) and `proxy` (nginx → your own backend).
 - Every site gets its own php-fpm pool, ACLs for the `monopanel-web` group, a placeholder page and an automatic certificate; a suspended site serves a 503 page.
 - A site listens on the server's IPv6 address too (`--ipv6`, the first global one by default; `none` — IPv4 only). Security headers with one flag (`--security-headers`: X-Content-Type-Options, X-Frame-Options, Referrer-Policy), a rate limit per address on dynamic pages (`--rate-limit 10` requests per second; static files do not count, the excess gets 429).
 - Access only from listed addresses (`--allow`), HSTS when HTTPS is forced, custom nginx directives in `sites/<domain>.d/*.conf`. `mp site nginx <domain> --set file` writes them with an `nginx -t` check and a rollback, and what the panel does not take (`fastcgi_pass` to anything but the site's pool, `fastcgi_param PHP_VALUE` and the like) it refuses before anything is written, saying so; `mp site php <domain>` shows the effective PHP settings and where each one comes from.
@@ -128,9 +128,9 @@ Under each heading are that area's `mp` commands.
 
 `mp php list|install|remove`, `mp php ext list|enable|disable`, `mp php ini [set|unset]`
 
-- Branches from Sury or Remi, as many side by side as you like; each has its own php-fpm and `99-monopanel.ini`.
+- Branches from Sury or Remi, as many side by side as you like; each has its own php-fpm and `99-monopanel.ini`; sites in apache mode run in their account's own php-fpm, `monopanel-php<X.Y>-fpm@<login>`.
 - php.ini values stack in layers: panel → global (`mp php ini set`, the PHP page) → preset → site (`mp site set --ini`). Any parameter can be changed for one site or for all of them. The global layer also goes into the branch's `99-monopanel.ini`, which PHP reads from the command line, so cron jobs get the same values; `mp doctor` shows a mismatch.
-- A branch's extensions can be switched off and on (Debian/Ubuntu — `phpenmod`/`phpdismod`, EL — editing `extension=` in the Remi branch's ini, then a php-fpm reload that lets the running requests finish). It applies to every site on the branch: there is one php-fpm master per version. An extension counts as installed when its module is there: switching on one whose package was removed without purge installs the package first, and `mp doctor` names the extensions switched on without their module.
+- A branch's extensions can be switched off and on (Debian/Ubuntu — `phpenmod`/`phpdismod`, EL — editing `extension=` in the Remi branch's ini, then a php-fpm reload that lets the running requests finish). It applies to every site on the branch, those in their account's own php-fpm included. An extension counts as installed when its module is there: switching on one whose package was removed without purge installs the package first, and `mp doctor` names the extensions switched on without their module.
 - Extensions the repository offers but that are not installed (memcache, redis, imagick …) appear in the same list; enabling one installs the package.
 
 ### CMS
@@ -251,7 +251,7 @@ Under each heading are that area's `mp` commands.
 `mp status`, `mp metrics`, `mp site logs`, `mp logs <unit>`, `mp service`, `mp job list|show|wait`, `mp doctor`, `mp audit`
 
 - A sampler every 10 s, stored as one point per minute for 30 days; site and journald log tails through the agent.
-- Services — the units of the panel and the stack (the agent, the web servers, the database server, every installed PHP branch, memcached, Sphinx and the accounts' Valkey instances) and any unit by name: state, start, stop, restart, `reload-or-restart`, autostart and the journal — `mp service`, `mp logs`, the Services page. Template instances (but the accounts' Apaches), targets, shells, the power units, runs of systemd-tmpfiles over every file and the panel's own runs (its self-update `monopanel-update`, the package manager `monopanel-pkg-*`) only report their state; a mount unit below the web root the panel never starts or enables. While the site log tree `/var/log/monopanel/sites` is not root's alone or not cleared, php-fpm, nginx and Apache are not started, restarted or reloaded, and no package is installed, upgraded or removed; while the socket directory `/run/monopanel/php` is not root's alone, the same holds for php-fpm and the packages. The agent refuses, saying why, and takes both trees over at its own start. The API stops or restarts the panel itself only after it has answered. Stopping `monopanel-api` leaves the port to its socket, and the next connection starts the API again (and the agent, should it be stopped too); to stop the panel completely: `systemctl stop monopanel-api.socket monopanel-api monopanel-agent`. A package upgrade does not start a panel stopped so, nor enable units that are disabled (but an install after the package's removal enables them, as a fresh one does); to keep the panel down across reboots: `systemctl disable --now monopanel-api.socket monopanel-api.service monopanel-agent.service`.
+- Services — the units of the panel and the stack (the agent, the web servers, the database server, every installed PHP branch and the php-fpm of the accounts with sites in apache mode, memcached, Sphinx and the accounts' Valkey instances) and any unit by name: state, start, stop, restart, `reload-or-restart`, autostart and the journal — `mp service`, `mp logs`, the Services page. Template instances (but the accounts' Apaches and php-fpm), targets, shells, the power units, runs of systemd-tmpfiles over every file and the panel's own runs (its self-update `monopanel-update`, the package manager `monopanel-pkg-*`) only report their state; a mount unit below the web root the panel never starts or enables. While the site log tree `/var/log/monopanel/sites` is not root's alone or not cleared, php-fpm, nginx and Apache are not started, restarted or reloaded, and no package is installed, upgraded or removed; while the socket directory `/run/monopanel/php` is not root's alone, the same holds for php-fpm and the packages. The agent refuses, saying why, and takes both trees over at its own start. The API stops or restarts the panel itself only after it has answered. Stopping `monopanel-api` leaves the port to its socket, and the next connection starts the API again (and the agent, should it be stopped too); to stop the panel completely: `systemctl stop monopanel-api.socket monopanel-api monopanel-agent`. A package upgrade does not start a panel stopped so, nor enable units that are disabled (but an install after the package's removal enables them, as a fresh one does); to keep the panel down across reboots: `systemctl disable --now monopanel-api.socket monopanel-api.service monopanel-agent.service`.
 - Long actions are jobs with a log: `mp job list|show|wait`, the Jobs page. An administrator sees every job, other accounts their own; passwords and tokens in a job's parameters are hidden in the answers.
 - Site logs live in `/var/log/monopanel/sites/<login>/`, outside the home (nginx, Apache and php-fpm open them as root), and the account reads them through its group; they rotate weekly or at 100 MB: eight copies, compressed from the second one.
 - `mp doctor` checks services, configs, disk, certificates, DNS, jobs and drift of the generated files, and also whether the shared folders are mounted, whether restic starts in its sandbox, the vendor package updates that wait, loaded kernel modules and what the upgrade to 0.9.0 has not finished moving.
@@ -360,8 +360,8 @@ The principles, briefly:
 3. One API behind the web UI, the CLI, the menu and any integration.
 4. Declared state → render → validate → apply atomically → reload, with rollback.
 5. The panel serves its own port and does not depend on the system nginx.
-6. One php-fpm master per version, one pool per site; Apache only through
-   `mod_proxy_fcgi`, never `mod_php`.
+6. One php-fpm master per version, one pool per site; an account with sites in apache
+   mode has a master of its own; Apache only through `mod_proxy_fcgi`, never `mod_php`.
 
 ## Releases and updates
 
@@ -856,6 +856,17 @@ Going back to 0.9.16 or earlier with a sending limit set (`mp mail settings
 the accounts' mail waits (answered 451) until it writes the file its own way — `mp mail
 apply` does so at once. Without a limit there is nothing to do.
 
+Going back to 0.9.16 or earlier with sites in Apache mode: the older version does not know
+the accounts' own php-fpm (`monopanel-php<X.Y>-fpm@<login>`). The package's script keeps
+their unit templates, so the sites go on working, and a version from 0.9.0 on gives them
+pools of the branch's php-fpm again at its first start. Once `mp site list` shows them
+active, stop the php-fpm nobody needs any more and remove their configuration:
+
+```sh
+systemctl disable --now monopanel-php<X.Y>-fpm@<login>   # for each account and branch
+rm -r /etc/php/<X.Y>/fpm/monopanel
+```
+
 Going back from 0.9.0 or later to a version older than 0.9.0 takes steps: the older
 version does not know what 0.9.0 changed on the server. The package script of 0.9.0 and
 later does not stop the installation (a failing prerm would leave dpkg with a
@@ -905,6 +916,7 @@ mp site list | awk 'NR > 1 {print $1}' | while read -r d; do mp site apply "$d";
 mp mail apply                    # if the webmail has a port of its own
 mp app set <name> --user <login> # every app with an env file (mp app list)
 systemctl disable --now monopanel-apache@<login>   # each account's Apache, once its sites are applied
+systemctl disable --now monopanel-php<X.Y>-fpm@<login>   # and its own php-fpm, where it has one
 ```
 
 `mp site apply` writes a site's nginx, pool and Apache the way the older version makes
@@ -945,10 +957,11 @@ upgraded again, 0.9.16 orders them at the minimum and renews them ahead of time.
 ### Removing the panel
 
 `apt remove monopanel` / `dnf remove monopanel` stops and disables the panel; what it set
-up keeps running. Sites in Apache mode keep their accounts' Apaches: the script copies the
-`monopanel-apache@.service` template to `/etc/systemd/system`
-(`systemctl disable --now monopanel-apache@<login>` stops one for good; the next install
-of the package removes the copy). `/etc/tmpfiles.d/monopanel-php.conf` keeps making
+up keeps running. Sites in Apache mode keep their accounts' Apaches and php-fpm: the
+script copies the templates `monopanel-apache@.service` and
+`monopanel-php<X.Y>-fpm@.service` to `/etc/systemd/system`
+(`systemctl disable --now monopanel-apache@<login>` stops an Apache for good; the next
+install of the package removes the copies). `/etc/tmpfiles.d/monopanel-php.conf` keeps making
 `/run/monopanel/php`, where the sites' pools listen, at boot. Apps with an env file of
 their own start through `monopanel app-exec`, which goes with the package: they fail at
 their next start, and the script names them. Before removing the panel, switch them to
@@ -959,10 +972,11 @@ reboot: the agent binds them, with no units, and after one none is mounted.
 A removal from a host `mp setup` never set up leaves nothing behind. Where the line for
 `/run/monopanel/php` cannot be kept (`monopanel-php.conf` holds something else), the
 script says what to put there before an older version is installed. dnf shows the
-script's notice only without `-q`. To retire the accounts' Apaches for good:
-`systemctl disable --now monopanel-apache@<login>` for each, then
-`rm /etc/systemd/system/monopanel-apache@.service && systemctl daemon-reload`
-(`apt purge` leaves the copy too).
+script's notice only without `-q`. To retire the accounts' Apaches and php-fpm for good:
+`systemctl disable --now monopanel-apache@<login> monopanel-php<X.Y>-fpm@<login>` for
+each, then `rm /etc/systemd/system/monopanel-apache@.service
+/etc/systemd/system/monopanel-php*-fpm@.service && systemctl daemon-reload`
+(`apt purge` leaves the copies too).
 
 ## Moving in
 

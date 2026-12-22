@@ -84,6 +84,8 @@
   const base = (unit: string) => unit.replace(/\.service$/, '');
   // php8.4-fpm (Sury), php84-php-fpm (Remi), monopanel-php-fpm@8.4 (the panel's own builds), plain php-fpm.
   const isPhpFpm = (u: string) => /^(php[\d.]*-fpm|php\d+-php-fpm|monopanel-php-fpm@[\d.]+)$/.test(u);
+  // monopanel-php8.4-fpm@login: the php-fpm of an account's sites in Apache mode.
+  const accountPhp = (u: string) => u.match(/^monopanel-php([\d.]+)-fpm@(.+)$/);
   const phpOf = (u: string) => { const m = u.match(/(\d)\.?(\d{1,2})/); return m ? `PHP ${m[1]}.${m[2]}` : ''; };
   const isDb = (u: string) => u === 'mysql' || u === 'mysqld' || u === 'mariadb';
   function role(unit: string): string {
@@ -95,6 +97,8 @@
     if (u.startsWith('monopanel-valkey-')) return t('services.roleValkey');
     if (u === 'nginx') return t('services.roleNginx');
     if (u.startsWith('monopanel-apache@')) return t('services.roleApacheAccount', { login: u.slice('monopanel-apache@'.length) });
+    const own = accountPhp(u);
+    if (own) return t('services.rolePhpAccount', { php: `PHP ${own[1]}`, login: own[2] });
     if (u === 'apache2' || u === 'httpd') return t('services.roleApache');
     if (isDb(u)) return t('services.roleDb');
     if (isPhpFpm(u)) return t('services.rolePhp', { php: phpOf(u) || 'PHP' });
@@ -113,6 +117,8 @@
     if (u === 'monopanel-firewall') return t('services.askStopFirewallNote');
     if (u === 'nginx') return t('services.askStopNginxNote');
     if (u.startsWith('monopanel-apache@')) return t('services.askStopApacheAccountNote', { login: u.slice('monopanel-apache@'.length) });
+    const own = accountPhp(u);
+    if (own) return t('services.askStopPhpAccountNote', { php: `PHP ${own[1]}`, login: own[2] });
     if (u === 'apache2' || u === 'httpd') return t('services.askStopApacheNote');
     if (isDb(u)) return t('services.askStopDbNote');
     if (isPhpFpm(u)) return t('services.askStopPhpNote', { php: phpOf(u) || t('services.thisPhp') });

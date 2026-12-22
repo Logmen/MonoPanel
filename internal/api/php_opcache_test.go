@@ -524,6 +524,11 @@ func TestDoctorNamesAPCuSharedBetweenAccounts(t *testing.T) {
 	if got := f.doctorCheck(check); got != "" {
 		t.Errorf("one account on the branch: %q", got)
 	}
+	// Nor is one in a php-fpm of its account's own.
+	site("bob", "apache.example.com", store.ModeApache, store.SiteActive)
+	if got := f.doctorCheck(check); got != "" {
+		t.Errorf("the other account in Apache mode: %q", got)
+	}
 	site("bob", "c.example.com", store.ModeFPM, store.SiteActive)
 	if got := f.doctorCheck(check); !strings.HasPrefix(got, "warn: ") || !strings.Contains(got, "PHP 8.4 apcu, 2 accounts (mp php ext disable 8.4 apcu)") {
 		t.Errorf("two accounts on the branch: %q", got)
@@ -544,18 +549,20 @@ func TestDoctorNamesAPCuSharedBetweenAccounts(t *testing.T) {
 // master, so an account that opens the socket of its pool would switch the
 // check off for itself: the socket is root's, and nginx opens it through its
 // group. A site an earlier version set up gets such a pool at the first
-// start. In Apache mode the account's Apache opens the socket, as the account.
+// start. In Apache mode the account's Apache opens the socket, as the
+// account, and the pool is in a php-fpm of the account's own.
 func TestPoolSocketIsNotTheAccounts(t *testing.T) {
 	f := newApacheFixture(t)
 	f.createSite(map[string]any{"domain": "a.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
 	f.createSite(map[string]any{"domain": "b.example.com", "user": "alex", "php_version": "8.4", "ssl": "none", "mode": "apache"})
 	const poolA, poolB = "/etc/php/8.4/fpm/pool.d/a.example.com.conf", "/etc/php/8.4/fpm/pool.d/b.example.com.conf"
+	const ownB = "/etc/php/8.4/fpm/monopanel/alex/pool.d/b.example.com.conf"
 	const roots, accounts = "\nlisten.owner = root\nlisten.group = monopanel-web\nlisten.mode  = 0660\n", "\nlisten.owner = alex\nlisten.group = monopanel-web\nlisten.mode  = 0660\n"
 	if got := f.iniNow(poolA); !strings.Contains(got, roots) {
 		t.Errorf("fpm mode:\n%s", got)
 	}
-	if got := f.iniNow(poolB); !strings.Contains(got, accounts) {
-		t.Errorf("Apache mode:\n%s", got)
+	if got := f.iniNow(ownB); !strings.Contains(got, accounts) || f.iniNow(poolB) != "" {
+		t.Errorf("Apache mode:\n%s\nin the branch's php-fpm:\n%s", got, f.iniNow(poolB))
 	}
 
 	old := strings.Replace(f.iniNow(poolA), roots, accounts, 1)
@@ -584,8 +591,10 @@ func TestPoolSocketIsNotTheAccounts(t *testing.T) {
 }
 
 // The doctor names the sites whose accounts can open the sockets of their
-// pools, where the branch serves another account as well: in Apache mode, and
-// a pool that is still one of before.
+// pools in the branch's php-fpm, where that serves another account as well: a
+// pool that is still one of before, in either mode. A site in Apache mode
+// whose pool is in its account's own php-fpm is none of them, nor is its
+// account one the branch's OPcache is shared with.
 func TestDoctorNamesPoolsTheirAccountsCanOpen(t *testing.T) {
 	withOSRelease(t, ubuntuRelease)
 	f := newSiteFixture(t)
@@ -620,11 +629,13 @@ func TestDoctorNamesPoolsTheirAccountsCanOpen(t *testing.T) {
 	site("alex", "a.example.com", store.ModeFPM)
 	owner["a.example.com"] = 0
 	got := f.doctorCheck(check)
-	if !strings.HasPrefix(got, "warn: ") || !strings.Contains(got, "PHP 8.4: apache.example.com in Apache mode") || !strings.Contains(got, "PHP 8.4: stale.example.com, whose socket is still the account's (mp site apply <domain>)") || strings.Contains(got, "a.example.com,") || strings.Contains(got, "does not check") {
+	if !strings.HasPrefix(got, "warn: ") || !strings.Contains(got, "PHP 8.4: apache.example.com, stale.example.com, whose socket is still the account's (mp site apply <domain>)") || strings.Contains(got, "a.example.com,") || strings.Contains(got, "does not check") {
 		t.Errorf("two accounts on the branch: %q", got)
 	}
-	owner["apache.example.com"], owner["stale.example.com"] = 0, 0
+	owner["stale.example.com"] = 0
+	delete(owner, "apache.example.com") // moved: its socket is another one
+	owner["apache.example.com_8.4"] = 1501
 	if got := f.doctorCheck(check); !strings.HasPrefix(got, "ok: ") {
-		t.Errorf("every socket root's: %q", got)
+		t.Errorf("no pool of the branch's is an account's: %q", got)
 	}
 }

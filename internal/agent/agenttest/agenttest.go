@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -634,11 +635,13 @@ func (a *Agent) respond(path string, body []byte) any {
 			a.units[u] = "reload"
 			a.startInstance(u)
 			a.restarted(u, "reload")
+			a.followed(u, "reload")
 		}
 		for _, u := range req.Restart {
 			a.units[u] = "restart"
 			a.startInstance(u)
 			a.restarted(u, "restart")
+			a.followed(u, "restart")
 		}
 		// Like the agent: the units restarted are among those it names as
 		// reloaded; a try-reload leaves a unit that does not run as it is.
@@ -971,6 +974,7 @@ func (a *Agent) respond(path string, body []byte) any {
 			load = l
 		}
 		a.restarted(unit, req.Action)
+		a.followed(unit, req.Action)
 		return agent.ServiceResponse{Status: systemd.Status{Unit: unit, LoadState: load, ActiveState: state, SubState: "running", UnitFileState: fileState, BinaryReplaced: a.BinaryReplaced[unit] && state == "active", ActiveSince: a.ActiveSince[unit], LibSSLDeleted: a.LibSSLDeleted[unit], ReloadRefused: a.ReloadRefused[unit]}}
 
 	case "/v1/pkg":
@@ -1028,6 +1032,11 @@ func (a *Agent) respond(path string, body []byte) any {
 		out := agent.ListDirResponse{Entries: []agent.ListDirEntry{}}
 		for _, name := range a.DirEntries[req.Path] {
 			out.Entries = append(out.Entries, agent.ListDirEntry{Name: name})
+		}
+		if len(out.Entries) == 0 && strings.Contains(req.Path+"/", "/fpm/monopanel/") {
+			for _, name := range a.filesIn(filepath.Clean(req.Path)) {
+				out.Entries = append(out.Entries, agent.ListDirEntry{Name: name, IsDir: !strings.Contains(name, ".")})
+			}
 		}
 		return out
 
@@ -1272,13 +1281,64 @@ func (a *Agent) respond(path string, body []byte) any {
 type instanceState struct{ active, enabled bool }
 
 // instanceConfigured tells whether the unit has what it needs to start: an
-// account's Apache its httpd.conf. The caller holds mu.
+// account's Apache its httpd.conf, its own php-fpm its php-fpm.conf and a
+// pool. The caller holds mu.
 func (a *Agent) instanceConfigured(unit string) bool {
 	if login, ok := confcheck.ApacheInstanceLoginOf(unit); ok {
 		_, has := a.files[confcheck.ApacheInstanceConf(login)]
 		return has
 	}
+	if v, login, ok := osprofile.FPMAccountOf(unit); ok {
+		dir := fpmAccountsDir(v) + "/" + login
+		_, has := a.files[dir+"/php-fpm.conf"]
+		return has && len(a.filesIn(dir+"/pool.d")) > 0
+	}
 	return true
+}
+
+// fpmAccountsDir holds the accounts' own php-fpm of a branch.
+func fpmAccountsDir(version string) string { return "/etc/php/" + version + "/fpm/monopanel" }
+
+// filesIn names what the fake wrote right below dir, directories included.
+// The caller holds mu.
+func (a *Agent) filesIn(dir string) []string {
+	names := map[string]bool{}
+	for p := range a.files {
+		if rest, ok := strings.CutPrefix(p, dir+"/"); ok {
+			name, _, _ := strings.Cut(rest, "/")
+			names[name] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
+}
+
+// followed has the accounts' own php-fpm of a branch follow what happened to
+// the branch's unit, as their unit has systemd do it (PartOf,
+// ReloadPropagatedFrom, WantedBy; packaging/systemd). The caller holds mu.
+func (a *Agent) followed(unit, action string) {
+	rest, ok := strings.CutPrefix(systemd.UnitName(unit), "php")
+	version, ok2 := strings.CutSuffix(rest, "-fpm.service")
+	if !ok || !ok2 {
+		return
+	}
+	for u, st := range a.instances {
+		if v, _, ok := osprofile.FPMAccountOf(u); !ok || v != version {
+			continue
+		}
+		switch action {
+		case "stop":
+			st.active = false
+		case "start":
+			st.active = st.active || st.enabled && a.instanceConfigured(u)
+		case "restart", "reload", "reload-or-restart", "try-reload-or-restart", "try-restart":
+			if st.active {
+				st.active = a.instanceConfigured(u)
+			}
+		default:
+			continue
+		}
+		a.restarted(u, action)
+	}
 }
 
 // startInstance starts a template instance that config/apply or
@@ -1357,6 +1417,14 @@ func (a *Agent) SetInstance(unit string, active, enabled bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.instances[unit] = &instanceState{active: active, enabled: enabled}
+}
+
+// SetFail has every call of path fail with message from now on: from a
+// SetBefore hook, the call it was asked about too.
+func (a *Agent) SetFail(path, message string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.Fail[path] = message
 }
 
 // SetBefore has fn run ahead of every call the fake answers (path and body

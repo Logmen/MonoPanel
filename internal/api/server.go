@@ -117,6 +117,11 @@ type Server struct {
 	// apacheLocks holds a *sync.Mutex per login (lockApache): the jobs of
 	// two sites of one account run side by side.
 	apacheLocks sync.Map
+	// fpmLocks holds a *sync.Mutex per login (lockFPM), for the php-fpm the
+	// account has of its own; countSocketRequests counts the requests a pool
+	// runs, by its socket (socketRequests).
+	fpmLocks            sync.Map
+	countSocketRequests func(sock string) int
 	// siteLocks holds a *sync.Mutex per site ID (lockSite): applySite runs
 	// in the site's own jobs and, inline, in the move of the sites to their
 	// accounts' Apaches, and jobs under other keys change the site too (its
@@ -459,6 +464,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	s.fpmReexecMargin, s.fpmReexecCap, s.fpmReexecSettle = fpmReexecMarginDefault, fpmReexecCapDefault, fpmReexecSettleDefault
 	s.poolListens, s.poolSocketUID = unixListening, socketUID
 	s.fpmFirstWait, s.countPoolRequests = fpmControlWait, poolRequests
+	s.countSocketRequests = socketRequests
 	s.mailPolicyWait, s.mailPolicyUpdateStep = 200*time.Millisecond, 5*time.Second
 	s.mailSizes.fresh, s.mailSizes.wait = mailboxSizeFresh, mailboxSizeWait
 	s.siteSizes.fresh, s.siteSizes.wait = siteSizeFresh, siteSizeWait

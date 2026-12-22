@@ -45,12 +45,13 @@ type driftReport struct {
 	// missing and differ are the generated files that are not there and
 	// those that differ from what the site's apply would write now.
 	missing, differ []string
-	// stalePool is the socket of a pool a suspended or proxy site has no
-	// more and a php-fpm master still runs, its workers as the account: a
-	// site suspended or switched to proxy under 0.9.13, which reloaded nginx
-	// alone. Its stub or proxy block is no different, so without this the
-	// first start of a later version would leave the pool running until
-	// someone applies the site (poolHolders).
+	// stalePool is the socket of a pool the site has no more and a php-fpm
+	// master still runs, its workers as the account: a site suspended or
+	// switched to proxy under 0.9.13, which reloaded nginx alone — its stub
+	// or proxy block is no different, so without this the first start of a
+	// later version would leave the pool running until someone applies the
+	// site (poolHolders) —, or one that went between the branch's php-fpm and
+	// its account's own (php_accounts.go) and left the pool of before.
 	stalePool string
 }
 
@@ -69,8 +70,16 @@ func (s *Server) siteDrift(ctx context.Context, site *store.Site, user *store.Us
 	proxy := site.Mode == store.ModeProxy
 	suspended := site.Status == store.SiteSuspended
 	want := map[string]string{l.nginxConf: conf.nginx}
-	if !proxy && !suspended {
+	live := !proxy && !suspended
+	if live {
 		want[l.poolConf] = conf.pool
+		if l.own() {
+			main, err := s.accountFPMConf(l.fpm)
+			if err != nil {
+				return d, err
+			}
+			want[main.Path] = main.Content
+		}
 	}
 	paths := make([]string, 0, len(want))
 	for p := range want {
@@ -91,8 +100,15 @@ func (s *Server) siteDrift(ctx context.Context, site *store.Site, user *store.Us
 			d.differ = append(d.differ, p)
 		}
 	}
-	if (proxy || suspended) && l.poolConf != "" && s.poolListens(l.socket) {
-		d.stalePool = l.socket
+	own := live && l.own()
+	if sock := s.sharedPoolSocket(site.Domain); l.sharedConf != "" && (own || !live) && s.poolListens(sock) {
+		d.stalePool = sock
+	} else {
+		except := ""
+		if own {
+			except = site.PHPVersion
+		}
+		d.stalePool = s.ownPoolListens(ctx, site.Domain, except)
 	}
 	return d, nil
 }
@@ -160,7 +176,17 @@ func (s *Server) driftCheck(ctx context.Context) *apitypes.Check {
 			continue
 		}
 		n += siteConfFiles(site)
-		missing, differ = append(missing, d.missing...), append(differ, d.differ...)
+		// An account's own php-fpm.conf is the same file for each of its sites.
+		for _, p := range d.missing {
+			if !slices.Contains(missing, p) {
+				missing = append(missing, p)
+			}
+		}
+		for _, p := range d.differ {
+			if !slices.Contains(differ, p) {
+				differ = append(differ, p)
+			}
+		}
 		if d.stalePool != "" {
 			stale = append(stale, site.Domain+" ("+d.stalePool+")")
 		}
@@ -176,7 +202,7 @@ func (s *Server) driftCheck(ctx context.Context) *apitypes.Check {
 		parts = append(parts, "differ from what the panel renders now (a template changed, or the file was edited by hand): "+strings.Join(differ, ", "))
 	}
 	if len(stale) > 0 {
-		parts = append(parts, "the pool of a suspended or proxy site still runs, as its account: "+strings.Join(stale, ", "))
+		parts = append(parts, "a pool the site no longer has (it is suspended, a proxy, or its pool moved to another php-fpm) still runs, as its account: "+strings.Join(stale, ", "))
 	}
 	if len(fix) > 0 {
 		parts[len(parts)-1] += " (mp site apply " + strings.Join(fix, " ") + ")"
@@ -196,7 +222,9 @@ func (s *Server) driftCheck(ctx context.Context) *apitypes.Check {
 }
 
 // siteConfFiles is how many generated files a site has that the drift
-// check compares: the server block, and the pool of a live PHP site.
+// check compares: the server block, and the pool of a live PHP site. The
+// php-fpm.conf of an account's own php-fpm, compared with each of its sites'
+// pools, is none of the site's and is not counted.
 func siteConfFiles(site *store.Site) int {
 	if site.Mode == store.ModeProxy || site.Status == store.SiteSuspended {
 		return 1
@@ -261,7 +289,7 @@ func (s *Server) refreshSiteConfigs(ctx context.Context) {
 		}
 		u, ok := s.refreshable(ctx, site)
 		if !ok {
-			if u, ok = s.poolStoppable(ctx, site); ok && s.poolListens(s.layoutFor(site, u).socket) {
+			if _, ok = s.poolStoppable(ctx, site); ok && s.poolListens(s.sharedPoolSocket(site.Domain)) {
 				p.StalePools, names = append(p.StalePools, site.ID), append(names, site.Domain+" (its pool)")
 			}
 			old, err := s.unguarded(ctx, site)
@@ -526,13 +554,9 @@ func (s *Server) jobSitesRefresh(ctx context.Context, jc *jobs.Context) error {
 		jc.Logf("%s: its account %s is suspended, so the site is not applied; the pool it left running stops with the reload of %s", site.Domain, u.Login, strings.Join(units, ", "))
 		stopped = append(stopped, site.Domain)
 		reloads.after = append(reloads.after, settleStep{domain: site.Domain, run: func() error {
-			deadline := time.Now().Add(s.poolSocketWait)
-			for s.poolSocketWait > 0 && s.poolListens(l.socket) {
-				if time.Now().After(deadline) {
-					jc.Logf("warning: pool socket %s still listens after %s", l.socket, s.poolSocketWait)
-					return nil
-				}
-				time.Sleep(200 * time.Millisecond)
+			if sock := s.sharedPoolSocket(site.Domain); !s.waitPoolListens(ctx, sock, false) {
+				jc.Logf("warning: pool socket %s still listens after %s", sock, s.poolSocketWait)
+				return nil
 			}
 			jc.Logf("%s: the pool of %s is stopped", strings.Join(units, ", "), site.Domain)
 			return nil
@@ -785,7 +809,8 @@ func unixListening(p string) bool {
 const unixAcceptCon = 0x10000
 
 // poolHolders are the PHP branches whose masters may still run the pool of
-// a suspended or proxy site, to be reloaded so that they stop it: the
+// a suspended or proxy site (one in its account's own php-fpm is
+// dropAccountPools'), to be reloaded so that they stop it: the
 // site's own branch when this apply removed its pool file (removed), and,
 // while a master still listens on the site's socket with the file gone
 // before, every installed branch that runs as well — the pool may be
@@ -795,7 +820,7 @@ const unixAcceptCon = 0x10000
 // nor does a site whose pool is gone; a branch that does not run holds no
 // pool, and reload-or-restart would start it.
 func (s *Server) poolHolders(ctx context.Context, site *store.Site, l *siteLayout, removed bool) []*osprofile.PHPLayout {
-	listens := s.poolListens(l.socket)
+	listens := s.poolListens(s.sharedPoolSocket(site.Domain))
 	if !removed && !listens {
 		return nil
 	}

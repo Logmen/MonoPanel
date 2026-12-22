@@ -284,11 +284,14 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 
 	jc.Progress(75, "unix account")
 	if u.UnixUID != nil {
-		// Its Apache, its children the account's, stops before the account
-		// goes; the last of its sites above stopped it already, unless that
+		// Its Apache and its own php-fpm, their children the account's, stop
+		// before the account goes; the last of its sites above stopped it already, unless that
 		// failed.
 		if s.apacheInstalled(ctx) && s.profile.Family() == osprofile.FamilyDebian {
 			if err := s.retireApacheInstance(ctx, jc.Logf, u, 0); err != nil {
+				return fail(err)
+			}
+			if err := s.retireAccountFPMs(ctx, jc.Logf, u.Login); err != nil {
 				return fail(err)
 			}
 		}

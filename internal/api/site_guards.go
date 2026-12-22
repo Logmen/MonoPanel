@@ -188,20 +188,65 @@ func (s *Server) refreshWebmailGuards(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	block := guardedRender(cur, s.homeOf(owner))
+	if err := s.rewriteWebmailBlock(ctx, cur, guardedRender(cur, s.homeOf(owner))); err != nil {
+		s.log.Warn("webmail: its server block is not this version's; mp mail apply writes it again, and so does the next start", "err", err)
+		return
+	}
+	s.log.Info("webmail: nginx follows a symlink on the way to its site's root only to what the link's owner owns", "file", conf)
+}
+
+// rewriteWebmailBlock writes the webmail's server block with lines changed
+// (block) over what it holds (cur), which goes back when nginx does not take
+// it. The caller holds webmailMu.
+func (s *Server) rewriteWebmailBlock(ctx context.Context, cur, block string) error {
+	conf := s.webmailConfPath()
 	nctx, cancel := nginxRequestContext(ctx)
 	defer cancel()
-	if _, err := s.writeNginxFile(nctx, conf, block, "mail:webmail", false); err != nil {
+	_, err := s.writeNginxFile(nctx, conf, block, "mail:webmail", false)
+	if err != nil {
 		_, err = s.nginxNotTaken(nctx, conf, cur, block, "mail:webmail", err, nginxWords{
 			write:    "the write of the webmail's server block (" + conf + ")",
 			rejected: "nginx rejected the webmail's server block (previous version restored)",
 			written:  "nginx did not take the webmail's server block on reload, although nginx -t passed",
 			stays:    "the new server block is still in place",
 		})
-		s.log.Warn("webmail: its server block is not this version's; mp mail apply writes it again, and so does the next start", "err", err)
+	}
+	return err
+}
+
+// webmailPoolMoved has the webmail's server block on its port follow the
+// pool of the site it lives in, before the pool of before goes: the block
+// passes PHP to the site's own socket, which is another one after the site
+// went between the branch's php-fpm and its account's own (php_accounts.go).
+func (s *Server) webmailPoolMoved(ctx context.Context, logf func(string, ...any), l *siteLayout) {
+	if s.loadMailConfig(ctx).Webmail != l.site.Domain {
 		return
 	}
-	s.log.Info("webmail: nginx follows a symlink on the way to its site's root only to what the link's owner owns", "file", conf)
+	s.webmailMu.Lock()
+	defer s.webmailMu.Unlock()
+	cur, err := s.readNginxFile(s.webmailConfPath())
+	if err != nil {
+		logf("warning: the webmail on its port: %v; mp mail apply writes its server block for the site's new pool", err)
+		return
+	}
+	socks := []string{s.sharedPoolSocket(l.site.Domain)}
+	for _, v := range osprofileVersions() {
+		socks = append(socks, s.ownPoolSocket(l.site.Domain, v))
+	}
+	block := cur
+	for _, sock := range socks {
+		if sock != l.socket {
+			block = strings.ReplaceAll(block, "unix:"+sock+";", "unix:"+l.socket+";")
+		}
+	}
+	if block == cur {
+		return
+	}
+	if err := s.rewriteWebmailBlock(ctx, cur, block); err != nil {
+		logf("warning: the webmail on its port still passes PHP to the site's former pool: %v; mp mail apply writes its server block again", err)
+		return
+	}
+	logf("the webmail on its port uses the site's pool %s", l.socket)
 }
 
 // rootLink is a symlink on the way from an account's home to the root of a

@@ -374,8 +374,8 @@ is kept even before fail2ban is installed.
 ![Services: the units the panel watches](img/services.webp)
 
 The systemd units the panel watches — the agent, nginx, the Apache of every account with
-sites in apache mode (`monopanel-apache@<login>`), the database server, the php-fpm of
-every installed PHP branch, memcached and Sphinx where they are installed, and the
+sites in apache mode (`monopanel-apache@<login>`) and the php-fpm of these sites
+(`monopanel-php<X.Y>-fpm@<login>`), the database server, the php-fpm of every installed PHP branch, memcached and Sphinx where they are installed, and the
 accounts' Valkey instances — with their state, autostart and start time;
 any other unit of the server opens by name (postfix, dovecot, fail2ban, a timer or a
 socket).
@@ -398,7 +398,7 @@ and scopes, as well as debug-shell, emergency, rescue, console-getty, the power 
 (systemd-halt, -poweroff, -reboot, -kexec, -soft-reboot, -exit, -suspend, -hibernate,
 -hybrid-sleep, -suspend-then-hibernate), systemd-sysext/confext and systemd-tmpfiles-*
 only report their state: the agent takes no action on them; the accounts' Apaches
-(`monopanel-apache@<login>`) are the exception. The panel's own runs — its self-update,
+(`monopanel-apache@<login>`) and their php-fpm (`monopanel-php<X.Y>-fpm@<login>`) are the exception. The panel's own runs — its self-update,
 `monopanel-update.service`, and the package manager, `monopanel-pkg-<run>.service` (they
 open by name while they run; a stop would break a dpkg/rpm transaction off halfway) —
 only report their state too, and a mount unit below the web root the agent never starts,

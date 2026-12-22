@@ -144,6 +144,9 @@ func TestGolden(t *testing.T) {
 			"kill -USR1 \"$(cat /run/apache2/apache2.pid)\"", "kill -USR1 \"$(cat /run/monopanel-apache/alex/httpd.pid)\""}},
 		{"logrotate-sites-nginx-only", "logrotate/sites.tmpl", SiteLogrotate{NginxPID: "/run/nginx.pid", Accounts: []LogrotateAccount{{Login: "alex", LogDir: "/var/log/monopanel/sites/alex"}}}, []string{
 			"kill -USR1 \"$(cat /run/nginx.pid)\" 2>/dev/null || true\n\tendscript"}},
+		// The php-fpm of an account's own: its pools alone, its log in the
+		// journal, no pid file (systemd tells the masters apart).
+		{"php-fpm-account.conf", "php-fpm/account.conf.tmpl", FPMAccount{Login: "alex", Version: "8.4", PoolDir: "/etc/php/8.4/fpm/monopanel/alex/pool.d"}, []string{"\n[global]\n", "\nerror_log = syslog\n", "\nprocess_control_timeout = 30s\n", "\ninclude = /etc/php/8.4/fpm/monopanel/alex/pool.d/*.conf\n"}},
 		{"php-fpm-pool.conf", "php-fpm/pool.conf.tmpl", examplePool(), []string{"[example.com]", "listen.group = monopanel-web", "php_value[memory_limit] = 256M", "pm = ondemand", "slowlog = /var/log/monopanel/sites/alex/example.com.php.slow.log", "php_admin_value[error_log]         = /var/log/monopanel/sites/alex/example.com.php.error.log"}},
 		// The mail server listening on every address, as every panel before
 		// the listen setting rendered it: these golden files were written by

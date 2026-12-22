@@ -464,6 +464,14 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 			add(c)
 		}
 	}
+	// The php-fpm the accounts have of their own, as they are on disk; a site
+	// whose pool has yet to get there the drift line names.
+	if owns, err := s.ownFPMs(actx, ""); err == nil {
+		for _, own := range owns {
+			units = append(units, own.FPMService)
+			validators = append(validators, validator{"config " + own.FPMService, own.FPMCheckArgv})
+		}
+	}
 	if versions, err := s.db.ListPHPVersions(actx); err == nil {
 		for _, v := range versions {
 			if v.Status == store.PHPInstalled {

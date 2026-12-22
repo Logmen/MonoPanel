@@ -16,8 +16,11 @@ const (
 // PHPLayout describes one installed PHP version on this OS: package names,
 // binaries, config directories and the FPM unit.
 type PHPLayout struct {
-	Version    string   `json:"version"`
-	Source     string   `json:"source"`
+	Version string `json:"version"`
+	Source  string `json:"source"`
+	// Account is the login whose php-fpm of its own this is (OfAccount); ""
+	// for the branch's, which every account shares.
+	Account    string   `json:"account,omitempty"`
 	FPMBinary  string   `json:"fpm_binary"`
 	FPMService string   `json:"fpm_service"`
 	FPMConfDir string   `json:"fpm_conf_dir"`

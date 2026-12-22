@@ -24,7 +24,8 @@ type statusOutput struct {
 
 // knownUnits are the units GET /system/status (mp status, the dashboard)
 // and GET /services report. The accounts' own units — their Apaches
-// (monopanel-apache@<login>), their Valkey instances
+// (monopanel-apache@<login>), their php-fpm
+// (monopanel-php<branch>-fpm@<login>), their Valkey instances
 // (monopanel-valkey-<login>-<purpose>) — carry the account's login in their
 // names, and /system/status answers every account that signed in: an
 // account gets its own alone (it sees no other account's sites or databases
@@ -51,6 +52,14 @@ func (s *Server) knownUnits(ctx context.Context, p *principal) []string {
 		for _, v := range versions {
 			if v.Status == store.PHPInstalled {
 				units = append(units, v.FPMService)
+			}
+		}
+	}
+	// The php-fpm the accounts have of their own beside the branches'.
+	if owns, err := s.ownFPMs(ctx, ""); err == nil {
+		for _, own := range owns {
+			if mine(own.Account) {
+				units = append(units, own.FPMService)
 			}
 		}
 	}

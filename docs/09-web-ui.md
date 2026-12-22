@@ -355,8 +355,8 @@ RSA-3072 или RSA-4096, по желанию staging) или импортиро
 ![Службы: юниты, за которыми следит панель](img/services.webp)
 
 Юниты systemd, за которыми следит панель, — агент, nginx, Apache каждого аккаунта с
-сайтами в режиме apache (`monopanel-apache@<логин>`), сервер баз данных, php-fpm всех
-установленных веток PHP, memcached и Sphinx, если они установлены, и экземпляры Valkey
+сайтами в режиме apache (`monopanel-apache@<логин>`) и php-fpm этих сайтов
+(`monopanel-php<X.Y>-fpm@<логин>`), сервер баз данных, php-fpm всех установленных веток PHP, memcached и Sphinx, если они установлены, и экземпляры Valkey
 аккаунтов — с состоянием, автозапуском и временем запуска;
 любой другой юнит сервера открывается по имени (postfix, dovecot, fail2ban, таймер или
 сокет).
@@ -379,7 +379,7 @@ emergency, rescue, console-getty и юниты питания (systemd-halt, -po
 -kexec, -soft-reboot, -exit, -suspend, -hibernate, -hybrid-sleep,
 -suspend-then-hibernate), systemd-sysext/confext и systemd-tmpfiles-* только показывают
 состояние: действия над ними агент не выполняет; Apache аккаунтов
-(`monopanel-apache@<логин>`) — исключение. Так же только состояние показывают запуски
+(`monopanel-apache@<логин>`) и их php-fpm (`monopanel-php<X.Y>-fpm@<логин>`) — исключение. Так же только состояние показывают запуски
 самой панели — самообновление `monopanel-update.service` и пакетный менеджер
 `monopanel-pkg-<run>.service` (их можно открыть по имени, пока они идут; остановка
 оборвала бы транзакцию dpkg/rpm), а mount-юниты ниже веб-корня агент не запускает, не

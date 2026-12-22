@@ -807,8 +807,10 @@ func (a *Agent) listDir(_ context.Context, req *agent.ListDirRequest) (*agent.Li
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	dir := path.Clean(req.Path)
-	if f, ok := a.st.Files[dir]; !ok || !f.Dir {
-		return nil, &agent.Error{Status: http.StatusNotFound, Message: "open " + dir + ": no such file or directory"}
+	if f, ok := a.st.Files[dir]; !ok {
+		return resp, nil // as the agent: a directory that is not there is empty
+	} else if !f.Dir {
+		return nil, &agent.Error{Status: http.StatusNotFound, Message: "open " + dir + ": not a directory"}
 	}
 	for name, f := range a.st.Files {
 		if path.Dir(name) == dir && name != dir {
@@ -958,9 +960,12 @@ func (a *Agent) service(_ context.Context, req *agent.ServiceRequest) (*agent.Se
 		return nil, err
 	}
 	u, known := a.st.Units[name]
-	if _, apache := confcheck.ApacheInstanceLoginOf(name); apache && !known {
-		// The panel's template comes with its package: an account's Apache
-		// is a unit of the server, stopped until the panel starts it.
+	_, apache := confcheck.ApacheInstanceLoginOf(name)
+	_, _, fpm := osprofile.FPMAccountOf(name)
+	if (apache || fpm) && !known {
+		// The panel's templates come with its package: an account's Apache
+		// and its own php-fpm are units of the server, stopped until the
+		// panel starts them.
 		u, known = &unitState{}, true
 	}
 	switch req.Action {

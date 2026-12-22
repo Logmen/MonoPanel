@@ -1,0 +1,32 @@
+[Unit]
+Description=PHP 5.6 of the account %i, a php-fpm of its own (MonoPanel)
+Documentation=man:php-fpm5.6(8)
+After=network.target
+# Whatever restarts, stops or reloads the PHP branch does it to this php-fpm
+# too: an upgrade of its packages, a module switched on, an administrator.
+PartOf=php5.6-fpm.service
+ReloadPropagatedFrom=php5.6-fpm.service
+# The packages' scripts restart the branch several times in a row.
+StartLimitIntervalSec=0
+# MonoPanel writes the configuration of an account whose sites need a php-fpm
+# of their own; without it there is nothing to start.
+ConditionPathExists=/etc/php/5.6/fpm/monopanel/%i/php-fpm.conf
+
+[Service]
+Type=notify
+ExecStart=/usr/sbin/php-fpm5.6 --nodaemonize --fpm-config /etc/php/5.6/fpm/monopanel/%i/php-fpm.conf
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=on-failure
+RestartSec=2
+# As in the unit of the branch's package.
+ProtectSystem=full
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+
+[Install]
+WantedBy=multi-user.target php5.6-fpm.service

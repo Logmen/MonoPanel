@@ -1,0 +1,706 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"monopanel/internal/agent"
+	"monopanel/internal/agent/agenttest"
+	"monopanel/internal/osprofile"
+	"monopanel/internal/store"
+)
+
+// alexFPM is the php-fpm alex has of their own on a branch.
+func alexFPM(version string) *osprofile.PHPLayout {
+	return osprofile.PHP(debianProfile, version).OfAccount("alex")
+}
+
+var debianProfile = func() osprofile.Profile {
+	rel, err := osprofile.ParseOSRelease(strings.NewReader("ID=debian\nVERSION_ID=13\n"))
+	if err != nil {
+		panic(err)
+	}
+	p, err := osprofile.FromRelease(rel)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}()
+
+func ownPool(version, domain string) string { return alexFPM(version).PoolDir + "/" + domain + ".conf" }
+
+func sharedPool(version, domain string) string {
+	return "/etc/php/" + version + "/fpm/pool.d/" + domain + ".conf"
+}
+
+// sockets is a fixture's php-fpm as far as sockets go: a pool listens once
+// the unit that runs it is reloaded or started with its file in place, and
+// no longer once that happens without it, or the unit stops.
+type sockets struct {
+	mu        sync.Mutex
+	listening map[string]bool
+}
+
+func (k *sockets) listens(p string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.listening[filepath.Base(p)]
+}
+
+// followSockets has the fixture's sockets follow what the agent is asked to
+// do, looked at when the panel asks for one.
+func (f *siteFixture) followSockets() {
+	f.t.Helper()
+	k := &sockets{listening: map[string]bool{}}
+	seen := 0
+	files := map[string]bool{}
+	loaded := map[string][]string{} // unit → sockets
+	load := func(unit string, up bool) {
+		dir := ""
+		suffix := ".sock"
+		if v, login, ok := osprofile.FPMAccountOf(unit); ok {
+			dir, suffix = osprofile.PHP(debianProfile, v).OfAccount(login).PoolDir, "_"+v+".sock"
+		} else if v, ok := strings.CutSuffix(strings.TrimPrefix(unit, "php"), "-fpm.service"); ok && strings.HasPrefix(unit, "php") {
+			dir = "/etc/php/" + v + "/fpm/pool.d"
+		} else {
+			return
+		}
+		for _, s := range loaded[unit] {
+			delete(k.listening, s)
+		}
+		loaded[unit] = nil
+		for p := range files {
+			if up && filepath.Dir(p) == dir {
+				s := strings.TrimSuffix(filepath.Base(p), ".conf") + suffix
+				k.listening[s] = true
+				loaded[unit] = append(loaded[unit], s)
+			}
+		}
+	}
+	f.s.poolListens = func(p string) bool {
+		k.mu.Lock()
+		calls := f.agent.Calls()
+		for ; seen < len(calls); seen++ {
+			c := calls[seen]
+			if req, ok := applyOf(c); ok {
+				for _, file := range req.Files {
+					files[file.Path] = true
+				}
+				for _, u := range append(slices.Clone(req.Reload), req.Restart...) {
+					load(u, true)
+				}
+			}
+			if req, ok := removeOf(c); ok {
+				for _, gone := range req.Paths {
+					for file := range files {
+						if file == gone || strings.HasPrefix(file, gone+"/") {
+							delete(files, file)
+						}
+					}
+				}
+			}
+			var svc agent.ServiceRequest
+			if c.Path == "/v1/service" && json.Unmarshal(c.Body, &svc) == nil {
+				switch svc.Action {
+				case "stop":
+					load(svc.Unit, false)
+				case "start", "restart", "reload", "reload-or-restart":
+					load(svc.Unit, true)
+				}
+			}
+		}
+		k.mu.Unlock()
+		return k.listens(p)
+	}
+	f.s.poolSocketWait = 300 * time.Millisecond
+}
+
+// inOrder tells that the calls came one after another, each named.
+func (f *siteFixture) inOrder(from int, steps ...any) {
+	f.t.Helper()
+	at := from
+	for i := 0; i < len(steps); i += 2 {
+		name, match := steps[i].(string), steps[i+1].(func(c agenttest.Call) bool)
+		next := f.callAt(at, match)
+		if next < 0 {
+			if early := f.callAt(from, match); early >= 0 {
+				f.t.Fatalf("%s: at call %d, before the step ahead of it (%d)", name, early, at)
+			}
+			f.t.Fatalf("%s: never", name)
+		}
+		at = next
+	}
+}
+
+// removes tells a paths/remove of the path.
+func removes(p string) func(c agenttest.Call) bool {
+	return func(c agenttest.Call) bool {
+		req, ok := removeOf(c)
+		return ok && slices.Contains(req.Paths, p)
+	}
+}
+
+func apacheSite(domain string) map[string]any {
+	return map[string]any{"domain": domain, "user": "alex", "php_version": "8.4", "ssl": "none", "mode": "apache"}
+}
+
+// A site in Apache mode has its pool in a php-fpm of its account's own, not
+// in the branch's: the account's Apache opens the pool's socket as the
+// account, and what it can have php-fpm do with a request ends at that
+// account's own OPcache. The pool listens before the Apache is sent there,
+// and the branch's php-fpm, which serves the others, is left alone.
+func TestApacheModeSiteHasItsAccountsOwnPHP(t *testing.T) {
+	f := newApacheFixture(t)
+	f.followSockets()
+	own := alexFPM("8.4")
+	f.createSite(apacheSite("a.example.com"))
+
+	if own.FPMService != "monopanel-php8.4-fpm@alex.service" {
+		t.Fatalf("unit %s", own.FPMService)
+	}
+	sock := f.s.cfg.RunDir + "/php/a.example.com_8.4.sock"
+	pool, ok := f.agent.File(ownPool("8.4", "a.example.com"))
+	if !ok || !strings.Contains(pool, "\nuser  = alex\ngroup = alex\n") || !strings.Contains(pool, "\nlisten = "+sock+"\nlisten.owner = alex\n") {
+		t.Fatalf("the pool:\n%s", pool)
+	}
+	main, _ := f.agent.File(own.FPMConf)
+	if !strings.Contains(main, "\ninclude = "+own.PoolDir+"/*.conf\n") || !strings.Contains(main, "\nprocess_control_timeout = 30s\n") || !strings.Contains(main, "\nerror_log = syslog\n") {
+		t.Fatalf("php-fpm.conf:\n%s", main)
+	}
+	if vhost, _ := f.agent.File(alexApacheDir + "/sites/a.example.com.conf"); !strings.Contains(vhost, sock) {
+		t.Fatalf("the Apache is not sent to the pool:\n%s", vhost)
+	}
+	if _, ok := f.agent.File(sharedPool("8.4", "a.example.com")); ok {
+		t.Fatal("the site has a pool in the branch's php-fpm as well")
+	}
+	if active, enabled := f.agent.InstanceState(own.FPMService); !active || !enabled {
+		t.Fatalf("alex's php-fpm: active %v, enabled %v", active, enabled)
+	}
+	f.inOrder(0,
+		"the pool", writes(ownPool("8.4", "a.example.com")),
+		"the Apache", writes(alexApacheDir+"/sites/a.example.com.conf"),
+		"nginx", writes("/etc/nginx/monopanel/sites/a.example.com.conf"))
+	for _, set := range f.agent.ConfigSets() {
+		if slices.Contains(set.Reload, own.FPMService) && !slices.ContainsFunc(set.Validate, func(v []string) bool { return slices.Equal(v, own.FPMCheckArgv) }) {
+			t.Errorf("reloaded without its check: %v", set.Validate)
+		}
+	}
+	if at := f.callAt(0, reloads("php8.4-fpm.service")); at >= 0 {
+		t.Errorf("the branch's php-fpm was reloaded for the site (call %d)", at)
+	}
+
+	// Applied again as it is: nothing to reload anywhere.
+	from := len(f.agent.Calls())
+	f.siteAction("a.example.com", "apply")
+	if at := f.callAt(from, reloads("php8.4-fpm.service")); at >= 0 {
+		t.Errorf("the branch's php-fpm was reloaded for an unchanged site")
+	}
+	for _, act := range f.agent.ServiceActions() {
+		if strings.HasPrefix(act, own.FPMService) && act != own.FPMService+" enable" {
+			t.Errorf("an unchanged site: %s", act)
+		}
+	}
+	// The next start finds nothing to put right.
+	if d := f.driftOf("a.example.com"); d.any() {
+		t.Errorf("drift: %+v", d)
+	}
+	f.s.refreshSiteConfigs(f.ctx)
+	if log := f.lastJobLog("sites.refresh"); log != "" {
+		t.Errorf("the start applied a site that is as it should be:\n%s", log)
+	}
+}
+
+func (f *siteFixture) driftOf(domain string) driftReport {
+	f.t.Helper()
+	site := mustSite(f.t, f, domain)
+	u, err := f.db.GetUserByID(f.ctx, site.UserID)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	d, err := f.s.siteDrift(f.ctx, site, u)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return d
+}
+
+// A change of the mode takes the site's pool from one php-fpm to the other
+// without a moment in between: the new pool listens before the servers are
+// sent there, the old one goes after — from the branch's php-fpm by a reload,
+// with the account's own, whose last pool it was, for good.
+func TestModeSwitchMovesThePoolWithoutAGap(t *testing.T) {
+	f := newApacheFixture(t)
+	f.followSockets()
+	own := alexFPM("8.4")
+	nginx := writes("/etc/nginx/monopanel/sites/a.example.com.conf")
+	f.createSite(map[string]any{"domain": "a.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+
+	from := len(f.agent.Calls())
+	f.updateSite("a.example.com", map[string]any{"mode": "apache"})
+	f.inOrder(from,
+		"the account's own pool", writes(ownPool("8.4", "a.example.com")),
+		"the Apache", writes(alexApacheDir+"/sites/a.example.com.conf"),
+		"nginx", nginx,
+		"the branch's pool goes", removes(sharedPool("8.4", "a.example.com")),
+		"the branch without it", service("php8.4-fpm.service", "reload-or-restart"))
+	if _, ok := f.agent.File(sharedPool("8.4", "a.example.com")); ok {
+		t.Fatal("the pool stays in the branch's php-fpm")
+	}
+	if !f.s.poolListens(f.s.ownPoolSocket("a.example.com", "8.4")) || f.s.poolListens(f.s.sharedPoolSocket("a.example.com")) {
+		t.Fatal("the wrong pool listens")
+	}
+	if d := f.driftOf("a.example.com"); d.any() {
+		t.Errorf("drift in Apache mode: %+v", d)
+	}
+
+	from = len(f.agent.Calls())
+	f.updateSite("a.example.com", map[string]any{"mode": "fpm"})
+	pool, _ := f.agent.File(sharedPool("8.4", "a.example.com"))
+	if !strings.Contains(pool, "\nlisten = "+f.s.sharedPoolSocket("a.example.com")+"\nlisten.owner = root\n") {
+		t.Fatalf("the pool in the branch's php-fpm:\n%s", pool)
+	}
+	f.inOrder(from,
+		"the branch's pool", func(c agenttest.Call) bool {
+			req, ok := applyOf(c)
+			return ok && writes(sharedPool("8.4", "a.example.com"))(c) && slices.Equal(req.Reload, []string{"php8.4-fpm.service"})
+		},
+		"nginx", nginx,
+		"the Apache stops", service(alexApache, "stop"),
+		"the account's own php-fpm stops", service(own.FPMService, "stop"),
+		"and is not started at boot", service(own.FPMService, "disable"),
+		"its configuration goes", removes(filepath.Dir(own.FPMConf)))
+	n := 0
+	for i := from; ; i++ {
+		if i = f.callAt(i, reloads("php8.4-fpm.service")); i < 0 {
+			break
+		}
+		n++
+	}
+	if n != 1 {
+		t.Errorf("the branch was reloaded %d times", n)
+	}
+	for _, p := range f.agent.Files() {
+		if strings.Contains(p, "/fpm/monopanel/") {
+			t.Errorf("%s stays", p)
+		}
+	}
+	if d := f.driftOf("a.example.com"); d.any() {
+		t.Errorf("drift in fpm mode: %+v", d)
+	}
+}
+
+// Another PHP branch in Apache mode is another php-fpm of the account's own:
+// the Apache goes from one that listens to another.
+func TestApacheModeSiteChangesItsPHPBranch(t *testing.T) {
+	f := newApacheFixture(t)
+	f.installedPHP("8.3", "8.4")
+	f.followSockets()
+	f.createSite(apacheSite("a.example.com"))
+	f.createSite(apacheSite("b.example.com"))
+	was, now := alexFPM("8.4"), alexFPM("8.3")
+
+	from := len(f.agent.Calls())
+	f.updateSite("a.example.com", map[string]any{"php_version": "8.3"})
+	f.inOrder(from,
+		"the pool on 8.3", writes(ownPool("8.3", "a.example.com")),
+		"the Apache", writes(alexApacheDir+"/sites/a.example.com.conf"),
+		"the pool on 8.4 goes", removes(ownPool("8.4", "a.example.com")),
+		"8.4 without it", reloads(was.FPMService))
+	if active, _ := f.agent.InstanceState(was.FPMService); !active {
+		t.Fatal("b.example.com lost its php-fpm")
+	}
+	if at := f.callAt(from, reloads("php8.4-fpm.service")); at >= 0 {
+		t.Error("the branch's php-fpm was reloaded")
+	}
+	from = len(f.agent.Calls())
+	f.updateSite("b.example.com", map[string]any{"php_version": "8.3"})
+	f.inOrder(from, "8.4 has no pool left", service(was.FPMService, "stop"), "and goes", removes(filepath.Dir(was.FPMConf)))
+	if active, enabled := f.agent.InstanceState(was.FPMService); active || enabled {
+		t.Errorf("8.4 of alex: active %v, enabled %v", active, enabled)
+	}
+	if active, enabled := f.agent.InstanceState(now.FPMService); !active || !enabled {
+		t.Errorf("8.3 of alex: active %v, enabled %v", active, enabled)
+	}
+}
+
+// A suspension, a removal and the account's own removal leave no php-fpm of
+// the account behind: it runs as long as a site needs it.
+func TestAccountsOwnPHPGoesWithItsLastSite(t *testing.T) {
+	f := newApacheFixture(t)
+	f.followSockets()
+	own := alexFPM("8.4")
+	up := func(what string, want bool) {
+		t.Helper()
+		if active, enabled := f.agent.InstanceState(own.FPMService); active != want || enabled != want {
+			t.Fatalf("%s: active %v, enabled %v", what, active, enabled)
+		}
+	}
+	f.createSite(apacheSite("a.example.com"))
+	f.createSite(apacheSite("b.example.com"))
+	from := len(f.agent.Calls())
+	f.siteAction("a.example.com", "suspend")
+	up("one of two suspended", true)
+	f.inOrder(from, "the Apache without it", reloads(alexApache), "its pool goes", removes(ownPool("8.4", "a.example.com")), "the php-fpm without it", reloads(own.FPMService))
+	if d := f.driftOf("a.example.com"); d.any() {
+		t.Errorf("drift of the suspended site: %+v", d)
+	}
+	from = len(f.agent.Calls())
+	f.deleteSite("b.example.com")
+	up("the other removed", false)
+	f.inOrder(from, "the Apache stops", service(alexApache, "stop"), "the php-fpm stops", service(own.FPMService, "stop"))
+	f.siteAction("a.example.com", "unsuspend")
+	up("resumed", true)
+
+	alex, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.SetUserStatus(f.ctx, alex.ID, store.UserDeleting); err != nil {
+		t.Fatal(err)
+	}
+	from = len(f.agent.Calls())
+	job, err := f.s.jobs.Enqueue(f.ctx, "user.delete", userDeletePayload{UserID: alex.ID, Login: "alex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := f.waitJob(job.ID); j.Status != store.JobDone {
+		t.Fatalf("delete: %s %s", j.Status, j.Error)
+	}
+	f.inOrder(from, "the php-fpm stops", service(own.FPMService, "stop"), "the account goes", func(c agenttest.Call) bool { return c.Path == "/v1/user/remove" })
+	up("the account removed", false)
+}
+
+// One a change left behind — its site gone, a stop that failed — goes with
+// the account all the same.
+func TestAccountRemovalStopsAPHPLeftBehind(t *testing.T) {
+	f := newApacheFixture(t)
+	own := alexFPM("8.4")
+	if _, err := f.s.agent.ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: own.FPMConf, Content: "[global]\n"}, {Path: ownPool("8.4", "gone.example.com"), Content: "[gone.example.com]\n"}}}); err != nil {
+		t.Fatal(err)
+	}
+	f.agent.SetInstance(own.FPMService, true, true)
+	if err := f.s.retireAccountFPMs(f.ctx, t.Logf, "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if active, _ := f.agent.InstanceState(own.FPMService); !active {
+		t.Fatal("bob's removal stopped alex's php-fpm")
+	}
+	alex, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.SetUserStatus(f.ctx, alex.ID, store.UserDeleting); err != nil {
+		t.Fatal(err)
+	}
+	from := len(f.agent.Calls())
+	job, err := f.s.jobs.Enqueue(f.ctx, "user.delete", userDeletePayload{UserID: alex.ID, Login: "alex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := f.waitJob(job.ID); j.Status != store.JobDone {
+		t.Fatalf("delete: %s %s", j.Status, j.Error)
+	}
+	f.inOrder(from, "the php-fpm stops", service(own.FPMService, "stop"), "the account goes", func(c agenttest.Call) bool { return c.Path == "/v1/user/remove" })
+	if active, enabled := f.agent.InstanceState(own.FPMService); active || enabled {
+		t.Fatalf("active %v, enabled %v", active, enabled)
+	}
+	if _, ok := f.agent.File(own.FPMConf); ok {
+		t.Fatal("its configuration stays")
+	}
+}
+
+// A php-fpm of its own that does not come up — no template of the unit, a
+// pool that never listens — leaves the site where it was: its Apache and
+// nginx untouched, its pool in the branch's php-fpm.
+func TestSiteStaysWhereItWasWhenItsOwnPHPDoesNotStart(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		prep func(f *siteFixture, unit string)
+		want string
+	}{
+		{"no unit template", func(f *siteFixture, unit string) { f.agent.LoadState = map[string]string{unit: "not-found"} }, "the template monopanel-php8.4-fpm@.service comes with the panel's package"},
+		{"it never listens", func(f *siteFixture, unit string) {
+			listens := f.s.poolListens
+			f.s.poolListens = func(p string) bool { return !strings.HasSuffix(p, "_8.4.sock") && listens(p) }
+		}, "does not listen on"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newApacheFixture(t)
+			f.followSockets()
+			f.createSite(map[string]any{"domain": "a.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+			block, _ := f.agent.File("/etc/nginx/monopanel/sites/a.example.com.conf")
+			c.prep(f, alexFPM("8.4").FPMService)
+			job := f.patchSiteJob("a.example.com", map[string]any{"mode": "apache"})
+			if job.Status != store.JobFailed || !strings.Contains(job.Error, c.want) {
+				t.Fatalf("the switch: %s %q", job.Status, job.Error)
+			}
+			if got, _ := f.agent.File("/etc/nginx/monopanel/sites/a.example.com.conf"); got != block {
+				t.Error("nginx was changed")
+			}
+			if _, ok := f.agent.File(alexApacheDir + "/sites/a.example.com.conf"); ok {
+				t.Error("the Apache was sent to the pool")
+			}
+			if _, ok := f.agent.File(sharedPool("8.4", "a.example.com")); !ok || !f.s.poolListens(f.s.sharedPoolSocket("a.example.com")) {
+				t.Error("the pool that serves the site is gone")
+			}
+		})
+	}
+}
+
+// The first start of this version moves the sites in Apache mode an earlier
+// one set up, whose pools are the branch's: each account gets its php-fpm,
+// and the branch's drops the pools with one reload for them all.
+func TestUpgradeMovesApacheSitesToTheirAccountsPHP(t *testing.T) {
+	f := newApacheFixture(t)
+	f.followSockets()
+	f.createSite(apacheSite("a.example.com"))
+	f.createSite(apacheSite("b.example.com"))
+	f.createSite(map[string]any{"domain": "c.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	own := alexFPM("8.4")
+	// Back to what the version before left.
+	if _, err := f.s.agent.Service(f.ctx, own.FPMService, "stop"); err != nil {
+		t.Fatal(err)
+	}
+	f.agent.SetInstance(own.FPMService, false, false)
+	var old []agent.FileSpec
+	for _, d := range []string{"a.example.com", "b.example.com"} {
+		pool, _ := f.agent.File(ownPool("8.4", d))
+		vhost, _ := f.agent.File(alexApacheDir + "/sites/" + d + ".conf")
+		old = append(old,
+			agent.FileSpec{Path: sharedPool("8.4", d), Content: strings.ReplaceAll(pool, d+"_8.4.sock", d+".sock"), Mode: 0o640},
+			agent.FileSpec{Path: alexApacheDir + "/sites/" + d + ".conf", Content: strings.ReplaceAll(vhost, d+"_8.4.sock", d+".sock"), Mode: 0o644})
+	}
+	if _, err := f.s.agent.ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{Files: old, Reload: []string{"php8.4-fpm.service", alexApache}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.agent.RemovePaths(f.ctx, &agent.RemovePathsRequest{Paths: []string{filepath.Dir(own.FPMConf)}, Recursive: true}); err != nil {
+		t.Fatal(err)
+	}
+	if d := f.driftOf("a.example.com"); !slices.Contains(d.missing, own.FPMConf) || d.stalePool != f.s.sharedPoolSocket("a.example.com") {
+		t.Fatalf("drift of a site of the version before: %+v", d)
+	}
+	if got := f.doctorCheck("drift"); !strings.Contains(got, "(mp site apply a.example.com b.example.com)") || strings.Count(got, own.FPMConf) != 1 {
+		t.Errorf("doctor: %q", got)
+	}
+
+	from := len(f.agent.Calls())
+	f.s.refreshSiteConfigs(f.ctx)
+	job := f.waitJobOfType("sites.refresh")
+	if job.Status != store.JobDone {
+		t.Fatalf("sites.refresh: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	for _, d := range []string{"a.example.com", "b.example.com"} {
+		if _, ok := f.agent.File(sharedPool("8.4", d)); ok {
+			t.Errorf("%s: its pool stays in the branch's php-fpm", d)
+		}
+		if vhost, _ := f.agent.File(alexApacheDir + "/sites/" + d + ".conf"); !strings.Contains(vhost, "/"+d+"_8.4.sock") {
+			t.Errorf("%s: the Apache is still sent to the branch's pool", d)
+		}
+		f.inOrder(from, "its pool", writes(ownPool("8.4", d)), "the Apache", writes(alexApacheDir+"/sites/"+d+".conf"), "the branch's pool goes", removes(sharedPool("8.4", d)), "the branch reloads", reloads("php8.4-fpm.service"))
+	}
+	if _, ok := f.agent.File(sharedPool("8.4", "c.example.com")); !ok {
+		t.Error("the site in fpm mode lost its pool")
+	}
+	n := 0
+	for i := from; ; i++ {
+		if i = f.callAt(i, func(c agenttest.Call) bool {
+			return reloads("php8.4-fpm.service")(c) || service("php8.4-fpm.service", "reload-or-restart")(c)
+		}); i < 0 {
+			break
+		}
+		n++
+	}
+	if n != 1 {
+		t.Errorf("the branch was reloaded %d times", n)
+	}
+	if active, enabled := f.agent.InstanceState(own.FPMService); !active || !enabled {
+		t.Errorf("alex's php-fpm: active %v, enabled %v", active, enabled)
+	}
+	if d := f.driftOf("a.example.com"); d.any() {
+		t.Errorf("drift after the move: %+v", d)
+	}
+}
+
+// An upgrade of PHP reaches the accounts' own php-fpm: the branch's reload
+// goes on to them, one that still runs the replaced binary after it is
+// settled as the branch's is, one that is down is started, and one that is
+// where it should be is not touched again.
+func TestPHPUpgradeReachesTheAccountsPHP(t *testing.T) {
+	const branch = "php8.4-fpm.service"
+	own := alexFPM("8.4")
+	for _, c := range []struct {
+		name  string
+		setup func(f *siteFixture)
+		want  []string // what the panel does to the account's own php-fpm
+	}{
+		{"it followed the branch", func(f *siteFixture) { f.agent.SetBinaryReplaced(branch, own.FPMService) }, nil},
+		{"the branch is on it already", func(f *siteFixture) { f.agent.SetBinaryReplaced(own.FPMService) }, []string{"reload"}},
+		{"its reload did not take", func(f *siteFixture) {
+			f.agent.SetBinaryReplaced(branch, own.FPMService)
+			f.agent.ReloadKeepsBinary = map[string]bool{own.FPMService: true}
+		}, []string{"reload", "restart"}},
+		{"it is down", func(f *siteFixture) {
+			f.agent.SetBinaryReplaced(branch)
+			f.agent.SetInstance(own.FPMService, false, true)
+		}, []string{"restart"}},
+		{"the branch is down too", func(f *siteFixture) {
+			f.agent.SetActiveState(branch, "inactive")
+			f.agent.SetInstance(own.FPMService, false, true)
+		}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newApacheFixture(t)
+			f.installedPHP("8.4")
+			f.s.fpmReexecMargin, f.s.fpmReexecSettle, f.s.fpmReexecCap = 0, 0, time.Second
+			f.createSite(apacheSite("a.example.com"))
+			if _, err := f.s.agent.ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: own.FPMConf, Content: "[global]\nprocess_control_timeout = 0\n"}}}); err != nil {
+				t.Fatal(err)
+			}
+			c.setup(f)
+			from := len(f.agent.Calls())
+			if job := f.stackJob(t, http.MethodPost, "/stack/upgrade", map[string]any{"component": "php"}); job.Status != store.JobDone {
+				t.Fatalf("upgrade: %s %s\n%s", job.Status, job.Error, job.Log)
+			}
+			var got []string
+			for _, call := range f.agent.Calls()[from:] {
+				if req, ok := applyOf(call); ok {
+					if slices.Contains(req.Reload, own.FPMService) {
+						got = append(got, "reload")
+					}
+					if slices.Contains(req.Restart, own.FPMService) {
+						got = append(got, "restart")
+					}
+				}
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("done to %s: %v, want %v", own.FPMService, got, c.want)
+			}
+			if f.agent.RunsReplacedBinary(own.FPMService) {
+				t.Error("it still runs the replaced binary")
+			}
+		})
+	}
+}
+
+// The doctor and the services know the accounts' own php-fpm; an account
+// sees its own alone.
+func TestAccountsOwnPHPIsAmongTheServices(t *testing.T) {
+	f := newApacheFixture(t)
+	if err := f.db.UpsertPHPVersion(f.ctx, &store.PHPVersion{Version: "8.4", Source: "sury", FPMService: "php8.4-fpm.service", Status: store.PHPInstalled}); err != nil {
+		t.Fatal(err)
+	}
+	own := alexFPM("8.4")
+	f.createSite(apacheSite("a.example.com"))
+	if units := f.s.knownUnits(f.ctx, adminView); !slices.Contains(units, own.FPMService) || !slices.Contains(units, "php8.4-fpm.service") {
+		t.Errorf("an administrator's: %v", units)
+	}
+	if units := f.s.knownUnits(f.ctx, &principal{Login: "alex", Role: store.RoleUser}); !slices.Contains(units, own.FPMService) {
+		t.Errorf("alex's: %v", units)
+	}
+	if units := f.s.knownUnits(f.ctx, &principal{Login: "bob", Role: store.RoleUser}); slices.Contains(units, own.FPMService) {
+		t.Errorf("bob's: %v", units)
+	}
+	for _, name := range []string{"service " + own.FPMService, "config " + own.FPMService} {
+		if got := f.doctorCheck(name); !strings.HasPrefix(got, "ok: ") {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	f.agent.SetBinaryReplaced(own.FPMService)
+	if got := f.doctorCheck("service " + own.FPMService); !strings.HasPrefix(got, "warn: ") || !strings.Contains(got, "mp stack upgrade php reloads it") {
+		t.Errorf("on a replaced binary: %q", got)
+	}
+	// Its pools are looked at for what lets a site's code become root.
+	pool, _ := f.agent.File(ownPool("8.4", "a.example.com"))
+	if _, err := f.s.agent.ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: ownPool("8.4", "a.example.com"), Content: strings.Replace(pool, "catch_workers_output = no", "catch_workers_output = yes", 1)}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.doctorCheck("php-fpm pools"); !strings.HasPrefix(got, "warn: ") || !strings.Contains(got, ownPool("8.4", "a.example.com")) {
+		t.Errorf("a pool that catches the workers' output: %q", got)
+	}
+	if got := f.driftOf("a.example.com"); !slices.Equal(got.differ, []string{ownPool("8.4", "a.example.com")}) {
+		t.Errorf("drift: %+v", got)
+	}
+}
+
+// Before the last pool of an account's own php-fpm goes, the requests it
+// runs finish: a stop would cut them.
+func TestOwnPHPStopsOnceItsRequestsAreOver(t *testing.T) {
+	f := newApacheFixture(t)
+	own := alexFPM("8.4")
+	f.createSite(apacheSite("a.example.com"))
+	left, stoppedAt := 3, -1
+	f.s.poolReleaseWait = 10 * time.Second
+	f.s.countSocketRequests = func(sock string) int {
+		if sock != f.s.ownPoolSocket("a.example.com", "8.4") {
+			t.Errorf("counted %s", sock)
+		}
+		if left--; left < 0 {
+			t.Error("asked again after the requests were over")
+		}
+		stoppedAt = f.callAt(0, service(own.FPMService, "stop"))
+		return left
+	}
+	f.updateSite("a.example.com", map[string]any{"mode": "fpm"})
+	if left != 0 || stoppedAt >= 0 {
+		t.Fatalf("%d requests left when the php-fpm stopped (call %d)", left, stoppedAt)
+	}
+	if active, _ := f.agent.InstanceState(own.FPMService); active {
+		t.Fatal("it still runs")
+	}
+}
+
+// The webmail on its port passes PHP to the pool of the site it lives in:
+// the block follows the pool to the account's own php-fpm and back, before
+// the pool of before goes.
+func TestWebmailFollowsItsSitesPool(t *testing.T) {
+	f, _, home := newWebmailFixture(t)
+	for k, v := range map[string]string{settingApache: "installed", settingApacheInstances: "yes", settingApacheBackends: "yes"} {
+		if err := f.db.SetSetting(f.ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.agent.StatWritten = true
+	installedWebmail(t, f, home, map[string]any{"port": 2096})
+	block := f.s.webmailConfPath()
+	const domain = "webmail.example.com"
+	version := mustSite(t, f, domain).PHPVersion
+	for _, c := range []struct{ mode, sock, gone string }{
+		{"apache", f.s.ownPoolSocket(domain, version), sharedPool(version, domain)},
+		{"fpm", f.s.sharedPoolSocket(domain), filepath.Dir(alexFPM(version).FPMConf)},
+	} {
+		cur, _ := f.agent.File(block)
+		f.hostFiles(map[string][]byte{block: []byte(cur)})
+		from := len(f.agent.Calls())
+		f.updateSite(domain, map[string]any{"mode": c.mode})
+		got, _ := f.agent.File(block)
+		if n := strings.Count(got, "unix:"); n == 0 || strings.Count(got, "unix:"+c.sock+";") != n {
+			t.Fatalf("%s mode: the webmail's block:\n%s", c.mode, got)
+		}
+		f.inOrder(from, "the webmail's block", writes(block), "the pool of before goes", removes(c.gone))
+	}
+}
+
+// A branch's removal takes a php-fpm of an account's own along that a change
+// left behind.
+func TestPHPRemovalStopsAnAccountsPHPLeftBehind(t *testing.T) {
+	f := newApacheFixture(t)
+	f.installedPHP("8.3")
+	own := alexFPM("8.3")
+	if _, err := f.s.agent.ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: own.FPMConf, Content: "[global]\n"}, {Path: ownPool("8.3", "gone.example.com"), Content: "[gone.example.com]\n"}}}); err != nil {
+		t.Fatal(err)
+	}
+	f.agent.SetInstance(own.FPMService, true, true)
+	from := len(f.agent.Calls())
+	if job := f.stackJob(t, http.MethodDelete, "/php/versions/8.3", nil); job.Status != store.JobDone {
+		t.Fatalf("remove: %s %s", job.Status, job.Error)
+	}
+	f.inOrder(from, "it stops", service(own.FPMService, "stop"), "the packages go", func(c agenttest.Call) bool {
+		return c.Path == "/v1/pkg" && strings.Contains(string(c.Body), `"remove"`)
+	})
+}

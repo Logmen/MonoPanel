@@ -37,7 +37,7 @@ type panelUnit struct {
 // panelUnits are the panel's units, the package's texts word for word
 // (TestUnitsAreThePackages), in the order mp setup writes them.
 func panelUnits() []panelUnit {
-	return []panelUnit{
+	units := []panelUnit{
 		{agentService, agentUnit, true},
 		{apiSocket, apiSocketUnit, false},
 		{apiService, apiUnit, true},
@@ -50,6 +50,8 @@ func panelUnits() []panelUnit {
 		{mailPolicyInetName, mailPolicyInetSocketUnit, false},
 		{mailGuardUnitName, mailGuardUnit, true},
 	}
+	// Templates too: an account's own php-fpm, one for each PHP branch.
+	return append(units, accountFPMUnits()...)
 }
 
 // unitText is a unit's text as written for binary.
@@ -206,7 +208,7 @@ WantedBy=multi-user.target
 // generation of its own, its former text staying where it was:
 // TestUnitHistoryKeepsEveryRelease pins them.
 func unitHistory() map[string][][]string {
-	return map[string][][]string{
+	history := map[string][][]string{
 		agentService: {
 			{agentUnit060},
 			// mp setup's and the package's of 0.8.13 to 0.8.19 (and of
@@ -225,6 +227,10 @@ func unitHistory() map[string][][]string {
 		mailPolicyInetName: {{mailPolicyInetSocketUnit}},
 		mailGuardUnitName:  {{mailGuardUnit}},
 	}
+	for _, u := range accountFPMUnits() {
+		history[u.name] = [][]string{{u.text}}
+	}
+	return history
 }
 
 // generationOf is the generation of gens whose text, written for binary,

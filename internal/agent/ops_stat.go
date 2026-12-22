@@ -215,6 +215,9 @@ var listDirAllowed = []*regexp.Regexp{
 	// a branch's pools, which the doctor reads for catch_workers_output (the
 	// way of CVE-2026-129291 from a pool's worker to the root master)
 	regexp.MustCompile(`^/etc/php/[0-9]+\.[0-9]+/fpm/pool\.d$`),
+	// the php-fpm the accounts have of their own on a branch, and the pools
+	// of one: whether it has any left tells whether it stops
+	regexp.MustCompile(`^/etc/php/[0-9]+\.[0-9]+/fpm/monopanel(/[a-z_][a-z0-9_-]{0,31}/pool\.d)?$`),
 	regexp.MustCompile(`^/etc/opt/remi/php[0-9]+/php-fpm\.d$`),
 	// the default servers, one per local address: those of addresses the
 	// host lost are removed, nginx cannot bind them

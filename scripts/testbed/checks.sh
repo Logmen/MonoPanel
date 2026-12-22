@@ -264,6 +264,8 @@ unit_active() { [ "$(systemctl show -p ActiveState --value "$1" 2>/dev/null)" = 
 # links_to <path> <target>: path is a symlink to exactly that target
 links_to() { [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ]; }
 installed() { [ "$(mp stack list --json </dev/null 2>/dev/null | pj "[c[\"installed\"] for c in d if c[\"name\"] == \"$1\"][0]")" = true ]; }
+# php_of <domain>: the PHP branch of a site
+php_of() { mp site list --json </dev/null 2>/dev/null | pj "[(s.get(\"site\") or s).get(\"php_version\", \"\") for s in d if (s.get(\"site\") or s).get(\"domain\") == \"$1\"][0]"; }
 listen_of() { awk '$1 == "Listen" {print $2; exit}' "/etc/apache2/monopanel/accounts/$1/httpd.conf" 2>/dev/null; }
 # agent_call <path> <json> [seconds]: the HTTP status of a call straight to
 # the agent's socket as root — what a compromised API could send it — with
@@ -1067,6 +1069,11 @@ carried_section() {
 		info "Apache jobs since the upgrade: $(tr '\n' ',' <<<"${st:-none}" | sed 's/,$//')"
 		if wait_until 120 tbup_answers "$apa"; then pass "$apa answers through nginx and the account's Apache"; else fail "$apa: $(get "$apa" /tbup.php) $(head -c 160 "$tmp/body")"; fi
 		apache2_off
+		if wait_until 120 own_fpm "$own" "$apa"; then
+			own_fpm_checks "$own" "$apa"
+		else
+			fail "$apa did not move to a php-fpm of $own's own: monopanel-php$(php_of "$apa")-fpm@$own.service is $(systemctl is-active "monopanel-php$(php_of "$apa")-fpm@$own.service" 2>&1)"
+		fi
 	fi
 
 	firstrun_checks
@@ -1301,7 +1308,7 @@ closed_section() {
 		return
 	fi
 	local f n=0 bad=0 pool pid d php
-	php=$(mp site list --json </dev/null 2>/dev/null | pj "[(s.get(\"site\") or s).get(\"php_version\", \"\") for s in d if (s.get(\"site\") or s).get(\"domain\") == \"$DA\"][0]")
+	php=$(php_of "$DA")
 	if [ "$deb" = 1 ]; then pool=/etc/php/$php/fpm/pool.d/$DA.conf; else pool=/etc/opt/remi/php${php/./}/php-fpm.d/$DA.conf; fi
 	for f in "/etc/nginx/monopanel/sites/$DA.conf" "$pool" /etc/logrotate.d/monopanel-sites /etc/fail2ban/jail.d/monopanel.local /etc/nftables.d/monopanel.nft "/etc/apache2/monopanel/accounts/$A/httpd.conf"; do
 		[ -e "$f" ] || continue
@@ -1858,7 +1865,8 @@ apache_section() {
 		fail "no sites in Apache mode to check (see above)"
 		return
 	fi
-	local uidA uidB addrA addrB c s f st secretB out trick first zeros sockB=$run/php/$BA.sock
+	local uidA uidB addrA addrB c s f st secretB out trick first zeros sockB
+	sockB=$run/php/${BA}_$(php_of "$BA").sock
 	uidA=$(id -u "$A")
 	uidB=$(id -u "$B")
 	addrA=$(listen_of "$A")
@@ -1988,6 +1996,124 @@ EOF
 	for f in "/etc/apache2/monopanel/accounts/$A/backend.conf" "/etc/nginx/monopanel/apache/$A.conf"; do
 		st=$(stat -c '%U:%G %a' "$f" 2>&1)
 		if [ "$st" = "root:root 600" ]; then pass "$f: root:root 600"; else fail "$f: $st"; fi
+	done
+}
+
+# ----------------------------------------------------- the accounts' php-fpm ----
+# own_fpm <login> <domain>: the site runs in the php-fpm of its account's own,
+# and the branch's has no pool of it.
+own_fpm() {
+	local v
+	v=$(php_of "$2")
+	[ -n "$v" ] && unit_active "monopanel-php$v-fpm@$1.service" && [ -S "$run/php/${2}_$v.sock" ] && [ ! -e "$run/php/$2.sock" ] && [ ! -e "/etc/php/$v/fpm/pool.d/$2.conf" ]
+}
+own_fpm_checks() { # own_fpm_checks <login> <domain>
+	local u=$1 v unit main masters kids
+	v=$(php_of "$2")
+	unit=monopanel-php$v-fpm@$u.service
+	main=$(systemctl show -p MainPID --value "$unit" 2>/dev/null)
+	if own_fpm "$u" "$2" && [ "$(systemctl is-enabled "$unit" 2>&1)" = enabled ]; then
+		pass "$unit runs $2, and php$v-fpm has no pool of it"
+	else
+		fail "$unit: $(systemctl is-active "$unit" 2>&1), $(systemctl is-enabled "$unit" 2>&1); of $2: $(find "$run/php" "/etc/php/$v/fpm" -name "$2*" -printf '%p ')"
+	fi
+	masters=$(ps -o user= -p "${main:-0}")
+	kids=$(ps -o user= --ppid "${main:-0}" | sort -u | tr -d ' ' | tr '\n' ' ')
+	if [ "$masters" = root ] && { [ -z "$kids" ] || [ "$kids" = "$u " ]; }; then pass "$unit: the master is root's, its workers $u's"; else fail "$unit: the master ${masters:-none}'s, its workers of ${kids:-nobody}"; fi
+}
+# php_told <unit> <since>: a php-fpm master logged in its journal since then
+# that it started or reloaded.
+php_told() { journalctl -u "$1" --since "@$2" --no-pager -o cat 2>/dev/null | grep -qE 'ready to handle connections|Reloading in progress'; }
+accountfpm_section() {
+	section "a php-fpm of its own for an account with sites in Apache mode"
+	if [ "$apache_sites" != 1 ]; then
+		skip "no sites in Apache mode"
+		return
+	fi
+	local v unit st out c act since was bad pid mode
+	v=$(php_of "$AA")
+	unit=monopanel-php$v-fpm@$A.service
+	own_fpm_checks "$A" "$AA"
+	own_fpm_checks "$B" "$BA"
+	st=$(stat -c '%U:%G %a' "/etc/php/$v/fpm/monopanel" 2>&1)
+	if [ "$st" = "root:root 750" ]; then pass "/etc/php/$v/fpm/monopanel: root:root 750"; else fail "/etc/php/$v/fpm/monopanel: $st"; fi
+
+	# The OPcache: B's scripts are in B's, and in neither A's nor the branch's.
+	# shellcheck disable=SC2016 # PHP's variables
+	out='<?php $s = @opcache_get_status(); $n = $m = 0; foreach (array_keys($s["scripts"] ?? []) as $p) { strpos($p, "'$www/$A/'") === 0 ? $n++ : $m++; } echo "own $n others $m";'
+	put "$A" "$docAA/tbck-cache.php" "$out"
+	for _ in 1 2 3; do get "$BA" /tbck.php >/dev/null; get "$DA" /tbck.php >/dev/null; done
+	get "$AA" /tbck.php >/dev/null
+	c=$(get "$AA" /tbck-cache.php)
+	out=$(head -c 80 "$tmp/body")
+	if [ "$c" = 200 ] && grep -qE '^own [1-9][0-9]* others 0$' <<<"$out"; then
+		pass "the OPcache of $AA holds the scripts of $A alone ($out)"
+	else
+		fail "the OPcache of $AA: $c $out"
+	fi
+	rm -f "$docAA/tbck-cache.php"
+
+	# What happens to the branch's php-fpm happens to the account's.
+	for act in reload restart; do
+		was=$(systemctl show -p MainPID --value "$unit")
+		since=$(date +%s)
+		sleep 1
+		if ! systemctl "$act" "php$v-fpm.service"; then
+			fail "systemctl $act php$v-fpm"
+			continue
+		fi
+		if wait_until 45 php_told "$unit" "$since" && wait_until 20 unit_active "$unit"; then
+			pid=$(systemctl show -p MainPID --value "$unit")
+			c=$(get "$AA" /tbck.php)
+			if [ "$c" = 200 ] && { [ "$act" = reload ] || [ "$pid" != "$was" ]; }; then
+				pass "a $act of php$v-fpm reaches $unit, and $AA answers"
+			else
+				fail "after a $act of php$v-fpm: $AA $c, $unit pid $was → $pid"
+			fi
+		else
+			fail "a $act of php$v-fpm did not reach $unit ($(systemctl is-active "$unit" 2>&1))"
+		fi
+	done
+	systemctl stop "php$v-fpm.service"
+	wait_until 20 eval "! unit_active $unit"
+	st=$(systemctl is-active "$unit" 2>&1)
+	systemctl start "php$v-fpm.service"
+	if [ "$st" != active ] && wait_until 20 unit_active "$unit"; then
+		pass "$unit stops and starts with php$v-fpm"
+	else
+		fail "$unit with php$v-fpm stopped: $st, started again: $(systemctl is-active "$unit" 2>&1)"
+	fi
+
+	# To fpm mode and back, under requests: none fails; without a site the
+	# php-fpm goes, and comes back with one.
+	for mode in fpm apache; do
+		rm -f "$tmp/switched"
+		(while [ ! -e "$tmp/switched" ]; do curl -s -m 20 -o /dev/null -w '%{http_code}\n' -H "Host: $AA" "http://$ip/tbck.php"; done >"$tmp/codes") &
+		pid=$!
+		timeout 180 mp site set "$AA" --mode "$mode" </dev/null >"$tmp/out" 2>&1
+		c=$?
+		touch "$tmp/switched"
+		wait "$pid"
+		bad=$(grep -vc '^200$' "$tmp/codes")
+		if [ "$c" != 0 ]; then
+			fail "mp site set $AA --mode $mode: $(last "$tmp/out")"
+		elif [ "$bad" != 0 ]; then
+			fail "$AA to $mode mode: $bad of $(grep -c . "$tmp/codes") requests failed ($(sort "$tmp/codes" | uniq -c | tr -s ' \n' ' '))"
+		else
+			pass "$AA to $mode mode: all $(grep -c . "$tmp/codes") requests meanwhile answered 200"
+		fi
+		if [ "$mode" = fpm ]; then
+			st="$(systemctl is-active "$unit" 2>&1) $(systemctl is-enabled "$unit" 2>&1)"
+			if ! unit_active "$unit" && [ "$(systemctl is-enabled "$unit" 2>&1)" != enabled ] && [ ! -e "/etc/php/$v/fpm/monopanel/$A" ] && [ ! -e "$run/php/${AA}_$v.sock" ]; then
+				pass "without a site in Apache mode $unit is gone, its configuration and socket too"
+			else
+				fail "$unit after its last site left: $st, $(ls -d "/etc/php/$v/fpm/monopanel/$A" "$run/php/${AA}_$v.sock" 2>/dev/null | tr '\n' ' ')"
+			fi
+		elif own_fpm "$A" "$AA"; then
+			pass "$unit is back with $AA"
+		else
+			fail "$unit after $AA came back: $(systemctl is-active "$unit" 2>&1)"
+		fi
 	done
 }
 
@@ -2414,6 +2540,9 @@ pkgfiles_section() {
 	fi
 	for u in monopanel-agent.service monopanel-api.service monopanel-api.socket monopanel-apache@.service; do
 		if [ -f "/etc/systemd/system/$u" ] && [ ! -L "/etc/systemd/system/$u" ]; then left+=" $u"; fi
+	done
+	for u in /etc/systemd/system/monopanel-php*-fpm@.service; do
+		if [ -f "$u" ] && [ ! -L "$u" ]; then left+=" ${u##*/}"; fi
 	done
 	for u in monopanel-agent.service monopanel-api.service monopanel-api.socket; do
 		frag=$(systemctl show -p FragmentPath --value "$u" 2>/dev/null)
@@ -2986,6 +3115,7 @@ closed_section
 isolation_section
 shares_section
 apache_section
+accountfpm_section
 fpm_section
 composer_section
 repos_section

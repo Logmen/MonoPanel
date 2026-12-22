@@ -60,6 +60,9 @@ func (s *Server) upgradeComponentOfUnit(ctx context.Context, unit string) string
 	if _, ok := confcheck.ApacheInstanceLoginOf(unit); ok {
 		return osprofile.UpgradeApache
 	}
+	if _, _, ok := osprofile.FPMAccountOf(unit); ok {
+		return osprofile.UpgradePHP
+	}
 	if versions, err := s.db.ListPHPVersions(ctx); err == nil {
 		for _, v := range versions {
 			if v.FPMService == unit {
@@ -153,25 +156,38 @@ func (s *Server) catchWorkersCheck(ctx context.Context) *apitypes.Check {
 			continue
 		}
 		branches++
-		dir, err := s.agent.ListDir(ctx, l.PoolDir)
-		if err != nil {
-			unread = append(unread, l.PoolDir+" ("+err.Error()+")")
-			continue
+		dirs := []string{l.PoolDir}
+		// The accounts' own php-fpm run as root too.
+		if s.accountFPMs(ctx) {
+			owns, err := s.ownFPMsOf(ctx, l, "")
+			if err != nil {
+				unread = append(unread, l.FPMAccountsDir()+" ("+err.Error()+")")
+			}
+			for _, own := range owns {
+				dirs = append(dirs, own.PoolDir)
+			}
 		}
-		for _, e := range dir.Entries {
-			if e.IsDir || !strings.HasSuffix(e.Name, ".conf") {
+		for _, d := range dirs {
+			dir, err := s.agent.ListDir(ctx, d)
+			if err != nil {
+				unread = append(unread, d+" ("+err.Error()+")")
 				continue
 			}
-			p := path.Join(l.PoolDir, e.Name)
-			res, err := s.agent.ReadFile(ctx, p, 1<<20)
-			switch {
-			case err != nil:
-				unread = append(unread, p+" ("+err.Error()+")")
-			case res.Truncated:
-				// only its tail came back
-				unread = append(unread, p+" (larger than 1 MB)")
-			case len(catchingPools(res.Content)) > 0:
-				hits = append(hits, p)
+			for _, e := range dir.Entries {
+				if e.IsDir || !strings.HasSuffix(e.Name, ".conf") {
+					continue
+				}
+				p := path.Join(d, e.Name)
+				res, err := s.agent.ReadFile(ctx, p, 1<<20)
+				switch {
+				case err != nil:
+					unread = append(unread, p+" ("+err.Error()+")")
+				case res.Truncated:
+					// only its tail came back
+					unread = append(unread, p+" (larger than 1 MB)")
+				case len(catchingPools(res.Content)) > 0:
+					hits = append(hits, p)
+				}
 			}
 		}
 	}

@@ -4,7 +4,8 @@ user  = {{ .User }}
 group = {{ .Group }}
 {{- /* Whoever opens the socket can hand php-fpm ini lines with a request, and
 they win over the branch's own settings: so it is nginx's, by the group, and not
-the account's. In Apache mode the account's Apache opens it, as the account. */}}
+the account's. In Apache mode the account's Apache opens it, as the account: such
+a pool runs in a php-fpm of the account's own. */}}
 listen = {{ .Socket }}
 listen.owner = {{ .ListenOwner }}
 listen.group = {{ .ListenGroup }}

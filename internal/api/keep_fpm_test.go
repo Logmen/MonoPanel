@@ -445,7 +445,21 @@ func TestKeptBranchesAreSettledLater(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newSiteFixture(t)
 			lostUpgrade(t, f)
+			// An account's own php-fpm on one of them, down since.
+			for _, k := range []string{settingApache, settingApacheInstances, settingApacheBackends} {
+				if err := f.db.SetSetting(f.ctx, k, map[bool]string{true: "installed", false: "yes"}[k == settingApache]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			own := alexFPM("8.4")
+			if _, err := f.s.agent.ApplyConfigSet(f.ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: own.FPMConf, Content: "[global]\nprocess_control_timeout = 0\n"}, {Path: ownPool("8.4", "a.example.com"), Content: "[a.example.com]\n"}}}); err != nil {
+				t.Fatal(err)
+			}
+			f.agent.SetInstance(own.FPMService, false, true)
 			c.settle(f)
+			if active, _ := f.agent.InstanceState(own.FPMService); !active {
+				t.Errorf("%s stays down", own.FPMService)
+			}
 			if kept := keptBranches(f); len(kept) > 0 {
 				t.Errorf("left to settle: %v", kept)
 			}

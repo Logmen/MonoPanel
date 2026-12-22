@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"monopanel/internal/agent/confcheck"
+	"monopanel/internal/osprofile"
 	"monopanel/internal/systemd"
 )
 
@@ -21,7 +22,10 @@ import (
 // needs to start at all and config/apply writes only for a hosting account,
 // in the shape confcheck allows: children that run as that account, its own
 // address. So whatever login the API names, the instance runs an Apache of
-// that account or nothing.
+// that account or nothing. The templates of the accounts' php-fpm,
+// monopanel-php<branch>-fpm@.service, are the same: the login picks
+// /etc/php/<branch>/fpm/monopanel/<login>/php-fpm.conf, whose pools confcheck
+// lets run as that account alone.
 
 // statusOnlyUnits are plain units that only report their state, with why.
 var statusOnlyUnits = map[string]string{
@@ -101,8 +105,11 @@ func serviceAllowed(unit, action string) error {
 	if _, ok := confcheck.ApacheInstanceLoginOf(unit); ok {
 		return nil
 	}
+	if _, _, ok := osprofile.FPMAccountOf(unit); ok {
+		return nil
+	}
 	if strings.Contains(name, "@") {
-		return notAllowed(action+" of "+unit, "an instance of a template unit runs root's commands on its instance name (modprobe@<module> loads any kernel module); only its state is reported, but for an account's Apache, monopanel-apache@<login>.service")
+		return notAllowed(action+" of "+unit, "an instance of a template unit runs root's commands on its instance name (modprobe@<module> loads any kernel module); only its state is reported, but for an account's Apache, monopanel-apache@<login>.service, and its php-fpm, monopanel-php<branch>-fpm@<login>.service")
 	}
 	if why, ok := statusOnlyUnits[unit]; ok {
 		return notAllowed(action+" of "+unit, why)

@@ -302,7 +302,7 @@ func (s *Server) siteLogsLabelled(ctx context.Context) bool {
 }
 
 // siteTemplates are the templates a site's apply renders.
-var siteTemplates = []string{"nginx/site.conf.tmpl", "nginx/site-suspended.conf.tmpl", "php-fpm/pool.conf.tmpl", "apache/site.conf.tmpl", "apache/account.conf.tmpl"}
+var siteTemplates = []string{"nginx/site.conf.tmpl", "nginx/site-suspended.conf.tmpl", "php-fpm/pool.conf.tmpl", "php-fpm/account.conf.tmpl", "apache/site.conf.tmpl", "apache/account.conf.tmpl"}
 
 // siteOverrideMisfit says what an override of a site's templates that does
 // not fit this version does to the sites (overrideMisfit's name and why):

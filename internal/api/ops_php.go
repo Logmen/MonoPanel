@@ -710,6 +710,22 @@ func (s *Server) jobPHPRemove(ctx context.Context, jc *jobs.Context) error {
 	if layout == nil {
 		return errors.New("no PHP layout for this OS")
 	}
+	// No site runs on the branch any more; a php-fpm of an account's own that
+	// a change left behind goes before its binary does.
+	if s.accountFPMs(ctx) {
+		owns, err := s.ownFPMsOf(ctx, layout, "")
+		if err != nil {
+			return s.phpFail(ctx, p.Version, err)
+		}
+		for _, own := range owns {
+			unlock := s.lockFPM(own.Account)
+			err := s.retireAccountFPM(ctx, jc.Logf, own)
+			unlock()
+			if err != nil {
+				return s.phpFail(ctx, p.Version, err)
+			}
+		}
+	}
 	q, err := s.agent.Pkg(ctx, "query", layout.Packages()...)
 	if err != nil {
 		return s.phpFail(ctx, p.Version, err)

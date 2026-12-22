@@ -22,8 +22,8 @@ import (
 // nft refuses is rolled back instead of waiting for the next boot), and on
 // Debian apache2ctl -t of the shared apache2.service,
 // which an unfinished move from 0.8.19 keeps serving the sites that did not
-// move (stack_upgrade.go). The check of an account's Apache has a login in
-// it (apacheInstanceCheck).
+// move (stack_upgrade.go). The checks of an account's Apache and of its
+// php-fpm have a login in them (apacheInstanceCheck, accountFPMCheck).
 func (s *Server) panelValidators() [][]string {
 	web := s.profile.Web()
 	out := [][]string{
@@ -103,7 +103,7 @@ func (s *Server) validatorAllowed(argv []string) error {
 	if len(argv) == 0 {
 		return notAllowed("an empty validator", "a validator is one of the panel's configuration checks")
 	}
-	if s.apacheInstanceCheck(argv) {
+	if s.apacheInstanceCheck(argv) || s.accountFPMCheck(argv) {
 		return nil
 	}
 	for _, v := range s.panelValidators() {
@@ -125,5 +125,17 @@ func (s *Server) apacheInstanceCheck(argv []string) bool {
 		return false
 	}
 	login, ok := confcheck.ApacheInstanceCheckLogin(argv)
+	return ok && nameRe.MatchString(login)
+}
+
+// accountFPMCheck tells the check of an account's own php-fpm: php-fpm -t of
+// a branch on the php-fpm.conf of the account's directory, in exactly that
+// shape. php-fpm parses the file as root; it and the pools it includes are
+// what config/apply wrote after confcheck read them as that account's.
+func (s *Server) accountFPMCheck(argv []string) bool {
+	if s.profile == nil {
+		return false
+	}
+	_, login, ok := osprofile.FPMAccountCheckOf(s.profile, argv)
 	return ok && nameRe.MatchString(login)
 }

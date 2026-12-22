@@ -127,7 +127,7 @@ Common to both (implemented in the `DBEngine` provider):
 | Apache user | `www-data` (the panel takes it out of `monopanel-web`; the children of an account's Apache run as the account) | `apache` (no apache mode) |
 | Apache: package / service / directory | `apache2` / `monopanel-apache@<login>.service` (`apache2.service` disabled) / `/etc/apache2/monopanel/accounts/<login>/` | — |
 | Apache: config check | `apache2 -t -f /etc/apache2/monopanel/accounts/<login>/httpd.conf` | — |
-| PHP (stage 1) | `/etc/php/X.Y/fpm/{php.ini,pool.d/}`, binary `php-fpmX.Y`, service `phpX.Y-fpm.service`, CLI `phpX.Y` | `/etc/opt/remi/phpXY/{php.ini,php-fpm.d/}`, binary `/opt/remi/phpXY/root/usr/sbin/php-fpm`, service `phpXY-php-fpm.service`, CLI `phpXY` |
+| PHP (stage 1) | `/etc/php/X.Y/fpm/{php.ini,pool.d/}`, binary `php-fpmX.Y`, service `phpX.Y-fpm.service`, CLI `phpX.Y`; the php-fpm of an account with sites in apache mode: `monopanel-phpX.Y-fpm@<login>.service`, `/etc/php/X.Y/fpm/monopanel/<login>/` | `/etc/opt/remi/phpXY/{php.ini,php-fpm.d/}`, binary `/opt/remi/phpXY/root/usr/sbin/php-fpm`, service `phpXY-php-fpm.service`, CLI `phpXY` |
 | PHP (stage 2) | `/opt/monopanel/php/X.Y` | `/opt/monopanel/php/X.Y` |
 | The panel's database config | `/etc/mysql/mysql.conf.d/zz-monopanel.cnf` (MySQL) / `/etc/mysql/conf.d/zz-monopanel.cnf` (Percona) | `/etc/my.cnf.d/zz-monopanel.cnf`; with Percona on EL, `/etc/my.cnf` includes nothing, and `mysqld` reads only `/etc/my.cnf`, `/etc/mysql/my.cnf`, `/usr/etc/my.cnf` — the panel writes `/etc/mysql/my.cnf` with `!includedir /etc/my.cnf.d/` (found by the testbed on 2026-09-10: until then the panel's settings were not applied on EL) |
 | Database service | `mysql.service` | `mysqld.service` |

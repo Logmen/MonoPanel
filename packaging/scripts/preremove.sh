@@ -12,7 +12,8 @@
 # Where the units are, the panel's binary, the mark a removal leaves for the
 # next install (postinstall.sh) in the agent's directory, which only root
 # writes, the configurations of the accounts' Apaches
-# (confcheck.ApacheInstanceConf), the mount points of the shell guests'
+# (confcheck.ApacheInstanceConf) and of their own php-fpm (below the
+# distribution's /etc/php/<branch>/fpm, osprofile.OfAccount), the mount points of the shell guests'
 # shared folders (below the default www_root), the boot-time files of the
 # run directory (mp setup's monopanel.conf, setup.tmpfilesConf) and postfix's
 # main.cf, which names the mail policy.
@@ -21,6 +22,7 @@ packaged=/usr/lib/systemd/system
 bin=/usr/bin/monopanel
 removed=/var/lib/monopanel-agent/package-removed
 accounts=/etc/apache2/monopanel/accounts
+phpconf=/etc/php
 shares=/var/www/.shares
 tmpfiles=/etc/tmpfiles.d
 maincf=/etc/postfix/main.cf
@@ -36,8 +38,13 @@ maincf=/etc/postfix/main.cf
 # which passes for 0.9.0 here. removal=1: nothing replaces it — though an
 # older version may be installed next, after a removal (dnf remove, then dnf
 # install), which runs no script of this one.
+#
+# nofpm=1: the version that replaces this one is older than 0.9.17, the first
+# whose package has the templates of the accounts' own php-fpm (dpkg only:
+# they are for Apache mode, which EL has not).
 older=0
 removal=0
+nofpm=0
 case "${1:-}" in
 remove | purge | 0)
 	# The mail policy goes with the binary it runs, and postfix, told to
@@ -61,12 +68,58 @@ upgrade)
 	if [ -n "${2:-}" ] && dpkg --compare-versions "$2" lt 0.9.0~ >/dev/null 2>&1; then
 		older=1
 	fi
+	if [ -n "${2:-}" ] && dpkg --compare-versions "$2" lt 0.9.17~ >/dev/null 2>&1; then
+		nofpm=1
+	fi
 	;;
 [1-9]*)
 	"$bin" api-socket-sync --probe >/dev/null 2>&1 || older=1
 	;;
 esac
-[ "$older" = 1 ] || [ "$removal" = 1 ] || exit 0
+# keep_template <unit>: 0 when a template of that name is in $units after it.
+copied=0
+keep_template() {
+	[ -f "$units/$1" ] && return 0
+	[ -f "$packaged/$1" ] && [ ! -e "$units/$1" ] && [ ! -L "$units/$1" ] || return 1
+	if cp "$packaged/$1" "$units/.$1.new" 2>/dev/null && mv -f "$units/.$1.new" "$units/$1" 2>/dev/null; then
+		copied=1
+		return 0
+	fi
+	rm -f "$units/.$1.new" 2>/dev/null || true
+	return 1
+}
+
+# The php-fpm the accounts with sites in Apache mode have of their own, one
+# unit template a PHP branch: without it none starts at the next boot. A
+# version from 0.9.0 to 0.9.16 gives their sites a pool of the branch's
+# php-fpm again at its first start; one that fails to move stays where it is.
+# fpm: the PHP branches accounts have a php-fpm of their own on; fpmlost: a
+# template of theirs that could not be kept.
+fpm=
+fpmlost=0
+[ "$older$removal$nofpm" = 000 ] || for f in "$phpconf"/*/fpm/monopanel/*/php-fpm.conf; do
+	[ -f "$f" ] || continue
+	v=${f#"$phpconf"/}
+	v=${v%%/*}
+	case " $fpm " in *" $v "*) continue ;; esac
+	fpm="${fpm:+$fpm }$v"
+	keep_template "monopanel-php$v-fpm@.service" || fpmlost=1
+done
+if [ "$older" = 0 ] && [ "$removal" = 0 ]; then
+	[ "$copied" = 1 ] && systemctl daemon-reload >/dev/null 2>&1
+	if [ -n "$fpm" ]; then
+		{
+			echo "MonoPanel: the version being installed ($2) does not know the php-fpm the accounts with"
+			echo "sites in Apache mode have of their own (monopanel-php<branch>-fpm@<login>, PHP $fpm). At"
+			echo "its first start it gives these sites a pool of the branch's php-fpm again. Once mp site list"
+			echo "shows them active, as root, for each account and branch:"
+			echo "  systemctl disable --now monopanel-php<branch>-fpm@<login>"
+			echo "and then:"
+			echo "  rm -r $phpconf/<branch>/fpm/monopanel"
+		} >&2
+	fi
+	exit 0
+fi
 
 # Going back below 0.9.0, or the package going: what comes after does not
 # know what 0.9.0 changed on this host, and what the panel set up keeps
@@ -110,19 +163,15 @@ grep -qxF "$phpline" "$php" 2>/dev/null && phpkept=1
 # instances would find no unit at the next boot, and the sites in Apache
 # mode would answer 502. A copy in /etc/systemd/system keeps them; mp setup
 # and the next upgrade remove it once the package's own is back
-# (monopanel prune-unit-copies).
+# (monopanel prune-unit-copies). The same goes for the php-fpm those accounts
+# have of their own (above).
 apache=0
 for f in "$accounts"/*/httpd.conf; do
 	[ -f "$f" ] && apache=1 && break
 done
 tmpl=monopanel-apache@.service
-if [ "$apache" = 1 ] && [ -f "$packaged/$tmpl" ] && [ ! -e "$units/$tmpl" ] && [ ! -L "$units/$tmpl" ]; then
-	if cp "$packaged/$tmpl" "$units/.$tmpl.new" 2>/dev/null && mv -f "$units/.$tmpl.new" "$units/$tmpl" 2>/dev/null; then
-		systemctl daemon-reload >/dev/null 2>&1 || true
-	else
-		rm -f "$units/.$tmpl.new" 2>/dev/null || true
-	fi
-fi
+[ "$apache" = 1 ] && keep_template "$tmpl"
+[ "$copied" = 1 ] && systemctl daemon-reload >/dev/null 2>&1
 
 # The apps whose env file mp app-exec reads: the older binary has no such
 # command, nor is there one after a removal, and they fail at their next
@@ -141,7 +190,7 @@ if [ "$removal" = 1 ]; then
 	# file holds something else, or /etc/tmpfiles.d took no file.
 	phpgap=0
 	[ "$setup" = 1 ] && [ "$phpkept" = 0 ] && phpgap=1
-	[ -n "$apps" ] || [ "$apache" = 1 ] || [ "$phpmade" = 1 ] || [ "$phpgap" = 1 ] || exit 0
+	[ -n "$apps" ] || [ "$apache" = 1 ] || [ -n "$fpm" ] || [ "$phpmade" = 1 ] || [ "$phpgap" = 1 ] || exit 0
 	{
 		echo "MonoPanel: the package goes; what the panel set up on this host keeps running, but:"
 		if [ -n "$apps" ]; then
@@ -157,6 +206,16 @@ if [ "$removal" = 1 ]; then
 				echo "    (systemctl disable --now monopanel-apache@<login> stops one for good);"
 			else
 				echo "    their unit template goes with the package, and they do not start at the next boot;"
+			fi
+		fi
+		if [ -n "$fpm" ]; then
+			echo "  - their PHP runs in a php-fpm of the account's own (monopanel-php<branch>-fpm@<login>,"
+			echo "    PHP $fpm);"
+			if [ "$fpmlost" = 0 ]; then
+				echo "    the unit templates are in $units, so they keep running"
+				echo "    (systemctl disable --now monopanel-php<branch>-fpm@<login> stops one for good);"
+			else
+				echo "    a unit template goes with the package, and they do not start at the next boot;"
 			fi
 		fi
 		if [ "$phpmade" = 1 ]; then
@@ -194,6 +253,11 @@ fi
 			echo "    their unit template goes with this package, and they do not start at the next boot;"
 		fi
 	fi
+	if [ -n "$fpm" ]; then
+		echo "  - their PHP runs in a php-fpm of the account's own (monopanel-php<branch>-fpm@<login>,"
+		echo "    PHP $fpm), which the older panel does not know: it gives a site it applies a pool of"
+		echo "    the branch's php-fpm again;"
+	fi
 	if [ -n "$apps" ]; then
 		echo "  - apps that read an env file start through 'monopanel app-exec', which it lacks, and fail"
 		echo "    at their next start:$apps"
@@ -214,6 +278,10 @@ fi
 	fi
 	if [ "$apache" = 1 ]; then
 		echo "  systemctl disable --now monopanel-apache@<login>   # each account's, once its sites are applied"
+	fi
+	if [ -n "$fpm" ]; then
+		echo "  systemctl disable --now monopanel-php<branch>-fpm@<login>   # and its own php-fpm, then"
+		echo "  rm -r $phpconf/<branch>/fpm/monopanel                       # their configuration"
 	fi
 	if [ -d "$shares" ]; then
 		echo "Shared folders stay mounted until a reboot — the shell guests' in $shares, reachable from"
