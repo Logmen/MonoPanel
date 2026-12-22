@@ -401,7 +401,7 @@ func (s *Server) jobPMAInstall(ctx context.Context, jc *jobs.Context) error {
 	// A branch's first reload since process_control_timeout went in waits
 	// for the requests of its sites (guardFPMReload), here and below.
 	if _, err := s.guardedApply(ctx, jc.Logf, &agent.ApplyConfigSetRequest{
-		Files:    []agent.FileSpec{{Path: path.Join(layout.PoolDir, phpmyadmin.Pool+".conf"), Content: pool, Mode: 0o644}},
+		Files:    []agent.FileSpec{{Path: path.Join(layout.PoolDir, phpmyadmin.Pool+".conf"), Content: pool, Mode: 0o640}},
 		Validate: [][]string{layout.FPMCheckArgv}, Reload: []string{layout.FPMService}, Origin: "phpmyadmin",
 	}); err != nil {
 		return err

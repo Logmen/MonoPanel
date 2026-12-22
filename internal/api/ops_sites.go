@@ -1409,7 +1409,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		}
 	} else {
 		poolGone, poolSame = s.poolFileState(ctx, l.poolConf, conf.pool)
-		files = append(files, agent.FileSpec{Path: l.poolConf, Content: conf.pool, Mode: 0o644})
+		files = append(files, agent.FileSpec{Path: l.poolConf, Content: conf.pool, Mode: 0o640})
 		validate = append(validate, l.php.FPMCheckArgv)
 	}
 	// poolReload: the branches this apply takes the site's own pool off (the

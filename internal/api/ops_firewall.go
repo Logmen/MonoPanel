@@ -290,7 +290,7 @@ func (s *Server) firewallTable(ctx context.Context, rules []*store.FirewallRule,
 // disk stays the one that loaded last. Nothing is loaded here.
 func (s *Server) writeFirewall(ctx context.Context, text string) error {
 	_, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{
-		{Path: nftRulesPath, Content: text, Mode: 0o644},
+		{Path: nftRulesPath, Content: text, Mode: 0o600},
 	}, Validate: [][]string{nftCheckArgv}, Origin: "firewall"})
 	var ae *agent.Error
 	if errors.As(err, &ae) && ae.Status == http.StatusUnprocessableEntity {

@@ -49,6 +49,23 @@ func TestServicePolicy(t *testing.T) {
 		{"systemd-hybrid-sleep.service", "start", false},
 		{"systemd-suspend-then-hibernate.service", "start", false},
 		{"systemd-suspend.service", "status", true},
+		// updates of the whole system and relabels, which reboot
+		{"dnf-system-upgrade.service", "start", false},
+		{"dnf-system-upgrade-cleanup.service", "start", false},
+		{"dnf-system-upgrade-cleanup.service", "restart", false},
+		{"dnf-system-upgrade-cleanup.service", "enable", false},
+		{"dnf-system-upgrade-cleanup.service", "disable", false},
+		{"dnf-system-upgrade-cleanup.service", "status", true},
+		{"packagekit-offline-update.service", "start", false},
+		{"selinux-autorelabel.service", "start", false},
+		{"systemd-sysupdate.service", "start", false},
+		{"systemd-sysupdate.timer", "enable", false},
+		{"systemd-sysupdate-reboot.service", "start", false},
+		{"systemd-sysupdate-reboot.timer", "enable", false},
+		{"systemd-factory-reset-reboot.service", "start", false},
+		{"systemd-factory-reset-request.service", "start", false},
+		{"systemd-storagetm.service", "start", false},
+		{"dnf-automatic.timer", "enable", true},
 		// systemd-tmpfiles over every file follows what others made below
 		// the panel's run directory
 		{"systemd-tmpfiles-setup.service", "restart", false},

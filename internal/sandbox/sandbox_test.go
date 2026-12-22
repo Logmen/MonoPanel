@@ -34,6 +34,8 @@ func TestMain(m *testing.M) {
 	switch {
 	case len(os.Args) > 1 && os.Args[1] == "sandbox-exec":
 		os.Exit(Main(os.Args[2:]))
+	case os.Getenv(tmpEnv) != "":
+		os.Exit(ownTmp(os.Args[1:]))
 	case os.Getenv(hostEnv) != "":
 		os.Exit(host(os.Args[1:]))
 	case os.Getenv(childEnv) != "":

@@ -91,6 +91,8 @@ Configs:
 php-fpm pool: /etc/monopanel/php/X.Y/pool.d/<domain>.conf  (or the Sury/Remi layout — see 02 §5)
 ```
 
+The accounts do not read these files: they hold every account's sites and addresses and the administrator's directives. `/etc/nginx/monopanel/sites` is 0750 `root:monopanel`, `/etc/apache2/monopanel` 0750 `root:root`, the sites' pools are 0640; the firewall's rules and fail2ban's jails (0600) and the rotation of the site logs (0640) are closed the same way. The agent brings the modes of files from earlier versions in line when it starts.
+
 ## 3. nginx template (mode A, abridged)
 
 ```nginx

@@ -1238,6 +1238,8 @@ policy_section() {
 		fail "modprobe@dccp.service loaded dccp (unloaded again)"
 	fi
 	refused "mp service start timers.target" "only reports its state" service start timers.target
+	# the agent refuses by name, whether or not the unit is installed
+	refused "mp service disable selinux-autorelabel" "reboots the machine" service disable selinux-autorelabel
 	verdict "mp service status debug-shell still reports its state" timeout 60 mp service status debug-shell
 	verdict "mp service reload-or-restart nginx still acts" timeout 120 mp service reload-or-restart nginx
 }
@@ -1285,6 +1287,44 @@ objects_section() {
 			pass "the sites $AA of $A and $BA of $B in Apache mode"
 		fi
 	fi
+}
+
+# ---------------------------------------------------------------- closed ----
+# What the panel generates for root's daemons, the accounts do not read; the
+# file manager's /tmp is neither the agent's nor the host's.
+closed_section() {
+	section "generated configuration and the agent's /tmp are closed to the accounts"
+	if [ "$objects" != 1 ]; then
+		skip "no account and site of the checks"
+		return
+	fi
+	local f n=0 bad=0 pool pid d php
+	php=$(mp site list --json </dev/null 2>/dev/null | pj "[(s.get(\"site\") or s).get(\"php_version\", \"\") for s in d if (s.get(\"site\") or s).get(\"domain\") == \"$DA\"][0]")
+	if [ "$deb" = 1 ]; then pool=/etc/php/$php/fpm/pool.d/$DA.conf; else pool=/etc/opt/remi/php${php/./}/php-fpm.d/$DA.conf; fi
+	for f in "/etc/nginx/monopanel/sites/$DA.conf" "$pool" /etc/logrotate.d/monopanel-sites /etc/fail2ban/jail.d/monopanel.local /etc/nftables.d/monopanel.nft "/etc/apache2/monopanel/accounts/$A/httpd.conf"; do
+		[ -e "$f" ] || continue
+		n=$((n + 1))
+		if as_user "$A" cat "$f" >/dev/null 2>&1; then
+			fail "$A reads $f ($(stat -c '%U:%G %a' "$f"))"
+			bad=1
+		fi
+	done
+	if [ ! -e "$pool" ]; then fail "no pool file of $DA at $pool"; elif [ "$bad" = 0 ]; then pass "$A reads none of the $n generated files"; fi
+	verdict "mp site nginx $DA still shows the site's directives" timeout 60 mp site nginx "$DA"
+	for d in tmp var/tmp; do
+		as_user "$A" ln -sfn "/$d" "$www/$A/data/tbck-${d/\//-}"
+		if ! timeout 60 mp files touch --user "$A" "data/tbck-${d/\//-}/tbck-agent-tmp" </dev/null >"$tmp/out" 2>&1; then
+			fail "mp files touch through a link to /$d: $(last "$tmp/out")"
+			continue
+		fi
+		pid=$(systemctl show -p MainPID --value monopanel-agent.service)
+		if [ -e "/$d/tbck-agent-tmp" ] || [ -e "/proc/$pid/root/$d/tbck-agent-tmp" ]; then
+			fail "a file $A made in /$d through the file manager is in the agent's or the host's"
+			rm -f "/$d/tbck-agent-tmp" "/proc/$pid/root/$d/tbck-agent-tmp"
+		else
+			pass "the file manager's /$d is its own"
+		fi
+	done
 }
 
 # ---------------------------------------------------------------- shares ----
@@ -2869,6 +2909,7 @@ fi
 socket_section
 policy_section
 objects_section
+closed_section
 shares_section
 apache_section
 fpm_section

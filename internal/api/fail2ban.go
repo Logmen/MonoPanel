@@ -167,7 +167,7 @@ func (s *Server) applyFail2ban(ctx context.Context, restart bool) error {
 		return err
 	}
 	req := &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{
-		{Path: fail2banJailPath, Content: jail, Mode: 0o644},
+		{Path: fail2banJailPath, Content: jail, Mode: 0o600},
 		{Path: fail2banFilterPath, Content: string(filter), Mode: 0o644},
 		// A restart, not a reload: the unit reloads through fail2ban-client,
 		// which SELinux confines to its own domain (fail2ban_client_t) — it

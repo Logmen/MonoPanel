@@ -323,7 +323,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 //     (roottrees.go);
 //   - the log directory, root:<service group> 1771, and sites/ in it,
 //     root:root 0711 (ops_sitelogs.go), taken over and cleared the same way;
-//   - the agent's own directory and the configuration history, root 0700.
+//   - the agent's own directory and the configuration history, root 0700;
+//   - what the panel generated for nginx, Apache, php-fpm, fail2ban and the
+//     firewall, closed to the accounts (conf_modes.go).
 //
 // Failures are logged, not fatal: the panel needs the agent up, and the calls
 // that rely on these directories check them again — php-fpm, nginx and
@@ -353,6 +355,7 @@ func (s *Server) prepareDirs(ctx context.Context) {
 	if err := s.prepareSiteLogTree(ctx); err != nil {
 		s.log.Error("site log tree: nginx, Apache and php-fpm are not started, restarted or reloaded until it is root's alone and cleared; the agent tries again before each", "dir", s.cfg.LogDir, "err", err)
 	}
+	s.closeConf()
 	s.removeForeignAPISocket()
 }
 

@@ -64,7 +64,7 @@ func (s *Server) runAsUser(ctx context.Context, req *RunAsUserRequest) (*RunAsUs
 	}
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	argv := append([]string{"helper", "--uid", strconv.Itoa(u.uid), "--gid", strconv.Itoa(u.gid), "--", self, "fsop"}, req.Args...)
+	argv := helperArgv(self, u, req.Args)
 	cmd := exec.CommandContext(rctx, self, argv...)
 	cmd.WaitDelay = 5 * time.Second
 	if req.StdinBase64 != "" {
@@ -89,6 +89,17 @@ func (s *Server) runAsUser(ctx context.Context, req *RunAsUserRequest) (*RunAsUs
 		return nil, &Error{Message: "helper: " + err.Error(), Output: stderr.String()}
 	}
 	return resp, nil
+}
+
+// helperArgv is the helper's command line for monopanel fsop args as u.
+func helperArgv(self string, u unixUser, args []string) []string {
+	argv := []string{"helper", "--uid", strconv.Itoa(u.uid), "--gid", strconv.Itoa(u.gid)}
+	if args[0] != "run" {
+		// File operations start nothing; what "run" starts is the client's
+		// PHP, which may send mail through postfix's setgid postdrop.
+		argv = append(argv, "--no-new-privs")
+	}
+	return append(append(argv, "--", self, "fsop"), args...)
 }
 
 type limitedWriter struct {

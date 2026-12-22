@@ -72,7 +72,7 @@ func (s *Server) applySiteLogrotate(ctx context.Context) error {
 		return err
 	}
 	_, err = s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{
-		Files:    []agent.FileSpec{{Path: siteLogrotatePath, Content: text, Mode: 0o644}},
+		Files:    []agent.FileSpec{{Path: siteLogrotatePath, Content: text, Mode: 0o640}},
 		Validate: [][]string{{"/usr/sbin/logrotate", "--debug", siteLogrotatePath}},
 		Origin:   "logrotate",
 	})

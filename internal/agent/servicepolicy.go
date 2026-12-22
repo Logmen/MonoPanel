@@ -39,8 +39,21 @@ var statusOnlyUnits = map[string]string{
 	"systemd-hibernate.service":              "it hibernates the machine",
 	"systemd-hybrid-sleep.service":           "it suspends and hibernates the machine",
 	"systemd-suspend-then-hibernate.service": "it suspends, then hibernates the machine",
-	"systemd-sysext.service":                 "it lays system extension images over /usr",
-	"systemd-confext.service":                "it lays configuration extension images over /etc",
+	// Updates of the whole system, relabels and the like, which end in a
+	// reboot; the panel updates packages through /v1/pkg.
+	"dnf-system-upgrade.service":            "it installs a prepared release upgrade and reboots the machine",
+	"dnf-system-upgrade-cleanup.service":    "it reboots the machine",
+	"packagekit-offline-update.service":     "it installs prepared updates and reboots the machine",
+	"selinux-autorelabel.service":           "it relabels every file and reboots the machine",
+	"systemd-sysupdate.service":             "it replaces the system's image",
+	"systemd-sysupdate.timer":               "it starts systemd-sysupdate.service",
+	"systemd-sysupdate-reboot.service":      "it reboots the machine",
+	"systemd-sysupdate-reboot.timer":        "it starts systemd-sysupdate-reboot.service",
+	"systemd-factory-reset-reboot.service":  "it reboots the machine into a factory reset",
+	"systemd-factory-reset-request.service": "it asks for a factory reset at the next boot",
+	"systemd-storagetm.service":             "it hands every disk out over the network and reboots the machine after that",
+	"systemd-sysext.service":                "it lays system extension images over /usr",
+	"systemd-confext.service":               "it lays configuration extension images over /etc",
 	// systemd-tmpfiles over every tmpfiles.d file at once creates, chowns
 	// and empties paths as root, also below directories others may write
 	// to (the panel's run directory); the panel runs none of these.

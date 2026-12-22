@@ -2,17 +2,21 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 
 	"monopanel/internal/agent"
 	"monopanel/internal/api"
@@ -20,6 +24,7 @@ import (
 	"monopanel/internal/config"
 	"monopanel/internal/jobs"
 	"monopanel/internal/osprofile"
+	"monopanel/internal/sandbox"
 	"monopanel/internal/store"
 )
 
@@ -198,6 +203,7 @@ func cleanPrivateTmpCmd() *cobra.Command {
 func helperCmd() *cobra.Command {
 	var uid, gid int
 	var groups string
+	var noNewPrivs bool
 	c := &cobra.Command{
 		Use:    T("helper --uid N --gid N [--groups a,b] -- команда [аргументы]", "helper --uid N --gid N [--groups a,b] -- command [args]"),
 		Short:  T("выполнить команду от имени клиента, необратимо сбросив привилегии", "run a command as a client, dropping privileges irreversibly"),
@@ -218,6 +224,17 @@ func helperCmd() *cobra.Command {
 					gids = append(gids, n)
 				}
 			}
+			// The namespace and no_new_privs are the thread's that asks for
+			// them, and the exec below hands that thread's to the command.
+			runtime.LockOSThread()
+			// The agent's /tmp and /var/tmp are root's own (PrivateTmp=), and
+			// the helper starts in the agent's view of them: without this
+			// what the client names there would be made among root's files.
+			// Where the kernel or a container refuses the namespace,
+			// PrivateTmp= is off as well, and /tmp is everybody's.
+			if err := sandbox.PrivateTmp("/tmp", "/var/tmp"); err != nil && !errors.Is(err, syscall.EPERM) {
+				return fmt.Errorf("a /tmp of the client's own: %w", err)
+			}
 			if err := syscall.Setgroups(gids); err != nil {
 				return fmt.Errorf("setgroups: %w", err)
 			}
@@ -237,6 +254,14 @@ func helperCmd() *cobra.Command {
 			env := []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}
 			if u, err := user.LookupId(strconv.Itoa(uid)); err == nil {
 				env = append(env, "HOME="+u.HomeDir, "USER="+u.Username, "LOGNAME="+u.Username)
+				if tmp := clientTmp(u.HomeDir, uid); tmp != "" {
+					env = append(env, "TMPDIR="+tmp)
+				}
+			}
+			if noNewPrivs {
+				if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+					return fmt.Errorf("no_new_privs: %w", err)
+				}
 			}
 			return syscall.Exec(path, args, env)
 		},
@@ -244,5 +269,22 @@ func helperCmd() *cobra.Command {
 	c.Flags().IntVar(&uid, "uid", 0, T("uid клиента", "client's uid"))
 	c.Flags().IntVar(&gid, "gid", 0, T("gid клиента", "client's gid"))
 	c.Flags().StringVar(&groups, "groups", "", T("дополнительные группы через запятую", "comma-separated supplementary groups"))
+	c.Flags().BoolVar(&noNewPrivs, "no-new-privs", false, T("команда не получит прав через setuid-программы", "the command gains no rights through setuid programs"))
 	return c
+}
+
+// clientTmp is where the client's PHP keeps temporary files (the pool's
+// sys_temp_dir, <home>/data/tmp), for the installers the helper runs: they
+// unpack whole distributions there, and the helper's own /tmp is a small one
+// in memory. Empty for a home without it.
+func clientTmp(home string, uid int) string {
+	p := filepath.Join(home, "data", "tmp")
+	st, err := os.Lstat(p)
+	if err != nil || !st.IsDir() {
+		return ""
+	}
+	if sys, ok := st.Sys().(*syscall.Stat_t); !ok || int(sys.Uid) != uid {
+		return ""
+	}
+	return p
 }
