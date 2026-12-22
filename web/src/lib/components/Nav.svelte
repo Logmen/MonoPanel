@@ -2,6 +2,7 @@
   import { page } from '$app/state';
   import { auth, logout, theme, setTheme, type ThemeMode } from '$lib/state.svelte';
   import { t, type MsgKey } from '$lib/i18n/index.svelte';
+  import { ownArea } from '$lib/areas';
   import Icon from './Icon.svelte';
   import LogoMark from './LogoMark.svelte';
 
@@ -18,7 +19,7 @@
   // account (cron, app services, Valkey, folders, password) and is called «Account».
   const visible = $derived(
     items
-      .filter(([href]) => admin || ['/', '/sites', '/users', '/databases', '/mail', '/files', '/jobs', '/audit', '/settings'].includes(href))
+      .filter(([href]) => admin || ownArea(href))
       .map(([href, key, icon]): [string, MsgKey, string] => (!admin && href === '/users' ? [href, 'shell.nav.account', 'user'] : [href, key, icon]))
   );
   const active = (href: string) => page.url.pathname === href || (href !== '/' && page.url.pathname.startsWith(href));

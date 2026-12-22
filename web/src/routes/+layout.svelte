@@ -7,12 +7,16 @@
   import { auth, loadMe, toastValue, initTheme, dur } from '$lib/state.svelte';
   import { browser } from '$app/environment';
   import { initLang, t } from '$lib/i18n/index.svelte';
+  import { ownArea } from '$lib/areas';
   import Login from '$lib/components/Login.svelte';
   import Nav from '$lib/components/Nav.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import LogoMark from '$lib/components/LogoMark.svelte';
   let { children } = $props();
   let navOpen = $state(false);
+  // Страница администратора по прямому адресу: пояснение вместо кнопок, на
+  // которые API обычному аккаунту ответит отказом.
+  const closed = $derived(auth.me?.role !== 'admin' && !!page.route.id && !ownArea(page.url.pathname));
   // Язык нужен до первого рендера, иначе экран мигнёт русским перед английским.
   if (browser) initLang();
   // Хешированные чанки кэшируются на год: после обновления панели открытая
@@ -55,7 +59,9 @@
       </header>
       <main class="flex-1 min-w-0 px-4 py-5 sm:px-6 sm:py-6 lg:px-8">
         {#key page.url.pathname}
-          <div class="max-w-6xl" in:fly={{ y: 8, duration: dur(220) }}>{@render children()}</div>
+          <div class="max-w-6xl" in:fly={{ y: 8, duration: dur(220) }}>
+            {#if closed}<div class="card text-sm text-muted">{t('shell.layout.adminOnly')}</div>{:else}{@render children()}{/if}
+          </div>
         {/key}
       </main>
     </div>

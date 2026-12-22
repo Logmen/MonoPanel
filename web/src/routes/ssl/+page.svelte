@@ -302,7 +302,7 @@
     </div>
   </div>
   <div class="flex flex-wrap gap-2 mt-3 text-xs">
-    {#each policy.endpoints ?? [] as e (e.name)}<span class="tag {epTag(e)}" title={e.detail || ''}>{epName(e.name)}: {epText(e)}</span>{/each}
+    {#each policy.endpoints ?? [] as e (e.name)}<span class="tag whitespace-normal break-words min-w-0 {epTag(e)}" title={e.detail || ''}>{epName(e.name)}: {epText(e)}</span>{/each}
   </div>
   <div class="text-xs text-muted mt-2">{t('ssl.minimum', { minimum })}{#if policy.below_minimum}{' '}· <span class="text-warn">{t('ssl.belowCount', { n: policy.below_minimum, waiting: policy.waiting_early_renewal, soon: policy.renew_soon ?? 0, imported: policy.imported_below_minimum })}</span>{/if}</div>
 </div>

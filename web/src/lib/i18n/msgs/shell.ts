@@ -41,7 +41,8 @@ export const shell = frag({
     'shell.chart.max': 'max',
     'shell.chart.noData': 'no data',
     'shell.layout.closeMenu': 'Close menu',
-    'shell.layout.menu': 'Menu'
+    'shell.layout.menu': 'Menu',
+    'shell.layout.adminOnly': 'This page is for administrators.'
   },
   ru: {
     'shell.nav.dashboard': 'Дашборд',
@@ -83,6 +84,7 @@ export const shell = frag({
     'shell.chart.max': 'макс',
     'shell.chart.noData': 'нет данных',
     'shell.layout.closeMenu': 'закрыть меню',
-    'shell.layout.menu': 'меню'
+    'shell.layout.menu': 'меню',
+    'shell.layout.adminOnly': 'Эта страница — для администраторов.'
   }
 });

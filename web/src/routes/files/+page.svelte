@@ -12,6 +12,8 @@
   let sites = $state<any[]>([]);
   let user = $state('');
   let error = $state('');
+  // Аккаунт из ссылки, которого нет: чужие файлы вместо него не открываем.
+  let missing = $state('');
 
   // Ссылка вида /files?user=alex&path=/data/www/example.com ведёт прямо в каталог сайта.
   const start = $derived(page.url.searchParams.get('path') || '/');
@@ -23,7 +25,8 @@
         const list: any[] = await api('/users');
         // Файлы есть только у аккаунтов с unix-пользователем.
         users = list.filter((u) => u.unix_uid);
-        user = wanted && users.some((u) => u.login === wanted) ? wanted : (users[0]?.login ?? '');
+        if (wanted && users.length && !users.some((u) => u.login === wanted)) missing = wanted;
+        else user = users.length ? wanted || users[0].login : '';
       } else {
         user = auth.me?.login ?? '';
       }
@@ -50,6 +53,8 @@
   {#key user}
     <FileManager {user} {start} sites={userSites} />
   {/key}
+{:else if missing}
+  <div class="card text-sm text-muted">{t('files.noSuchAccount', { login: missing })}</div>
 {:else if !error}
   <div class="card text-sm text-muted">{t('files.noAccounts')}</div>
 {/if}

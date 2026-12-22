@@ -600,3 +600,51 @@ console.log(JSON.stringify(JSON.parse(input).map(canonicalAddr)));`
 		}
 	}
 }
+
+// The editor is a trimmed build of Monaco: a chunk that one of its files loads
+// by name and that was left out answers 404 only when somebody opens a file of
+// that language. basic-languages names the modes of every language there is;
+// only those the file manager opens files with have to be here.
+func TestEditorChunksAreAllThere(t *testing.T) {
+	root := filepath.Join("static", "monaco", "vs")
+	named := regexp.MustCompile(`"(\.{1,2}/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8})"`)
+	fm, err := os.ReadFile(filepath.Join("src", "lib", "components", "FileManager.svelte"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := regexp.MustCompile(`(?s)const languages: Record<string, string> = \{(.*?)\n  \};`).FindSubmatch(fm)
+	if block == nil {
+		t.Fatal("the file manager's table of languages was not found")
+	}
+	used := map[string]bool{}
+	for _, m := range regexp.MustCompile(`: '([a-z]+)'`).FindAllSubmatch(block[1], -1) {
+		used[string(m[1])] = true
+	}
+	mode := regexp.MustCompile(`^\.\./([a-z0-9]+)-`)
+	seen := 0
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".js") {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		for _, m := range named.FindAllSubmatch(b, -1) {
+			if l := mode.FindSubmatch(m[1]); l != nil && filepath.Base(filepath.Dir(p)) == "basic-languages" && !used[string(l[1])] {
+				continue
+			}
+			seen++
+			if _, err := os.Stat(filepath.Join(filepath.Dir(p), string(m[1])+".js")); err != nil {
+				t.Errorf("%s loads %s, which is not there", p, m[1])
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen < 20 {
+		t.Fatalf("only %d chunk names found: has the way Monaco names them changed?", seen)
+	}
+}
