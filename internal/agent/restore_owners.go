@@ -349,6 +349,25 @@ func (o *restoreOwners) home(staging, dst string) *homeOwners {
 	return h
 }
 
+// sharedView tells the staged directory p, dst of the snapshot, as the place
+// where an account sees a folder another one shares with it: a directory of
+// somebody else's right in its home, or in its directory of .shares. A backup
+// of the web root reads the folder there a second time, and restic makes the
+// hard links in it names of one file in both places. The file is the
+// folder's, so what is seen there is settled last (sanitize), whichever home
+// the walk meets first.
+func (o *restoreOwners) sharedView(staging, p, dst string, st fs.FileInfo) bool {
+	if !st.IsDir() {
+		return false
+	}
+	h := o.home(staging, dst)
+	if h.login == "" || filepath.Dir(dst) != h.dir {
+		return false
+	}
+	uid, _ := stagedIDs(p, st)
+	return uid != o.rootUID && uid != h.wasUID && o.names.users[uid] != h.login
+}
+
 // uid is the owner here of what belonged to id in the home h; false when
 // nobody here is, and it is root's for that.
 func (o *restoreOwners) uid(h *homeOwners, id int) (int, bool) {
@@ -469,12 +488,21 @@ func (m *restoreMerge) where() string {
 // linkedElsewhere takes a further name of a file out when its first one lies
 // in another area — another home, or the panel's data next to its
 // configuration: one file cannot be of two owners, and whoever got it would
-// reach into the other's.
+// reach into the other's. Where an account sees a shared folder nothing is
+// missed: the file is in the folder.
 func (m *restoreMerge) linkedElsewhere(p, dst string, first firstName) error {
-	if m.aside {
-		m.skip("hard links to a file of another home")
-	} else {
-		m.fail(dst, fmt.Errorf("the snapshot has it as a hard link to %s, which has another owner: restore it by itself", first.path))
+	why := fmt.Errorf("the snapshot has it as a hard link to %s, which has another owner: restore it by itself", first.path)
+	switch {
+	case m.inViews:
+		m.skip("hard links where an account sees a shared folder (they are in the folder itself)")
+	case m.aside:
+		const kind = "hard links to a file of another home"
+		m.skip(kind)
+		if m.why[kind] <= 20 {
+			fmt.Fprintf(m.out, "aside: %s: %v\n", dst, why)
+		}
+	default:
+		m.fail(dst, why)
 	}
 	return os.Remove(p)
 }

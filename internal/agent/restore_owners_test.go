@@ -295,6 +295,8 @@ func TestRestoreOwnersUnchangedOnTheSameServer(t *testing.T) {
 // over. A directory of a system user's in the web root goes by the name.
 func TestRestoreHomeWithoutItsAccountIsClosed(t *testing.T) {
 	s := ownersServer(t)
+	// a group left with the account's name is not the account
+	withGroups(t, map[string]int{"dave": 1020, "bob": 1005, "www-data": 33, s.cfg.WebGroup: 985})
 	home, html := filepath.Join(s.cfg.WWWRoot, "dave"), filepath.Join(s.cfg.WWWRoot, "html")
 	dave := owner{1005, 1005, "dave", "dave"}
 	owners := map[string]owner{
@@ -444,6 +446,79 @@ func TestRestoreHardLinks(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), bob+"/stolen: the snapshot has it as a hard link to "+alice+"/a, which has another owner: restore it by itself") {
 		t.Errorf("what the restore says:\n%s", out.String())
+	}
+}
+
+// A server backup reads a shared folder twice, in the site and where its
+// guest sees it, and hard links in it are names of one file in both places:
+// the file stays the site's, though the walk comes to the guest's home first,
+// and the restore has nothing to fail for.
+func TestRestoreHardLinksInASharedFolder(t *testing.T) {
+	s := ownersServer(t)
+	www := s.cfg.WWWRoot
+	folder := www + "/bob/data/www/site/upload"
+	views := []string{www + "/alice/upload", www + "/" + sharesDirName + "/carol/upload"}
+	home := func(o owner) owner { return owner{uid: os.Getuid(), gid: o.gid} }
+	for _, aside := range []bool{false, true} {
+		t.Run(map[bool]string{false: "in place", true: "aside"}[aside], func(t *testing.T) {
+			owners := map[string]owner{
+				www + "/alice": home(aliceWas), www + "/alice/data": aliceWas, www + "/" + sharesDirName + "/carol": home(carolWas),
+				www + "/bob": home(bobWas), www + "/bob/data": bobWas, www + "/bob/data/www": bobWas, www + "/bob/data/www/site": bobWas,
+			}
+			for _, d := range append([]string{folder}, views...) {
+				owners[d], owners[d+"/a"], owners[d+"/b"], owners[d+"/one"] = bobWas, bobWas, bobWas, bobWas
+			}
+			files := map[string]string{www + "/alice/data/own": "alice's", folder + "/a": "linked", folder + "/one": "one"}
+			for _, v := range views {
+				files[v+"/one"] = "one"
+			}
+			run := restoringRestic(t, findOutput(aliceWas, bobWas, carolWas), files, func(staging string) {
+				for _, d := range append([]string{folder}, views...) {
+					for _, n := range []string{"/a", "/b"} {
+						if d+n == folder+"/a" {
+							continue
+						}
+						if err := os.Link(filepath.Join(staging, folder, "a"), filepath.Join(staging, d+n)); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+			})
+			var out bytes.Buffer
+			var code int
+			var err error
+			var got *stagedOwners
+			at := ""
+			if aside {
+				at = filepath.Join(t.TempDir(), "latest")
+				got = fakeStagedOwners(t, []string{filepath.Dir(at)}, owners)
+				code, err = s.restoreAside(context.Background(), run, "latest", at, nil, &out)
+			} else {
+				mkdirs(t, www)
+				got = fakeStagedOwners(t, []string{s.restoreArea()}, owners)
+				code, err = s.restoreInPlace(context.Background(), run, "latest", []string{www}, &out)
+			}
+			if err != nil || code != 0 {
+				t.Fatalf("restore: %d %v\n%s", code, err, out.String())
+			}
+			// bob's number here is alice's old one
+			for _, n := range []string{"", "/one", "/a"} {
+				if g := got.of[folder+n].ids(); g != (owner{uid: 1005, gid: 1005}) {
+					t.Errorf("%s: %d:%d", folder+n, g.uid, g.gid)
+				}
+			}
+			if readFileT(t, at+folder+"/a") != "linked" || readFileT(t, at+folder+"/b") != "linked" {
+				t.Error("the folder's own files were not restored")
+			}
+			for _, v := range views {
+				if _, err := os.Lstat(at + v + "/a"); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("bob's file is in %s as well: %v", v, err)
+				}
+			}
+			if !strings.Contains(out.String(), "4 hard links where an account sees a shared folder (they are in the folder itself)") {
+				t.Errorf("what the restore says:\n%s", out.String())
+			}
+		})
 	}
 }
 

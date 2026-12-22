@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"monopanel/internal/agent"
+	"monopanel/internal/agent/agenttest"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/auth"
 	"monopanel/internal/jobs"
@@ -736,5 +739,42 @@ func TestInPlaceRestoreGivesTheGuestsTheirFoldersBack(t *testing.T) {
 		if restored < 0 || (acl > restored) != c.again || strings.Contains(job.Log, "shared folder upload for guest: ACLs and mount restored") != c.again {
 			t.Errorf("restore of %s (in place %v): the restore is call %d, the guest's ACLs call %d\n%s", c.inc, c.inPlace, restored, acl, job.Log)
 		}
+	}
+}
+
+// A restore that could not move everything into place fails, but what it did
+// move is there: the guests get their folders back all the same. And the job's
+// log says whose the files are now, however much the agent says after that.
+func TestPartialInPlaceRestoreGivesTheGuestsTheirFoldersBack(t *testing.T) {
+	f, _, _, _ := restoreFixture(t)
+	f.userWithPassword("guest", "guest-password-1", 1502)
+	f.call(http.MethodPost, "/users/guest/shares", map[string]any{"site": "a.example.com", "path": "upload"}, http.StatusCreated, nil)
+	unnamed := "the names of the snapshot's owners could not be read (restic find: exit 1): the accounts are told by the layout of their homes"
+	given := "in place: /var/www/alex: the snapshot is of an account with other numbers; the files are given to alex, 1001:1001 here"
+	noise := strings.Repeat("ignoring something\n", 10)
+	f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
+		if req.Name != "restic" || len(req.Args) == 0 || req.Args[0] != "restore" {
+			return nil
+		}
+		return &agent.ToolResponse{ExitCode: 1, Output: unnamed + "\n" + noise + given + "\n" + noise + "in place: 9 moved into place, 0 left out (nothing), 1 failed\n"}
+	}
+	from := len(f.agent.Calls())
+	var ref apitypes.JobRef
+	f.call(http.MethodPost, "/backups/restore", map[string]any{"target": "local", "snapshot": "latest", "include": []string{"/var/www/alex"}, "in_place": true}, http.StatusAccepted, &ref)
+	job := f.waitJob(ref.JobID)
+	if job.Status != store.JobFailed || !strings.Contains(job.Error, "1 failed") {
+		t.Fatalf("a restore that left something out: %s %s", job.Status, job.Error)
+	}
+	if !slices.ContainsFunc(f.agent.Calls()[from:], func(c agenttest.Call) bool { return strings.Contains(string(c.Body), `"u:guest:rwx"`) }) {
+		t.Errorf("the guest did not get the folder back:\n%s", job.Log)
+	}
+	for _, want := range []string{unnamed, given, "in place: 9 moved into place", "shared folder upload for guest: ACLs and mount restored"} {
+		if !strings.Contains(job.Log, want) {
+			t.Errorf("the log does not say %q:\n%s", want, job.Log)
+		}
+	}
+	said, _, _ := strings.Cut(job.Log, "error: ")
+	if n := strings.Count(said, "ignoring something"); n != 2 {
+		t.Errorf("%d lines of restic's in the log, want the last ones only:\n%s", n, job.Log)
 	}
 }

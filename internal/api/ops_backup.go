@@ -791,6 +791,28 @@ func incompleteBackup(code int, out string) string {
 	return fmt.Sprintf("restic exit %d: the snapshot lacks %s restic could not read: %s%s", code, paths, strings.Join(shown, "; "), more)
 }
 
+// restoreLogLines bounds what a restore's job log takes over of the agent's
+// lines: a restore of the web root has some for every home.
+const restoreLogLines = 200
+
+// logRestore logs what the agent says about a restore — whose the files are
+// now, which homes have no account here, what stayed out — wherever it stands
+// in the output, and the last lines, restic's among them.
+func logRestore(jc *jobs.Context, out string) {
+	all := strings.Split(strings.TrimSpace(out), "\n")
+	var lines []string
+	for i, l := range all {
+		if i >= len(all)-3 || strings.HasPrefix(l, "in place: ") || strings.HasPrefix(l, "aside: ") || strings.HasPrefix(l, "the names of the snapshot's owners ") {
+			lines = append(lines, l)
+		}
+	}
+	if more := len(lines) - restoreLogLines; more > 0 {
+		jc.Logf("  (%d more lines of the restore before these)", more)
+		lines = lines[more:]
+	}
+	logTail(jc, strings.Join(lines, "\n"), restoreLogLines)
+}
+
 func (s *Server) jobBackupRestore(ctx context.Context, jc *jobs.Context) error {
 	var p backupPayload
 	if err := jc.Unmarshal(&p); err != nil {
@@ -832,15 +854,17 @@ func (s *Server) jobBackupRestore(ctx context.Context, jc *jobs.Context) error {
 	if err != nil {
 		return err
 	}
+	logRestore(jc, res.Output)
+	if p.InPlace {
+		// Also after a restore that could not bring everything back: what it
+		// did move into place has the rights of the snapshot.
+		s.reapplyRestoredShares(ctx, jc, p.Include)
+	}
 	if res.ExitCode != 0 {
 		return fmt.Errorf("restic restore (exit %d): %s", res.ExitCode, lastLinesJoin(res.Output, 5))
 	}
-	logTail(jc, res.Output, 3)
 	if p.What != "" {
 		jc.Logf("%s: %s", p.What, strings.Join(p.Include, ", "))
-	}
-	if p.InPlace {
-		s.reapplyRestoredShares(ctx, jc, p.Include)
 	}
 	if p.InPlace && len(p.Databases) > 0 {
 		jc.Progress(80, "databases")
@@ -859,8 +883,8 @@ func (s *Server) jobBackupRestore(ctx context.Context, jc *jobs.Context) error {
 // in the home of an account being removed or the tree of a site being removed
 // is refused, when asked for and again when it starts (restoreRefused) — the
 // removal takes those files away (a purge takes the home along) or leaves
-// them behind, and what the restore wrote meanwhile, owned as the snapshot
-// has it, would land in a home on its way out or outlive its account. The
+// them behind, and what the restore wrote meanwhile would land in a home on
+// its way out or outlive its account. The
 // removal of an account or a site is refused while such a restore is queued
 // or runs (inPlaceRestoreInto). Those checks, and what each side leaves for
 // the other to find, go under restoreMu: the removal holds it from its look

@@ -44,6 +44,9 @@ type restoreMerge struct {
 	// could not be read; owners finds who they are here (sanitize makes it).
 	names  *ownerNames
 	owners *restoreOwners
+	// inViews is sanitize's second walk, through what the first one left for
+	// it: the places where accounts see folders of others (sharedView).
+	inViews bool
 	// guard holds the shared folders' mount points while the merge runs —
 	// an in-place restore holds it from its first restic run on: the way
 	// to one keeps its own owner and mode, nothing but a directory stands
@@ -122,7 +125,8 @@ func (m *restoreMerge) sanitize(staging string) error {
 	if m.owners == nil {
 		m.owners = newRestoreOwners(m.s, m.names)
 	}
-	return filepath.WalkDir(staging, func(p string, d fs.DirEntry, err error) error {
+	var views []string
+	walk := func(p string, _ fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -138,6 +142,10 @@ func (m *restoreMerge) sanitize(staging string) error {
 		dst := "/" + strings.TrimPrefix(strings.TrimPrefix(p, staging), "/")
 		root, inRoot := m.s.inPlaceRoot(dst)
 		inRoot = inRoot && !m.aside
+		if !m.inViews && (m.aside || (inRoot && root.kind == inPlaceHomes)) && m.owners.sharedView(staging, p, dst, st) {
+			views = append(views, p)
+			return fs.SkipDir
+		}
 		switch {
 		case mode&(fs.ModeDevice|fs.ModeCharDevice|fs.ModeNamedPipe|fs.ModeSocket|fs.ModeIrregular) != 0:
 			m.skip("device nodes, FIFOs or sockets")
@@ -202,7 +210,18 @@ func (m *restoreMerge) sanitize(staging string) error {
 			}
 		}
 		return nil
-	})
+	}
+	m.inViews = false
+	if err := filepath.WalkDir(staging, walk); err != nil {
+		return err
+	}
+	m.inViews = true
+	for _, p := range views {
+		if err := filepath.WalkDir(p, walk); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // sanitizeConfig makes a staged entry of the configuration directory root's,
