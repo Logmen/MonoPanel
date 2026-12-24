@@ -247,6 +247,8 @@ code, pre { font-family: var(--font-mono); }
    ширина — по самому длинному и строка не прыгает. Читалкам экрана — список
    целиком в .sr-only, сама карусель от них скрыта. */
 .rotator { display: inline-grid; vertical-align: bottom; color: var(--accent-ink); white-space: nowrap; }
+/* Слова лежат в data-w, а не в тексте: иначе поисковик склеивает их в описании страницы. */
+.rotator > span::before { content: attr(data-w); }
 .rotator > span { grid-area: 1 / 1; opacity: 0; animation: rotate-word 10s calc(var(--n) * 2.5s) infinite; }
 @keyframes rotate-word {
   0% { opacity: 0; transform: translateY(0.45em); }
