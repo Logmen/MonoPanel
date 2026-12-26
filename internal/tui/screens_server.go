@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"monopanel/internal/acme"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/client"
 	"monopanel/internal/store"
@@ -461,6 +462,7 @@ func openSSL(m *model, a *area) screen {
 	h.entries = []entry{
 		{label: T("Сертификаты", "Certificates"), key: "c", open: certsScreen},
 		{label: T("Сертификат панели", "The panel's certificate"), key: "p", open: panelTLSScreen},
+		{label: T("Центры сертификации (ключи подписки)", "Certificate authorities (subscription keys)"), key: "a", open: authoritiesScreen},
 		{label: T("DNS-провайдеры (DNS-01)", "DNS providers (DNS-01)"), key: "d", open: dnsProvidersScreen},
 		{act: &act{path: "ssl issue"}, key: "i"},
 		{act: &act{path: "ssl import"}},
@@ -567,6 +569,32 @@ func panelTLSScreen(m *model) screen {
 		{act: &act{path: "web tls", quick: true}},
 	}
 	return h
+}
+
+func authoritiesScreen(m *model) screen {
+	s := &listScreen{screenBase: screenBase{title: T("Центры сертификации", "Certificate authorities")},
+		cols: []column{{title: T("Имя", "Name")}, {title: "Server URL"}, {title: "EAB MAC ID"}, {title: T("По умолчанию", "Default")}, {title: T("Сертификатов", "Certificates"), right: true}}}
+	s.fetch = func(ctx context.Context, cl *client.Client, _ map[string]string) (*result, error) {
+		res, err := cl.Authorities(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := &result{info: []string{styleMuted.Render(T("Sectigo и другие центры, которые выпускают по подписке: ключи EAB берут там, где она куплена. Let's Encrypt встроен и ключей не требует.", "Sectigo and other CAs that issue for a subscription: the EAB keys come from where it was bought. Let's Encrypt is built in and needs no keys."))}}
+		out.rows = append(out.rows, row{cells: []string{"letsencrypt", acme.LetsEncrypt, "—", yesNo(res.Default == "letsencrypt"), ""}, tones: []tone{toneNone, toneMuted, toneMuted, toneNone, toneNone}, vals: map[string]string{"name": "letsencrypt"}})
+		for _, a := range res.Authorities {
+			out.rows = append(out.rows, row{cells: []string{a.Name, a.DirectoryURL, a.EABKeyID, yesNo(a.Default), strconv.Itoa(len(a.Certificates))}, tones: []tone{toneNone, toneMuted, toneMuted, toneNone, toneNone}, vals: map[string]string{"name": a.Name}})
+		}
+		return out, nil
+	}
+	added := func(v map[string]string) bool { return v["name"] != "letsencrypt" }
+	s.acts = []*act{
+		{path: "ssl ca add", key: "a"},
+		{path: "ssl ca default", key: "u", args: []string{"name"}, quick: true},
+		{path: "ssl ca keys", key: "e", args: []string{"name"}, when: added},
+		{path: "ssl ca rm", key: "d", args: []string{"name"}, when: added},
+		{path: "ssl ca list", quick: true},
+	}
+	return s
 }
 
 func dnsProvidersScreen(m *model) screen {

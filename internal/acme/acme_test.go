@@ -70,11 +70,11 @@ func TestWriteParseAndProbe(t *testing.T) {
 	}
 
 	// account key persistence
-	a1, created1, err := m.loadOrCreateAccount("https://acme.example/directory", "ops@example.com")
+	a1, created1, err := loadOrCreateAccount(m.accountDir("https://acme.example/directory", "ops@example.com"), "ops@example.com")
 	if err != nil || !created1 || a1.Registration != nil {
 		t.Fatalf("account create: %+v %v %v", a1, created1, err)
 	}
-	a2, created2, _ := m.loadOrCreateAccount("https://acme.example/directory", "ops@example.com")
+	a2, created2, _ := loadOrCreateAccount(m.accountDir("https://acme.example/directory", "ops@example.com"), "ops@example.com")
 	if created2 || a2.GetPrivateKey() == nil {
 		t.Fatal("account key must be reused")
 	}
@@ -186,7 +186,7 @@ func TestParallelOrdersShareOneAccount(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := m.accountClient(directory, "ops@example.com", certcrypto.EC256, logf)
+			_, err := m.accountClient(directory, "ops@example.com", nil, certcrypto.EC256, logf)
 			errs <- err
 		}()
 	}
@@ -203,7 +203,7 @@ func TestParallelOrdersShareOneAccount(t *testing.T) {
 	}
 
 	// The registration on disk is the one the CA made, with the key on disk.
-	acct, created, err := m.loadOrCreateAccount(directory, "ops@example.com")
+	acct, created, err := loadOrCreateAccount(m.accountDir(directory, "ops@example.com"), "ops@example.com")
 	if err != nil || created || acct.Registration == nil || acct.Registration.URI != ca.srv.URL+"/acct/1" {
 		t.Fatalf("account on disk: %+v created=%v %v", acct, created, err)
 	}
@@ -217,10 +217,10 @@ func TestParallelOrdersShareOneAccount(t *testing.T) {
 	}
 
 	// Later orders reuse it; another e-mail is another account.
-	if _, err := m.accountClient(directory, "ops@example.com", certcrypto.EC256, logf); err != nil {
+	if _, err := m.accountClient(directory, "ops@example.com", nil, certcrypto.EC256, logf); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.accountClient(directory, "dev@example.com", certcrypto.EC256, logf); err != nil {
+	if _, err := m.accountClient(directory, "dev@example.com", nil, certcrypto.EC256, logf); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(ca.registered()); n != 2 {

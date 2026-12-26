@@ -8,6 +8,7 @@
   import PageHead from '$lib/components/PageHead.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import Modal from '$lib/components/Modal.svelte';
+  import CaSelect, { bySubscription, caField, caOf, contactFor, noAuthorities, STAGING, type Authorities } from '$lib/components/CaSelect.svelte';
   import Confirm, { type Ask } from '$lib/components/Confirm.svelte';
   import FileManager from '$lib/components/FileManager.svelte';
   import { t, dateLocale, type MsgKey } from '$lib/i18n/index.svelte';
@@ -51,7 +52,10 @@
   let cmsResult = $state<any>(null);
   let cmsBusy = $state(false);
   const cmsInfo = $derived(cmsList.find((c) => c.id === cmsForm.cms));
-  let tform = $state({ staging: false, dns: '', email: '' });
+  let cas = $state<Authorities>(noAuthorities());
+  // ca is empty until one is chosen: the order goes where the certificate is
+  // renewed already, a new one to the default.
+  let tform = $state({ ca: '', dns: '', email: '' });
   let error = $state('');
   let aliases = $state('');
   let allow = $state('');
@@ -109,14 +113,16 @@
   // Lists for the selects; they do not change when a job of this site ends.
   async function loadRefs() {
     try {
-      const [v, p, c, d] = await Promise.all([api('/php/versions'), api('/sites/presets'), api('/cms'), admin ? api('/dns-providers') : Promise.resolve([])]);
+      const [v, p, c, d, a] = await Promise.all([api('/php/versions'), api('/sites/presets'), api('/cms'), admin ? api('/dns-providers') : Promise.resolve([]), admin ? api('/ssl/authorities') : Promise.resolve(noAuthorities())]);
       php = (v as any).installed.filter((x: any) => x.status === 'installed');
       presets = p as any[];
       cmsList = c as any[];
       providers = d as any[];
+      cas = a as Authorities;
     } catch (e: any) { error = e.text || String(e); }
   }
   const cert = $derived(saved ? (certs.find((c) => c.id === saved.certificate_id) ?? certs.find((c) => c.name === saved.domain) ?? null) : null);
+  const tlsCA = $derived(tform.ca || caOf(cas, cert));
   // A name covers the host as browsers read it: the same name, or *. with
   // exactly one label in place of the star (acme.NameCovers).
   const nameCovers = (n: string, host: string) => {
@@ -151,7 +157,7 @@
   async function issueTLS(e: Event) {
     e.preventDefault(); error = '';
     try {
-      const r: any = await api(`/sites/${domain}/tls/issue`, { method: 'POST', json: { staging: tform.staging, dns: tform.dns || undefined, email: tform.email.trim() || undefined } });
+      const r: any = await api(`/sites/${domain}/tls/issue`, { method: 'POST', json: { ca: caField(tlsCA), staging: tlsCA === STAGING, dns: tform.dns || undefined, email: contactFor(cas, tlsCA, tform.email) } });
       job = r.job_id; tlsOpen = false;
       // The order turns SSL on for the site: the certificate job re-applies only auto-SSL sites.
       saved = { ...saved, ssl: 'auto' }; site.ssl = 'auto';
@@ -320,10 +326,10 @@
       <div><label class="label" for="ss">{t('site.sessions')}</label><select id="ss" class="input" bind:value={site.session_store}><option value="">{t('site.sessionsFiles')}</option><option value="valkey">{t('site.sessionsValkey')}</option></select>
         {#if site.session_store === 'valkey'}<div class="text-xs text-muted mt-1">{t('site.sessionsHint', { login: site.login, version: site.php_version })}</div>{/if}</div>{/if}
       <div><label class="label" for="dr">{t('site.docrootSub')}</label><input id="dr" class="input" bind:value={site.docroot} placeholder="public" /></div>
-      <div><label class="label" for="ssl">SSL</label><select id="ssl" class="input" bind:value={site.ssl}><option value="auto">auto (Let's Encrypt)</option><option value="none">none</option></select>
+      <div><label class="label" for="ssl">SSL</label><select id="ssl" class="input" bind:value={site.ssl}><option value="auto">{t('site.sslAuto')}</option><option value="none">none</option></select>
         <div class="text-xs mt-1 flex flex-wrap items-center gap-2">
           {#if cert}<span class="tag {cert.status === 'valid' ? 'tag-ok' : cert.status === 'error' || cert.status === 'expired' ? 'tag-err' : 'tag-warn'}">{cert.status}</span><span class="text-muted">{cert.issuer || cert.name}{cert.not_after ? ' · ' + t('site.certUntil', { date: certDay(cert.not_after) }) : ''}</span>{:else if saved.certificate_id}<span class="text-muted">{t('site.certInstalled')}</span>{:else}<span class="text-muted">{t('site.noCert')}</span>{/if}
-          {#if admin}<button type="button" class="btn btn-sm" onclick={() => { tform = { staging: false, dns: '', email: '' }; tlsOpen = true; }}><Icon name="plus" size={12} /> {t('site.issue')}</button>{/if}
+          {#if admin}<button type="button" class="btn btn-sm" onclick={() => { tform = { ca: '', dns: '', email: '' }; tlsOpen = true; }}><Icon name="plus" size={12} /> {t('site.issue')}</button>{/if}
         </div>
         {#if cert?.last_error}<div class="text-xs text-danger mt-1 break-words">{cert.last_error}</div>{/if}
       </div>
@@ -483,8 +489,8 @@
   <form id="site-tls" class="grid gap-3" onsubmit={issueTLS}>
     <p class="text-sm text-muted">{t('site.tlsCovers', { list: [domain, ...(saved?.aliases ?? [])].join(', ') })}</p>
     <div><label class="label" for="td">{t('site.tlsChallenge')}</label><select id="td" class="input" bind:value={tform.dns}><option value="">{t('site.tlsHttp01')}</option>{#each providers as p}<option value={p.name}>{t('site.tlsDns01', { name: p.name, type: p.type })}</option>{/each}</select></div>
-    <div><label class="label" for="te">{t('site.tlsEmail')}</label><input id="te" class="input" type="email" bind:value={tform.email} placeholder={t('site.tlsEmailPh')} /></div>
-    <label class="text-sm flex items-center gap-1"><input type="checkbox" bind:checked={tform.staging} /> {t('site.tlsStaging')}</label>
+    <div><CaSelect id="tca" {cas} bind:value={() => tlsCA, (v) => (tform.ca = v)} />{#if bySubscription(cas, tlsCA)}<p class="text-xs text-muted mt-1">{t('ssl.caNamesHint')}</p>{/if}</div>
+    {#if !bySubscription(cas, tlsCA)}<div><label class="label" for="te">{t('site.tlsEmail')}</label><input id="te" class="input" type="email" bind:value={tform.email} placeholder={t('site.tlsEmailPh')} /></div>{/if}
   </form>
   {#snippet footer()}<button class="btn" onclick={() => (tlsOpen = false)}>{t('common.cancel')}</button><button class="btn btn-primary" form="site-tls">{t('site.tlsIssue')}</button>{/snippet}
 </Modal>

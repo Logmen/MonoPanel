@@ -57,6 +57,9 @@ func webNote(path, arg0 string) (string, bool) {
 	case "ssl panel self-signed":
 		return T("Выпущенный сертификат панели будет удалён вместе с файлами, браузеры снова начнут предупреждать о сертификате на порту панели. Сайты это не затронет.",
 			"The panel's issued certificate is deleted with its files, and browsers warn about the certificate on the panel port again. Sites are not affected."), true
+	case "ssl ca rm":
+		return T("Ключи подписки и аккаунт ACME будут удалены с этого сервера. Подписка и выпущенные сертификаты останутся: добавить центр снова можно с теми же ключами.",
+			"The subscription's keys and the ACME account are deleted from this server. The subscription and the certificates issued stay: the CA can be added again with the same keys."), true
 	case "dns-provider rm":
 		return T("Зашифрованные учётные данные провайдера будут удалены: сертификаты, которые проверяются через него, перестанут продлеваться, пока его не добавят снова.",
 			"The provider's encrypted credentials are deleted: certificates validated through it can no longer renew until it is added again."), true

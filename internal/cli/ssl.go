@@ -180,7 +180,7 @@ func printCert(c *store.Certificate) {
 	}
 	if c.Kind == store.CertKindACME {
 		rows = append(rows, [2]string{T("следующий заказ", "next order"), keyTypeText(c.KeyType)})
-		rows = append(rows, [2]string{"ACME", c.DirectoryURL})
+		rows = append(rows, [2]string{"ACME", certCAText(c.CA, c.DirectoryURL)})
 		if c.DNSProvider != "" {
 			rows = append(rows, [2]string{"DNS-01", c.DNSProvider})
 		}
@@ -203,7 +203,7 @@ func printCert(c *store.Certificate) {
 }
 
 func sslCmd() *cobra.Command {
-	c := &cobra.Command{Use: "ssl", Short: T("TLS-сертификаты (Let's Encrypt / ACME)", "TLS certificates (Let's Encrypt / ACME)")}
+	c := &cobra.Command{Use: "ssl", Short: T("TLS-сертификаты (Let's Encrypt, Sectigo и другие ACME)", "TLS certificates (Let's Encrypt, Sectigo and other ACME)")}
 	var req apitypes.IssueCertificateRequest
 	var rsa, noRenew bool
 	var keyType string
@@ -234,6 +234,7 @@ func sslCmd() *cobra.Command {
 	issue.Flags().StringVar(&req.Email, "email", "", T("e-mail аккаунта ACME (запоминается)", "ACME account e-mail (remembered)"))
 	issue.Flags().BoolVar(&req.Staging, "staging", false, T("staging-директория Let's Encrypt (тестовый, недоверенный сертификат)", "Let's Encrypt staging directory (untrusted test certificate)"))
 	issue.Flags().StringVar(&req.Directory, "directory", "", T("свой ACME directory URL", "custom ACME directory URL"))
+	issue.Flags().StringVar(&req.CA, "ca", "", caUsage())
 	issue.Flags().StringVar(&keyType, "key-type", "", keyTypeUsage())
 	issue.Flags().BoolVar(&rsa, "rsa", false, T("ключ RSA-3072 вместо ECDSA P-384 (то же, что --key-type rsa3072)", "RSA-3072 key instead of ECDSA P-384 (the same as --key-type rsa3072)"))
 	issue.Flags().BoolVar(&noRenew, "no-auto-renew", false, T("не продлевать автоматически", "do not renew automatically"))
@@ -358,7 +359,7 @@ func sslCmd() *cobra.Command {
 		}
 		return nil
 	}}
-	c.AddCommand(issue, sslImportCmd(), list, show, renew, rm, sslPanelCmd(), sslPolicyCmd())
+	c.AddCommand(issue, sslImportCmd(), list, show, renew, rm, sslPanelCmd(), sslPolicyCmd(), sslCACmd())
 	return c
 }
 

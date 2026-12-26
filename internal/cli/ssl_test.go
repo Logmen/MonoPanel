@@ -410,3 +410,34 @@ func TestSSLPolicy(t *testing.T) {
 	}
 	f.none(t, "PUT", "/ssl/policy")
 }
+
+// The certificate authorities: Let's Encrypt, built in, first; then those
+// added with their keys, the default marked. mp ssl show names the CA a
+// certificate is renewed at.
+func TestSSLAuthorities(t *testing.T) {
+	routes := map[string]fakeResp{
+		"GET /ssl/authorities": {body: map[string]any{"default": "sectigo", "authorities": []map[string]any{
+			{"name": "sectigo", "directory_url": "https://acme.sectigo.com/v2/DV", "eab_kid": "kid-1", "default": true, "certificates": []string{"a.example.com", "b.example.com"}},
+		}}},
+		"DELETE /ssl/authorities/sectigo": {status: 409, body: map[string]any{"status": 409, "detail": "sectigo renews certificates of this server: a.example.com, b.example.com"}},
+		"GET /certificates/5":             {body: map[string]any{"id": 5, "name": "a.example.com", "names": []string{"a.example.com"}, "kind": "acme", "status": "valid", "key_type": "ec384", "ca": "sectigo", "directory_url": "https://acme.sectigo.com/v2/DV"}},
+	}
+	newFakeAPI(t, routes)
+	out, err := mp(t, "", "ssl", "ca", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows [][]string
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		rows = append(rows, strings.Fields(l))
+	}
+	if len(rows) != 3 || strings.Join(rows[1], " ") != "letsencrypt https://acme-v02.api.letsencrypt.org/directory -" || strings.Join(rows[2], " ") != "sectigo https://acme.sectigo.com/v2/DV kid-1 yes 2" {
+		t.Errorf("list:\n%s", out)
+	}
+	if out, err = mp(t, "", "ssl", "show", "5"); err != nil || !strings.Contains(out, "sectigo (https://acme.sectigo.com/v2/DV)") {
+		t.Errorf("show: %v\n%s", err, out)
+	}
+	if _, err = mp(t, "", "ssl", "ca", "rm", "sectigo"); err == nil || !strings.Contains(err.Error(), "a.example.com, b.example.com") {
+		t.Errorf("rm in use: %v", err)
+	}
+}

@@ -82,7 +82,7 @@ mp site rm <domain> [--purge]                     # --purge takes the site's dir
 mp site logs <domain> [--type access|error|php|slow|apache-access|apache-error] [-n 100]
 mp site nginx <domain> [--set file | --clear | --generated]   # custom directives in server {}: the agent's check, nginx -t, rollback
 mp site php <domain>                 # the PHP settings the panel writes into the pool and where each one comes from
-mp site tls <domain> [--dns <provider>] [--staging] [--email …]   # a certificate for the domain and its aliases; the site switches to HTTPS
+mp site tls <domain> [--ca <authority>] [--dns <provider>] [--staging] [--email …]   # a certificate for the domain and its aliases; the site switches to HTTPS
 mp site move-ip <new-address> [--from <previous>]  # after the host's IP changes: all sites on the vanished addresses at once; each site under its lock: only the address changes, sites deleted or being deleted are skipped, the webmail's block on its port moves with its site; the job ends once the sites are applied on the new address and fails naming those whose apply did not go through (they have no server block until mp site apply succeeds) — take the old address off the interface after it
 mp selinux [enforcing|permissive] [--yes]
 mp cms list
@@ -179,12 +179,18 @@ mp db phpmyadmin open <name>                      # one-time link (one minute, o
 
 mp ssl list | show <id|name> | rm <id|name>   # name: the record's name (NAME), else a name the certificate carries; show prints a card, --json the record
 mp ssl renew <id|name> | --all                # ACME only: an imported one is refused with exit code 2; --all skips the others and counts them
-mp ssl issue <name> [name…] [--dns <provider>] [--staging] [--key-type ec384|rsa3072|rsa4096] [--rsa] [--email …] [--no-auto-renew] [--directory URL]
+mp ssl issue <name> [name…] [--ca <authority>] [--dns <provider>] [--staging] [--key-type ec384|rsa3072|rsa4096] [--rsa] [--email …] [--no-auto-renew] [--directory URL]
                                      # the default key is ECDSA P-384, --rsa is RSA-3072; ec256 and rsa2048 (in the API) are ordered as ec384 and rsa3072
 mp ssl import [name] --cert f --key f [--chain f] [--no-auto-renew] [--site <domain>…]   # --site: the site keeps this certificate;
                                      # one the panel will not renew itself with a key below ECDSA P-384 / RSA-3072 is refused (422)
 mp ssl panel                         # the panel's own certificate and the record behind it
-mp ssl panel issue [--dns …] [--staging] [--key-type …] [--rsa] [--email …] | import --cert f --key f | self-signed
+mp ssl panel issue [--ca <authority>] [--dns …] [--staging] [--key-type …] [--rsa] [--email …] | import --cert f --key f | self-signed
+mp ssl ca list                       # certificate authorities: letsencrypt and those added with a subscription's keys (Sectigo and others, ACME EAB; 03 §7)
+mp ssl ca add <name> --eab-kid <EAB MAC ID> --eab-hmac-key …|--eab-hmac-key-stdin [--directory <Server URL>] [--email …] [--default]
+                                     # the Server URL is https://acme.sectigo.com/v2/DV by default; the keys are checked at once, by registering at the CA
+mp ssl ca keys <name> --eab-kid … --eab-hmac-key …|--eab-hmac-key-stdin   # put other keys in their place
+mp ssl ca default <name|letsencrypt> # where new certificates are ordered; those already issued are renewed where they were
+mp ssl ca rm <name>                  # refused (409) while certificates are renewed there
 mp ssl policy                        # post-quantum key exchange per service (nginx, SMTP, IMAP, the panel, SSH), the certificate
                                      # minimum and how many certificates are below it (early, within 30 days, imported)
 mp ssl policy --pq on|off            # the hybrid X25519MLKEM768 first (on by default) — the tls.apply job: nginx -t and a reload,
@@ -388,7 +394,7 @@ The areas are those of the web UI navigation, in the same order. Each has its ow
 | Databases | databases, their passwords and sites, the database server and its settings | `db` |
 | Mail | status, domains, mailboxes, aliases, settings, webmail | `mail` |
 | Files | an account's file manager | `files` |
-| SSL | certificates, the panel certificate, DNS providers | `ssl`, `web`, `dns-provider` |
+| SSL | certificates, the panel certificate, certificate authorities, DNS providers | `ssl`, `web`, `dns-provider` |
 | Jobs | jobs with a filter, a job's log, waiting for one | `job` |
 | Audit log | the audit log with a filter | `audit` |
 | Firewall | status, rules, bans, trusted addresses | `firewall` |
@@ -463,6 +469,8 @@ POST            /stack/upgrade                    (job stack.upgrade, body {comp
 GET/POST        /certificates                     GET/DELETE /certificates/{id}      POST /certificates/import | /{id}/renew
 GET/DELETE      /ssl/panel                        POST /ssl/panel/issue | import      GET /web/tls
 GET/PUT         /ssl/policy                       {post_quantum, early_renewal}: a PUT with post_quantum queues the tls.apply job (job_id)
+GET/POST/PUT    /ssl/authorities                  PUT/DELETE /ssl/authorities/{name}  CAs with a subscription's keys: PUT {default} — the CA of new certificates,
+                                                  PUT /{name} — other keys; the orders /certificates, /ssl/panel/issue and /sites/{domain}/tls/issue take ca
 GET/POST        /dns-providers                    DELETE /dns-providers/{name}        GET /dns-providers/types
 GET/POST        /backups/targets                  DELETE /backups/targets/{ref}       GET /backups/targets/{ref}/snapshots
 GET             /backups                          POST /backups/run | restore

@@ -64,6 +64,7 @@ func confirmTree() *cobra.Command {
 	add("user", "totp-reset <login>", cobra.ExactArgs(1), nil)
 	add("backup target", "rm <name>", cobra.ExactArgs(1), nil)
 	add("dns-provider", "rm <name>", cobra.ExactArgs(1), nil)
+	add("ssl ca", "rm <name>", cobra.ExactArgs(1), nil)
 	add("ssl panel", "self-signed", nil, nil)
 	add("app", "stop <name>", cobra.ExactArgs(1), nil)
 	// As in mp: the group's list filter is inherited by mail box set too.
@@ -145,6 +146,7 @@ func TestConfirmLikeTheWeb(t *testing.T) {
 		{path: "db engine tune", note: "MySQL restarts"},
 		{path: "backup target rm", args: []string{"offsite"}, note: "password"},
 		{path: "dns-provider rm", args: []string{"cf"}, note: "renew"},
+		{path: "ssl ca rm", args: []string{"sectigo"}, note: "with the same keys"},
 		{path: "ssl panel self-signed", note: "browsers"},
 		// Settings and accounts.
 		{path: "update settings", flags: map[string]string{"repo": "-"}, note: "switched off"},

@@ -89,6 +89,7 @@ func sslPanelCmd() *cobra.Command {
 	}}
 	issue.Flags().StringVar(&req.Email, "email", "", T("e-mail аккаунта ACME (запоминается)", "ACME account e-mail (remembered)"))
 	issue.Flags().BoolVar(&req.Staging, "staging", false, T("staging-директория Let's Encrypt (тестовый, недоверенный сертификат)", "Let's Encrypt staging directory (untrusted test certificate)"))
+	issue.Flags().StringVar(&req.CA, "ca", "", caUsage())
 	issue.Flags().StringVar(&req.DNS, "dns", "", T("DNS-провайдер для DNS-01 (когда порт 80 недоступен снаружи)", "DNS provider for DNS-01 (when port 80 is not reachable from outside)"))
 	issue.Flags().StringVar(&keyType, "key-type", "", keyTypeUsage())
 	issue.Flags().BoolVar(&rsa, "rsa", false, T("ключ RSA-3072 вместо ECDSA P-384 (то же, что --key-type rsa3072)", "RSA-3072 key instead of ECDSA P-384 (the same as --key-type rsa3072)"))

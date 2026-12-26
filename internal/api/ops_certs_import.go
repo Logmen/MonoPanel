@@ -141,7 +141,7 @@ func (s *Server) importCertificatePEM(ctx context.Context, p *principal, req api
 	} else if err != nil {
 		return nil, err
 	}
-	c.Names, c.KeyType, c.AutoRenew, c.DNSProvider = names, importedKeyType(info.Key, auto), auto, ""
+	c.Names, c.KeyType, c.AutoRenew, c.DNSProvider, c.CA = names, importedKeyType(info.Key, auto), auto, "", ""
 	if auto {
 		c.Kind, c.DirectoryURL = store.CertKindACME, acme.LetsEncrypt
 		if stagingIssuer(info) {

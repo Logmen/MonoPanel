@@ -632,9 +632,8 @@ func (s *Server) stubPostfix(ctx context.Context, c mailConfig) error {
 	return err
 }
 
-// orderMailCertificate asks for a Let's Encrypt certificate for the mail
-// hostname when it resolves to this host; until it arrives the services use a
-// self-signed pair.
+// orderMailCertificate orders a certificate for the mail hostname when it
+// resolves to this host; until it arrives the services use a self-signed pair.
 func (s *Server) orderMailCertificate(ctx context.Context, jc *jobs.Context, c mailConfig) {
 	if existing := s.systemCert(ctx, c.Hostname); existing != nil {
 		jc.Logf("certificate %s covers %s, valid until %s", existing.Name, c.Hostname, store.CertDay(*existing.NotAfter))
@@ -656,9 +655,14 @@ func (s *Server) orderMailCertificate(ctx context.Context, jc *jobs.Context, c m
 		return
 	}
 	email, _ := s.db.GetSetting(ctx, settingACMEEmail)
-	cert := &store.Certificate{Name: c.Hostname, Names: []string{c.Hostname}, Kind: store.CertKindACME, DirectoryURL: acme.LetsEncrypt, Email: email, KeyType: acme.DefaultKeyType, AutoRenew: true, Status: store.CertPending}
-	if existing, err := s.db.GetCertificateByName(ctx, c.Hostname); err == nil {
+	cert := &store.Certificate{Name: c.Hostname, Names: []string{c.Hostname}, Kind: store.CertKindACME, Email: email, KeyType: acme.DefaultKeyType, AutoRenew: true, Status: store.CertPending}
+	existing, err := s.db.GetCertificateByName(ctx, c.Hostname)
+	if err == nil {
 		cert.ID, cert.KeyType = existing.ID, recordKeyType(existing)
+	}
+	if cert.CA, cert.DirectoryURL, err = s.orderCA(ctx, caChoice{}, existing); err != nil {
+		jc.Logf("certificate: %v", err)
+		return
 	}
 	if err := s.db.UpsertCertificate(ctx, cert); err != nil {
 		jc.Logf("certificate: %v", err)

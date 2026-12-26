@@ -115,7 +115,7 @@
 ### 3.6 Хранилище состояния
 
 - `/var/lib/monopanel/panel.db` — SQLite, WAL, `foreign_keys=ON`, `busy_timeout`. Драйвер `modernc.org/sqlite` (чистый Go, без CGO — бинарник остаётся статическим). Запросы написаны руками в `internal/store`, миграции — встроенные SQL-файлы, применяются при старте.
-- Секреты (пароли БД клиентов, токены DNS-провайдеров, ключи ACME, пароли SFTP/S3 бэкапов, секреты, которыми nginx открывает Apache аккаунтов) шифруются AES-256-GCM ключом из `/etc/monopanel/secret.key` (0640 root:monopanel). Бэкап SQLite без ключа для атакующего бесполезен.
+- Секреты (пароли БД клиентов, токены DNS-провайдеров, ключи ACME и подписок центров сертификации (EAB), пароли SFTP/S3 бэкапов, секреты, которыми nginx открывает Apache аккаунтов) шифруются AES-256-GCM ключом из `/etc/monopanel/secret.key` (0640 root:monopanel). Бэкап SQLite без ключа для атакующего бесполезен.
 - История конфигов: `/var/lib/monopanel-agent/confhistory/` (каталог агента, только root; до 0.8.19 — `/var/lib/monopanel/confhistory/`) — прежние версии сгенерированных файлов, которые агент сохраняет при записи; diff в UI и ручной откат — планируются.
 - Снимок состояния входит в бэкап сервера (`mp backup run`, область `server`): копия `panel.db` (`VACUUM INTO`), `/etc/monopanel` вместе с ключом секретов, `/var/lib/monopanel/{certs,acme}`, `/var/www` и дампы всех баз. Восстановление панели из него на новом сервере — вручную; если базу панели восстанавливают на том же сервере, общие папки, которых в ней нет, панель при старте размонтирует сама ([10](10-shared-folders.md)). Переносить аккаунты между живыми серверами удобнее `mp migrate` ([07](07-migration.md)).
 
@@ -171,6 +171,8 @@ certificates     id, user_id, kind(acme|custom|selfsigned), names(json), acme_ac
                  импортированный ACME-сертификат — тип, который панель закажет следующим для семейства
                  его ключа; импортированный свой — ключ самого сертификата
 acme_accounts    id, directory_url, email, key(enc), registered_at
+acme_authorities id, name, directory_url, eab_kid, eab_hmac(enc), account_url: центры с ключами подписки;
+                 certificates.ca — имя того, где сертификат продлевается (пусто — центр без ключей)
 dns_providers    id, user_id, type(cloudflare|route53|hetzner|rfc2136|...), credentials(enc)
 ip_addresses     id, ip, iface, is_default, note
 php_versions     version, source(sury|remi|monopanel), fpm_service, bin_path, fpm_conf_dir,

@@ -321,7 +321,11 @@ checks() {
 	log "$vm: checks${TB_CARRIED:+ (with what the previous release made)}"
 	ssh "${o[@]}" "$vm" 'mkdir -p /root/tb-checks && chmod 700 /root/tb-checks'
 	scp -q "${o[@]}" "$root/scripts/testbed/checks.sh" "$root/scripts/testbed/doctor-expected.sh" "$vm:/root/tb-checks/"
-	mid_sync_funcs | ssh "${o[@]}" "$vm" 'cat >/root/tb-checks/tb-midsync.sh'
+	# the test CA of the certificate authorities' checks, a static binary
+	(cd "$root" && CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o "dist/fakeca.$$" ./scripts/testbed/fakeca)
+	scp -q "${o[@]}" "$root/dist/fakeca.$$" "$vm:/root/tb-checks/fakeca.new"
+	rm -f "$root/dist/fakeca.$$"
+	mid_sync_funcs | ssh "${o[@]}" "$vm" 'chmod 700 /root/tb-checks/fakeca.new && mv -f /root/tb-checks/fakeca.new /root/tb-checks/fakeca && cat >/root/tb-checks/tb-midsync.sh'
 	# shellcheck disable=SC2029
 	ssh -n "${o[@]}" "$vm" "TB_CARRIED=${TB_CARRIED:+1} bash /root/tb-checks/checks.sh $name"
 }

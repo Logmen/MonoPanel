@@ -1336,6 +1336,8 @@ func (s *Server) importCertificate(ctx context.Context, u *store.User, mc apityp
 		c.DirectoryURL = acme.LetsEncrypt
 		if stagingIssuer(info) {
 			c.DirectoryURL = acme.LetsEncryptStaging
+		} else if a := s.migratedAuthority(ctx, mc); a != nil {
+			c.CA, c.DirectoryURL = a.Name, a.DirectoryURL
 		}
 		c.Email, _ = s.db.GetSetting(ctx, settingACMEEmail)
 	}

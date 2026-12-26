@@ -237,6 +237,7 @@ func TestConsoleAuditLineHidesSecrets(t *testing.T) {
 		"dns-provider add cf --cred=CLOUDFLARE_DNS_API_TOKEN=xyz":            "dns-provider add cf --cred=CLOUDFLARE_DNS_API_TOKEN=[redacted]",
 		"cms install example.com wordpress --admin-password p4ss":            "cms install example.com wordpress --admin-password [redacted]",
 		"webhook add --url https://h --secret s3cr3t":                        "webhook add --url https://h --secret [redacted]",
+		"ssl ca add sectigo --eab-kid K1 --eab-hmac-key=bWFj":                "ssl ca add sectigo --eab-kid K1 --eab-hmac-key=[redacted]",
 		"db password shop --password":                                        "db password shop --password",
 		"site list --json":                                                   "site list --json",
 		"files put x -- --password literal":                                  "files put x -- --password literal",
@@ -326,6 +327,7 @@ func TestConsolePassesSecretsOnStdin(t *testing.T) {
 		{[]string{"dns-provider", "add", "cf", "--type", "cloudflare", "--cred", "CLOUDFLARE_DNS_API_TOKEN=Made-Up"}, "dns-provider add cf --type cloudflare --cred-stdin", "CLOUDFLARE_DNS_API_TOKEN=Made-Up|"},
 		{[]string{"app", "set", "web", "--user", "alex", "--env", "API_KEY=Made-Up"}, "app set web --user alex --env-stdin", "API_KEY=Made-Up|"},
 		{[]string{"webhook", "add", "--url", "https://hooks.example.com/x", "--secret", "Made-Up"}, "webhook add --url https://hooks.example.com/x --secret-stdin", "Made-Up|"},
+		{[]string{"ssl", "ca", "add", "sectigo", "--eab-kid", "K1", "--eab-hmac-key", "Made-Up"}, "ssl ca add sectigo --eab-kid K1 --eab-hmac-key-stdin", "Made-Up|"},
 		// an empty value asks for nothing: nothing goes to stdin
 		{[]string{"user", "set", "bob", "--password="}, "user set bob", ""},
 		// a command without such flags keeps its arguments

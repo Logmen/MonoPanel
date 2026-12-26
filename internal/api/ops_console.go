@@ -101,7 +101,7 @@ var consoleSwitches = map[string]bool{"--json": true, "--no-wait": true, "--inse
 // keeps the command line without their values: every administrator reads the
 // log, and the audit file may be shipped off the server. --cred and --env are
 // KEY=VALUE lists, their keys stay.
-var consoleSecretFlags = map[string]bool{"--password": true, "--current-password": true, "--admin-password": true, "--token": true, "--secret": true, "--cred": true, "--env": true}
+var consoleSecretFlags = map[string]bool{"--password": true, "--current-password": true, "--admin-password": true, "--token": true, "--secret": true, "--eab-hmac-key": true, "--cred": true, "--env": true}
 
 // consoleStdinTwins are, per command, its secret flags and the -stdin twins
 // that read the same value from stdin. The console runs mp with a command
@@ -121,6 +121,8 @@ var consoleStdinTwins = map[string]map[string]string{
 	"mail box set":      {"--password": "--password-stdin"},
 	"migrate plan":      {"--token": "--token-stdin"},
 	"migrate run":       {"--token": "--token-stdin"},
+	"ssl ca add":        {"--eab-hmac-key": "--eab-hmac-key-stdin"},
+	"ssl ca keys":       {"--eab-hmac-key": "--eab-hmac-key-stdin"},
 	"update settings":   {"--token": "--token-stdin"},
 	"user add":          {"--password": "--password-stdin"},
 	"user set":          {"--password": "--password-stdin", "--current-password": "--current-password-stdin"},

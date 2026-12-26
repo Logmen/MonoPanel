@@ -73,11 +73,15 @@ type Certificate struct {
 	KeyPath      string `json:"key_path,omitempty"`
 	ChainPath    string `json:"chain_path,omitempty"`
 	DNSProvider  string `json:"dns_provider,omitempty"`
-	CreatedAt    Time   `json:"created_at"`
-	UpdatedAt    Time   `json:"updated_at"`
+	// CA is the authority (Authority.Name) an ACME certificate is ordered
+	// from and renewed at; empty for the CA of DirectoryURL without keys of
+	// a subscription, Let's Encrypt.
+	CA        string `json:"ca,omitempty"`
+	CreatedAt Time   `json:"created_at"`
+	UpdatedAt Time   `json:"updated_at"`
 }
 
-const certCols = `id, user_id, name, names, kind, directory_url, key_type, email, issuer, serial, not_before, not_after, auto_renew, status, last_error, last_attempt, cert_path, key_path, chain_path, created_at, updated_at, dns_provider`
+const certCols = `id, user_id, name, names, kind, directory_url, key_type, email, issuer, serial, not_before, not_after, auto_renew, status, last_error, last_attempt, cert_path, key_path, chain_path, created_at, updated_at, dns_provider, ca`
 
 func scanCert(s scanner) (*Certificate, error) {
 	var c Certificate
@@ -85,7 +89,7 @@ func scanCert(s scanner) (*Certificate, error) {
 	var names, created, updated string
 	var nb, na, la sql.NullString
 	var auto int
-	if err := s.Scan(&c.ID, &userID, &c.Name, &names, &c.Kind, &c.DirectoryURL, &c.KeyType, &c.Email, &c.Issuer, &c.Serial, &nb, &na, &auto, &c.Status, &c.LastError, &la, &c.CertPath, &c.KeyPath, &c.ChainPath, &created, &updated, &c.DNSProvider); err != nil {
+	if err := s.Scan(&c.ID, &userID, &c.Name, &names, &c.Kind, &c.DirectoryURL, &c.KeyType, &c.Email, &c.Issuer, &c.Serial, &nb, &na, &auto, &c.Status, &c.LastError, &la, &c.CertPath, &c.KeyPath, &c.ChainPath, &created, &updated, &c.DNSProvider, &c.CA); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -128,13 +132,13 @@ func (d *DB) UpsertCertificate(ctx context.Context, c *Certificate) error {
 		c.Status = CertPending
 	}
 	ts := now()
-	err := d.sql.QueryRowContext(ctx, `INSERT INTO certificates(user_id, name, names, kind, directory_url, key_type, email, issuer, serial, not_before, not_after, auto_renew, status, last_error, last_attempt, cert_path, key_path, chain_path, dns_provider, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	err := d.sql.QueryRowContext(ctx, `INSERT INTO certificates(user_id, name, names, kind, directory_url, key_type, email, issuer, serial, not_before, not_after, auto_renew, status, last_error, last_attempt, cert_path, key_path, chain_path, dns_provider, ca, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(name) DO UPDATE SET user_id=excluded.user_id, names=excluded.names, kind=excluded.kind, directory_url=excluded.directory_url, key_type=excluded.key_type, email=excluded.email,
 			issuer=excluded.issuer, serial=excluded.serial, not_before=excluded.not_before, not_after=excluded.not_after, auto_renew=excluded.auto_renew, status=excluded.status,
-			last_error=excluded.last_error, last_attempt=excluded.last_attempt, cert_path=excluded.cert_path, key_path=excluded.key_path, chain_path=excluded.chain_path, dns_provider=excluded.dns_provider, updated_at=excluded.updated_at
+			last_error=excluded.last_error, last_attempt=excluded.last_attempt, cert_path=excluded.cert_path, key_path=excluded.key_path, chain_path=excluded.chain_path, dns_provider=excluded.dns_provider, ca=excluded.ca, updated_at=excluded.updated_at
 		RETURNING id, created_at`,
-		nullInt64Ptr(c.UserID), c.Name, string(names), c.Kind, c.DirectoryURL, c.KeyType, c.Email, c.Issuer, c.Serial, timePtrStr(c.NotBefore), timePtrStr(c.NotAfter), boolInt(c.AutoRenew), c.Status, c.LastError, timePtrStr(c.LastAttempt), c.CertPath, c.KeyPath, c.ChainPath, c.DNSProvider, ts, ts).Scan(&c.ID, &ts)
+		nullInt64Ptr(c.UserID), c.Name, string(names), c.Kind, c.DirectoryURL, c.KeyType, c.Email, c.Issuer, c.Serial, timePtrStr(c.NotBefore), timePtrStr(c.NotAfter), boolInt(c.AutoRenew), c.Status, c.LastError, timePtrStr(c.LastAttempt), c.CertPath, c.KeyPath, c.ChainPath, c.DNSProvider, c.CA, ts, ts).Scan(&c.ID, &ts)
 	if err != nil {
 		return err
 	}

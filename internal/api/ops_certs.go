@@ -179,9 +179,15 @@ func sameNames(a, b []string) bool {
 	return true
 }
 
-// reorderHint is the command that orders a certificate's names again under
-// its record's name (the first name names the record), through DNS-01.
+// reorderHint is the command that orders a certificate's names again through
+// DNS-01.
 func reorderHint(name string, names []string) string {
+	return issueCommand(name, names) + " --dns <provider>"
+}
+
+// issueCommand is the command that orders a certificate's names again under
+// its record's name (the first name names the record).
+func issueCommand(name string, names []string) string {
 	args := []string{name}
 	for _, n := range names {
 		if acme.NormalizeName(n) != acme.NormalizeName(name) {
@@ -193,7 +199,7 @@ func reorderHint(name string, names []string) string {
 			args[i] = "'" + a + "'"
 		}
 	}
-	return "mp ssl issue " + strings.Join(args, " ") + " --dns <provider>"
+	return "mp ssl issue " + strings.Join(args, " ")
 }
 
 // mailFollowsCert re-renders the mail services after a certificate that
@@ -375,6 +381,13 @@ func (s *Server) jobCertIssue(ctx context.Context, jc *jobs.Context) error {
 			return s.certFail(ctx, c, fmt.Errorf("DNS provider %s: %w", c.DNSProvider, err))
 		}
 	}
+	eab, err := s.certEAB(ctx, c)
+	if err != nil {
+		return s.certFail(ctx, c, err)
+	}
+	if c.CA != "" {
+		jc.Logf("certificate authority: %s (%s)", c.CA, c.DirectoryURL)
+	}
 	jc.Progress(5, "checking DNS")
 	local := s.hostIPs()
 	// A name with an AAAA record of this host points here too: the CA
@@ -411,9 +424,9 @@ func (s *Server) jobCertIssue(ctx context.Context, jc *jobs.Context) error {
 	jc.Progress(30, "ordering certificate")
 	octx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	res, err := s.acmeIssue(octx, acme.IssueRequest{Names: c.Names, Email: c.Email, Directory: c.DirectoryURL, KeyType: order, Logf: jc.Logf, DNSProviderType: dnsType, DNSCredentials: dnsCreds})
+	res, err := s.acmeIssue(octx, acme.IssueRequest{Names: c.Names, Email: c.Email, Directory: c.DirectoryURL, EAB: eab, KeyType: order, Logf: jc.Logf, DNSProviderType: dnsType, DNSCredentials: dnsCreds})
 	if err != nil {
-		return s.certFail(ctx, c, err)
+		return s.certFail(ctx, c, explainCA(c, err))
 	}
 	jc.Progress(90, "saving")
 	now := time.Now()
@@ -423,8 +436,8 @@ func (s *Server) jobCertIssue(ctx context.Context, jc *jobs.Context) error {
 	c.NotBefore, c.NotAfter, c.LastAttempt = &nb, &na, &now
 	c.Status, c.LastError = store.CertValid, ""
 	// Another order may have changed the names while this one ran (an alias
-	// added, mp site tls): its job is queued behind this one and must find
-	// the names it asked for, not the ones this job started with. The key
+	// added, mp site tls), or the CA: its job is queued behind this one and
+	// must find what it asked for, not what this job started with. The key
 	// type stays the record's, as it is now, and so do its owner — the name
 	// may have gone to another account's site (freeCertName) — and how it is
 	// renewed.
@@ -442,6 +455,10 @@ func (s *Server) jobCertIssue(ctx context.Context, jc *jobs.Context) error {
 	}
 	if err == nil {
 		c.KeyType, c.UserID, c.DNSProvider, c.AutoRenew = cur.KeyType, cur.UserID, cur.DNSProvider, cur.AutoRenew
+		if cur.CA != c.CA || cur.DirectoryURL != c.DirectoryURL {
+			jc.Logf("another certificate authority was chosen meanwhile: the queued order goes there")
+			c.CA, c.DirectoryURL, c.Status = cur.CA, cur.DirectoryURL, cur.Status
+		}
 		if !sameNames(cur.Names, c.Names) {
 			jc.Logf("names changed to %s meanwhile: the queued order issues them", strings.Join(cur.Names, ", "))
 			c.Names, c.Status = cur.Names, cur.Status
@@ -599,12 +616,18 @@ func (s *Server) issueCertificate(ctx context.Context, p *principal, req apitype
 			names = append(names, n)
 		}
 	}
-	directory := acme.LetsEncrypt
-	if req.Staging {
-		directory = acme.LetsEncryptStaging
+	c, err := s.db.GetCertificateByName(ctx, names[0])
+	if errors.Is(err, store.ErrNotFound) {
+		c = nil
+	} else if err != nil {
+		return nil, 0, err
 	}
-	if req.Directory != "" {
-		directory = req.Directory
+	ca, directory, err := s.orderCA(ctx, caChoice{CA: req.CA, Staging: req.Staging, Directory: req.Directory}, c)
+	if err != nil {
+		return nil, 0, err
+	}
+	if c == nil {
+		c = &store.Certificate{Name: names[0], AutoRenew: true}
 	}
 	email := req.Email
 	if email != "" {
@@ -612,17 +635,11 @@ func (s *Server) issueCertificate(ctx context.Context, p *principal, req apitype
 	} else {
 		email, _ = s.db.GetSetting(ctx, settingACMEEmail)
 	}
-	c, err := s.db.GetCertificateByName(ctx, names[0])
-	if errors.Is(err, store.ErrNotFound) {
-		c = &store.Certificate{Name: names[0], AutoRenew: true}
-	} else if err != nil {
-		return nil, 0, err
-	}
 	keyType, upgraded, err := acme.NormalizeKeyType(req.KeyType)
 	if err != nil {
 		return nil, 0, huma.Error422UnprocessableEntity(err.Error())
 	}
-	c.Names, c.Kind, c.DirectoryURL, c.Email, c.DNSProvider = names, store.CertKindACME, directory, email, req.DNS
+	c.Names, c.Kind, c.CA, c.DirectoryURL, c.Email, c.DNSProvider = names, store.CertKindACME, ca, directory, email, req.DNS
 	c.KeyType = keyType
 	if req.AutoRenew != nil {
 		c.AutoRenew = *req.AutoRenew
@@ -644,6 +661,6 @@ func (s *Server) issueCertificate(ctx context.Context, p *principal, req apitype
 	if err != nil {
 		return nil, 0, err
 	}
-	s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "cert.issue", Target: c.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"names": names, "directory": directory, "key_type": keyType}})
+	s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "cert.issue", Target: c.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"names": names, "ca": ca, "directory": directory, "key_type": keyType}})
 	return c, job.ID, nil
 }

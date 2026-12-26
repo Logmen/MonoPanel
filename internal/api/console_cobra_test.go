@@ -169,6 +169,9 @@ func TestConsoleStdinTwinsAreMPsFlags(t *testing.T) {
 			if f := c.Flags().Lookup(strings.TrimPrefix(twin, "--")); f == nil || f.Value.Type() != "bool" {
 				t.Errorf("mp %s has no switch %s for %s", path, twin, plain)
 			}
+			if !api.ConsoleSecretFlags[plain] {
+				t.Errorf("mp %s %s: the audit log keeps the secret typed for it (consoleSecretFlags)", path, plain)
+			}
 		}
 	}
 	// And every secret flag with a -stdin twin in mp is moved by the console.

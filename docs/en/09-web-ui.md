@@ -296,8 +296,14 @@ imported (a bought or corporate one, with its chain; the PEM is pasted as text o
 from a file) and renewed from its row. A Let's Encrypt certificate the panel then renews
 itself, any other it does not: a new one goes in the same way, by import. "Other
 certificates" are those served by neither the panel nor the sites, such as the mail
-host's: they are ordered for any names — wildcards through DNS-01 — from Let's Encrypt,
-its staging or another ACME directory, imported and deleted. At the bottom are the DNS
+host's: they are ordered for any names — wildcards through DNS-01 — imported and deleted.
+Every order form has the certificate authority: Let's Encrypt, its staging, or one added with
+the "Certificate authority" button and the keys of a subscription (Sectigo and others: Server
+URL, EAB MAC ID and EAB MAC key, which the panel checks at once); for names of their own also
+another ACME directory by its address. A certificate already issued is ordered again where it
+was unless another is chosen, a new one from the default. "Certificate authorities" show up at
+the bottom once one is added: which certificates are renewed where and which is the default;
+there the keys are changed, and one that renews nothing any more is deleted. Below are the DNS
 providers for DNS-01: the fields are lego's variables for that provider, and the values
 are stored encrypted and never shown again. "Renew all" orders new ACME certificates
 right away; "Details" shows the names, the serial number, the validity, the certificate's

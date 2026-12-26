@@ -143,7 +143,7 @@ func TestOrderKeyType(t *testing.T) {
 // panel, is kept as it is: another key would be another account.
 func TestAccountKeyCurve(t *testing.T) {
 	m := New(t.TempDir(), t.TempDir(), t.TempDir(), "test", nil)
-	acct, created, err := m.loadOrCreateAccount("https://acme.example/dir", "a@example.com")
+	acct, created, err := loadOrCreateAccount(m.accountDir("https://acme.example/dir", "a@example.com"), "a@example.com")
 	if err != nil || !created {
 		t.Fatalf("new account: created %v (%v)", created, err)
 	}
@@ -159,7 +159,7 @@ func TestAccountKeyCurve(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "account.key"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	acct, created, err = m.loadOrCreateAccount("https://old.example/dir", "a@example.com")
+	acct, created, err = loadOrCreateAccount(m.accountDir("https://old.example/dir", "a@example.com"), "a@example.com")
 	if err != nil || created {
 		t.Fatalf("the old account: created %v (%v)", created, err)
 	}

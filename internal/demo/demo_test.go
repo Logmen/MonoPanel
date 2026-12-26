@@ -213,14 +213,25 @@ func TestPrepareAndServe(t *testing.T) {
 	}) {
 		t.Fatalf("redis on 8.4 in the demo: %+v", exts.Extensions)
 	}
-	res, err = http.Post(base+"/api/v1/system/update/apply", "application/json", strings.NewReader("{}"))
-	if err != nil {
-		t.Fatal(err)
+	for _, p := range []string{"/api/v1/system/update/apply", "/api/v1/ssl/authorities", "/api/v1/ssl/panel/issue"} {
+		res, err = http.Post(base+p, "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "Not available in the demo") {
+			t.Fatalf("POST %s must be refused: %d %s", p, res.StatusCode, body)
+		}
 	}
-	body, _ := io.ReadAll(res.Body)
-	res.Body.Close()
-	if res.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "Not available in the demo") {
-		t.Fatalf("an update must be refused: %d %s", res.StatusCode, body)
+	// The page of the certificate authorities works without the internet: Let's
+	// Encrypt, built in, is the default.
+	var cas struct {
+		Default     string           `json:"default"`
+		Authorities []map[string]any `json:"authorities"`
+	}
+	if code := get("/api/v1/ssl/authorities", &cas); code != http.StatusOK || cas.Default != "letsencrypt" || len(cas.Authorities) != 0 {
+		t.Fatalf("certificate authorities: %d %+v", code, cas)
 	}
 	cancel()
 	select {

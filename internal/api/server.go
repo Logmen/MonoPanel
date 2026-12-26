@@ -292,10 +292,15 @@ type Server struct {
 	fail2banOwn atomic.Pointer[[]string]
 	// lookup resolves a name in public DNS; tests answer themselves.
 	lookup func(ctx context.Context, name string) ([]string, error)
-	// acmeProbe and acmeIssue are the ACME client's HTTP-01 check and
-	// order (s.acme's); tests answer themselves.
-	acmeProbe func(ctx context.Context, name, localIP string) error
-	acmeIssue func(ctx context.Context, req acme.IssueRequest) (*acme.Result, error)
+	// acmeProbe, acmeIssue and acmeRegister are the ACME client's HTTP-01
+	// check, its order and its account made with a subscription's keys
+	// (s.acme's); tests answer themselves.
+	acmeProbe    func(ctx context.Context, name, localIP string) error
+	acmeIssue    func(ctx context.Context, req acme.IssueRequest) (*acme.Result, error)
+	acmeRegister func(directory, email string, eab acme.EAB) (account string, err error)
+	// caMu serialises the changes of the certificate authorities: a CA is
+	// asked between the look at the ones there are and the record.
+	caMu sync.Mutex
 	// recordLookup asks public DNS for the records of a name by type (MX,
 	// TXT, PTR…): the mail DNS check. Tests and the demo answer themselves.
 	recordLookup func(ctx context.Context, name string, qtype uint16) ([]string, error)
@@ -509,7 +514,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 		log.Warn("secret key unavailable; encrypted settings (backups, DNS tokens) are disabled", "err", err)
 	}
 	s.acme = acme.New(filepath.Join(cfg.DataDir, "acme"), filepath.Join(cfg.DataDir, "acme", "webroot"), filepath.Join(cfg.DataDir, "certs"), "monopanel/"+buildinfo.Version, log)
-	s.acmeProbe, s.acmeIssue = s.acme.Probe, s.acme.Issue
+	s.acmeProbe, s.acmeIssue, s.acmeRegister = s.acme.Probe, s.acme.Issue, s.acme.Register
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID, middleware.Recoverer, requestInfoMiddleware, securityHeaders(uiCSPFromEmbed()), s.accessLog)
 
@@ -564,6 +569,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 		s.registerRealIP()
 		s.registerCertImport()
 		s.registerPanelTLS()
+		s.registerSSLCA()
 		s.registerTLSPolicy()
 		s.registerTools()
 		s.registerUserDelete()

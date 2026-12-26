@@ -9,6 +9,7 @@
   import Empty from '$lib/components/Empty.svelte';
   import Skeleton from '$lib/components/Skeleton.svelte';
   import Icon from '$lib/components/Icon.svelte';
+  import CaSelect, { bySubscription, caField, caOf, contactFor, DIRECTORY, LETSENCRYPT, noAuthorities, STAGING, type Authorities } from '$lib/components/CaSelect.svelte';
   import { t, tn, type MsgKey } from '$lib/i18n/index.svelte';
 
   // Three things live here and follow different rules: the panel's own
@@ -20,14 +21,17 @@
   let certs = $state<any[]>([]);
   let sites = $state<any[]>([]);
   let providers = $state<any[]>([]);
+  let cas = $state<Authorities>(noAuthorities());
   // mp ssl policy: hybrid post-quantum key exchange per endpoint, the
   // certificate minimum and how many certificates are still below it.
   let policy = $state<any>(null);
   let loaded = $state(false);
   let jobs = $state<number[]>([]); // orders run as jobs; «renew all» starts several at once
   let error = $state('');
-  let mode = $state<'' | 'panel-issue' | 'panel-import' | 'provider' | 'issue' | 'import'>('');
-  let form = $state({ email: '', staging: false, dns: '', key_type: 'ec384' });
+  let mode = $state<'' | 'panel-issue' | 'panel-import' | 'provider' | 'ca' | 'issue' | 'import'>('');
+  // An empty ca in the order forms is one not chosen yet: the select shows
+  // where the certificate is ordered then (caOf), and the order names it.
+  let form = $state({ email: '', ca: '', dns: '', key_type: 'ec384' });
   let imp = $state({ certificate: '', private_key: '' });
   // The provider form takes its fields from GET /dns-providers/types: one input
   // per credential key of the chosen type, plus free lines for lego's optional settings.
@@ -35,13 +39,20 @@
   const blankProvider = () => ({ name: '', type: 'cloudflare', creds: {} as Record<string, string>, extra: '' });
   let pform = $state(blankProvider());
   let showCreds = $state(false);
+  // A certificate authority with the keys of a subscription (mp ssl ca):
+  // Sectigo's directory unless another one is given.
+  const SECTIGO = 'https://acme.sectigo.com/v2/DV';
+  const blankCA = () => ({ name: cas.authorities.some((a) => a.name === 'sectigo') ? '' : 'sectigo', directory_url: SECTIGO, eab_kid: '', eab_hmac_key: '', email: '', default: false });
+  let cform = $state(blankCA());
+  let rekey = $state<{ name: string; eab_kid: string; eab_hmac_key: string; email: string } | null>(null); // other keys for one of them
+  let caBusy = $state(false); // the CA is asked: a few seconds
   // A certificate for any names (POST /certificates) and an import under any name.
-  const blankIssue = () => ({ names: '', dns: '', ca: 'le', directory: '', email: '', key_type: 'ec384', auto_renew: true });
+  const blankIssue = () => ({ names: '', dns: '', ca: '', directory: '', email: '', key_type: 'ec384', auto_renew: true });
   let iform = $state(blankIssue());
   const blankImport = () => ({ name: '', certificate: '', private_key: '', no_renew: false });
   let nimp = $state(blankImport());
   let siteIssue = $state<any>(null); // the site a certificate is being ordered for
-  let sform = $state({ staging: false, dns: '', email: '' });
+  let sform = $state({ ca: '', dns: '', email: '' });
   let siteImport = $state<any>(null); // the site an existing certificate is being installed for
   let simp = $state({ certificate: '', private_key: '', no_renew: false });
   let del = $state<any>(null);
@@ -52,7 +63,7 @@
   const errText = (e: unknown) => (e instanceof ApiError ? e.text : String(e));
   const fail = (e: unknown) => { error = errText(e); notify(error, 'err'); };
   async function load() {
-    try { const [p, c, s, d, pol] = await Promise.all([api('/ssl/panel'), api('/certificates'), api('/sites'), api('/dns-providers'), api('/ssl/policy')]); panel = p; certs = c as any[]; sites = s as any[]; providers = d as any[]; policy = pol; loaded = true; } catch (e) { error = errText(e); }
+    try { const [p, c, s, d, pol, a] = await Promise.all([api('/ssl/panel'), api('/certificates'), api('/sites'), api('/dns-providers'), api('/ssl/policy'), api('/ssl/authorities')]); panel = p; certs = c as any[]; sites = s as any[]; providers = d as any[]; policy = pol; cas = a as Authorities; loaded = true; } catch (e) { error = errText(e); }
   }
   onMount(load);
   // A job can report its end more than once (a stream that reconnects replays
@@ -75,7 +86,10 @@
   const uncovered = (s: any, c: any): string[] => (c?.names?.length ? [s.domain, ...(s.aliases ?? [])].filter((n: string) => !covers(c.names, n)) : []);
   const certsVia = (provider: string) => certs.filter((c) => c.dns_provider === provider).map((c) => c.name);
 
-  async function issuePanel(e: Event) { e.preventDefault(); error = ''; try { const r: any = await api('/ssl/panel/issue', { method: 'POST', json: { email: form.email || undefined, staging: form.staging, dns: form.dns || undefined, key_type: form.key_type } }); jobs = [r.job_id]; mode = ''; await load(); } catch (e) { fail(e); } }
+  const panelCA = $derived(form.ca || caOf(cas, panel?.record));
+  const siteCA = $derived(sform.ca || caOf(cas, siteIssue ? certOfSite(siteIssue) : null));
+  const namesCA = $derived(iform.ca || cas.default);
+  async function issuePanel(e: Event) { e.preventDefault(); error = ''; try { const r: any = await api('/ssl/panel/issue', { method: 'POST', json: { email: contactFor(cas, panelCA, form.email), ca: caField(panelCA), staging: panelCA === STAGING, dns: form.dns || undefined, key_type: form.key_type } }); jobs = [r.job_id]; mode = ''; await load(); } catch (e) { fail(e); } }
   async function importPanel(e: Event) { e.preventDefault(); error = ''; try { await api('/ssl/panel/import', { method: 'POST', json: imp }); notify(t('ssl.panelImported')); imp = { certificate: '', private_key: '' }; mode = ''; await load(); } catch (e) { fail(e); } }
   const askSelfSigned = (): Ask => ({
     title: t('ssl.askSelfSignedTitle'),
@@ -85,7 +99,7 @@
   });
   const askRenew = (c: any): Ask => ({
     title: t('ssl.askRenewTitle', { name: c.name }),
-    note: t('ssl.askRenewNote'),
+    note: c.ca ? t('ssl.askRenewCaNote', { ca: c.ca }) : t('ssl.askRenewNote'),
     action: t('ssl.renew'),
     run: async () => { try { const r: any = await api(`/certificates/${c.id}/renew`, { method: 'POST' }); jobs = [r.job_id]; } catch (e) { fail(e); } }
   });
@@ -104,7 +118,7 @@
       }
     };
   };
-  async function issueSite(e: Event) { e.preventDefault(); if (!siteIssue) return; error = ''; try { const r: any = await api(`/sites/${encodeURIComponent(siteIssue.domain)}/tls/issue`, { method: 'POST', json: { staging: sform.staging, dns: sform.dns || undefined, email: sform.email || undefined } }); jobs = [r.job_id]; siteIssue = null; await load(); } catch (e) { fail(e); } }
+  async function issueSite(e: Event) { e.preventDefault(); if (!siteIssue) return; error = ''; try { const r: any = await api(`/sites/${encodeURIComponent(siteIssue.domain)}/tls/issue`, { method: 'POST', json: { ca: caField(siteCA), staging: siteCA === STAGING, dns: sform.dns || undefined, email: contactFor(cas, siteCA, sform.email) } }); jobs = [r.job_id]; siteIssue = null; await load(); } catch (e) { fail(e); } }
   // An existing certificate for a site: the panel checks it covers the domain,
   // gives it to the site for good (sites) and to the other sites it covers that
   // have none. A site without HTTPS gets it turned on — that is what installing
@@ -129,7 +143,7 @@
     if (!names.length) return fail(t('ssl.namesRequired'));
     if (!iform.dns && names.some((n) => n.includes('*'))) return fail(t(providers.length ? 'ssl.wildcardNeedsDns' : 'ssl.wildcardNoProvider'));
     try {
-      const r: any = await api('/certificates', { method: 'POST', json: { names, dns: iform.dns || undefined, email: iform.email || undefined, key_type: iform.key_type, auto_renew: iform.auto_renew, staging: iform.ca === 'staging', directory: iform.ca === 'custom' ? iform.directory.trim() : undefined } });
+      const r: any = await api('/certificates', { method: 'POST', json: { names, dns: iform.dns || undefined, email: contactFor(cas, namesCA, iform.email), key_type: iform.key_type, auto_renew: iform.auto_renew, ca: caField(namesCA), staging: namesCA === STAGING, directory: namesCA === DIRECTORY ? iform.directory.trim() : undefined } });
       notify(t('ssl.ordered', { name: r.certificate.name, names: r.certificate.names.join(', ') }));
       jobs = [r.job_id]; iform = blankIssue(); mode = ''; await load();
     } catch (e) { fail(e); }
@@ -205,6 +219,41 @@
     };
   };
 
+  function toggleCA() {
+    mode = mode === 'ca' ? '' : 'ca';
+    if (mode === 'ca' && !cform.eab_kid && !cform.eab_hmac_key) cform = blankCA();
+  }
+  // The keys are proved at once: the panel registers at the CA with them.
+  async function addCA(e: Event) {
+    e.preventDefault(); if (caBusy) return; error = ''; caBusy = true;
+    try {
+      const a: any = await api('/ssl/authorities', { method: 'POST', json: { name: cform.name, directory_url: cform.directory_url.trim(), eab_kid: cform.eab_kid, eab_hmac_key: cform.eab_hmac_key, email: cform.email.trim() || undefined, default: cform.default } });
+      notify(t('ssl.caAdded', { name: a.name }));
+      showCreds = false; mode = ''; await load(); cform = blankCA();
+    } catch (e) { fail(e); } finally { caBusy = false; }
+  }
+  async function changeKeys(e: Event) {
+    e.preventDefault(); if (!rekey || caBusy) return; error = ''; caBusy = true;
+    try {
+      await api(`/ssl/authorities/${encodeURIComponent(rekey.name)}`, { method: 'PUT', json: { eab_kid: rekey.eab_kid, eab_hmac_key: rekey.eab_hmac_key, email: rekey.email.trim() || undefined } });
+      notify(t('ssl.caKeysSaved', { name: rekey.name }));
+      showCreds = false; rekey = null; await load();
+    } catch (e) { fail(e); } finally { caBusy = false; }
+  }
+  const askDefaultCA = (name: string, shown: string): Ask => ({
+    title: t('ssl.askCaDefaultTitle', { name: shown }),
+    note: name === LETSENCRYPT ? t('ssl.askCaDefaultLe') : t('ssl.askCaDefaultNote', { name: shown }),
+    action: t('ssl.caMakeDefault'),
+    run: async () => { try { await api('/ssl/authorities', { method: 'PUT', json: { default: name } }); notify(t('ssl.caDefaultSet', { name: shown })); await load(); } catch (e) { fail(e); } }
+  });
+  const askDelCA = (a: any): Ask => ({
+    title: t('ssl.askDelCaTitle', { name: a.name }),
+    note: t('ssl.askDelCaNote'),
+    action: t('common.delete'), danger: true,
+    run: async () => { try { await api(`/ssl/authorities/${encodeURIComponent(a.name)}`, { method: 'DELETE' }); notify(t('ssl.caDeleted', { name: a.name })); await load(); } catch (e) { fail(e); } }
+  });
+  const atLetsEncrypt = $derived(certs.filter((c) => c.kind === 'acme' && !c.ca && c.directory_url?.includes('letsencrypt.org')).map((c) => c.name));
+
   // Details open at once from the listing and refresh from GET /certificates/{id},
   // which carries the same usage and status as the list.
   async function openCert(c: any) {
@@ -220,7 +269,7 @@
     try { served = { info: await api('/web/tls') }; } catch (e) { served = { error: errText(e) }; }
   }
   const kindText = (k: string) => (k === 'acme' ? t('ssl.kindAcme') : k === 'custom' ? t('ssl.kindCustom') : k === 'selfsigned' ? t('ssl.selfSigned') : k);
-  const caText = (u: string) => (!u ? '—' : u.includes('acme-staging') ? t('ssl.caStaging') : u.includes('letsencrypt.org') ? "Let's Encrypt" : t('ssl.caOther'));
+  const caText = (c: any) => c.ca || (!c.directory_url ? '—' : c.directory_url.includes('acme-staging') ? t('ssl.caStaging') : c.directory_url.includes('letsencrypt.org') ? "Let's Encrypt" : t('ssl.caOther'));
   // ec384 → ECDSA P-384, rsa3072 → RSA-3072: the key types the API stores.
   const keyText = (k: string) => (!k ? '—' : k.startsWith('ec') ? 'ECDSA P-' + k.slice(2) : k.startsWith('rsa') ? 'RSA-' + k.slice(3) : k === 'ed25519' ? 'Ed25519' : k);
   const minimum = $derived(policy?.minimum || 'ECDSA P-384 / RSA-3072');
@@ -283,12 +332,66 @@
   <dt class="text-muted">{label}</dt><dd class="min-w-0 break-words {mono ? 'font-mono text-xs' : ''}">{value}</dd>
 {/snippet}
 
+<!-- The two keys of a subscription. The MAC key is typed blind and marked
+     new-password, as a DNS provider's token is. -->
+{#snippet eabFields(id: string, f: { eab_kid: string; eab_hmac_key: string })}
+  <div class="lg:col-span-2"><label class="label" for="{id}-kid">EAB MAC ID</label><input id="{id}-kid" class="input font-mono" bind:value={f.eab_kid} required autocomplete="off" spellcheck="false" /></div>
+  <div class="lg:col-span-2"><label class="label" for="{id}-mac">EAB MAC key</label><input id="{id}-mac" class="input font-mono" type={showCreds ? 'text' : 'password'} bind:value={f.eab_hmac_key} required autocomplete="new-password" spellcheck="false" /></div>
+{/snippet}
+{#snippet showKeys()}
+  <button type="button" class="btn btn-ghost btn-sm" aria-pressed={showCreds} onclick={() => (showCreds = !showCreds)}><Icon name="eye" size={13} /> {showCreds ? t('ssl.hideValues') : t('ssl.showValues')}</button>
+{/snippet}
+<!-- A certificate authority; a is null for Let's Encrypt, which has no keys to change and stays. -->
+{#snippet caRow(shown: string, name: string, url: string, kid: string, used: string[], a: any)}
+  <tr class="rise">
+    <td data-label={t('common.name')} class="font-medium"><span>{shown}{#if cas.default === name}{' '}<span class="tag tag-ok">{t('ssl.caDefault')}</span>{/if}</span></td>
+    <td data-label="Server URL" class="font-mono text-xs [overflow-wrap:anywhere]"><div class="min-w-0">{url}{#if kid}<div class="text-muted">EAB MAC ID: {kid}</div>{/if}</div></td>
+    <td data-label={t('ssl.colProviderCerts')} class="font-mono text-xs text-muted max-w-xs" title={used.join(', ')}><span class="line-clamp-1 break-all">{used.join(', ') || '—'}</span></td>
+    <td data-label=""><div class="row-actions">
+      {#if cas.default !== name}<button class="btn btn-sm whitespace-nowrap" onclick={() => (ask = askDefaultCA(name, shown))}>{t('ssl.caMakeDefault')}</button>{/if}
+      {#if a}
+        <button class="btn btn-sm" onclick={() => { showCreds = false; rekey = { name: a.name, eab_kid: '', eab_hmac_key: '', email: '' }; }}><Icon name="key" size={13} /> {t('ssl.caKeys')}</button>
+        <button class="btn btn-danger btn-sm" disabled={used.length > 0} title={used.length ? t('ssl.caInUse', { certs: used.join(', ') }) : t('common.delete')} aria-label={t('common.delete')} onclick={() => (ask = askDelCA(a))}><Icon name="trash" size={13} /></button>
+      {/if}
+    </div></td>
+  </tr>
+{/snippet}
+
 <PageHead title="SSL" sub={t('ssl.sub')}>
   {#if acmeCerts.length > 1}<button class="btn" onclick={() => (ask = askRenewAll())}><Icon name="refresh" size={15} /> {t('ssl.renewAll')}</button>{/if}
+  <button class="btn {mode === 'ca' ? 'btn-primary' : ''}" onclick={toggleCA}><Icon name="lock" size={15} /> {t('ssl.ca')}</button>
   <button class="btn {mode === 'provider' ? 'btn-primary' : ''}" onclick={toggleProvider}><Icon name="key" size={15} /> {t('ssl.dnsProvider')}</button>
 </PageHead>
 {#if error}<p class="text-danger text-sm mb-3">{error}</p>{/if}
 {#if jobs.length}<div class="space-y-2 mb-4">{#each jobs as id (id)}<JobLog jobId={id} onfinish={() => jobFinished(id)} />{/each}</div>{/if}
+
+<!-- What the two buttons of the head open. -->
+{#if mode === 'ca'}
+  <form class="card grid sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end mb-4 rise" onsubmit={addCA} autocomplete="off">
+    <div><label class="label" for="can">{t('common.name')}</label><input id="can" class="input" bind:value={cform.name} required pattern="[a-z0-9][a-z0-9_\-]{'{0,31}'}" title={t('ssl.providerNameHint')} placeholder="sectigo" spellcheck="false" /></div>
+    <div class="lg:col-span-3"><label class="label" for="cau">Server URL</label><input id="cau" type="url" class="input font-mono" bind:value={cform.directory_url} required placeholder={SECTIGO} spellcheck="false" /></div>
+    {@render eabFields('ca', cform)}
+    <div class="lg:col-span-2"><label class="label" for="cae">{t('ssl.acmeEmail')}</label><input id="cae" type="email" class="input" bind:value={cform.email} placeholder={t('ssl.optional')} /></div>
+    <label class="lg:col-span-2 text-sm flex items-center gap-1 sm:pb-2"><input type="checkbox" bind:checked={cform.default} /> {t('ssl.caDefaultBox')}</label>
+    <div class="col-span-full flex flex-wrap items-center gap-3 text-xs text-muted">
+      <button class="btn btn-primary" disabled={caBusy}>{caBusy ? t('ssl.caChecking') : t('common.add')}</button>
+      {@render showKeys()}
+      <span class="min-w-0 basis-64 grow">{t('ssl.caHint')}</span>
+    </div>
+  </form>
+{:else if mode === 'provider'}
+  <form class="card grid sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end mb-4 rise" onsubmit={addProvider} autocomplete="off">
+    <div><label class="label" for="pn">{t('common.name')}</label><input id="pn" class="input" bind:value={pform.name} required pattern="[a-z0-9][a-z0-9_\-]{'{0,31}'}" title={t('ssl.providerNameHint')} placeholder={pform.type} spellcheck="false" /></div>
+    <div><label class="label" for="pt">{t('ssl.type')}</label><select id="pt" class="input" bind:value={pform.type}>{#each typeNames as tp (tp)}<option value={tp}>{tp}</option>{/each}</select></div>
+    {#each typeKeys as k (k)}<div><label class="label" for="pk-{k}">{k}</label><input id="pk-{k}" class="input" type={showCreds || !secretKey(k) ? 'text' : 'password'} bind:value={pform.creds[k]} autocomplete={secretKey(k) ? 'new-password' : 'off'} spellcheck="false" /></div>{/each}
+    <div class="sm:col-span-2 lg:col-span-4"><label class="label" for="px">{t('ssl.extraVars')}</label><textarea id="px" class="input font-mono text-xs h-16" bind:value={pform.extra} placeholder="{keyPrefix}_PROPAGATION_TIMEOUT=300" spellcheck="false"></textarea></div>
+    <div class="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center gap-3 text-xs text-muted">
+      <button class="btn btn-primary" disabled={!types}>{t('common.add')}</button>
+      <button type="button" class="btn btn-ghost btn-sm" aria-pressed={showCreds} onclick={() => (showCreds = !showCreds)}><Icon name="eye" size={13} /> {showCreds ? t('ssl.hideValues') : t('ssl.showValues')}</button>
+      <span>{t('ssl.providerHint')}</span>
+    </div>
+  </form>
+{/if}
 
 <!-- mp ssl policy: the key exchange of every TLS and SSH endpoint the panel
      configures, and the certificate minimum. -->
@@ -315,7 +418,7 @@
       <div class="font-medium">{t('ssl.panel')} · <span class="font-mono">{panel?.hostname || '—'}</span></div>
       {#if panel}
         <div class="text-sm text-muted mt-1">
-          {panel.source !== 'acme' ? t('ssl.selfSigned') : panel.record?.kind === 'custom' ? t('ssl.importedShort') : "Let's Encrypt / ACME"} · {panel.certificate?.issuer || '—'} · {t('ssl.validUntil', { date: daysLeft(panel.certificate?.not_after) })}
+          {panel.source !== 'acme' ? t('ssl.selfSigned') : panel.record?.kind === 'custom' ? t('ssl.importedShort') : panel.record?.ca || "Let's Encrypt / ACME"} · {panel.certificate?.issuer || '—'} · {t('ssl.validUntil', { date: daysLeft(panel.certificate?.not_after) })}
         </div>
         {#if panel.record}
           <div class="text-xs mt-1 flex flex-wrap items-center gap-2">
@@ -338,10 +441,11 @@
   </div>
   {#if mode === 'panel-issue'}
     <form class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 items-end mt-4 rise" onsubmit={issuePanel}>
-      <div><label class="label" for="pe">{t('ssl.acmeEmail')}</label><input id="pe" type="email" class="input" bind:value={form.email} placeholder={t('ssl.optional')} /></div>
+      <div><CaSelect id="pca" {cas} bind:value={() => panelCA, (v) => (form.ca = v)} /></div>
       <div><label class="label" for="pd">{t('ssl.challenge')}</label><select id="pd" class="input" bind:value={form.dns}><option value="">{t('ssl.http01Panel')}</option>{#each providers as p}<option value={p.name}>DNS-01: {p.name} ({p.type})</option>{/each}</select></div>
       <div><label class="label" for="pky">{t('ssl.keyType')}</label><select id="pky" class="input" bind:value={form.key_type}><option value="ec384">{t('ssl.keyEc')}</option><option value="rsa3072">{t('ssl.keyRsa')}</option><option value="rsa4096">{t('ssl.keyRsa4096')}</option></select></div>
-      <label class="text-sm flex items-center gap-1"><input type="checkbox" bind:checked={form.staging} /> {t('ssl.stagingPanel')}</label>
+      {#if bySubscription(cas, panelCA)}<p class="col-span-full text-xs text-muted">{t('ssl.caNamesHint')}</p>
+      {:else}<div><label class="label" for="pe">{t('ssl.acmeEmail')}</label><input id="pe" type="email" class="input" bind:value={form.email} placeholder={t('ssl.optional')} /></div>{/if}
       <button class="btn btn-primary">{t('ssl.issueFor', { host: panel?.hostname ?? '' })}</button>
     </form>
   {:else if mode === 'panel-import'}
@@ -352,20 +456,6 @@
     </form>
   {/if}
 </div>
-
-{#if mode === 'provider'}
-  <form class="card grid sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end mb-4 rise" onsubmit={addProvider} autocomplete="off">
-    <div><label class="label" for="pn">{t('common.name')}</label><input id="pn" class="input" bind:value={pform.name} required pattern="[a-z0-9][a-z0-9_\-]{'{0,31}'}" title={t('ssl.providerNameHint')} placeholder={pform.type} spellcheck="false" /></div>
-    <div><label class="label" for="pt">{t('ssl.type')}</label><select id="pt" class="input" bind:value={pform.type}>{#each typeNames as tp (tp)}<option value={tp}>{tp}</option>{/each}</select></div>
-    {#each typeKeys as k (k)}<div><label class="label" for="pk-{k}">{k}</label><input id="pk-{k}" class="input" type={showCreds || !secretKey(k) ? 'text' : 'password'} bind:value={pform.creds[k]} autocomplete={secretKey(k) ? 'new-password' : 'off'} spellcheck="false" /></div>{/each}
-    <div class="sm:col-span-2 lg:col-span-4"><label class="label" for="px">{t('ssl.extraVars')}</label><textarea id="px" class="input font-mono text-xs h-16" bind:value={pform.extra} placeholder="{keyPrefix}_PROPAGATION_TIMEOUT=300" spellcheck="false"></textarea></div>
-    <div class="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center gap-3 text-xs text-muted">
-      <button class="btn btn-primary" disabled={!types}>{t('common.add')}</button>
-      <button type="button" class="btn btn-ghost btn-sm" aria-pressed={showCreds} onclick={() => (showCreds = !showCreds)}><Icon name="eye" size={13} /> {showCreds ? t('ssl.hideValues') : t('ssl.showValues')}</button>
-      <span>{t('ssl.providerHint')}</span>
-    </div>
-  </form>
-{/if}
 
 <!-- Sites: their certificate follows the site and is ordered from its row. -->
 <div class="card overflow-x-auto p-0 mb-4 rise">
@@ -385,7 +475,7 @@
           <td data-label={t('ssl.colIssuer')} class="text-muted">{c?.issuer || '—'}</td>
           <td data-label={t('ssl.colExpires')} class="text-xs">{#if c?.not_after}<span class="tag {expiryTag(c.not_after)}">{daysLeft(c.not_after)}</span>{:else}—{/if}</td>
           <td data-label=""><div class="row-actions">
-            <button class="btn btn-sm" onclick={() => { siteIssue = s; sform = { staging: false, dns: '', email: '' }; }}><Icon name="plus" size={13} /> {t('ssl.issueRow')}</button>
+            <button class="btn btn-sm" onclick={() => { siteIssue = s; sform = { ca: '', dns: '', email: '' }; }}><Icon name="plus" size={13} /> {t('ssl.issueRow')}</button>
             <button class="btn btn-sm" onclick={() => { siteImport = s; simp = { certificate: '', private_key: '', no_renew: false }; }}><Icon name="file" size={13} /> {t('ssl.importRow')}</button>
             {#if c?.kind === 'acme'}<button class="btn btn-sm" onclick={() => (ask = askRenew(c))}><Icon name="refresh" size={13} /> {t('ssl.renewRow')}</button>{/if}
             {#if c}<button class="btn btn-sm" title={t('ssl.details')} aria-label={t('ssl.details')} onclick={() => openCert(c)}><Icon name="eye" size={13} /></button>{/if}
@@ -412,10 +502,11 @@
     <form class="grid sm:grid-cols-2 gap-3 items-end px-4 pt-3 pb-1 rise" onsubmit={issueNames}>
       <div class="sm:col-span-2"><label class="label" for="nn">{t('ssl.names')}</label><input id="nn" class="input" bind:value={iform.names} required placeholder={t('ssl.namesPlaceholder')} spellcheck="false" autocomplete="off" /></div>
       <div><label class="label" for="nd">{t('ssl.challenge')}</label><select id="nd" class="input" bind:value={iform.dns}><option value="">{t('ssl.http01Names')}</option>{#each providers as p}<option value={p.name}>{t('ssl.dns01Names', { name: p.name, type: p.type })}</option>{/each}</select></div>
-      <div><label class="label" for="nc">{t('ssl.ca')}</label><select id="nc" class="input" bind:value={iform.ca}><option value="le">Let's Encrypt</option><option value="staging">{t('ssl.caStaging')}</option><option value="custom">{t('ssl.caCustom')}</option></select></div>
-      <div><label class="label" for="ne">{t('ssl.acmeEmail')}</label><input id="ne" type="email" class="input" bind:value={iform.email} placeholder={t('ssl.optional')} /></div>
+      <div><CaSelect id="nc" {cas} directory bind:value={() => namesCA, (v) => (iform.ca = v)} /></div>
+      {#if !bySubscription(cas, namesCA)}<div><label class="label" for="ne">{t('ssl.acmeEmail')}</label><input id="ne" type="email" class="input" bind:value={iform.email} placeholder={t('ssl.optional')} /></div>{/if}
       <div><label class="label" for="nk">{t('ssl.keyType')}</label><select id="nk" class="input" bind:value={iform.key_type}><option value="ec384">{t('ssl.keyEc')}</option><option value="rsa3072">{t('ssl.keyRsa')}</option><option value="rsa4096">{t('ssl.keyRsa4096')}</option></select></div>
-      {#if iform.ca === 'custom'}<div class="sm:col-span-2"><label class="label" for="nu">{t('ssl.directory')}</label><input id="nu" type="url" class="input" bind:value={iform.directory} required placeholder="https://acme.example.com/directory" spellcheck="false" /></div>{/if}
+      {#if bySubscription(cas, namesCA)}<p class="sm:col-span-2 text-xs text-muted">{t('ssl.caNamesHint')}</p>{/if}
+      {#if namesCA === DIRECTORY}<div class="sm:col-span-2"><label class="label" for="nu">{t('ssl.directory')}</label><input id="nu" type="url" class="input" bind:value={iform.directory} required placeholder="https://acme.example.com/directory" spellcheck="false" /></div>{/if}
       <div class="sm:col-span-2 flex flex-wrap items-center gap-3 text-xs text-muted">
         <label class="text-sm text-ink flex items-center gap-1"><input type="checkbox" bind:checked={iform.auto_renew} /> {t('ssl.autoRenew')}</label>
         <button class="btn btn-primary">{t('ssl.issue')}</button>
@@ -457,6 +548,18 @@
   {/if}
 </div>
 
+<!-- mp ssl ca: Let's Encrypt, built in, and the authorities added with the keys of a subscription. -->
+{#if cas.authorities.length}
+<div class="card overflow-x-auto p-0 mb-4 rise">
+  <div class="px-4 py-3"><div class="font-medium">{t('ssl.authorities')}</div><div class="text-xs text-muted mt-0.5">{t('ssl.authoritiesNote')}</div></div>
+  <table class="tbl"><thead><tr><th>{t('common.name')}</th><th>Server URL</th><th>{t('ssl.colProviderCerts')}</th><th></th></tr></thead>
+    <tbody>
+      {@render caRow("Let's Encrypt", LETSENCRYPT, 'https://acme-v02.api.letsencrypt.org/directory', '', atLetsEncrypt, null)}
+      {#each cas.authorities as a (a.name)}{@render caRow(a.name, a.name, a.directory_url, a.eab_kid, a.certificates, a)}{/each}
+    </tbody></table>
+</div>
+{/if}
+
 {#if providers.length}
 <div class="card overflow-x-auto p-0 rise">
   <div class="px-4 pt-3 font-medium">{t('ssl.dnsProviders')}</div>
@@ -481,8 +584,8 @@
   <form id="site-issue" class="grid gap-3" onsubmit={issueSite}>
     <p class="text-sm text-muted">{t('ssl.siteIssueNote', { names: [siteIssue?.domain, ...(siteIssue?.aliases ?? [])].join(', ') })}</p>
     <div><label class="label" for="sd">{t('ssl.challenge')}</label><select id="sd" class="input" bind:value={sform.dns}><option value="">{t('ssl.http01Site')}</option>{#each providers as p}<option value={p.name}>{t('ssl.dns01Site', { name: p.name, type: p.type })}</option>{/each}</select></div>
-    <div><label class="label" for="se">{t('ssl.acmeEmail')}</label><input id="se" type="email" class="input" bind:value={sform.email} placeholder={t('ssl.optional')} /></div>
-    <label class="text-sm flex items-center gap-1"><input type="checkbox" bind:checked={sform.staging} /> {t('ssl.stagingSite')}</label>
+    <div><CaSelect id="sca" {cas} bind:value={() => siteCA, (v) => (sform.ca = v)} />{#if bySubscription(cas, siteCA)}<p class="text-xs text-muted mt-1">{t('ssl.caNamesHint')}</p>{/if}</div>
+    {#if !bySubscription(cas, siteCA)}<div><label class="label" for="se">{t('ssl.acmeEmail')}</label><input id="se" type="email" class="input" bind:value={sform.email} placeholder={t('ssl.optional')} /></div>{/if}
   </form>
   {#snippet footer()}<button class="btn" onclick={() => (siteIssue = null)}>{t('common.cancel')}</button><button class="btn btn-primary" form="site-issue">{t('ssl.issue')}</button>{/snippet}
 </Modal>
@@ -496,6 +599,18 @@
     <label class="text-sm flex items-center gap-1"><input type="checkbox" bind:checked={simp.no_renew} /> {t('ssl.noAutoRenew')}</label>
   </form>
   {#snippet footer()}<button class="btn" onclick={() => (siteImport = null)}>{t('common.cancel')}</button><button class="btn btn-primary" form="site-import">{t('ssl.installFor', { host: siteImport?.domain ?? '' })}</button>{/snippet}
+</Modal>
+
+<Modal open={!!rekey} title={t('ssl.caKeysTitle', { name: rekey?.name ?? '' })} onclose={() => (rekey = null)}>
+  {#if rekey}
+  <form id="ca-keys" class="grid gap-3" onsubmit={changeKeys} autocomplete="off">
+    <p class="text-sm text-muted">{t('ssl.caKeysNote')}</p>
+    {@render eabFields('rk', rekey)}
+    <div><label class="label" for="rke">{t('ssl.acmeEmail')}</label><input id="rke" type="email" class="input" bind:value={rekey.email} placeholder={t('ssl.optional')} /></div>
+    <div>{@render showKeys()}</div>
+  </form>
+  {/if}
+  {#snippet footer()}<button class="btn" onclick={() => (rekey = null)}>{t('common.cancel')}</button><button class="btn btn-primary" form="ca-keys" disabled={caBusy}>{caBusy ? t('ssl.caChecking') : t('common.save')}</button>{/snippet}
 </Modal>
 
 <Modal open={!!del} title={t('ssl.deleteTitle', { name: del?.name ?? '' })} onclose={() => (del = null)}>
@@ -515,7 +630,7 @@
         <dt class="text-muted">{t('common.status')}</dt><dd class="min-w-0">{@render certStatus(c, true)}</dd>
         {@render kv(t('ssl.fKind'), kindText(c.kind))}
         {#if c.kind === 'acme'}
-          <dt class="text-muted">{t('ssl.ca')}</dt><dd class="min-w-0">{caText(c.directory_url)}{#if c.directory_url}<div class="font-mono text-xs text-muted break-words">{c.directory_url}</div>{/if}</dd>
+          <dt class="text-muted">{t('ssl.ca')}</dt><dd class="min-w-0">{caText(c)}{#if c.directory_url}<div class="font-mono text-xs text-muted break-words">{c.directory_url}</div>{/if}</dd>
           {@render kv(t('ssl.challenge'), c.dns_provider ? t('ssl.viaDns', { provider: c.dns_provider }) : t('ssl.http01'))}
           {@render kv(t('ssl.acmeEmail'), c.email || '—')}
         {/if}

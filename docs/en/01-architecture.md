@@ -115,7 +115,7 @@ As of December 2026 (MonoPanel 0.9.17). Component versions are given as of that 
 ### 3.6 State storage
 
 - `/var/lib/monopanel/panel.db` — SQLite, WAL, `foreign_keys=ON`, `busy_timeout`. The `modernc.org/sqlite` driver (pure Go → a CGO-free static binary). Queries are hand-written in `internal/store`; migrations are embedded SQL files applied at start-up.
-- Secrets (clients' database passwords, DNS provider tokens, ACME keys, SFTP/S3 backup passwords, the secrets nginx opens the accounts' Apaches with) are encrypted with AES-256-GCM using the key from `/etc/monopanel/secret.key` (0640 root:monopanel). A backup of the SQLite database is useless to an attacker without the key.
+- Secrets (clients' database passwords, DNS provider tokens, ACME keys and those of certificate authorities' subscriptions (EAB), SFTP/S3 backup passwords, the secrets nginx opens the accounts' Apaches with) are encrypted with AES-256-GCM using the key from `/etc/monopanel/secret.key` (0640 root:monopanel). A backup of the SQLite database is useless to an attacker without the key.
 - Config history: `/var/lib/monopanel-agent/confhistory/` (the agent's own directory, root's alone; up to 0.8.19 `/var/lib/monopanel/confhistory/`) — previous versions of the generated files, saved by the agent when it writes; a diff in the UI and manual rollback are planned.
 - A snapshot of the state is part of the server backup (`mp backup run`, scope `server`): a copy of `panel.db` (`VACUUM INTO`), `/etc/monopanel` together with the secrets key, `/var/lib/monopanel/{certs,acme}`, `/var/www` and dumps of all databases. Restoring the panel from it on a new server is done by hand; when the panel's database is restored on the same server, the panel unbinds at its start the shared folders the restored database does not have ([10](10-shared-folders.md)). To move accounts between live servers, `mp migrate` is more convenient ([07](07-migration.md)).
 
@@ -171,6 +171,8 @@ certificates     id, user_id, kind(acme|custom|selfsigned), names(json), acme_ac
                  ec384|rsa3072|rsa4096; an imported ACME certificate the type the panel orders next for
                  its key's family; an imported custom certificate its own key
 acme_accounts    id, directory_url, email, key(enc), registered_at
+acme_authorities id, name, directory_url, eab_kid, eab_hmac(enc), account_url: CAs with the keys of a subscription;
+                 certificates.ca names the one a certificate is renewed at (empty: a CA without keys)
 dns_providers    id, user_id, type(cloudflare|route53|hetzner|rfc2136|...), credentials(enc)
 ip_addresses     id, ip, iface, is_default, note
 php_versions     version, source(sury|remi|monopanel), fpm_service, bin_path, fpm_conf_dir,

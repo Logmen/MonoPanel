@@ -44,7 +44,7 @@ export type PlanMailbox = { domain_id: number; address: string; name?: string; q
 
 export type PlanAlias = { domain_id: number; address: string; destination: string; active: boolean };
 
-export type PlanCert = { name: string; names: string[] | null; kind: string; auto_renew: boolean; not_after?: string; files: boolean };
+export type PlanCert = { name: string; names: string[] | null; kind: string; ca?: string; auto_renew: boolean; not_after?: string; files: boolean };
 
 export type Bundle = {
   panel: string;

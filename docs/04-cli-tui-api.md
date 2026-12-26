@@ -81,7 +81,7 @@ mp site rm <domain> [--purge]                     # --purge удаляет и к
 mp site logs <domain> [--type access|error|php|slow|apache-access|apache-error] [-n 100]
 mp site nginx <domain> [--set файл | --clear | --generated]   # свои директивы в server {}: проверка агентом, nginx -t и откат
 mp site php <domain>                 # PHP-параметры, которые панель пишет в пул, и откуда каждый взялся
-mp site tls <domain> [--dns <провайдер>] [--staging] [--email …]   # сертификат на домен с алиасами, сайт переходит на HTTPS
+mp site tls <domain> [--ca <центр>] [--dns <провайдер>] [--staging] [--email …]   # сертификат на домен с алиасами, сайт переходит на HTTPS
 mp site move-ip <новый-адрес> [--from <прежний>]   # после смены IP хоста: все сайты пропавших адресов разом; каждый сайт — под своей блокировкой: меняется только адрес, удалённые и удаляемые сайты пропускаются, блок вебпочты на порту переезжает вместе с её сайтом; задача заканчивается, когда сайты применены на новом адресе, и падает, называя сайты, чьё применение не прошло (у них нет server block до удачного mp site apply) — прежний адрес с интерфейса снимают после неё
 mp selinux [enforcing|permissive] [--yes]
 mp cms list
@@ -174,12 +174,18 @@ mp db phpmyadmin open <name>                      # одноразовая сс�
 
 mp ssl list | show <id|имя> | rm <id|имя>   # имя — имя записи (NAME), иначе имя среди имён сертификата; show без --json — карточка, с --json — запись
 mp ssl renew <id|имя> | --all              # только ACME: импортированный — отказ с кодом 2; --all пропускает прочие и считает их
-mp ssl issue <имя> [имя…] [--dns <провайдер>] [--staging] [--key-type ec384|rsa3072|rsa4096] [--rsa] [--email …] [--no-auto-renew] [--directory URL]
+mp ssl issue <имя> [имя…] [--ca <центр>] [--dns <провайдер>] [--staging] [--key-type ec384|rsa3072|rsa4096] [--rsa] [--email …] [--no-auto-renew] [--directory URL]
                                      # ключ по умолчанию ECDSA P-384, --rsa — RSA-3072; ec256 и rsa2048 (в API) заказываются как ec384 и rsa3072
 mp ssl import [имя] --cert f --key f [--chain f] [--no-auto-renew] [--site <домен>…]   # --site: сайт держит этот сертификат;
                                      # сертификат, который панель не продлит сама, с ключом слабее ECDSA P-384 / RSA-3072 — отказ (422)
 mp ssl panel                         # сертификат самой панели и запись за ним
-mp ssl panel issue [--dns …] [--staging] [--key-type …] [--rsa] [--email …] | import --cert f --key f | self-signed
+mp ssl panel issue [--ca <центр>] [--dns …] [--staging] [--key-type …] [--rsa] [--email …] | import --cert f --key f | self-signed
+mp ssl ca list                       # центры сертификации: letsencrypt и добавленные с ключами подписки (Sectigo и другие, ACME EAB; 03 §7)
+mp ssl ca add <имя> --eab-kid <EAB MAC ID> --eab-hmac-key …|--eab-hmac-key-stdin [--directory <Server URL>] [--email …] [--default]
+                                     # Server URL по умолчанию — https://acme.sectigo.com/v2/DV; ключи проверяются сразу, регистрацией в центре
+mp ssl ca keys <имя> --eab-kid … --eab-hmac-key …|--eab-hmac-key-stdin   # заменить ключи
+mp ssl ca default <имя|letsencrypt>  # где заказывать новые сертификаты; выпущенные продлеваются там же, где и раньше
+mp ssl ca rm <имя>                   # отказ (409), пока в нём продлеваются сертификаты
 mp ssl policy                        # постквантовый обмен ключами по службам (nginx, SMTP, IMAP, панель, SSH), минимум сертификатов
                                      # и сколько сертификатов ниже него (досрочно, в ближайшие 30 дней, импортированные)
 mp ssl policy --pq on|off            # гибрид X25519MLKEM768 первым (по умолчанию on) — задача tls.apply: nginx -t и reload,
@@ -379,7 +385,7 @@ mp completion bash|zsh|fish|powershell   # скрипт автодополнен
 | Базы данных | базы, их пароли и сайты, сервер БД и его параметры | `db` |
 | Почта | состояние, домены, ящики, алиасы, настройки, вебпочта | `mail` |
 | Файлы | файловый менеджер аккаунта | `files` |
-| SSL | сертификаты, сертификат панели, DNS-провайдеры | `ssl`, `web`, `dns-provider` |
+| SSL | сертификаты, сертификат панели, центры сертификации, DNS-провайдеры | `ssl`, `web`, `dns-provider` |
 | Задачи | задачи с фильтром, журнал задачи, ожидание | `job` |
 | Журнал | журнал действий с фильтром | `audit` |
 | Firewall | состояние, правила, баны, доверенные адреса | `firewall` |
@@ -454,6 +460,8 @@ POST            /stack/upgrade                    (задача stack.upgrade, �
 GET/POST        /certificates                     GET/DELETE /certificates/{id}      POST /certificates/import | /{id}/renew
 GET/DELETE      /ssl/panel                        POST /ssl/panel/issue | import      GET /web/tls
 GET/PUT         /ssl/policy                       {post_quantum, early_renewal}: PUT с post_quantum ставит задачу tls.apply (job_id)
+GET/POST/PUT    /ssl/authorities                  PUT/DELETE /ssl/authorities/{name}  центры с ключами подписки: PUT {default} — центр новых сертификатов,
+                                                  PUT /{name} — другие ключи; поле ca есть в заказах /certificates, /ssl/panel/issue и /sites/{domain}/tls/issue
 GET/POST        /dns-providers                    DELETE /dns-providers/{name}        GET /dns-providers/types
 GET/POST        /backups/targets                  DELETE /backups/targets/{ref}       GET /backups/targets/{ref}/snapshots
 GET             /backups                          POST /backups/run | restore

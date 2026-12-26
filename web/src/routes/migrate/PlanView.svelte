@@ -254,7 +254,7 @@
           <tr>
             <td data-label={t('migrate.colCert')} class="font-mono">{c.name}</td>
             <td data-label={t('migrate.colNames')} class="font-mono text-xs [overflow-wrap:anywhere]">{(c.names ?? []).join(', ') || '—'}</td>
-            <td data-label={t('migrate.colKind')} class="text-xs">{c.kind === 'acme' ? "Let's Encrypt / ACME" : c.kind === 'custom' ? t('migrate.certCustom') : c.kind}{#if c.auto_renew}{' · ' + t('migrate.autoRenew')}{/if}</td>
+            <td data-label={t('migrate.colKind')} class="text-xs">{c.kind === 'acme' ? c.ca || "Let's Encrypt / ACME" : c.kind === 'custom' ? t('migrate.certCustom') : c.kind}{#if c.auto_renew}{' · ' + t('migrate.autoRenew')}{/if}</td>
             <td data-label={t('migrate.colUntil')} class="text-xs">{daysLeft(c.not_after)}</td>
             <td data-label={t('migrate.colFiles')}>{#if c.files}<span class="tag tag-ok">{t('migrate.certFiles')}</span>{:else}<span class="tag tag-warn">{t('migrate.certNoFiles')}</span>{/if}</td>
           </tr>

@@ -627,6 +627,7 @@ func allScreens(m *model) map[string]screen {
 	out["certs"] = certsScreen(m)
 	out["panel tls"] = panelTLSScreen(m)
 	out["dns providers"] = dnsProvidersScreen(m)
+	out["authorities"] = authoritiesScreen(m)
 	out["fw rules"] = firewallRulesScreen(m)
 	out["bans"] = bansScreen(m)
 	out["trusted"] = trustedScreen(m)

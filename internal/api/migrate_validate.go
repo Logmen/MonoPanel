@@ -1606,7 +1606,9 @@ func (s *Server) vetCerts(ctx context.Context, v *migrateVet, b *apitypes.Migrat
 			na := info.NotAfter
 			mc.NotAfter = &na
 			fp = info.Fingerprint
-			if !strings.Contains(strings.ToLower(info.IssuerOrg), "let's encrypt") {
+			// One another panel orders with a subscription's keys renews
+			// here too: at the same CA, or at Let's Encrypt.
+			if mc.CA == "" && !strings.Contains(strings.ToLower(info.IssuerOrg), "let's encrypt") {
 				mc.Kind, mc.AutoRenew = store.CertKindCustom, false
 			}
 		}
@@ -1650,6 +1652,10 @@ func (s *Server) vetCerts(ctx context.Context, v *migrateVet, b *apitypes.Migrat
 		}
 		if mc.Kind == store.CertKindACME {
 			mc.Names = acmeNames(mc.Names, func(n string) bool { return siteNames[n] })
+			if mc.CA != "" && mc.AutoRenew && s.migratedAuthority(ctx, *mc) == nil {
+				v.warn("cert", mc.Name, fmt.Sprintf("the source renews it at %s with the keys of a subscription, which this panel does not have: it renews at Let's Encrypt here", shown(mc.DirectoryURL)),
+					"to stay with that certificate authority add it before the move: mp ssl ca add")
+			}
 			if wildcardName(mc.Names) && mc.AutoRenew {
 				v.warn("cert", mc.Name, "a Let's Encrypt wildcard renews through DNS-01 only: before it expires add a DNS provider here and order it again with it",
 					"mp dns-provider add …; "+reorderHint(mc.Name, mc.Names))

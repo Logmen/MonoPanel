@@ -21,7 +21,6 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -46,7 +45,7 @@ const (
 )
 
 // Manager holds the on-disk layout: <Dir>/accounts/<host>/<email>/ for ACME
-// accounts, <Webroot>/.well-known/acme-challenge/ for HTTP-01 tokens and
+// accounts (<host>/eab-<digest>/ for that of a subscription), <Webroot>/.well-known/acme-challenge/ for HTTP-01 tokens and
 // <CertsDir>/<name>/ for issued certificates.
 type Manager struct {
 	Dir       string
@@ -166,14 +165,10 @@ func sanitize(s string) string {
 }
 
 func (m *Manager) accountDir(directory, email string) string {
-	host := directory
-	if u, err := url.Parse(directory); err == nil && u.Host != "" {
-		host = u.Host
-	}
 	if email == "" {
 		email = "default"
 	}
-	return filepath.Join(m.Dir, "accounts", sanitize(host), sanitize(email))
+	return filepath.Join(m.Dir, "accounts", sanitize(directoryHost(directory)), sanitize(email))
 }
 
 // accountLocks holds one mutex per account directory. The setup of an
@@ -191,10 +186,9 @@ func lockAccount(dir string) (unlock func()) {
 	return mu.(*sync.Mutex).Unlock
 }
 
-// loadOrCreateAccount reads the account of (directory, email), making its
-// key on first use. Callers hold the account's lock.
-func (m *Manager) loadOrCreateAccount(directory, email string) (*account, bool, error) {
-	dir := m.accountDir(directory, email)
+// loadOrCreateAccount reads the account in dir, making its key on first use.
+// Callers hold the account's lock.
+func loadOrCreateAccount(dir, email string) (*account, bool, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, false, err
 	}
@@ -240,28 +234,45 @@ func (m *Manager) loadOrCreateAccount(directory, email string) (*account, bool, 
 	return acct, created, nil
 }
 
-func (m *Manager) saveRegistration(directory, email string, reg *registration.Resource) error {
+func saveRegistration(dir string, reg *registration.Resource) error {
 	b, err := json.MarshalIndent(reg, "", "  ")
 	if err != nil {
 		return err
 	}
-	return atomicWrite(filepath.Join(m.accountDir(directory, email), "registration.json"), b, 0o600)
+	return atomicWrite(filepath.Join(dir, "registration.json"), b, 0o600)
 }
 
-// accountClient returns a lego client acting for the account of (directory,
-// email), registered with the CA: loaded from disk, or made and registered
-// on first use. The whole setup holds the account's lock (see accountLocks);
-// the orders the client places afterwards run in parallel.
-func (m *Manager) accountClient(directory, email string, keyType certcrypto.KeyType, logf func(string, ...any)) (*lego.Client, error) {
-	unlock := lockAccount(m.accountDir(directory, email))
-	defer unlock()
-	acct, created, err := m.loadOrCreateAccount(directory, email)
+// certificateTimeout is how long an order that passed its validations may
+// take to become a certificate. Let's Encrypt needs seconds; commercial CAs
+// take their time, and lego's own 30 seconds have been too few for them. The
+// certificate is asked for every sixtieth of it.
+const certificateTimeout = 3 * time.Minute
+
+// accountClient returns a lego client acting for an account registered with
+// the CA — that of (directory, email), or with eab the subscription's —,
+// loaded from disk, or made and registered on first use. The whole setup
+// holds the account's lock (see accountLocks); the orders the client places
+// afterwards run in parallel.
+func (m *Manager) accountClient(directory, email string, eab *EAB, keyType certcrypto.KeyType, logf func(string, ...any)) (*lego.Client, error) {
+	dir := m.accountDir(directory, email)
+	if eab != nil {
+		dir = m.eabAccountDir(directory, eab.KID)
+	}
+	defer lockAccount(dir)()
+	acct, _, err := loadOrCreateAccount(dir, email)
 	if err != nil {
 		return nil, err
 	}
+	return m.registeredClient(dir, acct, directory, keyType, eab, logf)
+}
+
+// registeredClient is a lego client for acct, which lives in dir and is
+// registered with the CA first when it is not yet.
+func (m *Manager) registeredClient(dir string, acct *account, directory string, keyType certcrypto.KeyType, eab *EAB, logf func(string, ...any)) (*lego.Client, error) {
 	cfg := lego.NewConfig(acct)
 	cfg.CADirURL = directory
 	cfg.Certificate.KeyType = keyType
+	cfg.Certificate.Timeout = certificateTimeout
 	cfg.UserAgent = m.UserAgent
 	cfg.HTTPClient.Timeout = 90 * time.Second
 	client, err := lego.NewClient(cfg)
@@ -272,15 +283,23 @@ func (m *Manager) accountClient(directory, email string, keyType certcrypto.KeyT
 		logf("ACME account: %s", acct.Registration.URI)
 		return client, nil
 	}
-	reg, err := client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
+	var reg *registration.Resource
+	switch {
+	case eab != nil:
+		reg, err = client.Registration.RegisterWithExternalAccountBinding(registration.RegisterEABOptions{TermsOfServiceAgreed: true, Kid: eab.KID, HmacEncoded: eab.HMAC})
+	case client.GetExternalAccountRequired():
+		return nil, fmt.Errorf("%s takes orders only with the keys of a subscription (EAB): add the CA with them first (mp ssl ca add)", directoryHost(directory))
+	default:
+		reg, err = client.Registration.Register(registration.RegisterOptions{TermsOfServiceAgreed: true})
+	}
 	if err != nil {
 		return nil, fmt.Errorf("acme registration: %w", err)
 	}
 	acct.Registration = reg
-	if err := m.saveRegistration(directory, email, reg); err != nil {
+	if err := saveRegistration(dir, reg); err != nil {
 		return nil, err
 	}
-	logf("ACME account registered at %s (new key: %v)", directory, created)
+	logf("ACME account registered at %s", directory)
 	return client, nil
 }
 
@@ -289,6 +308,7 @@ type IssueRequest struct {
 	Names     []string
 	Email     string
 	Directory string
+	EAB       *EAB   // the subscription the order goes to, for a CA that has them
 	KeyType   string // ec384 (default) | rsa3072 | rsa4096; ec256 and rsa2048 are ordered as ec384 and rsa3072 (NormalizeKeyType)
 	Logf      func(format string, args ...any)
 	// DNSProviderType with DNSCredentials switches to DNS-01 (wildcards).
@@ -354,7 +374,7 @@ func (m *Manager) Issue(ctx context.Context, req IssueRequest) (*Result, error) 
 		dnsChallenge = p
 	}
 
-	client, err := m.accountClient(directory, req.Email, keyType, logf)
+	client, err := m.accountClient(directory, req.Email, req.EAB, keyType, logf)
 	if err != nil {
 		return nil, err
 	}

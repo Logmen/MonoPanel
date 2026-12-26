@@ -35,6 +35,25 @@ func TestParseUse(t *testing.T) {
 	}
 }
 
+// The key of a subscription is typed blind, its id is not; in both languages.
+func TestSecretFlags(t *testing.T) {
+	for _, c := range []struct {
+		name, usage string
+		want        bool
+	}{
+		{"eab-hmac-key", "EAB MAC key (visible in the process list; --eab-hmac-key-stdin is better)", true},
+		{"eab-hmac-key", "EAB MAC key (виден в списке процессов; лучше --eab-hmac-key-stdin)", true},
+		{"eab-kid", "EAB MAC ID", false},
+		{"key", "ed25519 public key in base64", false},
+		{"key", "file with the private key", false},
+		{"current-password", "the current password", true},
+	} {
+		if got := secretFlag(c.name, c.usage); got != c.want {
+			t.Errorf("secretFlag(%q, %q) = %v", c.name, c.usage, got)
+		}
+	}
+}
+
 func TestChoicesFromUsage(t *testing.T) {
 	for _, c := range []struct {
 		usage, def string
@@ -51,7 +70,7 @@ func TestChoicesFromUsage(t *testing.T) {
 		{"always (default), on-failure or no", "", []string{"always", "on-failure", "no"}},
 		{"where PHP keeps sessions: files (the account's tmp) or valkey (the account's sessions instance, mp valkey add sessions)", "", []string{"files", "valkey"}},
 		{"CMS preset: wordpress, joomla, bitrix, opencart; an empty string selects the universal one", "", []string{"wordpress", "joomla", "bitrix", "opencart"}},
-		{"auto (Let's Encrypt, issued automatically) or none", "auto", []string{"auto", "none"}},
+		{"auto (a certificate is issued automatically) or none", "auto", []string{"auto", "none"}},
 		// Free text that only looks like a list.
 		{"port or range", "", nil},
 		{"version or tag (default: the latest in the channel)", "", nil},

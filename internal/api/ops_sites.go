@@ -2067,6 +2067,17 @@ func (s *Server) orderSiteCertificate(ctx context.Context, jc *jobs.Context, sit
 			return
 		}
 	}
+	// The CA the certificate is renewed at; another account's record says
+	// nothing about this site's.
+	mine := existing
+	if foreign {
+		mine = nil
+	}
+	ca, directory, err := s.orderCA(ctx, caChoice{}, mine)
+	if err != nil {
+		jc.Logf("certificate: %v", err)
+		return
+	}
 	email, _ := s.db.GetSetting(ctx, settingACMEEmail)
 	c := existing
 	if c == nil {
@@ -2089,7 +2100,7 @@ func (s *Server) orderSiteCertificate(ctx context.Context, jc *jobs.Context, sit
 	}
 	// An existing record keeps its key type (recordKeyType): the order
 	// moves it up to the minimum, an RSA one staying RSA.
-	c.Names, c.Kind, c.DirectoryURL, c.Email, c.KeyType = names, store.CertKindACME, acme.LetsEncrypt, email, recordKeyType(existing)
+	c.Names, c.Kind, c.CA, c.DirectoryURL, c.Email, c.KeyType = names, store.CertKindACME, ca, directory, email, recordKeyType(existing)
 	c.Status, c.LastError = store.CertPending, ""
 	uid := site.UserID
 	c.UserID = &uid

@@ -185,7 +185,7 @@ func siteCmd() *cobra.Command {
 	add.Flags().BoolVar(&req.WWW, "www", false, T("добавить алиас www.<domain>", "add the alias www.<domain>"))
 	add.Flags().StringSliceVar(&req.Aliases, "alias", nil, T("дополнительные имена (можно несколько раз)", "additional names (repeatable)"))
 	add.Flags().StringVar(&req.Docroot, "docroot", "", T("подкаталог docroot, например public", "docroot subdirectory, for example public"))
-	add.Flags().StringVar(&req.SSL, "ssl", "auto", T("auto (Let's Encrypt автоматически) или none", "auto (Let's Encrypt, issued automatically) or none"))
+	add.Flags().StringVar(&req.SSL, "ssl", "auto", T("auto (сертификат выпускается автоматически) или none", "auto (a certificate is issued automatically) or none"))
 	add.Flags().StringVar(&req.IP, "ip", "", T("IP-адрес (по умолчанию первый адрес сервера)", "IP address (the server's first address by default)"))
 	add.Flags().StringVar(&req.IPv6, "ipv6", "", T("IPv6-адрес сервера, на котором сайт тоже слушает (по умолчанию первый глобальный IPv6 сервера, none — только IPv4)", "IPv6 address of the server the site also listens on (the server's first global IPv6 by default, none — IPv4 only)"))
 	add.Flags().BoolVar(&securityHeaders, "security-headers", false, T("заголовки X-Content-Type-Options, X-Frame-Options и Referrer-Policy", "the X-Content-Type-Options, X-Frame-Options and Referrer-Policy headers"))
@@ -557,6 +557,7 @@ func siteTLSCmd() *cobra.Command {
 	c.Flags().StringVar(&req.DNS, "dns", "", T("DNS-провайдер для DNS-01 (когда порт 80 недоступен снаружи)", "DNS provider for DNS-01 (when port 80 cannot be reached from outside)"))
 	c.Flags().BoolVar(&req.Staging, "staging", false, T("staging-директория Let's Encrypt (тестовый сертификат)", "use the Let's Encrypt staging directory (a test certificate)"))
 	c.Flags().StringVar(&req.Email, "email", "", T("e-mail аккаунта ACME (запоминается)", "ACME account e-mail (remembered)"))
+	c.Flags().StringVar(&req.CA, "ca", "", caUsage())
 	return c
 }
 

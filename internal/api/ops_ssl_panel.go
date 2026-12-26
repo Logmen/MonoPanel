@@ -182,7 +182,7 @@ func (s *Server) registerPanelTLS() {
 			return nil, s.noPanelHostname()
 		}
 		c, jobID, err := s.issueCertificate(ctx, principalFrom(ctx), apitypes.IssueCertificateRequest{
-			Names: []string{host}, Email: in.Body.Email, Staging: in.Body.Staging, DNS: in.Body.DNS, KeyType: in.Body.KeyType,
+			Names: []string{host}, Email: in.Body.Email, Staging: in.Body.Staging, DNS: in.Body.DNS, KeyType: in.Body.KeyType, CA: in.Body.CA,
 		})
 		if err != nil {
 			return nil, err
@@ -257,6 +257,10 @@ func (s *Server) registerPanelTLS() {
 		if err := s.siteStays(ctx, site); err != nil {
 			return nil, err
 		}
+		// A CA that is not there is refused before the site is switched.
+		if _, _, err := s.orderCA(ctx, caChoice{CA: in.Body.CA, Staging: in.Body.Staging}, nil); err != nil {
+			return nil, err
+		}
 		if site.SSL != "auto" {
 			// The certificate job re-applies auto-SSL sites it covers; a
 			// site with SSL off would stay on HTTP. The setting alone goes in
@@ -268,7 +272,7 @@ func (s *Server) registerPanelTLS() {
 			}
 		}
 		names := append([]string{site.Domain}, site.Aliases...)
-		c, jobID, err := s.issueCertificate(ctx, p, apitypes.IssueCertificateRequest{Names: names, Email: in.Body.Email, Staging: in.Body.Staging, DNS: in.Body.DNS})
+		c, jobID, err := s.issueCertificate(ctx, p, apitypes.IssueCertificateRequest{Names: names, Email: in.Body.Email, Staging: in.Body.Staging, DNS: in.Body.DNS, CA: in.Body.CA})
 		if err != nil {
 			return nil, err
 		}

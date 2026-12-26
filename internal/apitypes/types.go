@@ -198,6 +198,48 @@ type IssueCertificateRequest struct {
 	KeyType   string   `json:"key_type,omitempty" enum:"ec384,rsa3072,rsa4096,ec256,rsa2048" default:"ec384" doc:"Key of the certificate: ECDSA P-384 (default), RSA-3072 or RSA-4096 — the minimum is ECDSA P-384 / RSA-3072. ec256 and rsa2048 are accepted for older integrations and ordered as ec384 and rsa3072"`
 	AutoRenew *bool    `json:"auto_renew,omitempty"`
 	DNS       string   `json:"dns,omitempty" doc:"DNS provider name for DNS-01 (required for wildcards)"`
+	CA        string   `json:"ca,omitempty" doc:"Certificate authority: letsencrypt, letsencrypt-staging or the name of one added with its keys (GET /ssl/authorities). Empty: the one this certificate is renewed at already, else the default. Not together with staging or directory"`
+}
+
+// Authority is a certificate authority that takes orders with the keys of a
+// subscription (ACME external account binding), as Sectigo does. The key is
+// stored encrypted and never returned.
+type Authority struct {
+	store.Authority
+	Default      bool     `json:"default" doc:"New certificates are ordered here"`
+	Certificates []string `json:"certificates" doc:"Certificates ordered here and renewed here"`
+}
+
+// Authorities lists the certificate authorities added with their keys, and
+// says where new certificates are ordered.
+type Authorities struct {
+	Default     string      `json:"default" doc:"CA of new certificates: letsencrypt or the name of an authority"`
+	Authorities []Authority `json:"authorities"`
+}
+
+// AuthorityRequest adds a certificate authority: its ACME directory and the
+// keys of the subscription, which the panel proves by making its account at
+// the CA before it stores anything.
+type AuthorityRequest struct {
+	Name         string `json:"name" pattern:"^[a-z0-9][a-z0-9_-]{0,31}$" doc:"Name in the panel, e.g. sectigo"`
+	DirectoryURL string `json:"directory_url,omitempty" format:"uri" doc:"ACME directory (Server URL); https://acme.sectigo.com/v2/DV when empty"`
+	EABKeyID     string `json:"eab_kid" maxLength:"512" doc:"EAB key id (EAB MAC ID)"`
+	EABKey       string `json:"eab_hmac_key" maxLength:"4096" doc:"EAB key (EAB MAC key), base64; stored encrypted, never returned"`
+	Email        string `json:"email,omitempty" format:"email" doc:"ACME account contact; remembered for later orders"`
+	Default      bool   `json:"default,omitempty" doc:"Order new certificates here"`
+}
+
+// AuthorityKeysRequest puts other keys in the place of an authority's: the
+// panel makes a new account with them.
+type AuthorityKeysRequest struct {
+	EABKeyID string `json:"eab_kid" maxLength:"512" doc:"EAB key id (EAB MAC ID)"`
+	EABKey   string `json:"eab_hmac_key" maxLength:"4096" doc:"EAB key (EAB MAC key), base64; stored encrypted, never returned"`
+	Email    string `json:"email,omitempty" format:"email" doc:"ACME account contact; remembered for later orders"`
+}
+
+// AuthorityDefaultRequest chooses where new certificates are ordered.
+type AuthorityDefaultRequest struct {
+	Default string `json:"default" doc:"letsencrypt or the name of an authority"`
 }
 
 // DNSProviderRequest registers DNS API credentials for DNS-01.
@@ -238,6 +280,7 @@ type PanelTLSIssueRequest struct {
 	Staging bool   `json:"staging,omitempty" doc:"Let's Encrypt staging directory (untrusted test certificate)"`
 	DNS     string `json:"dns,omitempty" doc:"DNS provider name for DNS-01; without it HTTP-01 via the nginx webroot"`
 	KeyType string `json:"key_type,omitempty" enum:"ec384,rsa3072,rsa4096,ec256,rsa2048" default:"ec384" doc:"Key of the certificate: ECDSA P-384 (default), RSA-3072 or RSA-4096; ec256 and rsa2048 are ordered as ec384 and rsa3072"`
+	CA      string `json:"ca,omitempty" doc:"Certificate authority: letsencrypt, letsencrypt-staging or the name of one added with its keys. Empty: the one the certificate is renewed at already, else the default. Not together with staging"`
 }
 
 // TLSPolicy is the server-wide key exchange and certificate policy (GET
@@ -311,6 +354,7 @@ type SiteTLSIssueRequest struct {
 	Staging bool   `json:"staging,omitempty" doc:"Let's Encrypt staging directory (untrusted test certificate)"`
 	DNS     string `json:"dns,omitempty" doc:"DNS provider name for DNS-01; without it HTTP-01 via the nginx webroot"`
 	Email   string `json:"email,omitempty" format:"email"`
+	CA      string `json:"ca,omitempty" doc:"Certificate authority: letsencrypt, letsencrypt-staging or the name of one added with its keys. Empty: the one the certificate is renewed at already, else the default. Not together with staging"`
 }
 
 // PHPInstallRequest installs a PHP branch.
@@ -1276,6 +1320,12 @@ type MigrationCert struct {
 	Kind      string     `json:"kind"`
 	AutoRenew bool       `json:"auto_renew"`
 	NotAfter  *time.Time `json:"not_after,omitempty"`
+	// CA and DirectoryURL say where the source renews one it orders with
+	// the keys of a subscription: the authority's name there and its ACME
+	// directory. The keys are the server's, they do not travel. Empty for
+	// any other certificate.
+	CA           string `json:"ca,omitempty"`
+	DirectoryURL string `json:"directory_url,omitempty"`
 	// Files says the source can hand the PEM over; the plan carries no
 	// secrets, so Cert/Key are empty there even when the files exist.
 	Files bool   `json:"files"`

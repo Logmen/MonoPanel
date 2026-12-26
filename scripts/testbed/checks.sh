@@ -110,6 +110,20 @@
 #                 host's curl speaks it (else it says so), the doctor's http3
 #                 line is ok; the site removed, nginx lets udp/443 go and the
 #                 SELinux label stays
+#   authorities   a test CA on this host (scripts/testbed/fakeca) that takes
+#                 orders with the keys of a subscription and for its names
+#                 only, as Sectigo's does; the API trusts it for the length of
+#                 the checks through a drop-in of its unit, the names are in
+#                 /etc/hosts: nothing is asked of a real CA. A wrong key is
+#                 refused and leaves no authority; the right one goes in, on
+#                 stdin, and is in no answer of the API, no log and no table;
+#                 a site's certificate comes from it (nginx serves the chain
+#                 to a client that knows the CA's root alone) and is renewed
+#                 there; a name the subscription lacks is refused in words
+#                 that say so, and issued once it is added; Let's Encrypt
+#                 stays the default until the authority is made it, and then a
+#                 new name goes there; the authority stays while certificates
+#                 renew at it and goes after them, its account's files with it
 #   selinux       EL: no AVC denial since boot in the audit log (ausearch
 #                 --input-logs); after an upgrade from a release whose own
 #                 unit mounted the shares (0.8.19) the one upgrade-seed.sh
@@ -122,7 +136,9 @@
 # what they put in their homes: the swapped folder's target, the FIFO and the
 # set-uid file), the tmpfs mounts tbck-tmpfs, the backup targets tbck and
 # tbckmix with /var/backups/tbck, the snapshots restored aside, the HTTP/3
-# site's certificate, composer when the checks installed it. Leftovers of a run that was cut short go first.
+# site's certificate, the test CA with its drop-in, its lines of /etc/hosts and
+# its certificates, composer when the checks installed it. Leftovers of a run
+# that was cut short go first.
 # What upgrade-seed.sh made (tbup*) stays; a firewall rule and an API token
 # the carried checks add go again at once. The passwords of the accounts and
 # repositories are random, go to mp on stdin and are printed nowhere; the
@@ -178,6 +194,8 @@ docGA=$www/$SH/data/www/$GA
 docAA=$www/$A/data/www/$AA
 docBA=$www/$B/data/www/$BA
 H3=h3.$A.$vm.test  # A's site with HTTP/3; its certificate is imported under the same name
+CA=ca.$A.$vm.test  # the test CA's own name; it issues for caa.…, cab.… and cac.…
+CASITE=caa.$A.$vm.test CALATER=cab.$A.$vm.test CADEF=cac.$A.$vm.test
 probe='<?php echo "tbck-ok uid=", function_exists("posix_getuid") ? posix_getuid() : "?", " ", isset($_SERVER["HTTP_X_MONOPANEL_BACKEND"]) ? "LEAK" : "nosecret", " ", isset($_SERVER["SCRIPT_URI"]) ? "uri" : "nouri", "\n";'
 victim=$www/$SH/data/tbck-victim # another account's directory A points its folder at
 nodes=$www/$A/data/tbck-nodes    # a FIFO and a set-uid file of A's, for the restores
@@ -409,6 +427,33 @@ leftovers() {
 	[ -n "$(tbck_tmpfs)" ] && return 0
 	[ -n "$(mp backup target list --json </dev/null 2>/dev/null | pj '[t["name"] for t in d if t["name"] in ("tbck", "tbckmix")]')" ]
 }
+# ca_cleanup: the test CA, what trusts it and what it issued
+ca_dropin=/run/systemd/system/monopanel-api.service.d/tbck-ca.conf
+ca_root=/usr/local/share/tbck-ca.pem
+ca_bin=/usr/local/bin/tbck-fakeca # from /root systemd starts nothing on EL (SELinux)
+# The panel asks these for a name before it orders, as the CA would see it, and
+# this host's own resolver, which reads /etc/hosts, only when they do not answer:
+# for the length of the checks they are out of reach.
+ca_dns="1.1.1.1 8.8.8.8"
+ca_cleanup() {
+	local s
+	for s in "$CASITE" "$CALATER" "$CADEF"; do
+		if mp site show "$s" </dev/null >/dev/null 2>&1; then mp site rm "$s" --purge </dev/null >/dev/null 2>&1; fi
+		if mp ssl show "$s" </dev/null >/dev/null 2>&1; then mp ssl rm "$s" </dev/null >/dev/null 2>&1; fi
+	done
+	if mp ssl ca list </dev/null 2>/dev/null | grep -q '^tbck '; then mp ssl ca rm tbck </dev/null >/dev/null 2>&1 || info "cleanup: mp ssl ca rm tbck failed"; fi
+	systemctl stop tbck-fakeca.service 2>/dev/null
+	if grep -q '# tbck-ca$' /etc/hosts; then sed -i '/# tbck-ca$/d' /etc/hosts; fi
+	rm -f "$ca_root" "$ca_bin"
+	for s in $ca_dns; do ip route del unreachable "$s/32" 2>/dev/null; done
+	if [ -e "$ca_dropin" ]; then
+		rm -f "$ca_dropin"
+		rmdir "${ca_dropin%/*}" 2>/dev/null
+		systemctl daemon-reload
+		systemctl restart monopanel-api.service
+		settle || info "cleanup: the API is not idle again after its restart"
+	fi
+}
 cleanup_objects() {
 	local u t d
 	# a tmpfs inside a shared folder, and a process of the guest's in it,
@@ -427,6 +472,7 @@ cleanup_objects() {
 	done
 	# the HTTP/3 site's certificate, an administrator's: it outlives the site
 	if mp ssl show "$H3" </dev/null >/dev/null 2>&1; then mp ssl rm "$H3" </dev/null >/dev/null 2>&1; fi
+	ca_cleanup
 	rm -rf /var/backups/tbck
 	for d in "${restored[@]}"; do
 		case "$d" in "$restore_root"/?*) rm -rf "$d" ;; esac
@@ -3013,6 +3059,116 @@ http3_section() {
 	mp ssl rm "$H3" </dev/null >/dev/null 2>&1 || info "cleanup: mp ssl rm $H3 failed"
 }
 
+# ----------------------------------------------------------- authorities ----
+ca_answers() { curl -s -m 5 --cacert "$ca_root" "https://$CA:14443/directory" 2>/dev/null | grep -q newOrder; }
+# issued_by_tbck <site>: nginx serves it a chain that ends at the test CA's root
+issued_by_tbck() { curl -s -m 20 -o /dev/null -w '%{ssl_verify_result}' --cacert "$ca_root" --resolve "$1:443:$ip" "https://$1/" 2>/dev/null | grep -qx 0; }
+serial_of() { mp --json ssl show "$1" </dev/null 2>/dev/null | pj 'd.get("serial", "")'; }
+ca_section() {
+	section "certificate authorities"
+	local key bad names=$tmp/ca-names r s1 s2 acc
+	if [ "$objects" != 1 ]; then
+		skip "certificate authorities: the accounts of the checks are missing"
+		return
+	fi
+	if [ ! -x "$here/fakeca" ]; then
+		skip "certificate authorities: no $here/fakeca (testbed.sh checks builds and copies it)"
+		return
+	fi
+	key=$(head -c 48 /dev/urandom | base64 -w0 | tr '+/' '-_')
+	bad=$(head -c 48 /dev/urandom | base64 -w0 | tr '+/' '-_')
+	echo "$CASITE" >"$names"
+	printf '%s # tbck-ca\n' "127.0.0.1 $CA" "$ip $CASITE $CALATER $CADEF" >>/etc/hosts
+	for r in $ca_dns; do ip route add unreachable "$r/32" 2>/dev/null; done
+	install -m 0755 "$here/fakeca" "$ca_bin"
+	if ! systemd-run -q --unit tbck-fakeca --collect "$ca_bin" -listen 127.0.0.1:14443 -name "$CA" -root "$ca_root" -kid tbck-kid -key "$key" -names "$names" >"$tmp/out" 2>&1 || ! wait_until 20 ca_answers; then
+		fail "the test CA does not answer: $(last "$tmp/out" 2) $(journalctl -u tbck-fakeca -n 2 -o cat --no-pager 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
+		return
+	fi
+	mkdir -p "${ca_dropin%/*}"
+	printf '[Service]\nEnvironment=LEGO_CA_CERTIFICATES=%s\n' "$ca_root" >"$ca_dropin"
+	chmod 0644 "$ca_dropin" "$ca_root"
+	systemctl daemon-reload
+	systemctl restart monopanel-api.service
+	if ! settle; then
+		fail "certificate authorities: the API is not idle after its restart"
+		return
+	fi
+	if printf '%s\n' "$bad" | mp ssl ca add tbck --directory "https://$CA:14443/directory" --eab-kid tbck-kid --eab-hmac-key-stdin >"$tmp/out" 2>&1; then
+		fail "mp ssl ca add took a wrong EAB MAC key"
+		mp ssl ca rm tbck </dev/null >/dev/null 2>&1
+	elif grep -q 'does not take these keys' "$tmp/out" && ! mp ssl ca list </dev/null 2>/dev/null | grep -q '^tbck '; then
+		pass "a wrong EAB MAC key is refused and leaves no authority"
+	else
+		fail "mp ssl ca add with a wrong key: $(last "$tmp/out" 2)"
+	fi
+	if printf '%s\n' "$key" | mp ssl ca add tbck --directory "https://$CA:14443/directory" --eab-kid tbck-kid --eab-hmac-key-stdin >"$tmp/out" 2>&1; then
+		pass "mp ssl ca add registered with the subscription's keys"
+	else
+		fail "mp ssl ca add: $(last "$tmp/out" 2)"
+		return
+	fi
+	if timeout 600 mp site add "$CASITE" --user "$A" --ssl none </dev/null >"$tmp/out" 2>&1 && timeout 600 mp site tls "$CASITE" --ca tbck </dev/null >"$tmp/out" 2>&1; then
+		if wait_until 30 issued_by_tbck "$CASITE"; then
+			pass "$CASITE: the certificate comes from the authority, nginx serves its chain"
+		else
+			fail "$CASITE: nginx does not serve the authority's certificate: $(mp ssl list </dev/null 2>/dev/null | grep -F "$CASITE" | tr -s ' ' | cut -c1-200)"
+		fi
+	else
+		fail "$CASITE: the order from the authority: $(last "$tmp/out" 3)"
+	fi
+	s1=$(serial_of "$CASITE")
+	if timeout 600 mp ssl renew "$CASITE" </dev/null >"$tmp/out" 2>&1 && s2=$(serial_of "$CASITE") && [ -n "$s1" ] && [ -n "$s2" ] && [ "$s1" != "$s2" ] &&
+		[ "$(mp --json ssl show "$CASITE" </dev/null 2>/dev/null | pj 'd.get("ca", "")')" = tbck ]; then
+		pass "a renewal goes to the authority again (serial $s1, then $s2)"
+	else
+		fail "the renewal of $CASITE at the authority: serial '$s1', then '${s2:-}': $(last "$tmp/out" 2)"
+	fi
+	if timeout 600 mp ssl issue "$CALATER" --ca tbck </dev/null >"$tmp/out" 2>&1; then
+		fail "the authority issued for $CALATER, which its subscription lacks"
+	elif mp --json ssl show "$CALATER" </dev/null 2>/dev/null | pj 'd.get("last_error", "")' | grep -q 'issues for the names of its subscription only'; then
+		pass "a name the subscription lacks is refused in words that say so"
+	else
+		fail "the refusal of $CALATER: $(mp --json ssl show "$CALATER" </dev/null 2>/dev/null | pj 'd.get("last_error", "")' | cut -c1-250)"
+	fi
+	echo "$CALATER" >>"$names"
+	if timeout 600 mp ssl issue "$CALATER" </dev/null >"$tmp/out" 2>&1 && [ "$(mp --json ssl show "$CALATER" </dev/null 2>/dev/null | pj 'd["status"] + " " + d.get("ca", "")')" = "valid tbck" ]; then
+		pass "added to the subscription, the name is issued, at the same authority without naming it"
+	else
+		fail "$CALATER after it was added to the subscription: $(last "$tmp/out" 3)"
+	fi
+	if [ "$(mp --json ssl ca list </dev/null 2>/dev/null | pj 'd["default"]')" = letsencrypt ]; then pass "Let's Encrypt stays the default"; else fail "the default authority: $(mp --json ssl ca list </dev/null 2>&1 | cut -c1-200)"; fi
+	echo "$CADEF" >>"$names"
+	if mp ssl ca default tbck </dev/null >"$tmp/out" 2>&1 && timeout 600 mp ssl issue "$CADEF" </dev/null >"$tmp/out" 2>&1 && [ "$(mp --json ssl show "$CADEF" </dev/null 2>/dev/null | pj 'd["status"] + " " + d.get("ca", "")')" = "valid tbck" ]; then
+		pass "made the default, it gets the order of a new name that names no authority"
+	else
+		fail "$CADEF with the authority as the default: $(last "$tmp/out" 3)"
+	fi
+	mp ssl ca default letsencrypt </dev/null >"$tmp/out" 2>&1 || fail "mp ssl ca default letsencrypt: $(last "$tmp/out" 2)"
+	if mp --json ssl ca list </dev/null 2>/dev/null | grep -qF -e "$key" || journalctl -u monopanel-api -u monopanel-agent --since -20min -o cat --no-pager 2>/dev/null | grep -qF -e "$key" || mp --json audit -n 500 </dev/null 2>/dev/null | grep -qF -e "$key"; then
+		fail "the EAB MAC key shows in the API's answer, the journal or the audit log"
+	else
+		pass "the EAB MAC key is in no answer of the API, not in the journal, not in the audit log"
+	fi
+	acc=$(find "$datadir/acme/accounts" -maxdepth 2 -type d -name 'eab-*' 2>/dev/null | wc -l)
+	if mp ssl ca rm tbck </dev/null >"$tmp/out" 2>&1; then
+		fail "the authority was removed while certificates renew at it"
+	elif grep -q "$CASITE" "$tmp/out"; then
+		pass "the authority is not removed while certificates renew at it, and they are named"
+	else
+		fail "mp ssl ca rm with certificates: $(last "$tmp/out" 2)"
+	fi
+	timeout 600 mp site rm "$CASITE" --purge </dev/null >"$tmp/out" 2>&1 || info "mp site rm $CASITE: $(last "$tmp/out" 2)"
+	mp ssl rm "$CASITE" </dev/null >/dev/null 2>&1
+	mp ssl rm "$CALATER" </dev/null >/dev/null 2>&1
+	mp ssl rm "$CADEF" </dev/null >/dev/null 2>&1
+	if mp ssl ca rm tbck </dev/null >"$tmp/out" 2>&1 && [ "$(find "$datadir/acme/accounts" -maxdepth 2 -type d -name 'eab-*' 2>/dev/null | wc -l)" = $((acc - 1)) ]; then
+		pass "without certificates it goes, and the files of its account with it"
+	else
+		fail "mp ssl ca rm: $(last "$tmp/out" 2); accounts left: $(find "$datadir/acme/accounts" -maxdepth 2 -type d -name 'eab-*' 2>/dev/null | wc -l), were $acc"
+	fi
+}
+
 # --------------------------------------------------------------- selinux ----
 # avc_expected <AVC record>: why the denial is one the run means to happen,
 # and true; false when it is not. With a mail server: postfix's local(8)
@@ -3125,6 +3281,7 @@ nodes_section
 pkgfiles_section
 mailpolicy_section
 http3_section
+ca_section
 section "cleanup"
 cleanup
 info "the accounts, sites, shares, targets and restored snapshots of the checks are gone$([ "$composer_ours" = 1 ] && echo ', and composer')"

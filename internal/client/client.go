@@ -908,6 +908,36 @@ func (c *Client) DNSProviderDelete(ctx context.Context, name string) error {
 	return c.do(ctx, http.MethodDelete, "/dns-providers/"+name, nil, nil)
 }
 
+// Authorities lists the certificate authorities added with their keys and
+// names the CA of new certificates.
+func (c *Client) Authorities(ctx context.Context) (*apitypes.Authorities, error) {
+	var out apitypes.Authorities
+	return &out, c.do(ctx, http.MethodGet, "/ssl/authorities", nil, &out)
+}
+
+// AuthorityCreate adds a certificate authority with a subscription's keys.
+func (c *Client) AuthorityCreate(ctx context.Context, req apitypes.AuthorityRequest) (*apitypes.Authority, error) {
+	var out apitypes.Authority
+	return &out, c.do(ctx, http.MethodPost, "/ssl/authorities", req, &out)
+}
+
+// AuthorityKeys replaces the keys of a certificate authority.
+func (c *Client) AuthorityKeys(ctx context.Context, name string, req apitypes.AuthorityKeysRequest) (*apitypes.Authority, error) {
+	var out apitypes.Authority
+	return &out, c.do(ctx, http.MethodPut, "/ssl/authorities/"+url.PathEscape(name), req, &out)
+}
+
+// AuthorityDefault chooses where new certificates are ordered.
+func (c *Client) AuthorityDefault(ctx context.Context, name string) (*apitypes.AuthorityDefaultRequest, error) {
+	var out apitypes.AuthorityDefaultRequest
+	return &out, c.do(ctx, http.MethodPut, "/ssl/authorities", apitypes.AuthorityDefaultRequest{Default: name}, &out)
+}
+
+// AuthorityDelete removes a certificate authority nothing is ordered from.
+func (c *Client) AuthorityDelete(ctx context.Context, name string) error {
+	return c.do(ctx, http.MethodDelete, "/ssl/authorities/"+url.PathEscape(name), nil, nil)
+}
+
 // ImportCertificate installs an existing certificate.
 func (c *Client) ImportCertificate(ctx context.Context, req apitypes.ImportCertificateRequest) (*store.Certificate, error) {
 	var out store.Certificate
