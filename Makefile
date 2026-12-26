@@ -19,7 +19,7 @@ DEV_SSH  ?= ssh
 DEV_SCP  ?= scp
 GOLANGCI_VERSION ?= v2.13.2
 
-.PHONY: build build-arm64 demo test test-race test-short cover cover-html lint vet fmt fmt-check check web web-check web-stub e2e deb rpm packages arch-artifacts sign release keygen deploy-dev clean help testbed-up testbed-reset testbed-down testbed-status testbed-deploy testbed-e2e testbed-checks testbed-matrix testbed-upgrade testbed-migrate testbed-dns testbed-cms testbed-sources testbed-full shots-vm
+.PHONY: build build-arm64 demo test test-race test-short cover cover-html lint vet fmt fmt-check check web web-check web-stub e2e deb rpm packages arch-artifacts sign release keygen deploy-dev clean help testbed-up testbed-reset testbed-start testbed-stop testbed-down testbed-purge testbed-status testbed-deploy testbed-e2e testbed-checks testbed-matrix testbed-upgrade testbed-migrate testbed-dns testbed-cms testbed-sources testbed-full shots-vm
 
 help: ## Show the available targets
 	@grep -hE '^[a-z0-9-]+:.*##' $(MAKEFILE_LIST) | sort | awk 'BEGIN{FS=":.*## "} {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -82,14 +82,15 @@ web: ## Build the web UI into web/build
 
 # End-to-end against a real panel: creates a user, a site with a preset and a
 # database, checks that nginx and PHP actually answer, then removes them again.
-# With HOST=<ssh alias> a token is minted over ssh and revoked afterwards;
+# With HOST=<ssh alias> a token is minted over ssh and revoked afterwards, and
+# the panel says its URL unless E2E_URL= gives another way to it;
 # otherwise MONOPANEL_URL plus a token or login/password come from the caller.
 e2e: web-stub ## Run end-to-end tests against a live panel (HOST=<ssh alias>, or MONOPANEL_* in the environment)
 ifdef HOST
 	@set -e; \
 	token=$$(ssh $(HOST) 'mp token create --name e2e --json' | $(GO) run ./scripts/jsonfield token); \
 	id=$$(ssh $(HOST) 'mp token list --json' | $(GO) run ./scripts/jsonfield last-id); \
-	url=$$(ssh $(HOST) 'mp config show --json' | $(GO) run ./scripts/jsonfield panel-url); \
+	url=$(or $(E2E_URL),$$(ssh $(HOST) 'mp config show --json' | $(GO) run ./scripts/jsonfield panel-url)); \
 	echo "e2e against $$url (token #$$id)"; \
 	MONOPANEL_URL=$$url MONOPANEL_TOKEN=$$token $(GO) test -tags e2e -count=1 -v ./e2e/ ; status=$$?; \
 	ssh $(HOST) "mp token revoke $$id" >/dev/null 2>&1 || true; \
@@ -146,21 +147,34 @@ clean:
 # Testbed: one VM per supported distribution on a Proxmox host, built from the
 # official cloud images (scripts/testbed/). The host and the network live in
 # the git-ignored .dev/testbed.env. VM=<name> picks a distribution, e.g.
-# debian13, ubuntu2404, alma10; without it every VM is meant.
+# debian13, ubuntu2404, alma10; without it every VM is meant. LOCAL=1 is the
+# same testbed in KVM on this computer, for a release made while the Proxmox
+# host is out of reach (scripts/testbed/env.sh): make testbed-full LOCAL=1.
+export TB_LOCAL := $(or $(LOCAL),$(TB_LOCAL))
+
 testbed-up: ## Create the missing testbed VMs and boot them (VM=<name> for one)
 	scripts/testbed/testbed.sh up $(VM)
 
 testbed-reset: ## Roll the testbed VMs back to the clean snapshot
 	scripts/testbed/testbed.sh reset $(VM)
 
+testbed-start: ## Boot VM=<name> of the testbed on this computer (LOCAL=1), where a VM is off when nothing works on it
+	scripts/testbed/testbed.sh start $(VM)
+
+testbed-stop: ## Shut down the VMs of the testbed on this computer (LOCAL=1): all that run, or VM=<name>
+	scripts/testbed/testbed.sh stop $(VM)
+
 testbed-down: ## Destroy the testbed VMs
 	scripts/testbed/testbed.sh down $(VM)
+
+testbed-purge: ## Take the testbed off this computer (LOCAL=1): the VMs, their images, the packages kept for them
+	scripts/testbed/testbed.sh purge
 
 testbed-sources: ## BitrixVM / FASTPANEL sources for the migration: ARGS="install|seed|migrate ..."
 	scripts/testbed/testbed.sh sources $(ARGS)
 
-testbed-full: ## The whole testbed for a release: upgrade, matrix with checks, migrations, CMS, foreign sources, doctor (STAGES="matrix cms" for a part)
-	scripts/testbed/full-run.sh $(STAGES)
+testbed-full: ## The whole testbed for a release: upgrade, matrix with checks, migrations, CMS, foreign sources, doctor (STAGES="matrix cms" for a part, VM="debian13 alma9" for some of the VMs)
+	TB_VMS="$(VM)" scripts/testbed/full-run.sh $(STAGES)
 
 shots-vm: ## The local KVM machine for screenshots (scripts/screenshots/kvm.sh): ARGS="up|seed|reset|browser|status|down"
 	scripts/screenshots/kvm.sh $(ARGS)

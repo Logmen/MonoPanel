@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Local side of the MonoPanel testbed: drives scripts/testbed/pve.sh on the
 # Proxmox host over ssh, keeps ssh aliases for the VMs, deploys the panel to
-# them and runs the end-to-end tests. Settings come from .dev/testbed.env
-# (git-ignored):
+# them and runs the end-to-end tests. With TB_LOCAL=1 (make testbed-… LOCAL=1)
+# the same machines run in KVM on this computer instead (kvm.sh), for a
+# release made while the Proxmox host is out of reach; env.sh has the
+# settings of that one. Those of the Proxmox testbed come from
+# .dev/testbed.env (git-ignored):
 #
 #   PVE_HOST=root@pve.example.com     # ssh destination of the Proxmox host
 #   TB_PREFIX=192.0.2                 # LAN of the VMs, first three octets
@@ -13,9 +16,11 @@
 #   TB_DNS_LABEL=tb                   # VM n is <name>.tb.example.com (+ wildcard)
 #   TB_CF_TOKEN=…                     # Cloudflare API token, Zone:DNS:Edit on the zone
 #
-#   testbed.sh up|reset|down [name...]   VMs on the Proxmox host
+#   testbed.sh up|reset|down [name...]   the VMs: create, back to clean, destroy
+#   testbed.sh start|stop [name...]      only with TB_LOCAL=1, where a VM is off when nothing works on it
+#   testbed.sh purge                     only with TB_LOCAL=1: the VMs, their images and kept packages, all of it
 #   testbed.sh status | names            what exists
-#   testbed.sh ssh-config                write ~/.ssh/config.d/monopanel-testbed
+#   testbed.sh ssh-config                write ~/.ssh/config.d/monopanel-testbed (-local with TB_LOCAL=1)
 #   testbed.sh deploy <name> [--binary]  package (default) or binary + bootstrap
 #   testbed.sh e2e <name>                make e2e against the VM
 #   testbed.sh checks <name>             the hardening checks on the VM (scripts/testbed/checks.sh)
@@ -30,18 +35,15 @@ set -euo pipefail
 export PATH="$HOME/go/bin:$HOME/.local/go/bin:$HOME/.local/node/bin:$PATH"
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-env_file="$root/.dev/testbed.env"
-[ -f "$env_file" ] || { echo "testbed.sh: create $env_file first (see the header of this script)" >&2; exit 2; }
-# shellcheck disable=SC1090
-. "$env_file"
-: "${PVE_HOST:?PVE_HOST in $env_file}"
-: "${TB_PREFIX:?TB_PREFIX in $env_file}"
+# shellcheck source=env.sh
+. "$root/scripts/testbed/env.sh"
 : "${TB_SSH_KEY_FILE:=$HOME/.ssh/id_ed25519}"
 TB_SSH_KEY_FILE=${TB_SSH_KEY_FILE/#\~/$HOME}
 [ -f "$TB_SSH_KEY_FILE.pub" ] || { echo "testbed.sh: $TB_SSH_KEY_FILE.pub not found" >&2; exit 2; }
 
-ssh_cfg="$HOME/.ssh/config.d/monopanel-testbed"
-logs="$root/.dev/testbed/logs"
+ssh_name=monopanel-testbed${TB_LOCAL:+-local} # the ssh config and the known hosts of this testbed
+ssh_cfg="$HOME/.ssh/config.d/$ssh_name"
+logs="$TB_DIR/logs"
 mkdir -p "$logs"
 self="$root/scripts/testbed/testbed.sh"
 
@@ -81,7 +83,7 @@ vm_family() { ssh "$1" '. /etc/os-release; case " $ID $ID_LIKE " in *debian*|*ub
 
 # vm_addr <name>: the panel's address, its name in the zone when there is one
 vm_addr() {
-	if [ -n "${TB_ZONE:-}" ]; then echo "$1.${TB_DNS_LABEL:-tb}.$TB_ZONE"; else ssh "mp-$1" 'hostname -I | cut -d" " -f1'; fi
+	if [ -n "${TB_ZONE:-}" ]; then echo "$1.${TB_DNS_LABEL:-tb}.$TB_ZONE"; else ssh "$TB_HOST_PREFIX$1" 'hostname -I | cut -d" " -f1'; fi
 }
 
 # extras <family>: what a deploy installs besides nginx, PHP and the
@@ -104,15 +106,31 @@ dist_package() {
 	esac
 }
 
-# remote <args...>: run pve.sh on the Proxmox host with our settings.
-remote() {
-	local vars="" v
+# backend <args...>: the VMs themselves: kvm.sh on this computer, or pve.sh,
+# behind machines.sh, on the Proxmox host, with our settings.
+backend() {
+	local vars="" v key
+	key=$(cut -d' ' -f1,2 "$TB_SSH_KEY_FILE.pub")
+	if [ "$TB_BACKEND" = kvm ]; then
+		(
+			TB_SSH_KEY=$key
+			# shellcheck disable=SC2046 # variable names
+			export TB_SSH_KEY TB_HOST_PREFIX TB_URI TB_NET TB_PREFIX TB_GATEWAY TB_DNS TB_IP_BASE TB_CORES TB_MEMORY TB_DISK \
+				TB_POOL TB_POOL_DIR TB_ZONE TB_DNS_LABEL $(compgen -v TB_IMAGE_URL_ || true)
+			exec bash "$root/scripts/testbed/kvm.sh" "$@"
+		)
+		return
+	fi
 	for v in TB_PREFIX TB_GATEWAY TB_DNS TB_IP_BASE TB_VMID_BASE TB_BRIDGE TB_STORAGE TB_CORES TB_MEMORY TB_DISK TB_CIDR $(compgen -v TB_IMAGE_URL_ || true); do
 		[ -n "${!v:-}" ] && vars+="$v=$(printf %q "${!v}") "
 	done
-	vars+="TB_SSH_KEY=$(printf %q "$(cut -d' ' -f1,2 "$TB_SSH_KEY_FILE.pub")")"
+	vars+="TB_SSH_KEY=$(printf %q "$key")"
 	# shellcheck disable=SC2029
-	ssh "$PVE_HOST" "$vars bash -s -- $(printf '%q ' "$@")" <"$root/scripts/testbed/pve.sh"
+	cat "$root/scripts/testbed/machines.sh" "$root/scripts/testbed/pve.sh" | ssh "$PVE_HOST" "$vars bash -s -- $(printf '%q ' "$@")" || {
+		v=$?
+		[ "$v" != 255 ] || echo "testbed.sh: the Proxmox host does not answer over ssh; the same testbed on this computer is LOCAL=1" >&2
+		return "$v"
+	}
 }
 
 # wait_cloud_init blocks until a VM accepts root over ssh and cloud-init
@@ -121,15 +139,15 @@ remote() {
 wait_cloud_init() {
 	local name=$1 code
 	for _ in $(seq 1 120); do
-		if ssh -o BatchMode=yes -o ConnectTimeout=5 "mp-$name" true >/dev/null 2>&1; then
-			ssh -o BatchMode=yes "mp-$name" 'cloud-init status --wait >/dev/null 2>&1; echo $?' 2>/dev/null | grep -qE '^[02]$' && { log "mp-$name: cloud-init done"; return; }
-			code=$(ssh -o BatchMode=yes "mp-$name" 'cloud-init status 2>&1 | head -1')
-			echo "mp-$name: cloud-init: $code" >&2
+		if ssh -o BatchMode=yes -o ConnectTimeout=5 "$TB_HOST_PREFIX$name" true >/dev/null 2>&1; then
+			ssh -o BatchMode=yes "$TB_HOST_PREFIX$name" 'cloud-init status --wait >/dev/null 2>&1; echo $?' 2>/dev/null | grep -qE '^[02]$' && { log "$TB_HOST_PREFIX$name: cloud-init done"; return; }
+			code=$(ssh -o BatchMode=yes "$TB_HOST_PREFIX$name" 'cloud-init status 2>&1 | head -1')
+			echo "$TB_HOST_PREFIX$name: cloud-init: $code" >&2
 			return 1
 		fi
 		sleep 5
 	done
-	echo "mp-$name: no ssh in 10 minutes" >&2
+	echo "$TB_HOST_PREFIX$name: no ssh in 10 minutes" >&2
 	return 1
 }
 
@@ -138,11 +156,40 @@ wait_cloud_init() {
 wait_ssh() {
 	local name=$1
 	for _ in $(seq 1 60); do
-		ssh -o BatchMode=yes -o ConnectTimeout=5 "mp-$name" true >/dev/null 2>&1 && return
+		ssh -o BatchMode=yes -o ConnectTimeout=5 "$TB_HOST_PREFIX$name" true >/dev/null 2>&1 && return
 		sleep 5
 	done
-	echo "mp-$name: no ssh in 5 minutes" >&2
+	echo "$TB_HOST_PREFIX$name: no ssh in 5 minutes" >&2
 	return 1
+}
+
+# The packages apt or dnf downloaded on a VM of this computer are kept when it
+# is shut down, and put back into its own cache after a reset. A deploy takes
+# some 200 MB of them and a release two deploys on every VM, while a laptop may
+# be on a phone's line. The VM works as it does otherwise: it fetches the
+# indexes and downloads whatever they name that it has not got.
+packages="${XDG_CACHE_HOME:-$HOME/.cache}/monopanel/testbed/packages"
+
+# keep_packages <name>: from the running VM; two months later they go
+keep_packages() {
+	local vm="$TB_HOST_PREFIX$1" dir="$packages/$1" new
+	mkdir -p "$dir"
+	new=$(LC_ALL=C comm -13 <(find "$dir" -type f -printf '%P\n' | LC_ALL=C sort) \
+		<(ssh -n -o BatchMode=yes -o ConnectTimeout=5 "$vm" 'cd /var/cache && find apt/archives/*.deb dnf/*/packages/*.rpm -type f 2>/dev/null' | LC_ALL=C sort))
+	[ -z "$new" ] || ssh "$vm" 'tar -C /var/cache -cf - -T -' <<<"$new" | tar -C "$dir" -xmf -
+	find "$dir" -type f -mtime +60 -delete
+}
+
+# put_packages <name>: once after a reset. dnf throws its packages away after
+# an install unless it is told to keep them.
+put_packages() {
+	local vm="$TB_HOST_PREFIX$1" dir="$packages/$1"
+	# shellcheck disable=SC2016 # expanded on the machine
+	ssh -n "$vm" '[ ! -e /var/cache/tb-packages ] && touch /var/cache/tb-packages || exit 1
+		conf=/etc/dnf/dnf.conf
+		[ ! -f $conf ] || grep -q "^keepcache" $conf || echo keepcache=1 >>$conf' || return 0
+	[ ! -d "$dir" ] || find "$dir" -type f -printf '%P\n' | tar -C "$dir" --owner=root --group=root -cf - -T - |
+		ssh "$vm" 'tar -C /var/cache -xf - && { ! command -v restorecon >/dev/null || restorecon -R /var/cache/dnf; }'
 }
 
 # ssh_config writes one Host stanza per VM. Rebuilt VMs get new host keys, so
@@ -151,22 +198,22 @@ ssh_config() {
 	mkdir -p "$(dirname "$ssh_cfg")"
 	{
 		echo "# MonoPanel testbed, generated by scripts/testbed/testbed.sh ssh-config"
-		remote list | while read -r name _ ip; do
+		backend list | while read -r name _ ip; do
 			cat <<STANZA
-Host mp-$name
+Host $TB_HOST_PREFIX$name
     HostName $ip
     User root
     IdentityFile $TB_SSH_KEY_FILE
     IdentitiesOnly yes
     StrictHostKeyChecking accept-new
-    UserKnownHostsFile ~/.ssh/known_hosts.monopanel-testbed
+    UserKnownHostsFile ~/.ssh/known_hosts.$ssh_name
     LogLevel ERROR
 STANZA
 		done
 	} >"$ssh_cfg"
-	if ! grep -qs "^Include ~/.ssh/config.d/monopanel-testbed" "$HOME/.ssh/config"; then
+	if ! grep -qsx "Include ~/.ssh/config.d/$ssh_name" "$HOME/.ssh/config"; then
 		# Include has to come before the first Host block to apply globally.
-		{ echo "Include ~/.ssh/config.d/monopanel-testbed"; cat "$HOME/.ssh/config" 2>/dev/null; } >"$HOME/.ssh/config.new"
+		(umask 077 && { echo "Include ~/.ssh/config.d/$ssh_name"; cat "$HOME/.ssh/config" 2>/dev/null || true; } >"$HOME/.ssh/config.new")
 		mv "$HOME/.ssh/config.new" "$HOME/.ssh/config"
 	fi
 	log "wrote $ssh_cfg"
@@ -175,7 +222,8 @@ STANZA
 # deploy <name> [--binary]: build, copy, run bootstrap.sh on the VM.
 deploy() {
 	local name=$1 how=${2:-} vm ip family pkg extra
-	vm="mp-$name"
+	vm="$TB_HOST_PREFIX$name"
+	wake "$name"
 	ip=$(ssh "$vm" 'hostname -I | cut -d" " -f1')
 	addr=$ip
 	[ -z "${TB_ZONE:-}" ] || addr="$name.${TB_DNS_LABEL:-tb}.$TB_ZONE"
@@ -211,7 +259,7 @@ deploy() {
 	# not put back: the panel would renew it ahead of time over HTTP-01, which
 	# no testbed name reaches, and the doctor would warn of it meanwhile. The
 	# VM gets a new one over DNS-01 instead (P-384), and that one is kept.
-	local certdir="$root/.dev/testbed/certs/$name" panelcert=""
+	local certdir="$TB_DIR/certs/$name" panelcert=""
 	if [ -s "$certdir/panel.crt" ] && [ -s "$certdir/panel.key" ] && openssl x509 -in "$certdir/panel.crt" -noout -checkend 2592000 >/dev/null 2>&1 && key_meets_minimum "$certdir/panel.crt"; then
 		scp -q "$certdir/panel.crt" "$vm:/tmp/panel-cert.crt" && scp -q "$certdir/panel.key" "$vm:/tmp/panel-cert.key" && panelcert=/tmp/panel-cert
 	fi
@@ -231,23 +279,28 @@ deploy() {
 }
 
 e2e() {
-	local name=$1
+	local name=$1 url=""
+	wake "$name"
 	# A run of TestOwnPasswordNeedsCurrent that was killed before its cleanup
 	# leaves its throwaway administrator e2eadm<hhmmss> behind, and with two
 	# administrators the token make e2e asks root for (mp token create, no
 	# --user) is refused. Only that name goes, on a testbed machine.
 	# shellcheck disable=SC2016 # expanded on the machine
-	ssh -n "mp-$name" 'for u in $(mp user list --json 2>/dev/null | grep -oE "\"login\": *\"e2eadm[0-9]{6}\"" | grep -oE "e2eadm[0-9]{6}"); do
+	ssh -n "$TB_HOST_PREFIX$name" 'for u in $(mp user list --json 2>/dev/null | grep -oE "\"login\": *\"e2eadm[0-9]{6}\"" | grep -oE "e2eadm[0-9]{6}"); do
 		mp user rm "$u" --purge --yes </dev/null >/dev/null 2>&1 && echo "removed $u, the administrator an interrupted e2e run left" >&2
 	done' || true
-	(cd "$root" && MONOPANEL_INSECURE=1 make -s e2e HOST="mp-$name")
+	# The panel's own URL, but on this computer by its address: a laptop is in
+	# whatever network it is in, and many routers drop public DNS answers that
+	# name a private address, which the panel's name has.
+	[ "$TB_BACKEND" != kvm ] || url="https://$(ssh -n "$TB_HOST_PREFIX$name" 'hostname -I | cut -d" " -f1'):8443"
+	(cd "$root" && MONOPANEL_INSECURE=1 make -s e2e HOST="$TB_HOST_PREFIX$name" E2E_URL="$url")
 }
 
 # checks <name>: scripts/testbed/checks.sh on the VM, with the warnings the
 # doctor may give (doctor-expected.sh); TB_CARRIED=1 also checks what
 # upgrade-seed.sh made. Its PASS/FAIL lines and TOTAL go to stdout.
 checks() {
-	local name=$1 vm="mp-$1"
+	local name=$1 vm="$TB_HOST_PREFIX$1"
 	# The checks of the upgrade stage start a second after the package: the
 	# panel's first start may just then reload sshd (on EL 9 it writes its
 	# KexAlgorithms drop-in), and sshd closes its listening socket for the
@@ -255,6 +308,7 @@ checks() {
 	# second later instead of failing the stage; an open session is not
 	# touched by a reload.
 	local o=(-o ConnectionAttempts=5)
+	wake "$name"
 	log "$vm: checks${TB_CARRIED:+ (with what the previous release made)}"
 	ssh "${o[@]}" "$vm" 'mkdir -p /root/tb-checks && chmod 700 /root/tb-checks'
 	scp -q "${o[@]}" "$root/scripts/testbed/checks.sh" "$root/scripts/testbed/doctor-expected.sh" "$vm:/root/tb-checks/"
@@ -283,17 +337,21 @@ step_of() { awk -v s="$2" '$1 == s {r = $2} END {print (r == "" ? "-" : r)}' "$1
 # matrix: the whole cycle per VM, in parallel, with one log per VM and a
 # table: reset, deploy, e2e, checks — e2e and checks both run when the
 # deploy did. TB_NO_RESET=1 skips the rollback (for VMs that are fresh
-# anyway), TB_NO_CHECKS=1 the checks.
+# anyway), TB_NO_CHECKS=1 the checks. On this computer TB_JOBS VMs run at a
+# time, each shut down after its cycle.
 matrix() {
 	local n i pids=() names=("$@") results=() f
 	log "building the packages once for ${names[*]}"
 	(cd "$root" && make -s deb >/dev/null && make -s rpm >/dev/null)
 	export TB_PREBUILT=1
+	[ "$TB_JOBS" = 0 ] || log "$TB_JOBS at a time"
 	for n in "${names[@]}"; do
+		slot
 		f="$logs/.matrix-$n"
 		: >"$f"
 		(
 			exec >"$logs/$n.log" 2>&1
+			trap 'rest "$n"' EXIT
 			[ -n "${TB_NO_RESET:-}" ] || step "$f" reset reset "$n" || exit 1
 			step "$f" deploy deploy "$n" || exit 1
 			rc=0
@@ -489,7 +547,7 @@ apt_idle() {
 # with apt or dnf alone, no mp setup; checks.sh with TB_CARRIED=1. The step
 # reached goes to $logs/.upgrade-<name> for the summary.
 upgrade_one() {
-	local name=$1 vm="mp-$1" from=${TB_FROM:?} rel why addr family extra oldpkg newpkg st
+	local name=$1 vm="$TB_HOST_PREFIX$1" from=${TB_FROM:?} rel why addr family extra oldpkg newpkg st
 	st="$logs/.upgrade-$name"
 	rel=$(release_dir "$from")
 	if why=$(upgrade_skip "$from" "$name") && [ -z "${TB_UPGRADE_ALL:-}" ]; then
@@ -498,7 +556,8 @@ upgrade_one() {
 		return 0
 	fi
 	echo "reset" >"$st"
-	remote reset "$name"
+	backend reset "$name"
+	wake "$name"
 	wait_ssh "$name"
 	family=$(vm_family "$vm")
 	extra=$(extras "$family")
@@ -620,8 +679,9 @@ upgrade() {
 		(cd "$root" && make -s deb >/dev/null && make -s rpm >/dev/null)
 	fi
 	export TB_PREBUILT=1
-	log "upgrade from $TB_FROM to this build: ${names[*]}"
+	log "upgrade from $TB_FROM to this build: ${names[*]}$([ "$TB_JOBS" = 0 ] || echo ", $TB_JOBS at a time")"
 	for n in "${names[@]}"; do
+		slot
 		rm -f "$logs/.upgrade-$n"
 		if [ "${#names[@]}" -eq 1 ]; then
 			# one VM: on the terminal as well
@@ -655,30 +715,95 @@ upgrade() {
 	return "$failed"
 }
 
+# up_here <name...>: the first boots on this computer, TB_JOBS at a time; a VM
+# is off again once it is clean.
+up_here() {
+	local n i pids=() names=("$@") failed=""
+	for n in "${names[@]}"; do
+		slot
+		bash "$self" up-one "$n" &
+		pids+=($!)
+		sleep 1
+	done
+	for i in "${!names[@]}"; do wait "${pids[$i]}" || failed+=" ${names[$i]}"; done
+	[ -z "$failed" ] || { echo "testbed.sh: not created:$failed" >&2; return 1; }
+}
+
+# forget <name...>: the host keys of VMs that are gone; a new one has its own.
+forget() {
+	local n
+	for n in "$@"; do ssh-keygen -q -f "$HOME/.ssh/known_hosts.$ssh_name" -R "$(ssh -G "$TB_HOST_PREFIX$n" | awk '$1 == "hostname" {print $2}')" >/dev/null 2>&1 || true; done
+}
+
+here_only() { [ "$TB_BACKEND" = kvm ] || { echo "testbed.sh: $1 is for the testbed on this computer (LOCAL=1); the Proxmox host's VMs are always up" >&2; exit 2; }; }
+
 cmd=${1:-status}; shift || true
+case "$cmd" in up | matrix | upgrade) stay_awake "$self" "$cmd" "$@" ;; esac
 # shellcheck disable=SC2046 # VM names are single words
 case "$cmd" in
 up)
-	[ $# -gt 0 ] || set -- $(remote names)
-	remote up "$@"
+	[ $# -gt 0 ] || set -- $(backend names)
+	if [ "$TB_BACKEND" = kvm ]; then
+		ssh_config
+		up_here "$@"
+		exit
+	fi
+	backend up "$@"
 	ssh_config
 	for n in "$@"; do wait_cloud_init "$n"; done
-	remote snapshot "$@"
+	backend snapshot "$@"
+	;;
+up-one)
+	here_only up-one
+	! backend made "$1" || { log "$TB_HOST_PREFIX$1: there already"; exit 0; }
+	backend up "$1"
+	wait_cloud_init "$1"
+	backend snapshot "$1"
 	;;
 reset)
-	[ $# -gt 0 ] || set -- $(remote names)
-	remote reset "$@"
-	for n in "$@"; do wait_ssh "$n"; done
+	[ $# -gt 0 ] || set -- $(backend names)
+	backend reset "$@"
+	[ "$TB_BACKEND" = kvm ] || for n in "$@"; do wait_ssh "$n"; done
 	;;
-down) remote down "$@"; [ $# -eq 0 ] && rm -f "$HOME/.ssh/known_hosts.monopanel-testbed"; true ;;
-status | names | list) remote "$cmd" ;;
+start)
+	here_only start
+	[ $# -gt 0 ] || { echo "usage: testbed.sh start <name...>: this computer has not the memory for all of them at once" >&2; exit 2; }
+	backend start "$@"
+	for n in "$@"; do wait_ssh "$n"; put_packages "$n"; done
+	# ssh answers before the panel and the database are up
+	for n in "$@"; do ssh -n -o BatchMode=yes "$TB_HOST_PREFIX$n" 'timeout 180 systemctl is-system-running --wait' >/dev/null 2>&1 || true; done
+	;;
+stop)
+	here_only stop
+	[ $# -gt 0 ] || set -- $(backend running)
+	for n in "$@"; do keep_packages "$n" || true; done
+	backend stop "$@"
+	;;
+down)
+	backend down "$@"
+	if [ $# -eq 0 ]; then rm -f "$HOME/.ssh/known_hosts.$ssh_name"; else forget "$@"; fi
+	;;
+purge)
+	here_only purge
+	[ $# -eq 0 ] || { echo "usage: testbed.sh purge (every VM, their images and kept packages; testbed.sh down <name...> removes some)" >&2; exit 2; }
+	backend purge
+	rm -rf "$packages"
+	rm -f "$ssh_cfg" "$HOME/.ssh/known_hosts.$ssh_name"
+	log "gone: the VMs, their images and packages; logs and panel certificates stay in $TB_DIR"
+	;;
+status | names | list) backend "$cmd" ;;
 ssh-config) ssh_config ;;
 deploy) [ $# -ge 1 ] || { echo "usage: testbed.sh deploy <name> [--binary]" >&2; exit 2; }; deploy "$@" ;;
 e2e) [ $# -eq 1 ] || { echo "usage: testbed.sh e2e <name>" >&2; exit 2; }; e2e "$1" ;;
 checks) [ $# -eq 1 ] || { echo "usage: testbed.sh checks <name>" >&2; exit 2; }; checks "$1" ;;
-matrix) [ $# -gt 0 ] || set -- $(remote names); matrix "$@" ;;
-upgrade) [ $# -gt 0 ] || set -- $(remote names); upgrade "$@" ;;
-upgrade-one) [ $# -eq 1 ] || { echo "usage: testbed.sh upgrade-one <name> (testbed.sh upgrade runs it)" >&2; exit 2; }; upgrade_one "$1" ;;
+matrix) [ $# -gt 0 ] || set -- $(backend names); matrix "$@" ;;
+upgrade) [ $# -gt 0 ] || set -- $(backend names); upgrade "$@" ;;
+upgrade-one)
+	[ $# -eq 1 ] || { echo "usage: testbed.sh upgrade-one <name> (testbed.sh upgrade runs it)" >&2; exit 2; }
+	n=$1
+	trap 'rest "$n"' EXIT
+	upgrade_one "$n"
+	;;
 migrate) [ $# -eq 2 ] || { echo "usage: testbed.sh migrate <source> <target>" >&2; exit 2; }; exec "$root/scripts/testbed/migrate.sh" "$1" "$2" ;;
 sources) exec "$root/scripts/testbed/sources.sh" "$@" ;;
 cms)
@@ -686,17 +811,18 @@ cms)
 	[ $# -ge 1 ] || { echo "usage: testbed.sh cms <name> [wordpress|joomla|opencart|bitrix ...]" >&2; exit 2; }
 	[ -n "${TB_ZONE:-}" ] || { echo "set TB_ZONE in $env_file: the sites need public names" >&2; exit 2; }
 	n=$1; shift; [ $# -gt 0 ] || set -- wordpress joomla opencart bitrix
-	scp -q "$root/scripts/testbed/cms.sh" "mp-$n:/root/"
-	ssh "mp-$n" "TB_ZONE=$TB_ZONE TB_DNS_LABEL=${TB_DNS_LABEL:-tb} bash /root/cms.sh $n $*"
+	wake "$n"
+	scp -q "$root/scripts/testbed/cms.sh" "$TB_HOST_PREFIX$n:/root/"
+	ssh "$TB_HOST_PREFIX$n" "TB_ZONE=$TB_ZONE TB_DNS_LABEL=${TB_DNS_LABEL:-tb} bash /root/cms.sh $n $*"
 	;;
 dns)
 	[ -n "${TB_ZONE:-}" ] && [ -n "${TB_CF_TOKEN:-}" ] || { echo "set TB_ZONE and TB_CF_TOKEN in $env_file" >&2; exit 2; }
 	export TB_ZONE TB_CF_TOKEN TB_DNS_LABEL
 	case "${1:-up}" in
-	up) exec python3 "$root/scripts/testbed/cfdns.py" up $(remote list | awk '{print $1, $3}' | tr '\n' ' ') ;;
+	up) exec python3 "$root/scripts/testbed/cfdns.py" up $(backend list | awk '{print $1, $3}' | tr '\n' ' ') ;;
 	down | list) exec python3 "$root/scripts/testbed/cfdns.py" "$1" ;;
 	*) echo "usage: testbed.sh dns [up|down|list]" >&2; exit 2 ;;
 	esac
 	;;
-*) echo "usage: testbed.sh up|reset|down [name...] | status | ssh-config | deploy <name> | e2e <name> | checks <name> | matrix [name...] | upgrade [name...] | migrate <src> <dst> | dns [up|down|list]" >&2; exit 2 ;;
+*) echo "usage: testbed.sh up|reset|down [name...] | start|stop [name...] (LOCAL=1) | purge (LOCAL=1) | status | ssh-config | deploy <name> | e2e <name> | checks <name> | matrix [name...] | upgrade [name...] | migrate <src> <dst> | dns [up|down|list]" >&2; exit 2 ;;
 esac

@@ -1101,7 +1101,8 @@ validation against a real `nginx -t` and `apache2 -t` (the whole configuration o
 binaries for amd64 and arm64. E2E runs on demand (`workflow_dispatch`) because it
 needs a live host. The OS matrix runs from a workstation against a Proxmox testbed
 ([docs/en/08-testbed.md](docs/en/08-testbed.md)): the scripts live in `scripts/testbed/`, the
-host and network in the git-ignored `.dev/testbed.env`.
+host and network in the git-ignored `.dev/testbed.env`. Without that host the same machines run
+in KVM on the workstation itself: `make testbed-full LOCAL=1`.
 
 ### Layout
 

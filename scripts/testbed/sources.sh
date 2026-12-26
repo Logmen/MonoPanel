@@ -12,7 +12,8 @@
 #                                                          (DNS-01 through FROM, alma9 by default), in place
 #   sources.sh migrate bitrixvm|bitrixvm7|fastpanel DST    mp migrate plan + run from the MonoPanel VM DST, with checks
 #
-# Passwords the seeding invents land in .dev/sources.txt (git-ignored).
+# Passwords the seeding invents land in .dev/sources.txt (git-ignored; of the
+# testbed on this computer, LOCAL=1, in .dev/testbed-local/sources.txt).
 # FASTPANEL's API and UI refuse to work without a licence from its billing
 # account, so its account, sites, database, cron and certificate rows are
 # written straight into its SQLite the way the panel itself writes them
@@ -20,17 +21,16 @@
 # MySQL parts are real.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-env_file="$root/.dev/testbed.env"
-# shellcheck disable=SC1090
-[ -f "$env_file" ] && . "$env_file"
+# shellcheck source=env.sh
+. "$root/scripts/testbed/env.sh"
 : "${TB_ZONE:?TB_ZONE in $env_file: the sites need public names}"
 : "${TB_DNS_LABEL:=tb}"
 : "${TB_PREFIX:?TB_PREFIX in $env_file}"
 : "${TB_IP_BASE:=200}"
-secrets="$root/.dev/sources.txt"
+secrets="$TB_NOTES/sources.txt"
 log() { printf '\033[36m[%s]\033[0m %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 die() { echo "sources.sh: $*" >&2; exit 1; }
-vm() { echo "mp-$1"; }
+vm() { echo "$TB_HOST_PREFIX$1"; }
 fqdn() { echo "$1.$TB_DNS_LABEL.$TB_ZONE"; }
 ip_of() { ssh -o BatchMode=yes "$(vm "$1")" 'hostname -I | cut -d" " -f1'; }
 password() { echo "$(openssl rand -base64 15 | tr -d '/+=' | cut -c1-16)$1"; }
@@ -80,7 +80,7 @@ prepare_centos7() {
 hostnamectl set-hostname $(fqdn bitrixvm7)
 grep -q '$(fqdn bitrixvm7)' /etc/hosts || echo '$(ip_of bitrixvm7) $(fqdn bitrixvm7)' >> /etc/hosts
 sed -i 's|^mirrorlist=|#mirrorlist=|; s|^#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' /etc/yum.repos.d/CentOS-*.repo
-sed -i '/^nameserver 192.168.122.1/d' /etc/resolv.conf
+$([ "${TB_GATEWAY:-}" = 192.168.122.1 ] || echo "sed -i '/^nameserver 192.168.122.1/d' /etc/resolv.conf")
 rpm -q epel-release >/dev/null 2>&1 || yum -y -q install https://dl.fedoraproject.org/pub/archive/epel/7/x86_64/Packages/e/epel-release-7-14.noarch.rpm
 sed -i 's|^metalink=|#metalink=|; s|^#baseurl=http://download.example/pub/epel/|baseurl=https://dl.fedoraproject.org/pub/archive/epel/|' /etc/yum.repos.d/epel*.repo
 rpm -q remi-release >/dev/null 2>&1 || yum -y -q install https://rpms.remirepo.net/enterprise/remi-release-7.rpm
@@ -354,9 +354,9 @@ migrate_fastpanel() {
 
 cmd=${1:-}; shift || true
 case "$cmd" in
-install) case "${1:-}" in bitrixvm | bitrixvm7) install_bitrixvm "$1" ;; fastpanel) install_fastpanel ;; *) die "install bitrixvm|bitrixvm7|fastpanel" ;; esac ;;
-seed) case "${1:-}" in bitrixvm | bitrixvm7) seed_bitrixvm "$1" "${2:-alma9}" ;; fastpanel) seed_fastpanel "${2:-alma9}" ;; *) die "seed bitrixvm|bitrixvm7|fastpanel [FROM]" ;; esac ;;
-renew) [ "${1:-}" = fastpanel ] || die "renew fastpanel [FROM]"; renew_fastpanel "${2:-alma9}" ;;
-migrate) [ $# -eq 2 ] || die "migrate bitrixvm|bitrixvm7|fastpanel DST"; case "$1" in bitrixvm | bitrixvm7) migrate_bitrixvm "$1" "$2" ;; fastpanel) migrate_fastpanel "$2" ;; *) die "migrate bitrixvm|bitrixvm7|fastpanel DST" ;; esac ;;
+install) wake "${1:-}"; case "${1:-}" in bitrixvm | bitrixvm7) install_bitrixvm "$1" ;; fastpanel) install_fastpanel ;; *) die "install bitrixvm|bitrixvm7|fastpanel" ;; esac ;;
+seed) wake "${1:-}" "${2:-alma9}"; case "${1:-}" in bitrixvm | bitrixvm7) seed_bitrixvm "$1" "${2:-alma9}" ;; fastpanel) seed_fastpanel "${2:-alma9}" ;; *) die "seed bitrixvm|bitrixvm7|fastpanel [FROM]" ;; esac ;;
+renew) [ "${1:-}" = fastpanel ] || die "renew fastpanel [FROM]"; wake fastpanel "${2:-alma9}"; renew_fastpanel "${2:-alma9}" ;;
+migrate) [ $# -eq 2 ] || die "migrate bitrixvm|bitrixvm7|fastpanel DST"; wake "$1" "$2"; case "$1" in bitrixvm | bitrixvm7) migrate_bitrixvm "$1" "$2" ;; fastpanel) migrate_fastpanel "$2" ;; *) die "migrate bitrixvm|bitrixvm7|fastpanel DST" ;; esac ;;
 *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

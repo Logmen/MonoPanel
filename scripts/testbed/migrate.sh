@@ -13,8 +13,11 @@
 set -uo pipefail
 export PATH="$HOME/go/bin:$HOME/.local/go/bin:$PATH"
 
-src="mp-${1:?source vm}"; dst="mp-${2:?target vm}"
 root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=env.sh
+. "$root/scripts/testbed/env.sh"
+src="$TB_HOST_PREFIX${1:?source vm}"; dst="$TB_HOST_PREFIX${2:?target vm}"
+wake "$1" "$2" || exit 1
 suffix=$(date +%H%M%S)
 login="mig$suffix"; domain="mig-$suffix.test"; password="Mig-$suffix-passw0rd"
 results=()

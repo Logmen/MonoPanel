@@ -7,6 +7,8 @@ The testbed is a Proxmox host with one virtual machine for each distribution in 
 | File | Where it runs | What it does |
 |---|---|---|
 | `scripts/testbed/pve.sh` | on the Proxmox host, as root | downloads the images, creates the machines (`q35`, OVMF, `cpu: host`, virtio-scsi, cloud-init on `scsi1`), waits for cloud-init and the guest agent, takes and rolls back the `clean` snapshot |
+| `scripts/testbed/kvm.sh` | locally | the same machines in KVM on your own computer: [`LOCAL=1`](#on-your-own-computer-without-the-host) |
+| `scripts/testbed/machines.sh` | with `pve.sh` and `kvm.sh` | what they share: the tables of distributions and sources, the image downloads, cloud-init |
 | `scripts/testbed/testbed.sh` | locally | runs `pve.sh` over ssh with the settings from `.dev/testbed.env`, writes the `mp-<name>` ssh aliases to `~/.ssh/config.d/monopanel-testbed`, builds the package, deploys the panel, runs e2e and the hardening checks, upgrades a machine from the previous release |
 | `scripts/testbed/bootstrap.sh` | on the machine, as root | installs the `.deb`/`.rpm` (or a bare binary), runs `mp setup`, then uses the panel to install nginx, a PHP branch, a database server and optionally apache/fail2ban/firewall/mail; finishes with `mp doctor`. Its `apt-get update` and `dnf makecache` — as `checks.sh` its `apt-get update` and the upgrade from the previous release its `dnf install` — run again when they failed only on a mirror in the middle of a sync: `testbed.sh` puts `tb-midsync.sh` next to it, the `mid_sync_retry`, `apt_mid_sync` and `dnf_mid_sync` functions of `packaging/install.sh`. A mirror that never finished its sync `checks.sh` marks `SKIP`, not `FAIL` |
 | `scripts/testbed/checks.sh` | on the machine, as root | the [hardening checks](#hardening-checks): a `PASS`/`FAIL`/`SKIP`/`EXPECTED` line per check and a `TOTAL`, exit 1 on any `FAIL`; removes whatever it creates for itself |
@@ -46,6 +48,34 @@ make testbed-down                  # delete the machines (the images stay in the
 `VM=` can be left out where the command makes sense for all machines. The logs of a parallel run are in `.dev/testbed/logs/<name>.log` (those of an upgrade in `upgrade-<name>.log`). The default stack is nginx, PHP 8.4, Percona, and on Debian and Ubuntu Apache as well — sites in Apache mode exist only there, and the checks look at the accounts' Apaches; it is overridden with the variables `TB_PHP`, `TB_DB` (`percona`, `mysql`, `none`) and `TB_EXTRA` (`apache fail2ban firewall mail`; an empty `TB_EXTRA=` for no extras). The matrix table shows for each machine the step that failed: `DEPLOY`, `E2E`, `CHECKS`; e2e and the checks both run once the deploy went through, `TB_NO_CHECKS=1` turns the checks off and `TB_NO_RESET=1` the rollback.
 
 The panel on a machine serves a self-signed certificate for the machine's address, so e2e runs with `MONOPANEL_INSECURE=1` — the wrapper sets it itself. The token for the tests is minted over the root socket (`mp token create`) and revoked after the run; the administrator password is not stored anywhere: it is printed once, on the first `bootstrap.sh`. Besides a customer's path (an account, a site with a preset, a database, removal), e2e checks what the API shows of the hardening of 0.9.0: changing one's own password over a session and over a token without the right `current_password` gets 403 (on a throwaway administrator), while an administrator changes another account's password without it; Services answers a start of `debug-shell.service` with 403 and the reason; custom nginx directives with `fastcgi_param PHP_VALUE` and `PHP_ADMIN_VALUE` are refused with the panel's message and not written (on a throwaway site), while a harmless directive goes through; a shared folder of a guest with a shell is reported with a `mount_point` in `/var/www/.shares/<guest>/`, an SFTP guest's in its home. Everything a test creates is removed even when a step fails (`t.Cleanup` right after the creation). An interrupted run (Ctrl-C, a timeout) does no cleanup; a throwaway administrator `e2eadm…` left behind gets in the way of `mp token create` as root, which picks the only administrator by itself: `testbed.sh e2e` removes such a leftover before the run, on another server remove it yourself with `mp user rm e2eadm… --purge --yes`.
+
+## On your own computer, without the host
+
+When the Proxmox host is out of reach, the same testbed runs in KVM on the workstation: add `LOCAL=1` to any of the commands. The distributions, the stack, e2e, the hardening checks, the upgrade from the previous release, the migrations and the CMSs are the same; only the place where the machines live differs: `scripts/testbed/kvm.sh` keeps them through libvirt instead of `pve.sh`.
+
+```
+make testbed-up LOCAL=1                    # once: the images, the machines, their clean disks
+make testbed-full LOCAL=1                  # everything for a release, as on the host
+make testbed-full LOCAL=1 VM="debian13 alma9" STAGES="upgrade matrix doctor"   # some of the machines and stages
+make testbed-start LOCAL=1 VM=debian13     # boot a machine to look at it by hand: ssh mpl-debian13
+make testbed-stop LOCAL=1                  # shut down whatever is up
+make testbed-down LOCAL=1                  # remove the machines and their disks (images and packages stay)
+make testbed-purge LOCAL=1                 # take the testbed off the computer, images and packages included
+```
+
+It takes libvirt with qemu, `xorriso`, a user in the group `libvirt` and libvirt's `default` network; root is not needed. There is nothing to configure either: the ssh key, the zone with its Cloudflare token and the image mirrors come from `.dev/testbed.env` when it is there, and the network from libvirt. All of it can be changed in the git-ignored `.dev/testbed-local.env`: `TB_JOBS`, `TB_MEMORY`, `TB_NET`, `TB_IP_BASE`, `TB_ZONE` (empty for no names and no certificates), `TB_POOL_DIR`; the list with the defaults is at the top of `scripts/testbed/env.sh`.
+
+What differs from the host:
+
+- A machine is up only while something works on it. `TB_JOBS` machines run at a time: as many as the free memory takes, four at most (3 GB and two vCPUs each). The steps boot a machine themselves and it is shut down after its cycle; none of them starts with the computer.
+- The two testbeds do not mix: here the machines are called `mpl-<name>`, their names are `<name>.tbl.<zone>`, and the logs, the panels' certificates and the password lists (`panels.txt`, `cms.txt`, `sources.txt`) are in `.dev/testbed-local/`. Only the downloaded releases are shared.
+- The addresses are `192.168.122.(60+n)`, outside the DHCP range of the `default` network. No DNS records are needed: cloud-init puts the names of all the machines and of their sites into every machine's `/etc/hosts`, and e2e goes by the address, because many routers drop public DNS answers with private addresses. `make testbed-dns LOCAL=1` creates the records, for opening the panels by name.
+- A machine's disk is a chain of qcow2 files in the libvirt pool `monopanel-testbed`: the distribution's image (checked against the published checksums), over it the system after its first boot, over that the disk the machine works on. A rollback is a new empty working disk and takes a second. The pool is in `/var/cache/monopanel-testbed`: `/var/cache` is commonly left out of the system's snapshots (snapper), which would keep every old version of the disks.
+- The packages that apt or dnf downloaded on a machine stay in `~/.cache/monopanel/testbed/packages/<name>/` when it is shut down, and go back into its own cache after a rollback. The machine refreshes the repositories' indexes as usual and downloads what it has not got.
+- Long runs keep the computer from falling asleep when idle (`systemd-inhibit`); a closed lid puts it to sleep all the same.
+- The source machines of the [section on foreign panels](#foreign-panels-as-sources) are not there until somebody makes them (`testbed.sh up fastpanel`, then `sources.sh install` and `seed`, with `TB_LOCAL=1`): `testbed-full` says in its summary what it skipped and why.
+
+Times on a laptop with 12 threads and 32 GB of memory (2026-12-26): a machine is made in 40 seconds, the upgrade from the previous release takes 5 minutes per machine, the matrix 4 (5 with mail, the firewall and fail2ban), the four CMSs one and a half; the whole run on two machines takes 12 minutes. The first time a machine downloads about 200 MB of packages, later 10–30 MB; the CMSs about 400 MB every time, Bitrix most of it.
 
 ## Full run
 
