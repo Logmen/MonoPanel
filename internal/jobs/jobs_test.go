@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -116,6 +117,94 @@ func TestRunnerLifecycle(t *testing.T) {
 	}
 	if _, err := r.Enqueue(ctx, "unknown", nil); err == nil {
 		t.Fatal("unknown type must be rejected")
+	}
+	cancel()
+	r.Wait()
+}
+
+// Those who open a job while it runs read its log as the job wrote it: what
+// was there when they came, then every line that followed, each once.
+func TestFollowTellsEveryLineOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "p.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const lines, readers = 400, 40
+	r := NewRunner(db, 1, nil)
+	written := make(chan int, lines)
+	r.Register("talk", func(_ context.Context, jc *Context) error {
+		for i := range lines {
+			jc.Logf("line %d", i)
+			written <- i
+		}
+		return nil
+	})
+	j, err := r.Enqueue(ctx, "talk", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Start(ctx)
+	type read struct {
+		came int // how much of the log was there
+		log  string
+		err  error
+	}
+	got := make(chan read, readers)
+	for range readers {
+		// One comes every few lines, while the job goes on writing.
+		for range lines / readers / 2 {
+			<-written
+		}
+		go func() {
+			now, ch, stop, err := r.Follow(ctx, j.ID, lines+16)
+			if err != nil {
+				got <- read{err: err}
+				return
+			}
+			defer stop()
+			out := read{came: len(now.Log), log: now.Log}
+			for now.Status != store.JobDone {
+				select {
+				case e := <-ch:
+					if e.Type == "log" {
+						out.log += e.Line + "\n"
+					}
+					if e.Type == "done" {
+						now.Status = store.JobDone
+					}
+				case <-time.After(20 * time.Second):
+					out.err = errors.New("the end of the job did not come")
+					now.Status = store.JobDone
+				}
+			}
+			got <- out
+		}()
+	}
+	var want strings.Builder
+	for i := range lines {
+		fmt.Fprintf(&want, "line %d\n", i)
+	}
+	midway := 0
+	for range readers {
+		out := <-got
+		if out.err != nil {
+			t.Fatal(out.err)
+		}
+		if out.log != want.String() {
+			t.Errorf("came at %d bytes of %d, read %d", out.came, want.Len(), len(out.log))
+		}
+		if out.came > 0 && out.came < want.Len() {
+			midway++
+		}
+	}
+	if midway == 0 {
+		t.Error("nobody came while the job was writing")
+	}
+	if _, _, _, err := r.Follow(ctx, j.ID+1, 1); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a job that is not there: %v", err)
 	}
 	cancel()
 	r.Wait()

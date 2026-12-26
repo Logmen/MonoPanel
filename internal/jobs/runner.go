@@ -79,6 +79,9 @@ type Runner struct {
 	spareWake chan struct{}
 	wg        sync.WaitGroup
 	mu        sync.RWMutex
+	// told keeps a job's record and its events in step for Follow: tell
+	// holds it for reading, any number at once.
+	told sync.RWMutex
 	// timeout is how long a job may run unless its type has a limit of its
 	// own in limits (SetLimit).
 	timeout time.Duration
@@ -335,13 +338,15 @@ func (r *Runner) run(ctx context.Context, job *store.Job) {
 	}
 	if err != nil {
 		r.logLine(job.ID, "error: "+err.Error())
-		_ = r.db.FinishJob(context.Background(), job.ID, store.JobFailed, err.Error())
-		r.broker.Publish(Event{JobID: job.ID, Type: "failed", Error: err.Error()})
+		r.tell(Event{JobID: job.ID, Type: "failed", Error: err.Error()}, func(ctx context.Context) error {
+			return r.db.FinishJob(ctx, job.ID, store.JobFailed, err.Error())
+		})
 		r.log.Warn("job failed", "id", job.ID, "type", job.Type, "err", err)
 		return
 	}
-	_ = r.db.FinishJob(context.Background(), job.ID, store.JobDone, "")
-	r.broker.Publish(Event{JobID: job.ID, Type: "done", Progress: 100})
+	r.tell(Event{JobID: job.ID, Type: "done", Progress: 100}, func(ctx context.Context) error {
+		return r.db.FinishJob(ctx, job.ID, store.JobDone, "")
+	})
 	r.log.Info("job done", "id", job.ID, "type", job.Type)
 }
 
@@ -355,13 +360,38 @@ func safeCall(ctx context.Context, h Handler, jc *Context) (err error) {
 }
 
 func (r *Runner) logLine(id int64, line string) {
-	_ = r.db.AppendJobLog(context.Background(), id, line+"\n")
-	r.broker.Publish(Event{JobID: id, Type: "log", Line: line})
+	r.tell(Event{JobID: id, Type: "log", Line: line}, func(ctx context.Context) error {
+		return r.db.AppendJobLog(ctx, id, line+"\n")
+	})
 }
 
 func (r *Runner) progress(id int64, pct int, message string) {
-	_ = r.db.UpdateJobProgress(context.Background(), id, pct, message)
-	r.broker.Publish(Event{JobID: id, Type: "progress", Progress: pct, Message: message})
+	r.tell(Event{JobID: id, Type: "progress", Progress: pct, Message: message}, func(ctx context.Context) error {
+		return r.db.UpdateJobProgress(ctx, id, pct, message)
+	})
+}
+
+// tell saves what happened to a job in its record and publishes it, as one
+// step for those who begin to follow the job meanwhile (Follow).
+func (r *Runner) tell(e Event, save func(ctx context.Context) error) {
+	r.told.RLock()
+	defer r.told.RUnlock()
+	_ = save(context.Background())
+	r.broker.Publish(e)
+}
+
+// Follow returns a job as it is now and a channel with what happens to it
+// from now on, as Subscribe does. The two meet exactly: a line of the log is
+// either in the job or in the channel, not in both.
+func (r *Runner) Follow(ctx context.Context, id int64, buffer int) (*store.Job, <-chan Event, func(), error) {
+	r.told.Lock()
+	defer r.told.Unlock()
+	j, err := r.db.GetJob(ctx, id)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ch, stop := r.broker.Subscribe(id, buffer)
+	return j, ch, stop, nil
 }
 
 // ErrCancelled is returned by handlers that observed cancellation.

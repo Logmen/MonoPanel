@@ -145,9 +145,10 @@ func (s *Server) registerJobs() {
 		"snapshot": JobSnapshot{}, "queued": QueuedEvent{}, "started": StartedEvent{}, "progress": ProgressEvent{},
 		"log": LogEvent{}, "done": DoneEvent{}, "failed": FailedEvent{}, "ping": PingEvent{},
 	}, func(ctx context.Context, in *jobIDInput, send sse.Sender) {
-		ch, stop := s.jobs.Broker().Subscribe(in.ID, 512)
-		defer stop()
-		j, err := s.db.GetJob(ctx, in.ID)
+		j, ch, stop, err := s.jobs.Follow(ctx, in.ID, 512)
+		if err == nil {
+			defer stop()
+		}
 		if err != nil || !s.canSeeJob(ctx, j) {
 			send.Data(FailedEvent{JobID: in.ID, Type: "failed", Error: "job not found", Time: time.Now()}) //nolint:errcheck // best effort; the caller reports the real failure
 			return
