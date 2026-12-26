@@ -53,7 +53,7 @@ func TestPkgPolicy(t *testing.T) {
 	deb.cfg.Agent.StateDir = t.TempDir()
 	var staged string
 	old := fetchReleasePackage
-	fetchReleasePackage = func(_ context.Context, parent, url, want string) (string, string, error) {
+	fetchReleasePackage = func(_ context.Context, _ *http.Client, parent, url, want string) (string, string, error) {
 		if url != PerconaReleaseDebURL || want != "percona-release" || parent != deb.pkgDir() {
 			t.Errorf("fetch %s as %s into %s", url, want, parent)
 		}

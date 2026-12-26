@@ -109,6 +109,9 @@ type Server struct {
 	// nginxRefusal is the last reload nginx's master refused, nil once it
 	// took one (nginxReloadRefused).
 	nginxRefusal atomic.Pointer[nginxRefusal]
+	// repoServers are the servers the package manager's runs download from
+	// where a repository has one per region (repo_server.go).
+	repoServers repoServers
 }
 
 // NewServer builds an agent.

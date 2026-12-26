@@ -179,8 +179,8 @@ func (s *Server) planDnf(c *toolCall) (*toolPlan, error) {
 				return nil, notAllowed("the package "+p, "only package names are installed, no files, URLs or options")
 			}
 		}
-		if c.run != "" && !runIDRe.MatchString(c.run) {
-			return nil, &Error{Status: http.StatusBadRequest, Message: "invalid run id " + strconv.Quote(c.run)}
+		if err := validRunID(c.run); err != nil {
+			return nil, err
 		}
 		run := c.run
 		// As /v1/pkg install: the scriptlets of what it upgrades on the
@@ -197,10 +197,33 @@ func (s *Server) planDnf(c *toolCall) (*toolPlan, error) {
 	return nil, refuseArgs("dnf", a, "not a form the panel uses")
 }
 
+// validRunID refuses the name of a run the caller did not get from
+// newRunID; none is fine, the agent picks one then.
+func validRunID(run string) error {
+	if run != "" && !runIDRe.MatchString(run) {
+		return &Error{Status: http.StatusBadRequest, Message: "invalid run id " + strconv.Quote(run)}
+	}
+	return nil
+}
+
 // planPerconaRelease: the Percona repository for Percona Server 8.4
-// (internal/api/ops_db.go).
+// (internal/api/ops_db.go). It is a script that runs the package manager —
+// apt-get update, dnf module disable —, so it runs as that does: in a run's
+// unit, one at a time with the others, from the chosen server of the
+// repository (repo_server.go).
 func (s *Server) planPerconaRelease(c *toolCall) (*toolPlan, error) {
-	return exactShapes(c, []string{"setup", "ps-84-lts"})
+	plan, err := exactShapes(c, []string{"setup", "ps-84-lts"})
+	if err != nil {
+		return nil, err
+	}
+	if err := validRunID(c.run); err != nil {
+		return nil, err
+	}
+	run, argv := c.run, append([]string{c.name}, plan.args...)
+	plan.wrap = func(ctx context.Context, _ toolRun, out io.Writer) (int, error) {
+		return s.runPkgTool(ctx, run, argv, out)
+	}
+	return plan, nil
 }
 
 var jailRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)

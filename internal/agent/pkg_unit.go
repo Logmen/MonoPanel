@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -244,6 +245,8 @@ var pkgBinary = exec.LookPath
 type pkgRun struct {
 	unit   string
 	output string
+	// hosts: the run had a file of names of its own (createRunHosts).
+	hosts bool
 	// code is the exit status, 128+n for a signal n, -1 when there is none
 	// to tell; why says how the run failed ("exit status 100", "stopped at
 	// its time limit of 2h0m0s"), "" when it succeeded.
@@ -253,12 +256,37 @@ type pkgRun struct {
 
 func (r *pkgRun) failed() bool { return r.why != "" }
 
+// exitNamespace is systemd's exit status for a unit whose view of the file
+// system it could not set up (EXIT_NAMESPACE): its program never ran.
+const exitNamespace = 226
+
 // runPackageUnit runs argv (the package manager, by name) with env in the
 // run's unit and waits until it is over or ctx ends — the run's time limit,
 // as the caller set it: then the unit is stopped, the package manager with
 // all it started. The error tells a run that did not start; how a run that
 // did ended is in the result. The caller holds pkgMu.
+//
+// Where a repository's server was chosen (repo_server.go), the run sees a
+// file of names of its own in place of /etc/hosts. In a container without
+// mount namespaces systemd leaves the unit's fences out and starts it all
+// the same, but not a unit with such a file: the run starts again without
+// it, and its output says so.
 func (s *Server) runPackageUnit(ctx context.Context, run string, env, argv []string) (*pkgRun, error) {
+	res, err := s.runPackageUnitOnce(ctx, run, env, argv, true)
+	if err != nil || !res.hosts || res.code != exitNamespace {
+		return res, err
+	}
+	s.log.Warn("systemd could not give the package manager's run a file of names of its own: the repositories' servers are left to DNS", "unit", res.unit, "output", strings.TrimSpace(res.output))
+	s.repoServers.leaveToDNS()
+	if res, err = s.runPackageUnitOnce(ctx, run, env, argv, false); err == nil {
+		res.output = strings.TrimRight(res.output, "\n") + "\n[" + res.unit + ": this host does not let systemd give the run its own /etc/hosts: the packages came from the server DNS gives]\n"
+	}
+	return res, err
+}
+
+// runPackageUnitOnce is runPackageUnit's run; hosts gives it the file of
+// names with the repositories' chosen servers, if there are any.
+func (s *Server) runPackageUnitOnce(ctx context.Context, run string, env, argv []string, hosts bool) (*pkgRun, error) {
 	if !runIDRe.MatchString(run) {
 		return nil, &Error{Status: http.StatusBadRequest, Message: "invalid run id " + strconv.Quote(run)}
 	}
@@ -283,6 +311,7 @@ func (s *Server) runPackageUnit(ctx context.Context, run string, env, argv []str
 	}
 	defer func() {
 		out.Close()
+		_ = unix.Unlinkat(dfd, run+runHostsSuffix, 0)
 		_ = unix.Unlinkat(dfd, run+pkgOutputSuffix, 0)
 		unix.Close(dfd) //nolint:errcheck // a directory opened for reading
 	}()
@@ -296,11 +325,23 @@ func (s *Server) runPackageUnit(ctx context.Context, run string, env, argv []str
 		limit = time.Until(d)
 	}
 	unit := pkgUnit(run)
-	done, err := units.start(ctx, pkgOneshot(unit, path, argv, env, limit, int(out.Fd())))
+	o := pkgOneshot(unit, path, argv, env, limit, int(out.Fd()))
+	res := &pkgRun{unit: unit}
+	if hosts {
+		name, err := s.createRunHosts(dfd, run)
+		switch {
+		case err != nil:
+			s.log.Warn("the run's own file of names: the repositories' servers are left to DNS", "unit", unit, "err", err)
+		case name != "":
+			res.hosts = true
+			o.Settings = append(slices.Clone(o.Settings), systemd.Setting{Name: "BindReadOnlyPaths",
+				Value: []systemd.BindPath{{Source: filepath.Join(s.pkgDir(), name), Destination: hostsFile}}})
+		}
+	}
+	done, err := units.start(ctx, o)
 	if err != nil {
 		return nil, &Error{Message: "start " + unit, Output: err.Error()}
 	}
-	res := &pkgRun{unit: unit}
 	var result string
 	stopped := false
 	select {
@@ -549,6 +590,7 @@ func (s *Server) reapPkgOutputs(running map[string]bool) {
 		}
 		s.log.Warn("a run of the package manager went on after the agent that started it stopped; it is over, the end of its output follows (its result: journalctl -u "+pkgUnit(run)+")",
 			"unit", pkgUnit(run), "output", tailAt(dfd, name, 4096))
+		_ = unix.Unlinkat(dfd, run+runHostsSuffix, 0)
 		_ = unix.Unlinkat(dfd, name, 0)
 	}
 }

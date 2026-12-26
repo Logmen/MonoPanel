@@ -642,6 +642,7 @@ func (s *Server) upgradeAndSettle(ctx context.Context, jc *jobs.Context, comp st
 		if err != nil {
 			return s.upgradeRunFailed(ctx, jc, ts, st, before, pkgs, keep, pkgRun, err)
 		}
+		logFrom(jc, res)
 		logTail(jc, res.Output, 4)
 		for _, p := range ups {
 			if got := res.Installed[p.Name]; got != "" && got != p.From {

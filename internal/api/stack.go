@@ -147,6 +147,14 @@ func (s *Server) jobStackInstall(ctx context.Context, jc *jobs.Context) error {
 	return fmt.Errorf("unknown component %q", p.Component)
 }
 
+// logFrom logs which server of the packages' repository the agent chose to
+// download them from, when this run made the choice (agent.PkgResponse.From).
+func logFrom(jc *jobs.Context, res *agent.PkgResponse) {
+	if res.From != "" {
+		jc.Logf("%s", res.From)
+	}
+}
+
 func logTail(jc *jobs.Context, out string, lines int) {
 	all := strings.Split(strings.TrimSpace(out), "\n")
 	if len(all) > lines {

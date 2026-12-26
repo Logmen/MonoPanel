@@ -816,9 +816,11 @@ func (s *Server) installDB(ctx context.Context, jc *jobs.Context, engine string)
 			// apt takes no URL: the agent downloads the package itself and
 			// installs nothing but that file (a .deb staged by this process
 			// would be installed as root on its word alone).
-			if _, err := s.agent.Pkg(ctx, "install", perconaReleaseDeb); err != nil {
+			release, err := s.agent.Pkg(ctx, "install", perconaReleaseDeb)
+			if err != nil {
 				return fail(err)
 			}
+			logFrom(jc, release)
 			res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "percona-release", Args: []string{"setup", "ps-84-lts"}, TimeoutSeconds: 600})
 			if err != nil {
 				return fail(err)
@@ -849,9 +851,11 @@ func (s *Server) installDB(ctx context.Context, jc *jobs.Context, engine string)
 		}
 	case osprofile.FamilyRHEL:
 		if engine == store.EnginePercona {
-			if _, err := s.agent.Pkg(ctx, "install", perconaReleaseRPM); err != nil {
+			release, err := s.agent.Pkg(ctx, "install", perconaReleaseRPM)
+			if err != nil {
 				return fail(err)
 			}
+			logFrom(jc, release)
 			if res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "percona-release", Args: []string{"setup", "ps-84-lts"}}); err != nil || res.ExitCode != 0 {
 				return fail(fmt.Errorf("percona-release setup failed"))
 			}
@@ -886,6 +890,7 @@ func (s *Server) installDB(ctx context.Context, jc *jobs.Context, engine string)
 	if err != nil {
 		return fail(err)
 	}
+	logFrom(jc, res)
 	logTail(jc, res.Output, 3)
 	for pkg, v := range res.Installed {
 		jc.Logf("%s %s", pkg, v)

@@ -237,6 +237,11 @@ type PkgResponse struct {
 	// upgrade leaves as they are.
 	Upgrades map[string]osprofile.Candidate `json:"upgrades,omitempty"`
 	Held     map[string]osprofile.Candidate `json:"held,omitempty"`
+	// From says which server of the packages' repository was chosen to
+	// download them from and why, for the job's log: set by the install or
+	// upgrade that made the choice, for a repository with servers per
+	// region (repo_server.go).
+	From string `json:"from,omitempty"`
 }
 
 // SystemInfoResponse is the host snapshot.
@@ -452,8 +457,8 @@ type ToolRequest struct {
 	// TimeoutSeconds bounds the run (default 10 minutes).
 	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 	// Run names the run of a tool that is the package manager (dnf
-	// install), which goes on in monopanel-pkg-<run>.service as /v1/pkg's
-	// changes do (PkgRequest.Run).
+	// install) or runs it (percona-release), which goes on in
+	// monopanel-pkg-<run>.service as /v1/pkg's changes do (PkgRequest.Run).
 	Run string `json:"run,omitempty"`
 	// Idle runs the tool at the lowest priority there is: nice 19 and the
 	// idle I/O class. The background measurings of the sites' trees ask for

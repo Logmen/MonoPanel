@@ -73,6 +73,15 @@ type Setting struct {
 	Value any
 }
 
+// BindPath is an entry of BindReadOnlyPaths and BindPaths, a(ssbt): what is
+// at Source shows at Destination to the unit alone. A missing source fails
+// the unit unless IgnoreMissing is set; Flags is 0 or MS_REC.
+type BindPath struct {
+	Source, Destination string
+	IgnoreMissing       bool
+	Flags               uint64
+}
+
 // execCommand is an entry of ExecStart or ExecStopPost, a(sasb): the
 // program, its argv, and whether a failure is ignored — never for the main
 // command, whose failure is the run's.

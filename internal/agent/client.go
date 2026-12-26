@@ -235,10 +235,11 @@ func (c *Client) ApacheLegacy(ctx context.Context, domain string) (*ApacheLegacy
 }
 
 // Tool runs an allow-listed administrative tool. dnf install, which is the
-// package manager and runs as /v1/pkg's changes do (planDnf), gets a run of
-// this call's naming, as Pkg's changes do.
+// package manager and runs as /v1/pkg's changes do (planDnf), and
+// percona-release, which runs it (planPerconaRelease), get a run of this
+// call's naming, as Pkg's changes do.
 func (c *Client) Tool(ctx context.Context, req *ToolRequest) (*ToolResponse, error) {
-	if req.Name == "dnf" && len(req.Args) > 1 && req.Args[1] == "install" && req.Run == "" {
+	if (req.Name == "percona-release" || req.Name == "dnf" && len(req.Args) > 1 && req.Args[1] == "install") && req.Run == "" {
 		named := *req
 		named.Run = newRunID()
 		req = &named

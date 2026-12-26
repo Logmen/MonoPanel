@@ -126,7 +126,7 @@ func (s *Server) pkgArgs(ctx context.Context, action string, pkgs []string) ([]s
 			return nil, nil, &Error{Message: "download " + p, Output: err.Error()}
 		}
 		unix.Close(pdir) //nolint:errcheck // a directory opened for reading
-		file, dir, err := fetchReleasePackage(ctx, s.pkgDir(), p, name)
+		file, dir, err := fetchReleasePackage(ctx, s.repoClient(p), s.pkgDir(), p, name)
 		if dir != "" {
 			tmp = append(tmp, dir)
 		}
@@ -147,9 +147,9 @@ const releaseDirPrefix = "release-"
 
 // fetchReleasePackage downloads a release package into a new directory of
 // the agent's own below parent (pkgDir: root's alone, which the package
-// manager's run reads too) and checks that it is the package it should be.
-// Tests replace it.
-var fetchReleasePackage = func(ctx context.Context, parent, url, want string) (file, dir string, err error) {
+// manager's run reads too) with client, and checks that it is the package it
+// should be. Tests replace it.
+var fetchReleasePackage = func(ctx context.Context, client *http.Client, parent, url, want string) (file, dir string, err error) {
 	dir, err = os.MkdirTemp(parent, releaseDirPrefix)
 	if err != nil {
 		return "", "", err
@@ -160,7 +160,7 @@ var fetchReleasePackage = func(ctx context.Context, parent, url, want string) (f
 	if err != nil {
 		return "", dir, err
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return "", dir, err
 	}

@@ -175,6 +175,8 @@ func (s *Server) pkg(ctx context.Context, req *PkgRequest) (*PkgResponse, error)
 	if err != nil {
 		return nil, err
 	}
+	// Before anything is downloaded, the release package included.
+	from := s.chooseRepoServer(ctx, req.Action, req.Packages)
 	pkgs, cleanup, err := s.pkgArgs(ctx, req.Action, req.Packages)
 	if err != nil {
 		return nil, err
@@ -298,7 +300,7 @@ func (s *Server) pkg(ctx context.Context, req *PkgRequest) (*PkgResponse, error)
 		}
 		return nil, &Error{Message: pm.Name() + " " + req.Action + " failed: " + err.Error(), Output: out}
 	}
-	resp := &PkgResponse{Output: out, Installed: map[string]string{}}
+	resp := &PkgResponse{Output: out, Installed: map[string]string{}, From: from}
 	if len(req.Packages) > 0 {
 		// a release package is asked for by its name, not its URL
 		names := make([]string, 0, len(req.Packages))
