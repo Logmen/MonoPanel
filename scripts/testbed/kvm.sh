@@ -143,13 +143,25 @@ image() {
 # over <volume> <base volume> <size>: an empty disk over another one.
 over() { v vol-create-as "$TB_POOL" "$1" "$3" --format qcow2 --backing-vol "$2" --backing-vol-format qcow2 >/dev/null; }
 
+# capacity <volume>: how big the disk in it is, in bytes.
+capacity() { v vol-info --bytes --pool "$TB_POOL" "$1" | awk '/^Capacity:/ {print $2}'; }
+
+# disk_size <image volume>: how big a machine's disk gets: TB_DISK, or as the
+# image is where that is more (Oracle's are 37 GiB): a disk that ends before
+# its last partition shows the system no partitions at all.
+disk_size() {
+	local own want
+	own=$(capacity "$1")
+	want=$(numfmt --from=iec "$TB_DISK")
+	echo "$((own > want ? own : want))"
+}
+
 # fresh <name>: the machine's own disk anew, over the clean one and of its size.
 fresh() {
-	local h size
+	local h
 	h=$(host "$1")
-	size=$(v vol-info --bytes --pool "$TB_POOL" "$h-clean.qcow2" | awk '/^Capacity:/ {print $2}')
 	rm_vol "$h.qcow2"
-	over "$h.qcow2" "$h-clean.qcow2" "$size"
+	over "$h.qcow2" "$h-clean.qcow2" "$(capacity "$h-clean.qcow2")"
 }
 
 # ------------------------------------------------------------- machines -----
@@ -268,7 +280,7 @@ create() {
 	log "$name: creating $h ($(ip "$name"), $TB_CORES vCPUs, $TB_MEMORY MiB)"
 	rm_vol "$h.qcow2"
 	rm_vol "$h-clean.qcow2"
-	over "$h-clean.qcow2" "$img" "$TB_DISK"
+	over "$h-clean.qcow2" "$img" "$(disk_size "$img")"
 	cidata "$name"
 	define "$name" "$h-clean.qcow2"
 }

@@ -348,9 +348,10 @@ as_user "$own" sh -c 'mv "$1" "$1.real" && ln -s "$2" "$1"' sh "$doc/attack" "$v
 # below shows —: a denial of this seed's own, under this release, which
 # checks.sh expects after the upgrade, that one alone. No unit restarted, no
 # window: the agent's refusal leaves no denial. Without SELinux stat prints
-# "?" for the label and fails: "?" once.
+# "?" for the label and fails, the one of Ubuntu 26.04 a sentence: "?" once.
 attack_ino=$(stat -c %i "$doc/attack")
 attack_label=$(stat -c %C "$doc/attack" 2>/dev/null) || attack_label="?"
+[[ $attack_label == *:*:* ]] || attack_label="?"
 attack_from="" attack_to=""
 if [ -f "/etc/systemd/system/$unit" ]; then
 	attack_how="systemctl restart $unit"

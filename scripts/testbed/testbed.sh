@@ -87,15 +87,16 @@ vm_addr() {
 }
 
 # extras <family>: what a deploy installs besides nginx, PHP and the
-# database: TB_EXTRA when it is set (empty for nothing), else Apache on
-# Debian and Ubuntu — sites run in Apache mode there, and checks.sh tests
-# the accounts' Apaches.
+# database: TB_EXTRA when it is set (empty for nothing), else Apache — sites
+# run in Apache mode, and checks.sh tests the accounts' Apaches. That mode is
+# there on Debian and Ubuntu only: elsewhere Apache is left out, so one
+# TB_EXTRA does for all the VMs of a run.
 extras() {
-	if [ -n "${TB_EXTRA+set}" ]; then
-		printf '%s' "$TB_EXTRA"
-	elif [ "$1" = deb ]; then
-		printf apache
-	fi
+	local x out=
+	for x in ${TB_EXTRA-apache}; do
+		[ "$x:$1" = apache:rpm ] || out+="${out:+ }$x"
+	done
+	printf '%s' "$out"
 }
 
 # dist_package <family>: this build's newest package in dist/
@@ -376,7 +377,7 @@ matrix() {
 		rm -f "$f"
 	done
 	echo "logs: $logs/"
-	printf '%s\n' "${results[@]}" | grep -q FAIL && return 1 || return 0
+	[[ "${results[*]}" != *FAIL* ]]
 }
 
 # ------------------------------------------------- the previous release ----

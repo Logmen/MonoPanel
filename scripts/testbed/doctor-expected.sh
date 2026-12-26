@@ -44,6 +44,12 @@ expect ' mail=none$' 'sendmail' '^PHP sites send mail through /usr/sbin/sendmail
 # are. Only after an upgrade: on a fresh deploy the same line is a failure.
 expect ' upgrade ' 'php shared cache' ': PHP [0-9.]+ apcu, [0-9]+ accounts' "APCu came switched on with the PHP branches of 0.9.16 and an upgrade leaves it (mp php ext disable <version> apcu)"
 
+# The upgrade stage gives the previous release no Cloudflare token (testbed.sh,
+# upgrade_one): the panel stays on the self-signed certificate it starts with,
+# and its mail server shows clients the same one. Only there: a deploy of this
+# build gets a certificate of Let's Encrypt, and then the line is a failure.
+expect ' upgrade mail=installed$' 'mail' ' presents a self-signed certificate: mail clients complain about it; ' "the upgrade stage leaves the panel, and so its mail, on the self-signed certificate it starts with"
+
 # No rule for a certificate that a migration from a foreign source brings
 # along and that nears its end ("certificate wp.fastpanel… expires …" on the
 # FASTPANEL target): it is the source's Let's Encrypt certificate, issued

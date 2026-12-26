@@ -64,12 +64,18 @@ all_names() { local r; for r in "${DISTROS[@]}" "${SOURCES[@]}"; do awk '{print 
 # cut-off download is never imported.
 image_url() { local override="TB_IMAGE_URL_$1"; echo "${!override:-$(url "$1")}"; }
 fetch_image() {
-	local name=$1 file=$2 u want got
+	local name=$1 file=$2 u want got try
 	u=$(image_url "$name")
 	if [ ! -s "$file" ]; then
 		log "$name: downloading $(basename "$u")"
 		mkdir -p "$(dirname "$file")"
-		curl -fsSL --retry 3 --retry-delay 5 -o "$file.part" "$u" || { rm -f "$file.part"; die "$name: download failed"; }
+		rm -f "$file.part"
+		# A transfer that breaks off goes on from there: these are large files.
+		for try in 1 2 3 4 5; do
+			! curl -fsSL --retry 3 --retry-delay 5 -C - -o "$file.part" "$u" || break
+			[ "$try" != 5 ] || { rm -f "$file.part"; die "$name: download failed"; }
+			sleep 5
+		done
 		want=$(curl -fsSIL "$u" | awk 'tolower($1)=="content-length:"{v=$2} END{gsub(/\r/,"",v); print v}')
 		got=$(stat -c %s "$file.part")
 		if [ -n "$want" ] && [ "$want" != "$got" ]; then
