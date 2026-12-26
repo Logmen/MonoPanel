@@ -3,7 +3,7 @@
 # BitrixVM (bitrix-env 9 on AlmaLinux 9), the same on its last legs
 # (bitrixvm7: bitrix-env 7 on CentOS 7, both past end of life) and a
 # FASTPANEL 2 (Debian 12), each on its own VM of the testbed
-# (scripts/testbed/pve.sh, SOURCES table).
+# (scripts/testbed/machines.sh, SOURCES table).
 #
 #   sources.sh install bitrixvm|bitrixvm7|fastpanel        put the panel on a fresh VM (testbed.sh up <name> first)
 #   sources.sh seed bitrixvm|bitrixvm7|fastpanel [FROM]    populate it with sites taken from a MonoPanel VM
@@ -35,14 +35,15 @@ fqdn() { echo "$1.$TB_DNS_LABEL.$TB_ZONE"; }
 ip_of() { ssh -o BatchMode=yes "$(vm "$1")" 'hostname -I | cut -d" " -f1'; }
 password() { echo "$(openssl rand -base64 15 | tr -d '/+=' | cut -c1-16)$1"; }
 remember() { umask 077; echo "$*" >> "$secrets"; }
-recall() { sed -n "s/^$1: //p" "$secrets" | tail -1; }
+recall() { [ ! -f "$secrets" ] || sed -n "s/^$1: //p" "$secrets" | tail -1; }
 
 # ------------------------------------------------------------- install ----
 
 # install_bitrixvm puts bitrix-env on NAME: 9 on AlmaLinux 9 (bitrixvm) or
 # 7 on CentOS 7 (bitrixvm7). Both installers refuse to run with SELinux on:
 # they switch the config to disabled and ask for a reboot, so each runs
-# twice around one.
+# twice around one. bitrix-env 9 sets the pool up with firewalld, which a
+# server has and the cloud image does not.
 install_bitrixvm() {
 	local name=$1 h pw script
 	h=$(vm "$name")
@@ -54,7 +55,7 @@ install_bitrixvm() {
 		ssh -o BatchMode=yes "$h" "curl -sSL https://repos.1c-bitrix.ru/yum/bitrix-env.sh -o $script; chmod +x $script; $script -s -M '$pw' >/dev/null 2>&1 || true"
 	else
 		script=/root/bitrix-env-9.sh
-		ssh -o BatchMode=yes "$h" "hostnamectl set-hostname $(fqdn "$name"); grep -q '$(fqdn "$name")' /etc/hosts || echo '$(ip_of "$name") $(fqdn "$name")' >> /etc/hosts; dnf -y -q install wget >/dev/null; wget -q http://repo.bitrix.info/dnf/bitrix-env-9.sh -O $script; chmod +x $script; $script -s -M '$pw' >/dev/null 2>&1 || true"
+		ssh -o BatchMode=yes "$h" "hostnamectl set-hostname $(fqdn "$name"); grep -q '$(fqdn "$name")' /etc/hosts || echo '$(ip_of "$name") $(fqdn "$name")' >> /etc/hosts; dnf -y -q install wget firewalld >/dev/null; wget -q http://repo.bitrix.info/dnf/bitrix-env-9.sh -O $script; chmod +x $script; $script -s -M '$pw' >/dev/null 2>&1 || true"
 	fi
 	if [ "$(ssh -o BatchMode=yes "$h" getenforce)" != Disabled ]; then
 		log "$name: rebooting to disable SELinux (the installer insists)"
@@ -67,6 +68,11 @@ install_bitrixvm() {
 	ssh -o BatchMode=yes "$h" 'rpm -q bitrix-env' || die "bitrix-env did not install; see /opt/webdir/logs on the VM"
 	# The management pool: without it bx-sites cannot manage sites.
 	ssh -o BatchMode=yes "$h" "grep -q bitrix-hosts /etc/ansible/hosts 2>/dev/null || /opt/webdir/bin/wrapper_ansible_conf -a create -H $(fqdn "$name") -I \$(ip -o -4 route get 1.1.1.1 | sed -n 's/.* dev \([^ ]*\).*/\1/p') -o json" >/dev/null
+	# bx-daemon configures the pool in the background and restarts MySQL on
+	# the way: a migration started meanwhile finds no database.
+	log "$name: waiting for bitrix-env to finish with the pool"
+	# shellcheck disable=SC2016 # expanded on the machine
+	ssh -o BatchMode=yes "$h" 'sleep 3; for _ in $(seq 90); do tasks=$(/opt/webdir/bin/bx-process -a list) || exit 1; grep -q ":running:" <<<"$tasks" || break; sleep 2; done; ! grep -E ":(running|error|interrupt):" <<<"$tasks"' || die "$name: bitrix-env did not finish the pool, see /opt/webdir/temp/<task>/status there"
 	log "$name: ready ($(ssh -o BatchMode=yes "$h" 'rpm -q bitrix-env; php -r "echo PHP_VERSION;"' | tr '\n' ' '))"
 }
 

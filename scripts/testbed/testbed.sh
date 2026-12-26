@@ -182,15 +182,23 @@ keep_packages() {
 }
 
 # put_packages <name>: once after a reset. dnf throws its packages away after
-# an install unless it is told to keep them.
+# an install unless it is told to keep them. TB_PIN, as far as its addresses
+# answer, goes into /etc/hosts and into the template that cloud-init writes
+# it from on every boot.
 put_packages() {
 	local vm="$TB_HOST_PREFIX$1" dir="$packages/$1"
 	# shellcheck disable=SC2016 # expanded on the machine
-	ssh -n "$vm" '[ ! -e /var/cache/tb-packages ] && touch /var/cache/tb-packages || exit 1
+	ssh -n "$vm" "pin=$(printf %q "${TB_PIN:-}")"'
+		[ ! -e /var/cache/tb-packages ] && touch /var/cache/tb-packages || exit 1
+		while read -r ip name; do
+			[ -n "$name" ] || continue
+			timeout 5 bash -c "</dev/tcp/$ip/80" 2>/dev/null || { echo "TB_PIN: $ip does not answer, $name stays where it leads" >&2; continue; }
+			for f in /etc/hosts /etc/cloud/templates/hosts.*.tmpl; do echo "$ip $name" >>"$f"; done
+		done <<<"$pin"
 		conf=/etc/dnf/dnf.conf
 		[ ! -f $conf ] || grep -q "^keepcache" $conf || echo keepcache=1 >>$conf' || return 0
 	[ ! -d "$dir" ] || find "$dir" -type f -printf '%P\n' | tar -C "$dir" --owner=root --group=root -cf - -T - |
-		ssh "$vm" 'tar -C /var/cache -xf - && { ! command -v restorecon >/dev/null || restorecon -R /var/cache/dnf; }'
+		ssh "$vm" 'tar -C /var/cache -xf - && { [ ! -d /var/cache/dnf ] || restorecon -R /var/cache/dnf; }'
 }
 
 # ssh_config writes one Host stanza per VM. Rebuilt VMs get new host keys, so
@@ -771,8 +779,11 @@ start)
 	[ $# -gt 0 ] || { echo "usage: testbed.sh start <name...>: this computer has not the memory for all of them at once" >&2; exit 2; }
 	backend start "$@"
 	for n in "$@"; do wait_ssh "$n"; put_packages "$n"; done
-	# ssh answers before the panel and the database are up
-	for n in "$@"; do ssh -n -o BatchMode=yes "$TB_HOST_PREFIX$n" 'timeout 180 systemctl is-system-running --wait' >/dev/null 2>&1 || true; done
+	# ssh answers before the panel and the database are up. The systemd of
+	# CentOS 7 has no --wait and is asked again and again.
+	for n in "$@"; do
+		ssh -n -o BatchMode=yes "$TB_HOST_PREFIX$n" 'timeout 180 sh -c "systemctl is-system-running --wait; while systemctl is-system-running | grep -E \"^(initializing|starting)\"; do sleep 1; done"' >/dev/null 2>&1 || true
+	done
 	;;
 stop)
 	here_only stop

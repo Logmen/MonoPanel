@@ -20,6 +20,7 @@
 #       TB_DNS_LABEL=tbl    # machine n is <name>.tbl.<zone>
 #       TB_ZONE=            # empty: no names and no Let's Encrypt, panels on their addresses
 #       TB_POOL=monopanel-testbed  TB_POOL_DIR=/var/cache/monopanel-testbed   # where the disks are (kvm.sh)
+#       TB_PIN="203.0.113.5 repo.percona.com"   # another server for a name whose own is slow from here: lines for the machines' /etc/hosts
 #
 # Sets, besides the settings: TB_BACKEND (pve, kvm), TB_HOST_PREFIX (mp-,
 # mpl-), TB_DIR (logs and kept certificates), TB_NOTES (panels.txt, cms.txt,
