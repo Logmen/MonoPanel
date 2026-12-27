@@ -2,8 +2,10 @@ package cli
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -45,5 +47,21 @@ func TestSSHClientOfTheProcessesAbove(t *testing.T) {
 		if got := sshClientOf([]string{"A=b", env}); got != want {
 			t.Errorf("%s: %q, want %q", env, got, want)
 		}
+	}
+}
+
+// sudo and su start mp in an environment of their own: the address is then
+// that of the shell above, read from the system itself.
+func TestSSHClientBelowAClearedEnvironment(t *testing.T) {
+	const child = "MP_TEST_SSH_CLIENT"
+	if os.Getenv(child) != "" {
+		t.Logf("client=%s;", sshClient())
+		return
+	}
+	// The last command keeps the shell from handing its process over.
+	cmd := exec.Command("sh", "-c", `env -u SSH_CONNECTION -u SSH_CLIENT `+child+`=1 "$0" -test.v -test.run '^TestSSHClientBelowAClearedEnvironment$'; :`, os.Args[0])
+	cmd.Env = append(os.Environ(), "SSH_CONNECTION=198.51.100.4 51000 203.0.113.10 22")
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "client=198.51.100.4;") {
+		t.Errorf("the session above a cleared environment: %v\n%s", err, out)
 	}
 }

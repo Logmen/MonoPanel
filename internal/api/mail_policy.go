@@ -287,9 +287,10 @@ func (s *Server) startMailPolicy(ctx context.Context, logf func(string, ...any))
 
 // keepMailGuard loads EL's mail guard again where its table is gone, at the
 // start of the API and once an hour: "nft flush ruleset", or a stop of
-// nftables.service, empties nft's rules and leaves the unit active. A guard that is not enabled is not this function's: the
-// mail server's configuration puts it in place, and an administrator who
-// disabled it is told by the doctor.
+// nftables.service, empties nft's rules and leaves the unit active. A guard
+// that is not enabled is not this function's: the mail server's configuration
+// puts it in place, and an administrator who disabled it is told by the
+// doctor.
 func (s *Server) keepMailGuard(ctx context.Context) {
 	if s.mailPolicyListener().Network != "tcp" || !s.loadMailConfig(ctx).Installed {
 		return
