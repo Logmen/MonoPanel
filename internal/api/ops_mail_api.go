@@ -283,9 +283,7 @@ func (s *Server) registerMail() {
 				}
 				return nil, mailApplyError(err)
 			}
-			if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
-				s.applyFirewall(ctx) //nolint:errcheck // порты — не повод отказать в сохранении настроек
-			}
+			s.panelPortsFollow(ctx, s.mailLogf) //nolint:errcheck // порты — не повод отказать в сохранении настроек
 			s.refreshFail2ban(ctx)
 			// A switch of listen, this one or one that did not finish.
 			if c.ListenPending {

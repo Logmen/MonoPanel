@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -248,13 +249,19 @@ func (s *Server) setPanelConfig(ctx context.Context, in *panelConfigSetInput) (*
 	}
 	// The firewall lets the port the panel runs on through. The one it moves
 	// to must be open before it gets there: otherwise nobody can reach the
-	// panel to undo the change. The old port stays open until the next
-	// firewall change, so this session keeps working until the restart.
+	// panel to undo the change. The port it runs on stays open until the
+	// restart, so this session keeps working; a port that config.yaml does
+	// not name in the end — the write failed, or a move made earlier is taken
+	// back before the restart — closes again.
+	open := s.panelPorts()
+	defer func() { s.closeLeftPanelPorts(ctx, open) }()
 	if moved || b.Restart {
 		if port := listenPort(listen); port != 0 && port != s.panelPort() {
 			if err := s.panelMoveGuard(ctx, port); err != nil {
 				return nil, huma.Error409Conflict(err.Error())
 			}
+			open = append(open, port)
+			defer s.holdPanelPort(port)()
 			if err := s.openPanelPort(ctx, port); err != nil {
 				return nil, huma.Error502BadGateway(fmt.Sprintf("the firewall did not open port %d for the panel, so nothing was changed: %v", port, err))
 			}
@@ -502,8 +509,22 @@ func (s *Server) openPanelPort(ctx context.Context, port int) error {
 	if v, _ := s.db.GetSetting(actx, settingFirewall); v == "yes" {
 		return s.applyFirewall(actx, port)
 	}
-	_, err := s.firewalldAdd(actx, strconv.Itoa(port)+"/tcp")
+	_, err := s.firewalldAddOwn(actx, strconv.Itoa(port)+"/tcp")
 	return err
+}
+
+// closeLeftPanelPorts closes in the host's firewall the ports among open that
+// are not the panel's after a change of config.yaml.
+func (s *Server) closeLeftPanelPorts(ctx context.Context, open []int) {
+	now := s.panelPorts()
+	if !slices.ContainsFunc(open, func(p int) bool { return !slices.Contains(now, p) }) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	if err := s.panelPortsFollow(ctx, s.infof); err != nil {
+		s.log.Warn("firewall: a port the panel does not move to stays open until the next change of the firewall", "err", err)
+	}
 }
 
 // restartAPI restarts monopanel-api through the agent, as POST

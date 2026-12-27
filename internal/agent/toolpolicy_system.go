@@ -10,11 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
+	"monopanel/internal/config"
 	"monopanel/internal/osprofile"
 	"monopanel/internal/phpmyadmin"
 )
@@ -276,23 +279,55 @@ var (
 )
 
 // firewalldMailPorts are the TCP ports of the mail protocols the panel opens
-// in firewalld (internal/api ops_mail_install.go mailPorts), and the only
-// TCP ports it may close there again: when mail listens on localhost only,
-// nothing outside may reach them. Neither SSH nor the panel's own port is
-// among them by default, and the API leaves out a port either listens on.
+// in firewalld (internal/api ops_mail_install.go mailPorts) and closes there
+// again: when mail listens on localhost only, nothing outside may reach them.
+// Neither SSH nor the panel's own port is among them by default, and the API
+// leaves out a port either listens on. Any other TCP port it closes one at a
+// time, and only while firewalldClosable lets it.
 var firewalldMailPorts = map[string]bool{
 	"25": true, "110": true, "143": true, "465": true, "587": true, "993": true, "995": true, "4190": true,
+}
+
+// firewalldServicePortMin is where the ports begin that the panel closes once
+// nothing of its own is on them: from here on any account of the host may
+// listen, and be reached at the panel's name where the port is still open.
+const firewalldServicePortMin = 1024
+
+// firewalldClosable refuses to close the ports an administrator comes in by:
+// one sshd answers on — all of them while sshd's are not known — and the one
+// config.yaml gives the panel.
+func (s *Server) firewalldClosable(port int) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	ssh, err := s.sshPorts(ctx, nil)
+	switch {
+	case err != nil:
+		return err
+	case ssh.Error != "":
+		return fmt.Errorf("port %d stays open: which port sshd answers on is not known (%s)", port, ssh.Error)
+	case slices.Contains(ssh.Ports, port):
+		return fmt.Errorf("port %d stays open: sshd answers on it", port)
+	}
+	file, err := config.Load(s.configPath())
+	if err != nil {
+		return fmt.Errorf("port %d stays open: which port the panel is to listen on is not known (%w)", port, err)
+	}
+	if _, own, err := net.SplitHostPort(file.Web.Listen); err != nil || own == strconv.Itoa(port) {
+		return fmt.Errorf("port %d stays open: the panel is to listen on %s", port, file.Web.Listen)
+	}
+	return nil
 }
 
 // planFirewallCmd: firewalld's state, what its default zone lets in now
 // (the zone, its services and ports — read-only, for the firewall page),
 // whether a port is open (now and for good), opening the panel's ports (for
 // good and now — no --reload, which would drop everybody else's runtime
-// rules), closing UDP 443 the panel opened for HTTP/3 and the mail ports it
-// opened, on either side (internal/api/firewalld.go, firewall_http3.go).
-// Closing goes no further: SSH never runs on UDP, and the mail ports are
-// the protocols' fixed ones, so what the API may close does not take the
-// host's own way in.
+// rules), closing UDP 443 the panel opened for HTTP/3, the mail ports it
+// opened and a port the panel, the webmail or phpMyAdmin has left, on either
+// side (internal/api/firewalld.go, firewalld_ports.go, firewall_http3.go).
+// Closing does not take the host's own way in: SSH never runs on UDP, the
+// mail ports are the protocols' fixed ones, and for any other port the agent
+// asks sshd and config.yaml itself (firewalldClosable).
 func (s *Server) planFirewallCmd(c *toolCall) (*toolPlan, error) {
 	if err := onlyTool(c); err != nil {
 		return nil, err
@@ -320,10 +355,17 @@ func (s *Server) planFirewallCmd(c *toolCall) (*toolPlan, error) {
 		return nil, refuseArgs("firewall-cmd", a, "not a form the panel uses")
 	}
 	if strings.HasPrefix(rest[0], "--remove-port=") {
+		if m := firewalldRemoveRe.FindStringSubmatch(rest[0]); m != nil && len(rest) == 1 && !firewalldMailPorts[m[1]] {
+			n, _ := strconv.Atoi(m[1])
+			if n < firewalldServicePortMin || n > 65535 || strconv.Itoa(n) != m[1] {
+				return nil, refuseArgs("firewall-cmd", a, "the panel closes no port below 1024 but those of the mail protocols and udp/443")
+			}
+			return &toolPlan{args: a, prepare: func() error { return s.firewalldClosable(n) }}, nil
+		}
 		for _, p := range rest {
 			m := firewalldRemoveRe.FindStringSubmatch(p)
 			if m == nil || !firewalldMailPorts[m[1]] {
-				return nil, refuseArgs("firewall-cmd", a, "the panel closes only the mail ports it opened (--remove-port=<25|110|143|465|587|993|995|4190>/tcp) and udp/443")
+				return nil, refuseArgs("firewall-cmd", a, "the panel closes the mail ports it opened (--remove-port=<25|110|143|465|587|993|995|4190>/tcp), udp/443 and, one at a time, a port of its own from 1024 on")
 			}
 		}
 		return &toolPlan{args: a}, nil

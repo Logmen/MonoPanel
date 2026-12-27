@@ -432,10 +432,16 @@ func (s *Server) jobPMAInstall(ctx context.Context, jc *jobs.Context) error {
 		}
 		return err
 	}
-	if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
-		if err := s.applyFirewall(ctx); err != nil {
-			jc.Logf("warning: firewall reload failed: %v", err)
+	// firewalld opens the port once for an installation, now that the
+	// settings name it: an administrator may close it there afterwards.
+	if v, _ := s.db.GetSetting(ctx, settingPMAReady); v != strconv.Itoa(port) {
+		s.firewalldOpen(ctx, jc.Logf, fmt.Sprintf("%d/tcp", port))
+		if err := s.db.SetSetting(ctx, settingPMAReady, strconv.Itoa(port)); err != nil {
+			return err
 		}
+	}
+	if err := s.panelPortsFollow(ctx, jc.Logf); err != nil {
+		jc.Logf("warning: firewall reload failed: %v", err)
 	}
 	s.refreshFail2ban(ctx) // the nginx jails close its port too
 	if pr, err := s.agent.PhpMyAdmin(ctx, &agent.PhpMyAdminRequest{Action: "prune", Version: version}); err != nil {
@@ -580,10 +586,6 @@ func (s *Server) pmaSELinux(ctx context.Context, jc *jobs.Context, port int) err
 		if err := s.selinuxHTTPPort(ctx, port); err != nil {
 			return err
 		}
-		s.firewalldOpen(ctx, jc.Logf, fmt.Sprintf("%d/tcp", port))
-		if err := s.db.SetSetting(ctx, settingPMAReady, strconv.Itoa(port)); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -639,7 +641,7 @@ func (s *Server) jobPMARemove(ctx context.Context, jc *jobs.Context) error {
 	if len(res.Removed) > 0 {
 		jc.Logf("removed: %s", strings.Join(res.Removed, ", "))
 	}
-	for _, k := range []string{settingPMAVersion, settingPMAPort, settingPMAPHP, settingPMASecret, settingPMACert, settingPMATemp} {
+	for _, k := range []string{settingPMAVersion, settingPMAPort, settingPMAPHP, settingPMASecret, settingPMACert, settingPMATemp, settingPMAReady} {
 		if err := s.db.DeleteSetting(context.WithoutCancel(ctx), k); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
@@ -650,6 +652,8 @@ func (s *Server) jobPMARemove(ctx context.Context, jc *jobs.Context) error {
 		} else {
 			jc.Logf("firewall: port %d closed", st.Port)
 		}
+	} else {
+		s.firewalldFollowPorts(ctx, jc.Logf)
 	}
 	s.refreshFail2ban(ctx)
 	jc.Progress(100, "phpMyAdmin removed")

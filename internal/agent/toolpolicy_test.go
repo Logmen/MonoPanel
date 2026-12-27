@@ -263,6 +263,10 @@ func TestToolPolicyAcceptsThePanelsCallsDebian(t *testing.T) {
 		// localhost only (firewalldCloseMail).
 		{"firewalld close mail", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=25/tcp", "--remove-port=587/tcp", "--remove-port=465/tcp", "--remove-port=143/tcp", "--remove-port=993/tcp", "--remove-port=110/tcp", "--remove-port=995/tcp", "--remove-port=4190/tcp")},
 		{"firewalld close mail at runtime", tc(modeTool, "firewall-cmd", "-q", "--remove-port=587/tcp")},
+		// A port the panel, the webmail or phpMyAdmin has left
+		// (firewalldFollowPorts); firewalldClosable has the last word.
+		{"firewalld close the panel's old port", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=9443/tcp")},
+		{"firewalld close the webmail's port at runtime", tc(modeTool, "firewall-cmd", "-q", "--remove-port=2096/tcp")},
 		{"valkey clients", tc(modeTool, "valkey-cli", "-s", "/run/monopanel-valkey/bitrix-sessions/valkey.sock", "INFO", "clients")},
 		{"valkey keyspace", tc(modeTool, "valkey-cli", "-s", "/run/monopanel-valkey/alex-cache/valkey.sock", "INFO", "keyspace")},
 		// metrics.go, ops_apps.go
@@ -582,17 +586,20 @@ func TestToolPolicyRefusesTheRest(t *testing.T) {
 		{"firewalld port 0", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--add-port=0/tcp")},
 		{"firewalld port big", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--add-port=99999/tcp")},
 		{"firewalld no ports", tc(modeTool, "firewall-cmd", "-q", "--permanent")},
-		// The one port the API closes is UDP 443: never SSH's, never TCP.
+		// Never SSH's nor the sites' port, nor any other below 1024.
 		{"firewalld close ssh", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=22/tcp")},
 		{"firewalld close https tcp", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=443/tcp")},
 		{"firewalld close ssh at runtime", tc(modeTool, "firewall-cmd", "-q", "--remove-port=22/tcp")},
-		// The mail ports, and no other TCP port, mixed in or alone: not the
-		// panel's own, not the webmail's or phpMyAdmin's, not over UDP, not
-		// with an opening or a reload in the same call.
+		{"firewalld close 1023", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=1023/tcp")},
+		{"firewalld close beyond the last port", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=65536/tcp")},
+		{"firewalld close a port over udp", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=2096/udp")},
+		{"firewalld close a padded port", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=02096/tcp")},
+		{"firewalld close two ports", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=2096/tcp", "--remove-port=2083/tcp")},
+		// The mail ports several at once, and no other port with them, not
+		// over UDP, not with an opening or a reload in the same call.
 		{"firewalld close mail and ssh", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=587/tcp", "--remove-port=22/tcp")},
 		{"firewalld close ssh then mail", tc(modeTool, "firewall-cmd", "-q", "--remove-port=22/tcp", "--remove-port=587/tcp")},
-		{"firewalld close panel port", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=8443/tcp")},
-		{"firewalld close webmail port", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=2096/tcp")},
+		{"firewalld close mail and a port", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=587/tcp", "--remove-port=2096/tcp")},
 		{"firewalld close mail over udp", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=587/udp")},
 		{"firewalld close mail range", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=1-65535/tcp")},
 		{"firewalld close mail padded", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=0587/tcp")},

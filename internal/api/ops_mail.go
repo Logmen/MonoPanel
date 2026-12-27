@@ -1304,8 +1304,9 @@ func (s *Server) forgetWebmail(ctx context.Context, logf func(string, ...any), d
 	return nil
 }
 
-// firewallFollowsMail reloads the panel's firewall, where it is on, after a
-// change of what the mail settings publish outside the settings themselves
+// firewallFollowsMail reloads the panel's firewall, where it is on, or closes
+// in firewalld what the panel opened there and has left, after a change of
+// what the mail settings publish outside the settings themselves
 // (which reload it in their own handler): the webmail job that puts the
 // webmail on its port and the removal of the webmail's site. The firewall
 // opens the webmail's port only while the settings name a webmail
@@ -1315,10 +1316,7 @@ func (s *Server) forgetWebmail(ctx context.Context, logf func(string, ...any), d
 func (s *Server) firewallFollowsMail(ctx context.Context, logf func(string, ...any)) {
 	// The nginx jails close the webmail's port along with the sites'.
 	s.refreshFail2ban(context.WithoutCancel(ctx))
-	if v, _ := s.db.GetSetting(ctx, settingFirewall); v != "yes" {
-		return
-	}
-	if err := s.applyFirewall(context.WithoutCancel(ctx)); err != nil {
+	if err := s.panelPortsFollow(context.WithoutCancel(ctx), logf); err != nil {
 		logf("warning: the firewall was not reloaded: %v; mp firewall apply loads it again", err)
 	}
 }

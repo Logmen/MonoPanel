@@ -231,6 +231,12 @@ type Server struct {
 	// left and shut SSH. A leaf: nothing else is taken under it. A load
 	// takes seconds (packages, the agent's nft -c and nft -f).
 	firewallMu sync.Mutex
+	// firewalldPortsMu lets one change of the ports the panel has open in
+	// firewalld run at a time (settingFirewalldPorts). firewalldComing are
+	// ports the panel is about to move to, opened before config.yaml names
+	// them: nothing closes them meanwhile (holdPanelPort).
+	firewalldPortsMu sync.Mutex
+	firewalldComing  map[string]int
 	// guardMu lets one change of who connects to the shared services reach
 	// the agent at a time (applyLocalGuard).
 	guardMu sync.Mutex

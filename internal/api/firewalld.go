@@ -19,7 +19,7 @@ import (
 // panel's own nftables firewall takes over, firewalld is gone (see
 // firewallEnable). Failures are logged, not fatal: the service itself works.
 func (s *Server) firewalldOpen(ctx context.Context, logf func(string, ...any), ports ...string) {
-	running, err := s.firewalldAdd(ctx, ports...)
+	running, err := s.firewalldAddOwn(ctx, ports...)
 	switch {
 	case !running:
 	case err != nil:
@@ -180,13 +180,21 @@ func (s *Server) firewalldReturn(ctx context.Context) (back bool, err error) {
 	if _, err := s.agent.Service(ctx, firewalldUnit, "start"); err != nil {
 		return false, fmt.Errorf("it did not start: %w", err)
 	}
-	var ports []string
-	for _, p := range append(append(ssh, s.panelPorts()...), 80, 443) {
+	var ports, own []string
+	for _, p := range append(ssh, 80, 443) {
 		if port := fmt.Sprintf("%d/tcp", p); !slices.Contains(ports, port) {
 			ports = append(ports, port)
 		}
 	}
+	for _, p := range s.panelPorts() {
+		if port := fmt.Sprintf("%d/tcp", p); !slices.Contains(ports, port) {
+			own = append(own, port)
+		}
+	}
 	running, err := s.firewalldAdd(ctx, ports...)
+	if err == nil && running {
+		running, err = s.firewalldAddOwn(ctx, own...)
+	}
 	if err == nil && !running {
 		err = errors.New("it does not answer")
 	}
@@ -199,7 +207,7 @@ func (s *Server) firewalldReturn(ctx context.Context) (back bool, err error) {
 			// Its unit on EL stops with firewalld's (firewalldRetire).
 			s.agent.Service(ctx, fail2banService, "start") //nolint:errcheck // best effort: refreshFail2ban starts it as well
 		}
-		return false, fmt.Errorf("it is stopped again, as it would have shut out %s: %w", strings.Join(ports, ", "), err)
+		return false, fmt.Errorf("it is stopped again, as it would have shut out %s: %w", strings.Join(append(ports, own...), ", "), err)
 	}
 	return true, nil
 }

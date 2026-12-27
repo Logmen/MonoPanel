@@ -441,6 +441,8 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// Once: the mail ports an earlier version opened in firewalld become
 	// the panel's, closed with a switch to localhost only.
 	step(s.adoptMailFirewalld)
+	// The port the panel has left with this start closes in firewalld.
+	step(func(ctx context.Context) { s.firewalldFollowPorts(ctx, s.infof) })
 	step(s.refreshRepoSchemes)
 	// The MySQL repository's key of 2023, expired since 2025-10-22.
 	step(s.refreshRepoKeys)
@@ -498,6 +500,7 @@ func (s *Server) retryMoves(ctx context.Context) {
 	// ports sshd answers on.
 	s.followFail2banAddrs(ctx)
 	s.followSSHPorts(ctx)
+	s.firewalldFollowPorts(ctx, s.infof)
 	// A branch whose run of the package manager went on after the start.
 	s.settleKeptFPM(ctx)
 }
