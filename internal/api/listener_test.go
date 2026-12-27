@@ -335,6 +335,27 @@ func TestRestartMovesTheSocketOnlyWithTheAddress(t *testing.T) {
 	waitServiceActions(t, h, "monopanel-api.socket stop", "monopanel-api.service restart")
 }
 
+// A web.listen changed and put back before a restart: the address is the one
+// this process runs with, and the socket lost the port all the same. The
+// restart takes it along; one that kept the port stays where it is.
+func TestRestartTakesASocketThatLostThePort(t *testing.T) {
+	for _, c := range []struct {
+		written time.Duration
+		want    []string
+	}{
+		{time.Minute, []string{"monopanel-api.socket stop", "monopanel-api.service restart"}},
+		{-time.Minute, []string{"monopanel-api.service restart"}},
+	} {
+		f, _ := newConfigFixture(t, nil)
+		f.s.listenVia.Store(viaSocket)
+		started := time.Now().Add(-time.Hour)
+		f.agent.ActiveSince = map[string]time.Time{"monopanel-api.socket": started}
+		f.s.socketWritten = func() time.Time { return started.Add(c.written) }
+		f.call(http.MethodPut, "/system/config", map[string]any{"restart": true}, http.StatusOK, nil)
+		waitServiceActions(t, f, c.want...)
+	}
+}
+
 // An API that listens on a port of its own (the socket was not there, not
 // listening, or elsewhere when it started) takes the socket along at its
 // next restart, so that the API after it is on the socket again. A host
@@ -601,8 +622,27 @@ func TestDoctorJudgesTheAPISocket(t *testing.T) {
 			t.Errorf("on the socket, the socket %s (%s, %s):\n%q\nwant\n%q", c.active, c.file, c.load, got, c.want)
 		}
 	}
-	f.agent.ActiveState = map[string]string{"monopanel-api.socket": "inactive"}
+	// Active, but on no port: web.listen was changed since, or changed and
+	// put back. One started after its address was written is well.
+	started := time.Now().Add(-time.Hour)
+	f.agent.ActiveState = map[string]string{"monopanel-api.socket": "active"}
 	f.agent.UnitFileState, f.agent.LoadState = nil, nil
+	f.agent.ActiveSince = map[string]time.Time{"monopanel-api.socket": started}
+	for _, c := range []struct {
+		written time.Time
+		want    string
+	}{
+		{started.Add(time.Minute), "warn: monopanel-api.socket passed monopanel-api the port, but its address was written anew since"},
+		{started.Add(-time.Minute), "ok: monopanel-api.socket holds the port while monopanel-api restarts"},
+		{time.Time{}, "ok: monopanel-api.socket holds the port while monopanel-api restarts"},
+	} {
+		f.s.socketWritten = func() time.Time { return c.written }
+		if got, _ := line(); !strings.HasPrefix(got, c.want) {
+			t.Errorf("a socket started at %s, its address written at %s:\n%q\nwant\n%q", started, c.written, got, c.want)
+		}
+	}
+	f.agent.ActiveSince = nil
+	f.agent.ActiveState = map[string]string{"monopanel-api.socket": "inactive"}
 	f.agent.Fail["/v1/service"] = "Failed to connect to bus"
 	if c := f.s.apiSocketCheck(f.ctx); c == nil || c.Status != "ok" || c.Detail != "monopanel-api.socket holds the port while monopanel-api restarts" {
 		t.Errorf("on the socket, the agent cannot tell: %+v", c)

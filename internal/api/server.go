@@ -322,6 +322,9 @@ type Server struct {
 	// portStart answers net.ipv4.ip_unprivileged_port_start; tests and the
 	// demo, whose Apache binds nothing, answer themselves.
 	portStart func() int
+	// socketWritten answers when the address of the panel's socket was last
+	// written (its drop-in), zero without one; tests answer themselves.
+	socketWritten func() time.Time
 	// probe answers whether a local port has a listener. Mail installs verify
 	// their own listeners this way; tests with a fake agent replace it.
 	probe func(port int, banner bool) (bool, string)
@@ -577,6 +580,13 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	s.queueing = map[string]int{}
 	s.selfExe = "/proc/self/exe"
 	s.portStart = unprivilegedPortStart
+	s.socketWritten = func() time.Time {
+		st, err := os.Stat(agent.APISocketDropIn(s.cfg))
+		if err != nil {
+			return time.Time{}
+		}
+		return st.ModTime()
+	}
 	s.restartDelay = 500 * time.Millisecond
 	s.activation = activation.Listeners
 	s.stopAPISocket = func(ctx context.Context) error {

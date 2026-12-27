@@ -54,7 +54,9 @@ func (s *Server) listenViaName() string {
 // just that), and so does a restart of it by hand, which systemd does not
 // start again while the API runs — it holds nothing once the API stops (the
 // port stays free) or crashes (free until the restart, RestartSec), which is
-// a warning too, but for a socket that is masked or gone. It is the API's
+// a warning too, but for a socket that is masked or gone. The same goes for
+// one that systemd calls active and that lost the port with a new address
+// (apiSocketStale). It is the API's
 // line, judged on its own host — listener, web.listen, sysctl, the socket's
 // state — so the summary, --json, the dashboard and the TUI carry it, and mp
 // --server judges the right host; nil before Serve listened (tests).
@@ -69,7 +71,10 @@ func (s *Server) apiSocketCheck(ctx context.Context) *apitypes.Check {
 		c = check(name, "ok", unit+" holds the port while monopanel-api restarts")
 		// A state the agent cannot tell leaves the line as it is: the API
 		// did get the port from the socket.
-		if res, err := s.agent.Service(ctx, unit, "status"); err == nil && res.Status.ActiveState != "active" {
+		res, err := s.agent.Service(ctx, unit, "status")
+		if err == nil && s.apiSocketStale(res.Status) {
+			c = check(name, "warn", fmt.Sprintf("%s passed monopanel-api the port, but its address was written anew since (web.listen was changed, or changed and put back), and systemd let go of the port: once the API stops or crashes nothing holds it, and any local account can take it. mp service restart monopanel-api starts the socket anew together with the API; systemctl restart does not", unit))
+		} else if err == nil && res.Status.ActiveState != "active" {
 			const next = "monopanel-api serves on the port %s passed it, and listens on it itself from its next start: "
 			switch st := res.Status; {
 			case st.LoadState == "not-found":
@@ -107,6 +112,14 @@ func (s *Server) apiSocketCheck(ctx context.Context) *apitypes.Check {
 		c = check(name, "warn", apiSocketWarning(unit, st))
 	}
 	return &c
+}
+
+// apiSocketStale tells of a socket systemd calls active that holds no port:
+// its drop-in was written after it was started (agent.APISocketStale). A
+// change of web.listen does that, and so does one put back before a restart —
+// the address is the old one again, and the port is not taken again.
+func (s *Server) apiSocketStale(st systemd.Status) bool {
+	return st.ActiveState == "active" && !st.ActiveSince.IsZero() && agent.APISocketStale(st, s.socketWritten())
 }
 
 // apiSocketWarning is the doctor's warning on a socket that could hold the

@@ -557,7 +557,8 @@ func (s *Server) restartAPI() {
 // restart of monopanel-api that has to move it: config.yaml's web.listen
 // is not the one this process runs with (the agent has given the socket the
 // new address in its drop-in), or this process listens on a port of its own
-// (the socket was not there, not listening, or elsewhere when it started).
+// (the socket was not there, not listening, or elsewhere when it started), or
+// the socket lost the port to a change that was put back (apiSocketStale).
 // The API's unit wants the socket, so its restart starts it again on the
 // drop-in's address — once this process, which still holds the old one, is
 // gone: started while the API runs, the socket is refused ("Socket service
@@ -568,13 +569,13 @@ func (s *Server) stopMovingSocket(ctx context.Context) {
 	if file, err := s.panelConfigFile(); err == nil {
 		listen = file.Web.Listen
 	}
-	if listen == s.cfg.Web.Listen && s.listenVia.Load() != viaSelf {
-		return
-	}
 	unit := s.cfg.APISocketUnit()
 	st, err := s.agent.Service(ctx, unit, "status")
 	if err != nil || st.Status.LoadState != "loaded" {
 		return // no socket here: the API listens on the port itself, as without systemd
+	}
+	if listen == s.cfg.Web.Listen && s.listenVia.Load() != viaSelf && !s.apiSocketStale(st.Status) {
+		return
 	}
 	s.log.Info("stopping the panel's socket: the restart moves it to web.listen", "socket", unit, "web.listen", listen)
 	if _, err := s.agent.Service(ctx, unit, "stop"); err != nil {
