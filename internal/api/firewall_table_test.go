@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"monopanel/internal/agent"
@@ -98,6 +99,101 @@ func TestFirewallTableIsLookedAt(t *testing.T) {
 	if got := f.tableState(); got != apitypes.FirewallTableLoaded {
 		t.Errorf("another version of nft: %s", got)
 	}
+}
+
+// nftListing is a listing of the panel's table in nft's own words, of sets
+// and chains in the order they were made.
+func nftListing(parts ...string) string {
+	return "table inet monopanel {\n" + strings.Join(parts, "\n") + "}\n"
+}
+
+// nft lists the chains of a table in the order they were made: the ones an
+// update adds to the table that is loaded come last, until the next boot
+// makes them all afresh in the order of the file. That, and counters that
+// count, is no change by hand; a rule more, fewer or in another place is.
+func TestFirewallTableIsTheSameAfterABoot(t *testing.T) {
+	f := newSiteFixture(t)
+	f.login()
+	const (
+		banned  = "\tset banned4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t}\n"
+		denied  = "\tchain denied {\n\t\tip saddr 203.0.113.7 drop\n\t}\n"
+		input   = "\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\tiif \"lo\" accept\n\t\tct state established,related accept\n\t\ttcp dport { 22, 80, 443, 8443 } counter packets 3 bytes 180 accept\n\t}\n"
+		forward = "\tchain forward {\n\t\ttype filter hook forward priority filter; policy accept;\n\t}\n"
+	)
+	var listing atomic.Value
+	listing.Store(nftListing(banned, input, forward, denied))
+	f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
+		if req.Name == "nft" && slices.Equal(req.Args, []string{"list", "table", "inet", "monopanel"}) {
+			return &agent.ToolResponse{Output: listing.Load().(string)}
+		}
+		return nil
+	}
+	if code, detail := fwCall(f, http.MethodPost, "/firewall/enable", nil); code != 200 {
+		t.Fatalf("enable: %d %q", code, detail)
+	}
+	for _, c := range []struct{ name, listing, want string }{
+		{"as loaded", nftListing(banned, input, forward, denied), apitypes.FirewallTableLoaded},
+		{"after a boot", nftListing(banned, denied, input, forward), apitypes.FirewallTableLoaded},
+		{"a counter that counts", nftListing(banned, denied, strings.Replace(input, "packets 3 bytes 180", "packets 4096 bytes 991234", 1), forward), apitypes.FirewallTableLoaded},
+		{"a rule more", nftListing(banned, denied, strings.Replace(input, "\t}\n", "\t\ttcp dport 3000 accept\n\t}\n", 1), forward), apitypes.FirewallTableChanged},
+		{"a rule fewer", nftListing(banned, denied, strings.Replace(input, "\t\tiif \"lo\" accept\n", "", 1), forward), apitypes.FirewallTableChanged},
+		{"rules in another order", nftListing(banned, denied, strings.Replace(input, "\t\tiif \"lo\" accept\n\t\tct state established,related accept\n", "\t\tct state established,related accept\n\t\tiif \"lo\" accept\n", 1), forward), apitypes.FirewallTableChanged},
+		{"a rule in another chain", nftListing(banned, strings.Replace(denied, "\t\tip saddr 203.0.113.7 drop\n", "", 1), input, strings.Replace(forward, "\t}\n", "\t\tip saddr 203.0.113.7 drop\n\t}\n", 1)), apitypes.FirewallTableChanged},
+		{"a chain more", nftListing(banned, denied, input, forward, "\tchain mine {\n\t}\n"), apitypes.FirewallTableChanged},
+		{"an address banned by hand", nftListing(strings.Replace(banned, "\t}\n", "\t\telements = { 192.0.2.9 }\n\t}\n", 1), denied, input, forward), apitypes.FirewallTableChanged},
+	} {
+		listing.Store(c.listing)
+		if got := f.tableState(); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+// The text of the table begins with a flush, which empties a chain somebody
+// added to it by hand and leaves the chain where it is, hooked and with its
+// policy: one with "policy drop" would then drop all it sees. Where there is
+// such a chain, the table is made anew in its place, in one transaction too.
+func TestFirewallApplyLeavesNoChainOfOthers(t *testing.T) {
+	f := newSiteFixture(t)
+	f.login()
+	if code, detail := fwCall(f, http.MethodPost, "/firewall/enable", nil); code != 200 {
+		t.Fatalf("enable: %d %q", code, detail)
+	}
+	const flushed, anew = "\ntable inet monopanel {}\nflush table inet monopanel\ntable inet monopanel {\n", "\ntable inet monopanel {}\ndelete table inet monopanel\ntable inet monopanel {\n"
+	begins := func(what, want, not string) {
+		t.Helper()
+		if text, _ := f.agent.File(nftRulesPath); !strings.Contains(text, want) || strings.Contains(text, not) {
+			t.Fatalf("%s: the table's file lacks %q:\n%s", what, want, text)
+		}
+		if got := f.tableState(); got != apitypes.FirewallTableLoaded {
+			t.Fatalf("%s: %s", what, got)
+		}
+	}
+	begins("enabled", flushed, anew)
+	own := f.agent.NftTable
+	for _, chain := range []string{
+		"\tchain mine {\n\t\ttype filter hook output priority filter; policy drop;\n\t\taccept\n\t}\n",
+		"\tchain input2 {\n\t}\n",
+	} {
+		f.agent.SetNftTable(strings.TrimSuffix(own, "}\n") + "\n" + chain + "}\n")
+		if got := f.tableState(); got != apitypes.FirewallTableChanged {
+			t.Fatalf("a chain of somebody else's: %s", got)
+		}
+		if code, detail := fwCall(f, http.MethodPost, "/firewall/apply", nil); code != 200 {
+			t.Fatalf("apply: %d %q", code, detail)
+		}
+		begins("with a chain of somebody else's", anew, flushed)
+		if code, detail := fwCall(f, http.MethodPost, "/firewall/apply", nil); code != 200 {
+			t.Fatalf("apply: %d %q", code, detail)
+		}
+		begins("without one", flushed, anew)
+	}
+	// The table of an earlier version, which had no chain for denied addresses.
+	f.agent.SetNftTable(nftListing("\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t}\n", "\tchain forward {\n\t\ttype filter hook forward priority filter; policy accept;\n\t}\n"))
+	if code, detail := fwCall(f, http.MethodPost, "/firewall/apply", nil); code != 200 {
+		t.Fatalf("apply: %d %q", code, detail)
+	}
+	begins("over an earlier version's", flushed, anew)
 }
 
 // The start of the API loads the table again where it is gone or made by an

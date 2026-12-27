@@ -348,7 +348,7 @@ func (s *Server) loadFirewall(ctx context.Context, rules []*store.FirewallRule, 
 	if err != nil {
 		return false, err
 	}
-	if err := s.writeFirewall(ctx, table.text); err != nil {
+	if err := s.writeFirewall(ctx, s.textToLoad(ctx, table)); err != nil {
 		return false, err
 	}
 	if _, err := s.agent.ApplyUnit(ctx, &agent.ApplyUnitRequest{Name: nftUnit, Content: firewallUnit, Origin: "firewall"}); err != nil {

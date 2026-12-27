@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -50,7 +51,7 @@ func (s *Server) firewallRecord(ctx context.Context) (firewallRecord, bool) {
 func (s *Server) recordFirewall(ctx context.Context, t *renderedTable) {
 	rec := firewallRecord{Text: digest(t.text), SSHPorts: append([]int{}, t.sshPorts...)}
 	if listing, loaded, err := s.firewallListing(ctx); err == nil && loaded {
-		rec.Listing, rec.Nft = digest(listing), s.nftVersion(ctx)
+		rec.Listing, rec.Nft = digest(rulesOf(listing)), s.nftVersion(ctx)
 	}
 	b, err := json.Marshal(rec)
 	if err == nil {
@@ -64,6 +65,62 @@ func (s *Server) recordFirewall(ctx context.Context, t *renderedTable) {
 func digest(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
+}
+
+// nftCountsRe finds what a counter counted, in nft's words.
+var nftCountsRe = regexp.MustCompile(`packets [0-9]+ bytes [0-9]+`)
+
+// rulesOf is nft's listing of the table in a form that changes with its rules
+// alone. nft lists sets and chains in the order they were made: those an
+// update adds to the loaded table come last, until the next boot makes all of
+// them in the order of the file. And a counter, which a template of the
+// administrator's may have, counts on.
+func rulesOf(listing string) string {
+	var parts []string
+	var part strings.Builder
+	for line := range strings.Lines(nftCountsRe.ReplaceAllString(listing, "packets 0 bytes 0")) {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		part.WriteString(line)
+		// The first and the last line of the table, or the end of a set or a
+		// chain in it.
+		if !strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, " ") || strings.TrimRight(line, "\n") == "\t}" {
+			parts = append(parts, part.String())
+			part.Reset()
+		}
+	}
+	parts = append(parts, part.String())
+	slices.Sort(parts)
+	return strings.Join(parts, "")
+}
+
+// nftChainRe finds the chains of a table, in the panel's text and in nft's
+// listing.
+var nftChainRe = regexp.MustCompile(`(?m)^\s+chain (\S+) \{`)
+
+// textToLoad is the text of a table as it goes over the one that is loaded.
+// The text begins with a flush, which swaps the rules in one go under the
+// chains that are there. A chain somebody added to the table by hand outlives
+// that, emptied but hooked and with its policy: one with "policy drop" would
+// drop all it sees from then on, the administrator's connection too. Over
+// such a table nft makes the panel's anew, in one transaction as well. Only
+// there: new chains get their policy an instant after the old ones are gone.
+func (s *Server) textToLoad(ctx context.Context, t *renderedTable) string {
+	listing, loaded, err := s.firewallListing(ctx)
+	if err != nil || !loaded {
+		return t.text
+	}
+	own := map[string]bool{}
+	for _, m := range nftChainRe.FindAllStringSubmatch(t.text, -1) {
+		own[m[1]] = true
+	}
+	for _, m := range nftChainRe.FindAllStringSubmatch(listing, -1) {
+		if !own[m[1]] {
+			return strings.Replace(t.text, "\nflush table inet monopanel\n", "\ndelete table inet monopanel\n", 1)
+		}
+	}
+	return t.text
 }
 
 // firewallListing is the panel's table as the kernel holds it, in nft's
@@ -114,7 +171,7 @@ func (s *Server) firewallTableState(ctx context.Context) (state string, active b
 		// Loaded by a version that kept no record.
 		return apitypes.FirewallTableOutdated, true, ""
 	}
-	if rec.Listing != "" && rec.Listing != digest(listing) && rec.Nft == s.nftVersion(ctx) {
+	if rec.Listing != "" && rec.Listing != digest(rulesOf(listing)) && rec.Nft == s.nftVersion(ctx) {
 		return apitypes.FirewallTableChanged, true, ""
 	}
 	var t *renderedTable
