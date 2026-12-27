@@ -1994,6 +1994,7 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 		HSTS: tls && site.RedirectHTTPS, Preset: site.Preset, IPv6: s.siteIPv6(site), SecurityHeaders: site.SecurityHeaders, RateLimit: site.RateLimit,
 		NoPHPPaths: foldersBelow(l.docroot, folders),
 	}
+	rs.KeepRateZone = rs.RateLimit > 0 && s.namesFormerRateZone(l, rs.FormerRateZone())
 	if apache != nil {
 		rs.ApacheBackend, rs.ApacheBackendConf = apache.addr, s.nginxBackendInclude(login)
 	}

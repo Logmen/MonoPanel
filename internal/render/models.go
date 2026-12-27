@@ -1,6 +1,10 @@
 package render
 
-import "strings"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+)
 
 // NginxMain feeds nginx/nginx.conf.tmpl.
 type NginxMain struct {
@@ -59,6 +63,7 @@ type Site struct {
 	IPv6              string   // the host's IPv6 the site also listens on; empty = IPv4 only
 	SecurityHeaders   bool     // X-Content-Type-Options, X-Frame-Options, Referrer-Policy on every response
 	RateLimit         int      // requests per second from one address on dynamic pages; 0 = no limit
+	KeepRateZone      bool     // the limit's zone keeps its name of before 0.9.18: directives of the administrator's own refer to it
 	NoPHPPaths        []string // docroot-relative folders where PHP is never executed (shared folders of other accounts)
 }
 
@@ -98,15 +103,39 @@ func (s Site) Plain() Site {
 	return s
 }
 
-// RateZone names the limit_req zone and its key variable: nginx variable
-// names take letters, digits and underscores, so the domain is flattened.
+// RateZone names the limit_req zone and its key variable. A variable of nginx
+// takes letters, digits and underscores, so the domain is flattened, and
+// a-b.com and a.b.com come to the same: a digest of the whole name keeps them
+// apart, for nginx refuses a configuration with one zone defined twice. The
+// domain is cut short because the table nginx keeps its variables in has no
+// room for a name of more than 46 characters (variables_hash_bucket_size).
+// No name begins as the ones of FormerRateZone do, so a block that an older
+// version wrote stays valid beside the ones of this version.
 func (s Site) RateZone() string {
-	return "mp_" + strings.Map(func(r rune) rune {
+	if s.KeepRateZone {
+		return s.FormerRateZone()
+	}
+	sum := sha256.Sum256([]byte(strings.ToLower(s.Domain)))
+	flat := flatDomain(s.Domain)
+	return "mpz_" + flat[:min(len(flat), rateZoneDomain)] + "_" + hex.EncodeToString(sum[:8])
+}
+
+// rateZoneDomain is how much of the domain RateZone has room for: with what
+// is around it and the _key of the variable, 46 characters at most.
+const rateZoneDomain = 20
+
+// FormerRateZone is what the versions before 0.9.18 called the zone.
+func (s Site) FormerRateZone() string { return "mp_" + flatDomain(s.Domain) }
+
+// flatDomain is the domain with an underscore for every character that the
+// name of a variable of nginx may not have.
+func flatDomain(domain string) string {
+	return strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
 			return r
 		}
 		return '_'
-	}, strings.ToLower(s.Domain))
+	}, strings.ToLower(domain))
 }
 
 // RateBurst is how many requests above the rate one address may make at

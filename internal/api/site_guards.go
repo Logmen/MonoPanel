@@ -387,6 +387,26 @@ func (s *Server) customPoolMoved(ctx context.Context, logf func(string, ...any),
 	}
 }
 
+// namesFormerRateZone tells whether directives an administrator put beside a
+// site's block (<domain>.d) name the zone of its rate limit as the versions
+// before 0.9.18 called it — for a tighter limit on one page, say. nginx takes
+// no configuration that names a zone nothing defines, so such a site keeps
+// the name it had (render.Site.KeepRateZone) for as long as they do.
+func (s *Server) namesFormerRateZone(l *siteLayout, zone string) bool {
+	entries, err := os.ReadDir(s.hostPath(l.nginxDir))
+	if err != nil {
+		return false
+	}
+	named := regexp.MustCompile(`\bzone=` + regexp.QuoteMeta(zone) + `\b`)
+	return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
+			return false
+		}
+		text, err := s.readNginxFile(path.Join(l.nginxDir, e.Name()))
+		return err == nil && named.MatchString(text)
+	})
+}
+
 // rootLink is a symlink on the way from an account's home to the root of a
 // site that nginx does not follow: the link's owner is not the one of what
 // it leads to.

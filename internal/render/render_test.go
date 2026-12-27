@@ -72,7 +72,7 @@ func TestGolden(t *testing.T) {
 		{"nginx-ip-default.conf", "nginx/ip-default.conf.tmpl", IPDefault{IP: "203.0.113.10", TLS: true, HTTP3: true, CertPath: "/c.pem", KeyPath: "/k.pem", PanelHost: "panel.example.com", PanelPort: 8443}, []string{"quic reuseport", "default_server"}},
 		{"nginx-ip-default-nocert.conf", "nginx/ip-default.conf.tmpl", IPDefault{IP: "[2001:db8::10]", TLS: true, PanelHost: "panel.example.com", PanelPort: 8443}, []string{"listen [2001:db8::10]:443 ssl default_server;", "ssl_reject_handshake on;", "listen [2001:db8::10]:80 default_server;"}},
 		{"nginx-ip-default-nosni.conf", "nginx/ip-default.conf.tmpl", IPDefault{IP: "203.0.113.10", TLS: true, CertPath: "/c.pem", KeyPath: "/k.pem", NoSNISite: "kz.example.com"}, []string{"listen 203.0.113.10:443 ssl default_server;", "ssl_certificate     /c.pem;", "return 301 https://kz.example.com$request_uri;", `server_name "~[a-z]";`, "ssl_reject_handshake on;"}},
-		{"nginx-site-fpm.conf", "nginx/site.conf.tmpl", exampleSite("fpm"), []string{"fastcgi_read_timeout 150s;\n        fastcgi_send_timeout 150s;\n        fastcgi_pass unix:/run/monopanel/php/example.com.sock;", "location ~ ^/[^/]+\\.php(?:/|$) {", "location ~ (?s)^/upload/exchange/.*\\.(?:php|phtml|phar)(?:/|$) { return 403; }", "disable_symlinks if_not_owner from=/var/www/alex;", "fastcgi_pass unix:/run/monopanel/php/example.com.sock;", "return 301 https://$host$request_uri;", "listen 203.0.113.10:443 quic;", "listen [2001:db8::10]:443 ssl;", "listen [2001:db8::10]:443 quic;", "if ($host = www.example.com)", "add_header Strict-Transport-Security \"max-age=31536000\" always;", "add_header X-Frame-Options SAMEORIGIN always;", "map $uri $mp_example_com_key", "limit_req_zone $mp_example_com_key zone=mp_example_com:2m rate=10r/s;", "limit_req zone=mp_example_com burst=20 nodelay;", "limit_req_status 429;", "access_log /var/log/monopanel/sites/alex/example.com.access.log main;", "error_log  /var/log/monopanel/sites/alex/example.com.error.log;"}},
+		{"nginx-site-fpm.conf", "nginx/site.conf.tmpl", exampleSite("fpm"), []string{"fastcgi_read_timeout 150s;\n        fastcgi_send_timeout 150s;\n        fastcgi_pass unix:/run/monopanel/php/example.com.sock;", "location ~ ^/[^/]+\\.php(?:/|$) {", "location ~ (?s)^/upload/exchange/.*\\.(?:php|phtml|phar)(?:/|$) { return 403; }", "disable_symlinks if_not_owner from=/var/www/alex;", "fastcgi_pass unix:/run/monopanel/php/example.com.sock;", "return 301 https://$host$request_uri;", "listen 203.0.113.10:443 quic;", "listen [2001:db8::10]:443 ssl;", "listen [2001:db8::10]:443 quic;", "if ($host = www.example.com)", "add_header Strict-Transport-Security \"max-age=31536000\" always;", "add_header X-Frame-Options SAMEORIGIN always;", "map $uri $mpz_example_com_a379a6f6eeafb9a5_key", "limit_req_zone $mpz_example_com_a379a6f6eeafb9a5_key zone=mpz_example_com_a379a6f6eeafb9a5:2m rate=10r/s;", "limit_req zone=mpz_example_com_a379a6f6eeafb9a5 burst=20 nodelay;", "limit_req_status 429;", "access_log /var/log/monopanel/sites/alex/example.com.access.log main;", "error_log  /var/log/monopanel/sites/alex/example.com.error.log;"}},
 		{"nginx-site-proxy.conf", "nginx/site.conf.tmpl", func() Site { s := exampleSite("proxy"); s.Backend = "http://127.0.0.1:3000"; return s }(), []string{"proxy_pass http://127.0.0.1:3000;", "proxy-app.conf"}},
 		// A backend in neither form, as an older panel may have stored one.
 		{"nginx-site-proxy-refused.conf", "nginx/site.conf.tmpl", func() Site {
@@ -236,6 +236,30 @@ func TestGolden(t *testing.T) {
 				t.Errorf("output differs from %s:\n--- want\n%s\n--- got\n%s", path, want, got)
 			}
 		})
+	}
+}
+
+// Every domain has a zone of its own for its rate limit: two that flatten
+// alike keep apart, none has a name an older version gave, and the longest
+// still fits the table nginx keeps its variables in (46 characters).
+func TestRateZone(t *testing.T) {
+	longest := strings.Repeat(strings.Repeat("a", 61)+"-b.", 3) + "example-host.com"
+	seen := map[string]string{}
+	for _, d := range []string{"a-b.com", "a.b.com", "a--b.com", "example.com", "x.example.com", "a-very-long-name-of-a-shop.example.com", "a-very-long-name-of-a-shop.example.net", longest, "z" + longest[1:]} {
+		zone := Site{Domain: d}.RateZone()
+		if other, taken := seen[zone]; taken {
+			t.Errorf("%s and %s have one zone: %s", other, d, zone)
+		}
+		seen[zone] = d
+		if n := len(zone + "_key"); n > 46 || strings.Trim(zone, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
+			t.Errorf("%s: %s_key is no variable nginx takes (%d characters)", d, zone, n)
+		}
+		if strings.HasPrefix(zone, "mp_") {
+			t.Errorf("%s: %s may be the zone of a block an older version wrote", d, zone)
+		}
+	}
+	if a, b := (Site{Domain: "a-b.com"}).FormerRateZone(), (Site{Domain: "a.b.com", KeepRateZone: true}).RateZone(); a != "mp_a_b_com" || b != a {
+		t.Errorf("the names of before: %s, %s", a, b)
 	}
 }
 
