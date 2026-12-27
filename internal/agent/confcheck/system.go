@@ -107,8 +107,8 @@ func checkSysusers(c *checker, _ string, content []byte) error {
 func isSysctl(p string) bool { return under(p, "/etc/sysctl.d") || p == "/etc/sysctl.conf" }
 
 // sysctlKeys are the kernel parameters the panel sets: nginx binds the
-// sites' addresses before the host has them.
-var sysctlKeys = map[string]bool{"net.ipv6.ip_nonlocal_bind": true, "net.ipv4.ip_nonlocal_bind": true}
+// sites' addresses before the host has them, and nobody takes leases on files.
+var sysctlKeys = map[string]bool{"net.ipv6.ip_nonlocal_bind": true, "net.ipv4.ip_nonlocal_bind": true, "fs.leases-enable": true}
 
 func checkSysctl(_ *checker, _ string, content []byte) error {
 	lines, err := textLines(content)
@@ -121,10 +121,11 @@ func checkSysctl(_ *checker, _ string, content []byte) error {
 			continue
 		}
 		k, v, ok := strings.Cut(s, "=")
-		key := strings.ReplaceAll(trimBlanks(k), "/", ".")
+		// "-": a host that does not have the parameter goes on without it
+		key := strings.ReplaceAll(trimBlanks(strings.TrimPrefix(k, "-")), "/", ".")
 		v = trimBlanks(v)
 		if !ok || !sysctlKeys[key] || (v != "0" && v != "1") {
-			return atLine(i+1, notAllowed(fmt.Sprintf("sysctl %q", s), "the panel sets net.ipv6.ip_nonlocal_bind and net.ipv4.ip_nonlocal_bind; other parameters (kernel.core_pattern, kernel.modprobe) run programs as root"))
+			return atLine(i+1, notAllowed(fmt.Sprintf("sysctl %q", s), "the panel sets net.ipv6.ip_nonlocal_bind, net.ipv4.ip_nonlocal_bind and fs.leases-enable; other parameters (kernel.core_pattern, kernel.modprobe) run programs as root"))
 		}
 	}
 	return nil

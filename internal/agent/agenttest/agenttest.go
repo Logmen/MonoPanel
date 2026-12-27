@@ -10,6 +10,7 @@ package agenttest
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -147,6 +148,11 @@ type Agent struct {
 	// StreamOutput answers agent.StreamOut by tool name; at first a whole,
 	// empty archive for tar and a whole, empty dump for mysqldump.
 	StreamOutput map[string]string
+	// StreamHook, when set, answers a stream out itself: it writes the tool's
+	// output to w and returns how the tool ended; nil leaves the call to
+	// StreamOutput. It runs without the double's lock, so it may wait: ctx is
+	// the request's.
+	StreamHook func(ctx context.Context, req agent.StreamRequest, w io.Writer) *agent.StreamResponse
 	// StreamExit is how a tool that streams out ends after its output, by
 	// tool name: the exit code and stderr the agent puts in the trailer (0
 	// for the rest).
@@ -502,10 +508,15 @@ func (a *Agent) handle(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		a.calls = append(a.calls, Call{Path: r.URL.Path, Body: body})
 		a.streams = append(a.streams, Stream{Direction: "out", Name: req.Name, Args: req.Args})
-		out, end := a.StreamOutput[req.Name], a.StreamExit[req.Name]
+		out, end, hook := a.StreamOutput[req.Name], a.StreamExit[req.Name], a.StreamHook
 		a.mu.Unlock()
 		w.Header().Set("Trailer", "X-Exit-Code, X-Error")
 		w.Header().Set("Content-Type", "application/octet-stream")
+		if hook != nil {
+			if res := hook(r.Context(), req, w); res != nil {
+				out, end = "", *res
+			}
+		}
 		w.Write([]byte(out)) //nolint:errcheck // test double
 		w.Header().Set("X-Exit-Code", strconv.Itoa(end.ExitCode))
 		if end.ExitCode != 0 {

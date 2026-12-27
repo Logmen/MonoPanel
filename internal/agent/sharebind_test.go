@@ -42,7 +42,7 @@ func TestShareSourceMustBeTheOwnersFolder(t *testing.T) {
 			return h.site
 		}, "is a symlink or no directory"},
 		{"swapped for a symlink to the restore area", func(t *testing.T, h *shareHost) string {
-			staging := filepath.Join(h.www, restoreAreaName, ".in-place-0123456789abcdef")
+			staging := filepath.Join(h.www, RestoreAreaName, ".in-place-0123456789abcdef")
 			mkdirs(t, staging)
 			swap(t, h.site, staging)
 			return h.site
@@ -64,7 +64,7 @@ func TestShareSourceMustBeTheOwnersFolder(t *testing.T) {
 			return h.site
 		}, "belongs to uid 1502"},
 		{"in the restore area", func(t *testing.T, h *shareHost) string {
-			p := filepath.Join(h.www, restoreAreaName, "x")
+			p := filepath.Join(h.www, RestoreAreaName, "x")
 			mkdirs(t, p)
 			return p
 		}, "the agent's own"},

@@ -143,6 +143,8 @@ type Server struct {
 	// transferPatience is how long a file transfer waits for each piece of
 	// transferStep bytes the client sends or takes (pace).
 	transferPatience time.Duration
+	// dumpTimes is how long a backup waits for the dumps of the databases.
+	dumpTimes dumpTimes
 	// apacheWait is how long an account's Apache that has just started may
 	// take to answer on its address before nginx is sent there; apacheDial
 	// connects to it (tests answer elsewhere).
@@ -558,7 +560,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	s.poolSocketWait, s.nginxWait, s.apacheWait = 40*time.Second, 15*time.Second, apacheWaitDefault
 	s.shareWait, s.cmsRetry, s.homeLook = shareApplyWait, cmsRetryEvery, homeLookTime
 	s.poolReleaseWait = poolReleaseWaitDefault
-	s.transferPatience = transferPatienceDefault
+	s.transferPatience, s.dumpTimes = transferPatienceDefault, dumpTimesDefault
 	s.fpmReexecMargin, s.fpmReexecCap, s.fpmReexecSettle = fpmReexecMarginDefault, fpmReexecCapDefault, fpmReexecSettleDefault
 	s.poolListens, s.poolSocketUID = unixListening, socketUID
 	s.fpmFirstWait, s.countPoolRequests = fpmControlWait, poolRequests

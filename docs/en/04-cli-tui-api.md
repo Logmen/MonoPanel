@@ -161,7 +161,7 @@ mp valkey list [--user <login>] | restart cache|sessions | rm cache|sessions [--
 mp db create <name> --user <login> [--password …|--password-stdin] [--legacy-auth] [--remote] [--site <domain>]   # database and user <login>_<name>; the password is generated
                                      # (--site links the database with a site of its owner: the site's size counts it)
                                      # if omitted (your own must pass validate_password, otherwise 422 with what the policy asks);
-                                     # for the owner's existing database it is no error but a new password for its user: the API
+                                     # for the owner's existing database it is no error but a new password for its users (a moved database keeps their names): the API
                                      # answers 200 with rekeyed, mp says "already existed", the old password no longer works;
                                      # a database or account of that name the panel has no record of is not taken over (409);
                                      # --remote is refused: MySQL listens on localhost only, the panel's accounts are @localhost
@@ -228,7 +228,9 @@ mp backup target set <name> [--schedule "daily HH:MM"|"weekly <mon…sun> HH:MM"
                                      # --scope — what the schedule backs up, as mp backup run takes it: the whole server (the default), an account, a site or a database
                                      # the schedule is in the server's time; daily alone is 03:00; a run by hand does not move the planned one,
                                      # one missed while the server was down runs once it is up; list shows the next run
-                                     # retention runs after each run, for each scope (server, account, site, database) and host on its own
+                                     # retention runs after each run, for each scope (server, account, site, database) on its own and for this
+                                     # server's snapshots only: another server in a shared repository prunes its own, and those made under an
+                                     # earlier host name stay (restic forget --host <name> removes them)
                                      # once the account, site or database a target's schedule backs up is deleted, the schedule is turned
                                      # off (by hand, the scope stays); the audit log and the log of the deleting job say so; a schedule is
                                      # turned on again only with a scope the panel has (422 otherwise, without --scope too)
@@ -241,7 +243,9 @@ mp backup run --target … [--scope server|user:<login>|site:<domain>|db:<name>]
                                      # database with the site, mp db set --site, does not change that yet)
                                      # the first run creates the repository; where runs of the target made snapshots and restic finds no
                                      # repository any more (a disk not mounted), the run fails rather than make a new one in its place
-mp backup list [--target …] [-n 50] | snapshots --target …   # status: running, done, partial (a snapshot without some files), failed;
+mp backup list [--target …] [-n 50] | snapshots --target …   # status: running, done, partial (a snapshot without some files or databases, named next to it), failed;
+                                     # WITHOUT in the list of snapshots is what a snapshot lacks: what the agent left out for the backup to end,
+                                     # and the damaged tables of a database (01, §7); left_out in JSON;
                                      # a target that has not run yet has no snapshots (its first run creates the repository);
                                      # snapshots, ls and restore install restic where it is not yet (a new server, an old one's repository);
                                      # HOST is the snapshot's server: a repository servers share holds each one's
@@ -252,7 +256,9 @@ mp backup restore <snapshot> --target … [--scope user:<login>|site:<domain>|db
                                      # the panel finds the paths and dumps in the snapshot; the whole snapshot goes aside only
                                      # <snapshot> is an id (8 characters or more) or latest: the newest snapshot this server's panel made
                                      # (another server's in a shared repository by its id only), with --scope the newest of them that holds
-                                     # the scope; an unknown snapshot is refused at once (404), no job is queued
+                                     # the scope; an unknown snapshot is refused at once (404), no job is queued;
+                                     # what a snapshot is WITHOUT it does not restore (422); when that is a part of what was chosen, the job
+                                     # restores the rest and names what is missing
 mp backup restore <snapshot> --target … [--include path…] [--in-place]   # a snapshot with device files, FIFOs, sockets or
                                      # set-user-ID/set-group-ID files in the paths chosen the job refuses, naming the first — choose paths without them
                                      # --include takes one path a flag (a path may hold commas; a list "a,/b" in one flag is refused, exit 2);

@@ -54,6 +54,21 @@ func TestBackupSnapshotsShowTheHost(t *testing.T) {
 	}
 }
 
+// And what a snapshot went without, the first of it: the names are the
+// accounts'.
+func TestBackupSnapshotsShowWhatTheyLack(t *testing.T) {
+	newFakeAPI(t, map[string]fakeResp{"GET /backups/targets/t1/snapshots": {body: []any{
+		map[string]any{"id": "abcdef0123456789", "short_id": "abcdef01", "time": "2026-11-28T18:01:00Z", "paths": []any{"/var/www"}, "tags": []any{"monopanel"}, "left_out": []any{"/var/www/alex/", "/var/www/bob/a\x1b[2Jb", "the damaged tables of the database shop", "/d", "/e"}},
+	}}})
+	out, err := mp(t, "", "backup", "snapshots", "--target", "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "WITHOUT") || !strings.Contains(out, "/var/www/alex/, /var/www/bob/a") || !strings.Contains(out, ", the damaged tables of the database shop +2  /var/www\n") || strings.Contains(out, "\x1b") {
+		t.Errorf("snapshots:\n%q", out)
+	}
+}
+
 // target set with nothing to change is an argument error (exit code 2, as
 // cron set), sent nowhere; ls needs --target as run, snapshots and restore
 // do — without it the API got an empty target in its path.

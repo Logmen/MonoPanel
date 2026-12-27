@@ -169,6 +169,8 @@ func TestBootFilesRefusals(t *testing.T) {
 		{"modprobe", sc, "kernel.modprobe = /tmp/x\n", []string{"kernel.modprobe"}},
 		{"slashes", sc, "kernel/core_pattern = |/tmp/x\n", nil},
 		{"ignored errors", sc, "-kernel.core_pattern = |/tmp/x\n", nil},
+		{"two dashes", sc, "--fs.leases-enable = 0\n", nil},
+		{"another of fs", sc, "fs.suid_dumpable = 1\n", []string{"fs.suid_dumpable"}},
 		{"bad value", sc, "net.ipv6.ip_nonlocal_bind = 2\n", nil},
 		{"sysctl.conf", "/etc/sysctl.conf", "kernel.core_pattern=|/tmp/x\n", nil},
 	})

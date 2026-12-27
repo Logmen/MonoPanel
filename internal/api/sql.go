@@ -22,5 +22,8 @@ var sqlQuoter = strings.NewReplacer(`\`, `\\`, `'`, `''`)
 // for literals built another way.
 func sqlString(v string) string { return "'" + sqlQuoter.Replace(v) + "'" }
 
+// sqlName renders the name of a database, a table or a view.
+func sqlName(v string) string { return "`" + strings.ReplaceAll(v, "`", "``") + "`" }
+
 // sqlAccount renders a MySQL account, 'name'@'host'.
 func sqlAccount(name, host string) string { return sqlString(name) + "@" + sqlString(host) }

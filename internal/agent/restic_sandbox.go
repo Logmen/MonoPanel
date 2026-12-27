@@ -623,7 +623,7 @@ func (s *Server) resticRules(bin string, args []string, repo string) (*resticAcc
 			return nil, notAllowed("a restore of "+strings.Join(args, " "), "restic restores into "+RestoreDir+" and the agent's staging of in-place restores alone")
 		}
 		acc.target = args[i+1]
-	case "ls", "snapshots", "cat", "init", "forget":
+	case "ls", "snapshots", "cat", "init", "forget", "unlock":
 	case "find", "version":
 		// the agent's own question about a snapshot's owners
 		// (snapshotOwners) and its test of the sandbox (selfTestRestic),

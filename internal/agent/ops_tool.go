@@ -16,6 +16,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// toolOutputMax is how much of a program's output is kept, its end, and
+// toolListMax how long a list may be (toolPlan.list): one with every snapshot
+// of a repository, each with the names it was made without.
+const (
+	toolOutputMax = 512 << 10
+	toolListMax   = 64 << 20
+)
+
 // tool runs one of the allow-listed tools in a shape its policy accepts (see
 // toolpolicy.go): the tool, its arguments, its environment and its output
 // file are all checked against what the panel sends.
@@ -34,7 +42,10 @@ func (s *Server) tool(ctx context.Context, req *ToolRequest) (*ToolResponse, err
 	}
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out := &tailBuffer{max: 512 * 1024}
+	out := &tailBuffer{max: toolOutputMax}
+	if plan.list {
+		out.max = toolListMax
+	}
 	if plan.native != nil {
 		code := plan.native(rctx, strings.NewReader(req.Stdin), out)
 		return &ToolResponse{ExitCode: code, Output: out.String()}, nil
@@ -65,6 +76,9 @@ func (s *Server) tool(ctx context.Context, req *ToolRequest) (*ToolResponse, err
 			return nil, ae
 		}
 		return nil, &Error{Message: req.Name + ": " + err.Error(), Output: out.String()}
+	}
+	if plan.list && out.cut {
+		return nil, &Error{Message: fmt.Sprintf("%s: a list of more than %d MiB", req.Name, toolListMax>>20)}
 	}
 	return &ToolResponse{ExitCode: code, Output: out.String()}, nil
 }
@@ -103,11 +117,14 @@ func planRunner(ctx context.Context, plan *toolPlan, bin, stdin string, out io.W
 		default:
 			cmd.Stdout = out
 		}
-		if !plan.idle {
-			return exitCode(cmd.Run())
-		}
 		if err := cmd.Start(); err != nil {
 			return exitCode(err)
+		}
+		if plan.started != nil {
+			plan.started(cmd.Process)
+		}
+		if !plan.idle {
+			return exitCode(cmd.Wait())
 		}
 		// Lowered right after the start: the program runs a moment at the
 		// agent's priority, which costs nothing next to the minutes of a

@@ -35,9 +35,9 @@ import (
 // server backup leaves it out (--exclude), and the merge never moves a
 // snapshot's restore area into the live one.
 
-// restoreAreaName is the restore area's name in the web root: a login never
+// RestoreAreaName is the restore area's name in the web root: a login never
 // begins with a dot, so no home is called that.
-const restoreAreaName = ".restore"
+const RestoreAreaName = ".restore"
 
 // stagingNameRe is the name of a staging directory, in the restore area and
 // in RestoreDir alike.
@@ -45,7 +45,7 @@ var stagingNameRe = regexp.MustCompile(`^\.in-place-[0-9a-f]{16}$`)
 
 // restoreArea is the web root's restore area.
 func (s *Server) restoreArea() string {
-	return filepath.Join(filepath.Clean(s.cfg.WWWRoot), restoreAreaName)
+	return filepath.Join(filepath.Clean(s.cfg.WWWRoot), RestoreAreaName)
 }
 
 // inRestoreArea tells the restore area and what lies below it.
@@ -95,12 +95,12 @@ func (s *Server) openRestoreArea() (int, error) {
 		return -1, fmt.Errorf("the web root %s is not root's alone (uid %d, mode %#o): an in-place restore cannot be staged in it", root, st.Uid, st.Mode&0o7777)
 	}
 	area := s.restoreArea()
-	err = unix.Mkdirat(rfd, restoreAreaName, 0o700)
+	err = unix.Mkdirat(rfd, RestoreAreaName, 0o700)
 	made := err == nil
 	if err != nil && !errors.Is(err, unix.EEXIST) {
 		return -1, &os.PathError{Op: "mkdir", Path: area, Err: err}
 	}
-	fd, err := unix.Openat(rfd, restoreAreaName, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.Openat(rfd, RestoreAreaName, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
 		return -1, fmt.Errorf("%w: %s is no directory", errSymlinkComponent, area)
 	}
@@ -373,7 +373,7 @@ func (s *Server) staleStaging() []string {
 	if unix.Fstat(rfd, &st) != nil || !t.aloneOrSticky(&st) {
 		return out
 	}
-	fd, err := unix.Openat(rfd, restoreAreaName, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.Openat(rfd, RestoreAreaName, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return out
 	}

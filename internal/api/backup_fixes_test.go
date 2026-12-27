@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -49,7 +50,7 @@ func (r *resticCalls) hook(req agent.ToolRequest) *agent.ToolResponse {
 	case "backup":
 		return &agent.ToolResponse{Output: resticSummary}
 	case "snapshots":
-		return &agent.ToolResponse{Output: r.snapshots + "\n"}
+		return &agent.ToolResponse{Output: cmp.Or(r.snapshots, "[]") + "\n"}
 	case "cat":
 		return &agent.ToolResponse{Output: r.config, ExitCode: r.configExit}
 	}
@@ -271,13 +272,14 @@ func TestBackupJobsRunAgainstTheirOwnTarget(t *testing.T) {
 // its run's own directory — was a group of one and kept for good.
 func TestBackupRetentionGroupsByScope(t *testing.T) {
 	f := newSiteFixture(t)
+	f.s.machineName = func() (string, error) { return testHost, nil }
 	r := &resticCalls{}
 	f.agent.ToolHook = r.hook
 	f.call(http.MethodPost, "/backups/targets", map[string]any{"name": "local", "type": "local", "repository": "/var/backups/local", "keep_daily": 2, "keep_weekly": 1, "keep_monthly": 1}, http.StatusCreated, nil)
 	if j := f.runBackup("local", "user:alex"); j.Status != store.JobDone {
 		t.Fatalf("backup: %s %s", j.Status, j.Error)
 	}
-	want := "/var/backups/local forget --prune --tag monopanel --group-by host,tags --keep-daily 2 --keep-weekly 1 --keep-monthly 1"
+	want := "/var/backups/local forget --prune --tag monopanel --group-by host,tags --keep-daily 2 --keep-weekly 1 --keep-monthly 1 --host " + testHost
 	if !slices.Contains(r.list(), want) {
 		t.Errorf("restic ran %q, want %q among them", r.list(), want)
 	}

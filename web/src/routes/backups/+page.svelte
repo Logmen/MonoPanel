@@ -179,6 +179,9 @@
     rest.include = (includes.includes(p) ? includes.filter((x) => x !== p) : [...includes, p]).join('\n');
   }
   function addPath(p: string) { if (rest && !includes.includes(p)) rest.include = [...includes, p].join('\n'); }
+  // What a snapshot went without, the first of it: an account's names, and
+  // there may be many.
+  const without = (snap: any) => snap.left_out.slice(0, 3).join(', ') + (snap.left_out.length > 3 ? ` +${snap.left_out.length - 3}` : '');
   async function restore() {
     if (!rest || !snaps || !canRestore) return;
     const body: Record<string, unknown> = { target: snaps.target, snapshot: rest.snap.short_id || rest.snap.id };
@@ -233,7 +236,7 @@
 {#if snaps}
   <div class="card mb-4 rise"><div class="flex justify-between mb-2"><span class="font-medium">{t('backups.snapshotsOf', { target: snaps.target })}</span><button class="btn btn-sm" onclick={() => (snaps = null)}>{t('backups.close')}</button></div>
     <table class="tbl"><thead><tr><th>ID</th><th>{t('backups.time')}</th><th>{t('backups.tags')}</th><th>{t('backups.paths')}</th><th></th></tr></thead><tbody>
-      {#each snaps.list as s (s.id)}<tr><td data-label="ID" class="font-mono" title={s.id}>{s.short_id}</td><td data-label={t('backups.time')} class="text-xs" title={s.hostname}>{when(s.time)}</td><td data-label={t('backups.tags')} class="text-xs">{(s.tags ?? []).join(', ')}</td><td data-label={t('backups.paths')} class="text-xs font-mono break-all">{(s.paths ?? []).join(' ')}</td><td data-label="" class="text-right"><button class="btn btn-sm" onclick={() => openRestore(s)}>{t('backups.restore')}</button></td></tr>{/each}
+      {#each snaps.list as s (s.id)}<tr><td data-label="ID" class="font-mono" title={s.id}>{s.short_id}</td><td data-label={t('backups.time')} class="text-xs" title={s.hostname}>{when(s.time)}</td><td data-label={t('backups.tags')} class="text-xs">{(s.tags ?? []).join(', ')}</td><td data-label={t('backups.paths')} class="text-xs font-mono break-all">{(s.paths ?? []).join(' ')}{#if s.left_out?.length}<div class="text-warn" title={s.left_out.join('\n')}>{t('backups.without', { paths: without(s) })}</div>{/if}</td><td data-label="" class="text-right"><button class="btn btn-sm" onclick={() => openRestore(s)}>{t('backups.restore')}</button></td></tr>{/each}
       {#if !snaps.list.length}<Empty text={t('backups.noSnapshots')} cols={5} />{/if}
     </tbody></table></div>
 {/if}
@@ -264,6 +267,7 @@
       <label class="flex items-start gap-2"><input type="radio" name="where" value="inplace" bind:group={rest.where} disabled={rest.kind === 'server'} class="mt-1" /><span>{t('backups.restoreInPlace')}{#if rest.kind === 'server'}{' '}<span class="text-xs text-muted">— {t('backups.restoreWholeAside')}</span>{/if}</span></label>
     </div>
     {#if rest.where === 'aside'}<p class="text-muted">{t('backups.restoreAsideHint')}</p>{/if}
+    {#if rest.snap.left_out?.length}<p class="text-warn text-xs break-all" title={rest.snap.left_out.join('\n')}>{t('backups.withoutHint', { paths: without(rest.snap) })}</p>{/if}
     {#if rest.kind === 'paths'}<div class="border border-line rounded-lg">
       <div class="flex flex-wrap items-center gap-1 px-2 py-1.5 border-b border-line text-xs font-mono">
         <button type="button" class="hover:text-accent" onclick={() => browseTo('')}>{t('backups.browseRoot')}</button>

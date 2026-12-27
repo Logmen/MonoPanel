@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -57,7 +58,22 @@ func (s *Server) listSnapshots(ctx context.Context, t *store.BackupTarget) ([]ap
 		}
 		return nil, huma.Error502BadGateway("restic: " + strings.TrimSpace(res.Output))
 	}
-	return parseSnapshots(res.Output), nil
+	list, err := parseSnapshots(res.Output)
+	if err != nil {
+		return nil, huma.Error502BadGateway(err.Error())
+	}
+	// The agent's own area of the web root is in no backup, and nobody's to
+	// miss.
+	area := filepath.Join(s.cfg.WWWRoot, agent.RestoreAreaName)
+	for i := range list {
+		list[i].LeftOut = slices.DeleteFunc(list[i].LeftOut, func(p string) bool { return p == area })
+		for _, p := range list[i].Paths {
+			if name, ok := s.incompleteDump(p); ok {
+				list[i].LeftOut = append(list[i].LeftOut, damagedIn(name))
+			}
+		}
+	}
+	return list, nil
 }
 
 // repositoryGone says that restic finds no repository where runs of a target
@@ -202,42 +218,51 @@ func shortID(snap *apitypes.Snapshot) string {
 	return snap.ID
 }
 
+// restorePart is what a restore by scope takes of a snapshot: the paths to
+// bring back, the dumps among them by database, and what the snapshot lacks of
+// the scope.
+type restorePart struct {
+	include []string
+	dumps   map[string]string
+	lacks   []string
+}
+
 // restoreSnapshot finds the snapshot a restore by scope takes and what it
 // restores from it (restorePlan). latest is the newest snapshot of this
 // server's that holds what the scope restores — the newest of all may be
-// another scope's, or another server's.
-func (s *Server) restoreSnapshot(ctx context.Context, t *store.BackupTarget, id, scope string) (*apitypes.Snapshot, []string, map[string]string, error) {
+// another scope's, or another server's, or one that went without it.
+func (s *Server) restoreSnapshot(ctx context.Context, t *store.BackupTarget, id, scope string) (*apitypes.Snapshot, *restorePart, error) {
 	if err := s.restoreScopeErr(ctx, scope); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	list, err := s.listSnapshots(ctx, t)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	host := s.snapshotHost(t)
 	if id != "latest" {
 		snap, err := pickSnapshot(list, t.Name, id, host)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
-		include, dumps, err := s.restorePlan(ctx, snap, scope)
-		return snap, include, dumps, err
+		part, err := s.restorePlan(ctx, snap, scope)
+		return snap, part, err
 	}
 	own := ownSnapshots(list, host)
 	if len(own) == 0 {
-		return nil, nil, nil, noOwnSnapshot(list, t.Name, host)
+		return nil, nil, noOwnSnapshot(list, t.Name, host)
 	}
 	var newestErr error
 	for _, snap := range newestFirst(own) {
-		include, dumps, err := s.restorePlan(ctx, &snap, scope)
+		part, err := s.restorePlan(ctx, &snap, scope)
 		if err == nil {
-			return &snap, include, dumps, nil
+			return &snap, part, nil
 		}
 		if newestErr == nil {
 			newestErr = err
 		}
 	}
-	return nil, nil, nil, huma.Error422UnprocessableEntity(fmt.Sprintf("no snapshot of this server in %s holds what %s restores; the newest: %s", t.Name, scope, newestErr.Error()))
+	return nil, nil, huma.Error422UnprocessableEntity(fmt.Sprintf("no snapshot of this server in %s holds what %s restores; the newest: %s", t.Name, scope, newestErr.Error()))
 }
 
 // includedDumps finds the dumps an in-place restore by paths brings back, by
@@ -292,7 +317,8 @@ func snapshotHolds(snap *apitypes.Snapshot, p string) bool {
 
 // snapshotDump is the path of a database's dump in a snapshot: a backup run
 // writes <data>/backups/tmp/run-<id>/<name>.sql and backs it up as a path of
-// its own (jobBackupRun).
+// its own (jobBackupRun), and one that goes without a table as
+// …/run-<id>-incomplete/<name>.sql (dumpDatabases).
 func (s *Server) snapshotDump(snap *apitypes.Snapshot, name string) string {
 	dir := filepath.Join(s.cfg.DataDir, "backups", "tmp") + "/"
 	for _, p := range snap.Paths {
@@ -303,19 +329,42 @@ func (s *Server) snapshotDump(snap *apitypes.Snapshot, name string) string {
 	return ""
 }
 
+// wholeDump says whether a snapshot has a database with every table in it.
+func (s *Server) wholeDump(snap *apitypes.Snapshot, name string) bool {
+	p := s.snapshotDump(snap, name)
+	_, incomplete := s.incompleteDump(p)
+	return p != "" && !incomplete
+}
+
+// incompleteDump is the database whose dump a path of a snapshot is, when that
+// goes without a table.
+func (s *Server) incompleteDump(p string) (name string, ok bool) {
+	dir := filepath.Dir(p)
+	name, ok = strings.CutSuffix(filepath.Base(p), ".sql")
+	return name, ok && filepath.Dir(dir) == filepath.Join(s.cfg.DataDir, "backups", "tmp") && strings.HasSuffix(dir, agent.IncompleteDumps)
+}
+
+// damagedIn is what a snapshot lacks of a database it has such a dump of.
+func damagedIn(name string) string { return "the damaged tables of the database " + name }
+
 // restorePlan resolves what a scope restores from a snapshot: the paths to
 // bring back and, by database, the dump to load. A part the snapshot does
-// not hold is a 422 that says so.
-func (s *Server) restorePlan(ctx context.Context, snap *apitypes.Snapshot, scope string) (include []string, dumps map[string]string, err error) {
+// not hold is a 422 that says so, and what it goes without of a part it holds
+// is named.
+func (s *Server) restorePlan(ctx context.Context, snap *apitypes.Snapshot, scope string) (*restorePart, error) {
 	if err := s.restoreScopeErr(ctx, scope); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	dumps = map[string]string{}
+	part := &restorePart{dumps: map[string]string{}}
 	files := func(p string) error {
 		if !snapshotHolds(snap, p) {
 			return huma.Error422UnprocessableEntity(fmt.Sprintf("snapshot %s holds no %s (its paths: %s)", snap.ShortID, p, strings.Join(snap.Paths, ", ")))
 		}
-		include = append(include, p)
+		all, some := snapshotWithout(snap, p)
+		if all {
+			return huma.Error422UnprocessableEntity(leftOutErr(snap, p))
+		}
+		part.include, part.lacks = append(part.include, p), append(part.lacks, some...)
 		return nil
 	}
 	database := func(name string, required bool) error {
@@ -324,10 +373,14 @@ func (s *Server) restorePlan(ctx context.Context, snap *apitypes.Snapshot, scope
 			if required {
 				return huma.Error422UnprocessableEntity(fmt.Sprintf("snapshot %s holds no dump of the database %s", snap.ShortID, name))
 			}
+			part.lacks = append(part.lacks, "a dump of the database "+name)
 			return nil
 		}
-		dumps[name] = p
-		include = append(include, p)
+		if _, incomplete := s.incompleteDump(p); incomplete {
+			part.lacks = append(part.lacks, damagedIn(name))
+		}
+		part.dumps[name] = p
+		part.include = append(part.include, p)
 		return nil
 	}
 	kind, arg, _ := strings.Cut(scope, ":")
@@ -335,37 +388,37 @@ func (s *Server) restorePlan(ctx context.Context, snap *apitypes.Snapshot, scope
 	case "user":
 		u, err := s.db.GetUserByLogin(ctx, arg)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if err := files(s.homeOf(u)); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		dbs, _ := s.db.ListDatabases(ctx, u.ID)
 		for _, d := range dbs {
 			if err := database(d.Name, false); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 		}
 	case "site":
 		site, err := s.db.GetSiteByDomain(ctx, arg)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		u, err := s.db.GetUserByID(ctx, site.UserID)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if err := files(s.layoutFor(site, u).siteRoot); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	case "db":
 		if err := database(arg, true); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	default:
-		return nil, nil, huma.Error422UnprocessableEntity("restore by scope: user:<login>, site:<domain> or db:<name>; the whole snapshot is restored aside")
+		return nil, huma.Error422UnprocessableEntity("restore by scope: user:<login>, site:<domain> or db:<name>; the whole snapshot is restored aside")
 	}
-	return include, dumps, nil
+	return part, nil
 }
 
 // restoreScopeErr is the refusal of a restore by a scope that names what

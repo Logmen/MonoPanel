@@ -116,6 +116,11 @@ type toolPlan struct {
 	// idle runs the program at the lowest CPU and I/O priority
 	// (ToolRequest.Idle).
 	idle bool
+	// started, when set, gets each process the program runs as.
+	started func(*os.Process)
+	// list: the output is a list the API reads, which a cut one no longer
+	// is: all of it, up to toolListMax, or an error.
+	list bool
 	// prepare runs after the plan is approved and before the program: it
 	// makes the agent's own directories (restic's cache, RestoreDir).
 	prepare func() error
@@ -321,7 +326,10 @@ func atOrBelow(p, dir string) bool {
 	return p == filepath.Clean(dir) || below(p, dir)
 }
 
-var dbNameRe = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+// dbNameRe is a database's name as the panel makes them: <login>_<name>, the
+// login with its hyphens. The first character is none: the name stands among a
+// program's arguments.
+var dbNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`)
 
 // errSymlinkComponent marks a path the agent refused to walk: a symlink, or
 // something else than a directory, where a directory was expected.

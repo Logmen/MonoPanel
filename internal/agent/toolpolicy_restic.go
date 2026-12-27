@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/sys/unix"
 
@@ -50,8 +51,9 @@ const resticTmpDir = "/var/cache/monopanel-agent/restic-tmp"
 
 var (
 	resticSnapshotRe = regexp.MustCompile(`^([0-9a-f]{8,64}|latest)$`)
-	resticScopeRe    = regexp.MustCompile(`^scope=(server|user:[a-z_][a-z0-9_-]{0,31}|site:[A-Za-z0-9][A-Za-z0-9.-]{0,252}|db:[A-Za-z0-9_]{1,64})$`)
+	resticScopeRe    = regexp.MustCompile(`^scope=(server|user:[a-z_][a-z0-9_-]{0,31}|site:[A-Za-z0-9][A-Za-z0-9.-]{0,252}|db:[A-Za-z0-9_][A-Za-z0-9_-]{0,63})$`)
 	resticKeepRe     = regexp.MustCompile(`^[0-9]{1,4}$`)
+	resticWithinRe   = regexp.MustCompile(`^[1-9][0-9]{0,2}d$`)
 	envKeyRe         = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 )
 
@@ -59,7 +61,7 @@ var (
 var resticEnvPrefixes = []string{"RESTIC_", "AWS_", "B2_", "AZURE_", "GOOGLE_", "OS_", "SWIFT_"}
 
 // planRestic: the repository's snapshots, its config (does it exist), init,
-// a backup of what the panel backs up, retention by scope (a backup's tags:
+// unlock, a backup of what the panel backs up, retention by scope (a backup's tags:
 // its paths change from run to run with the dumps' directory), the entries of one
 // directory of a snapshot (ls, for picking what to restore), and a restore
 // aside or in place (internal/api/ops_backup.go). -o/--option (sftp.command and
@@ -78,13 +80,18 @@ func (s *Server) planRestic(c *toolCall) (*toolPlan, error) {
 	a := c.args
 	var sources []*os.File
 	switch {
-	case equalArgs(a, []string{"snapshots", "--json", "--tag", "monopanel"}),
-		equalArgs(a, []string{"cat", "config"}),
-		equalArgs(a, []string{"init"}):
-	case len(a) == 12 && a[0] == "forget" && a[1] == "--prune" && a[2] == "--tag" && a[3] == "monopanel" &&
+	case equalArgs(a, []string{"snapshots", "--json", "--tag", "monopanel"}):
+		plan.list = true
+	case equalArgs(a, []string{"cat", "config"}),
+		equalArgs(a, []string{"init"}),
+		// The locks of runs that are over: restic takes off those whose
+		// process is gone or that nobody has renewed for half an hour, and
+		// leaves the others. One that stays keeps the retention out for good.
+		equalArgs(a, []string{"unlock"}):
+	case len(a) >= 12 && a[0] == "forget" && a[1] == "--prune" && a[2] == "--tag" && a[3] == "monopanel" &&
 		a[4] == "--group-by" && a[5] == "host,tags" &&
 		a[6] == "--keep-daily" && resticKeepRe.MatchString(a[7]) && a[8] == "--keep-weekly" && resticKeepRe.MatchString(a[9]) &&
-		a[10] == "--keep-monthly" && resticKeepRe.MatchString(a[11]):
+		a[10] == "--keep-monthly" && resticKeepRe.MatchString(a[11]) && resticForgetRest(a[12:]):
 		// Retention runs after every backup, and the cache is the agent's:
 		// restic drops the cache directories of repositories it has not
 		// opened for 30 days — those of targets removed while their
@@ -108,6 +115,7 @@ func (s *Server) planRestic(c *toolCall) (*toolPlan, error) {
 		if area := s.restoreArea(); slices.ContainsFunc(a[6:], func(p string) bool { return below(area, p) }) {
 			plan.args = append(append([]string{}, a...), "--exclude="+resticPattern(area))
 		}
+		plan.wrap = s.excessRun(plan, a[6:])
 	case len(a) == 4 && a[0] == "ls" && a[1] == "--json":
 		// One directory's entries, its subdirectories not walked: names,
 		// sizes and times of what the snapshot holds there, no content.
@@ -165,6 +173,21 @@ func (s *Server) resticBackupPath(p string) error {
 	return nil
 }
 
+// resticForgetRest says whether that may stand at the end of a forget: whose
+// snapshots it is about, and how many days nothing goes of.
+func resticForgetRest(a []string) bool {
+	if len(a) >= 2 && a[0] == "--host" && ResticHost(a[1]) {
+		a = a[2:]
+	}
+	return len(a) == 0 || len(a) == 2 && a[0] == "--keep-within" && resticWithinRe.MatchString(a[1])
+}
+
+// ResticHost says whether forget takes name as the host whose snapshots it is
+// about: what a machine may be called, or a target's RESTIC_HOST.
+func ResticHost(name string) bool {
+	return name != "" && len(name) <= 255 && name[0] != '-' && !strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) })
+}
+
 // resticBackupRoot is the tree among those resticBackupPath accepts that p
 // lies in, "" for none: the web root, the configuration directory, the mail
 // store (the Maildirs; the DKIM keys, which sign as the domain, stay out of
@@ -192,11 +215,11 @@ func (s *Server) resticBackupRoot(p string) string {
 // filepath.Match: a path matches itself only once its wildcards are escaped.
 func resticPattern(p string) string {
 	var b strings.Builder
-	for _, r := range p {
-		if strings.ContainsRune(`*?[\`, r) {
+	for i := range len(p) { // bytes: a name need not be UTF-8
+		if strings.IndexByte(`*?[\`, p[i]) >= 0 {
 			b.WriteByte('\\')
 		}
-		b.WriteRune(r)
+		b.WriteByte(p[i])
 	}
 	return b.String()
 }

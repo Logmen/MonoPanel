@@ -188,7 +188,7 @@ Databases are named `<login>_<name>` (MySQL limits the name to 32 characters, an
 form shows it in full), and each has its own MySQL user. The password is generated so
 that it passes `validate_password`, or you set your own; a new password is set right from
 the list, and a generated one is shown once. The form marks the name of an existing
-database right away: creating it again gives its user a new password, and the card after it
+database right away: creating it again gives its users a new password, and the card after it
 says that the database existed already and the old password no longer works. An empty
 database weighs 0 B; one that MySQL no longer has is marked "not in MySQL". In the "Site"
 column a database is linked with a site of its owner or unlinked ("— none"), as
@@ -452,7 +452,7 @@ happens once it is up; backing up the whole server, an account, a site or a data
 run by hand does; the pencil button changes it, the retention and the storage's variables on an
 existing repository: only the variables named, and `KEY=` with nothing after it removes its
 own) or manual runs and retention by days, weeks and months — after each run, for each scope (server, account, site,
-database) on its own; once the account, site or database a repository's schedule backs up is
+database) on its own and for this server's snapshots only; once the account, site or database a repository's schedule backs up is
 deleted, the schedule is turned off (by hand; the scope stays, and a schedule is turned on again only with a scope the
 panel has), and the audit log says so; the repository password is generated and shown once, and the S3, B2 and REST
 credentials are stored encrypted.
@@ -490,7 +490,13 @@ again by adding the repository back with the same password.
 restic runs in a sandbox ([01 §7](01-architecture.md#7-security)). A run in which restic
 could not read some files (exit code 3: a file vanished during the backup or the sandbox
 refused it) is marked `partial`: the snapshot is there and restores, and below the status
-are how many paths it lacks and which. For SFTP, root's key and the server's entry in
+are how many paths it lacks and which. So is a run that could not dump a database, or a
+damaged table of one, and one from which the agent left out what would have kept the backup
+from ever ending: files of holes, thousands of hard links, a home that grows while it is read
+([01 §7](01-architecture.md#7-security)). When it is a database, a table or a whole home that
+the snapshot lacks, the job fails, although everything else is saved. In the list of snapshots
+one that lacks something says "without: …", and so does the restore dialog: it cannot bring that back,
+take an earlier one. For SFTP, root's key and the server's entry in
 `/root/.ssh/known_hosts` are set up beforehand
 (`ssh-keyscan -H <host> >> /root/.ssh/known_hosts`): the agent has `/root` read-only, and
 ssh refuses an unknown host key. S3/B2/REST credentials go in the target's variables, and

@@ -11,15 +11,17 @@ import (
 	"time"
 )
 
-// tailBuffer keeps the last max bytes written.
+// tailBuffer keeps the last max bytes written; cut says there were more.
 type tailBuffer struct {
 	buf []byte
 	max int
+	cut bool
 }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
 	t.buf = append(t.buf, p...)
 	if len(t.buf) > t.max {
+		t.cut = true
 		t.buf = append([]byte("[...truncated...]\n"), t.buf[len(t.buf)-t.max:]...)
 	}
 	return len(p), nil

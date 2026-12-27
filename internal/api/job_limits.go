@@ -9,21 +9,22 @@ import (
 
 // What a backup gives restic: the agent lets restic back up or restore for
 // resticLimit (ToolRequest.TimeoutSeconds), and the retention's forget
-// --prune for pruneLimit.
+// --prune for pruneLimit. A backup that begins again without somebody who had
+// it read without end has its time anew (internal/agent/restic_excess.go), up
+// to backupRuns of them in all.
 const (
 	resticLimit = 6 * time.Hour
 	pruneLimit  = time.Hour
+	backupRuns  = 3
 )
 
 // jobLimits are the job types whose work may outlast the runner's default
 // hour (jobs.DefaultLimit), with their own limits (jobs.Runner.SetLimit, at
 // New):
-//   - backup.run: restic's backup and the retention's prune, each with its
-//     own limit, and an hour before them, which usually covers the package
-//     install, the repository's check and the database dumps — a budget,
-//     not a promise: each dump may take up to an hour itself (dumpDatabase),
-//     and a server with several big databases leaves restic less of its own
-//     limit before the job's ends;
+//   - backup.run: the database dumps (dumpTotal), restic's backup and the
+//     retention's prune, each with its own limit, and an hour before them for
+//     the package install and the repository's check: a day, which nobody
+//     who wants to can use up for the others;
 //   - backup.restore: restic's restore, the move into place included, and an
 //     hour more;
 //   - migrate.run: a whole account (user:<login>) — its home with the files
@@ -44,7 +45,7 @@ const (
 // the runner's spare one takes the other jobs (jobs.Runner.Start), and the
 // automatic update, which restarts the API, waits for them (updateTick).
 var jobLimits = map[string]time.Duration{
-	"backup.run":     resticLimit + pruneLimit + time.Hour,
+	"backup.run":     time.Hour + dumpTotal + backupRuns*resticLimit + pruneLimit,
 	"backup.restore": resticLimit + time.Hour,
 	"migrate.run":    4 * agent.StreamLimit,
 	"sites.move-ip":  jobs.DefaultLimit + time.Hour,

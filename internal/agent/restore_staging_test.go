@@ -367,7 +367,7 @@ func TestMergeSkipsTheRestoreArea(t *testing.T) {
 	staging := t.TempDir()
 	stage(t, staging, map[string]string{
 		www + "/alex/index.html": "restored",
-		www + "/" + restoreAreaName + "/.in-place-0123456789abcdef/evil": "staged",
+		www + "/" + RestoreAreaName + "/.in-place-0123456789abcdef/evil": "staged",
 	})
 	m, out := runMerge(t, s, staging, www)
 	if m.failed != 0 {

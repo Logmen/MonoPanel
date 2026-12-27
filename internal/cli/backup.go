@@ -229,11 +229,17 @@ func backupCmd() *cobra.Command {
 			if len(when) > 19 {
 				when = when[:19]
 			}
-			rows = append(rows, []string{s.ShortID, when, s.Hostname, strings.Join(s.Tags, ","), strings.Join(s.Paths, " ")})
+			// What it went without, the first of it: --json has it all.
+			without := strings.Join(s.LeftOut[:min(len(s.LeftOut), 3)], ", ")
+			if more := len(s.LeftOut) - 3; more > 0 {
+				without += fmt.Sprintf(" +%d", more)
+			}
+			rows = append(rows, []string{s.ShortID, when, s.Hostname, strings.Join(s.Tags, ","), without, strings.Join(s.Paths, " ")})
 		}
 		// The host: a repository servers share holds each one's, and
-		// latest is this server's newest.
-		table([]string{"ID", "TIME", "HOST", "TAGS", "PATHS"}, rows)
+		// latest is this server's newest. The paths are last: a server's
+		// name each database's dump, more than a screen is wide.
+		table([]string{"ID", "TIME", "HOST", "TAGS", "WITHOUT", "PATHS"}, rows)
 		return nil
 	}}
 	snaps.Flags().StringVar(&snapTarget, "target", "", T("имя репозитория", "repository name"))

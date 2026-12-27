@@ -785,6 +785,7 @@ type Snapshot struct {
 	Hostname string   `json:"hostname"`
 	Paths    []string `json:"paths"`
 	Tags     []string `json:"tags"`
+	LeftOut  []string `json:"left_out,omitempty" doc:"What the snapshot goes without: paths that would have kept the backup far longer than what is there explains (files of holes, hard links, clones) — one that ends in / stands for all that was in the directory — and the damaged tables of its databases"`
 }
 
 // TOTPSetup returns a freshly generated secret.

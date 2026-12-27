@@ -124,6 +124,15 @@ type Server struct {
 	repoServers repoServers
 	// transfers are the file manager's downloads and uploads.
 	transfers Transfers
+	// excessRoom is how much more than there is of a home a backup may read
+	// of it (restic_excess.go), excessTime how long restic may take for it
+	// and excessLook how often the agent looks (restic_watch.go). mailDir is
+	// the mail store and ownerHome tells the home of a file's owner, when a
+	// test has moved them.
+	excessRoom             int64
+	excessTime, excessLook time.Duration
+	mailDir                string
+	ownerHome              func(uid uint32) string
 }
 
 // NewServer builds an agent.
@@ -135,7 +144,7 @@ func NewServer(cfg config.Config, profile osprofile.Profile, log *slog.Logger) *
 	s := &Server{cfg: cfg, profile: profile, log: log, rootUID: os.Geteuid(), unitDir: systemUnitDir,
 		lookupIP: net.DefaultResolver.LookupIPAddr, daemonReload: systemdReload, chownAt: chownNoFollow,
 		landlock: abi, landlockErr: err, sandboxExe: "/proc/self/exe", resticCache: resticCacheDir, resticTmp: resticTmpDir, restoreRoot: RestoreDir,
-		apacheLegacySites: confcheck.ApacheLegacySites, sshdUnits: systemdSSHD}
+		apacheLegacySites: confcheck.ApacheLegacySites, sshdUnits: systemdSSHD, excessRoom: excessRoomDefault, excessTime: excessTime, excessLook: excessLook}
 	s.closedDirs, s.poolDirs = s.closedConfDirs, s.phpPoolDirs
 	s.transfers.Helper, s.transfers.Log = s.accountFsop, log
 	return s

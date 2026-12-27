@@ -5,12 +5,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
 	"golang.org/x/sys/unix"
 )
 
-var mysqlUserRe = regexp.MustCompile(`^[A-Za-z0-9_]{1,80}$`)
+var mysqlUserRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]{0,79}$`)
 
 // mysqlForced goes in front of every mysql argv. --binary-mode turns off the
 // client's own commands (\! runs a shell, \. and source read a file, \T
@@ -50,7 +52,7 @@ func (s *Server) planMySQL(c *toolCall) (*toolPlan, error) {
 		case a == "--batch", a == "--skip-column-names", a == "--connect-expired-password", a == "--binary-mode", a == "--local-infile=0":
 		case strings.HasPrefix(a, "--user="):
 			if user || !mysqlUserRe.MatchString(strings.TrimPrefix(a, "--user=")) {
-				return nil, notAllowed("mysql "+a, "one account name of letters, digits and _")
+				return nil, notAllowed("mysql "+a, "one account name of letters, digits, _ and -")
 			}
 			user = true
 		case a == "-e":
@@ -63,7 +65,7 @@ func (s *Server) planMySQL(c *toolCall) (*toolPlan, error) {
 			return nil, notAllowed("the mysql option "+a, "the panel never passes it")
 		default:
 			if db != "" || !dbNameRe.MatchString(a) {
-				return nil, notAllowed("mysql "+a, "one database name of letters, digits and _")
+				return nil, notAllowed("mysql "+a, "one database name of letters, digits, _ and -")
 			}
 			db = a
 		}
@@ -94,7 +96,9 @@ func (s *Server) planMySQL(c *toolCall) (*toolPlan, error) {
 // (internal/api/ops_backup.go, with OutputFile) or streamed to the other
 // server of a migration (ops_migrate.go). --result-file, --tab, --log-error
 // (files written as root), --plugin-dir, --default-auth and --defaults-*
-// are not among them.
+// are not among them. What is broken in a database (a view whose table is
+// gone) ends its dump: --force --no-data goes on past it and names it, and
+// --ignore-table leaves it out of the dump of a backup.
 func (s *Server) planMySQLDump(c *toolCall) (*toolPlan, error) {
 	if c.mode == modeStreamIn {
 		return nil, notAllowed("mysqldump through /v1/stream/in", "a dump is read, not written")
@@ -102,9 +106,17 @@ func (s *Server) planMySQLDump(c *toolCall) (*toolPlan, error) {
 	seen := map[string]bool{}
 	databases := false
 	names := 0
+	var ignored []string // <database>.<table>
 	for _, a := range c.args {
+		if t, ok := strings.CutPrefix(a, "--ignore-table="); ok {
+			if len(ignored) == dumpIgnoredMax || len(a) > 512 || strings.ContainsFunc(t, unicode.IsControl) {
+				return nil, notAllowed("mysqldump --ignore-table", "the tables and views of the database that are broken, by name")
+			}
+			ignored = append(ignored, t)
+			continue
+		}
 		switch a {
-		case "--protocol=socket", "--single-transaction", "--routines", "--triggers", "--events", "--set-gtid-purged=OFF", "--comments", "--skip-compact", "--databases":
+		case "--protocol=socket", "--single-transaction", "--routines", "--triggers", "--events", "--set-gtid-purged=OFF", "--comments", "--skip-compact", "--force", "--no-data", "--databases":
 			if seen[a] {
 				return nil, notAllowed("mysqldump "+a+" twice", "each option once")
 			}
@@ -115,13 +127,18 @@ func (s *Server) planMySQLDump(c *toolCall) (*toolPlan, error) {
 				return nil, notAllowed("the mysqldump option "+a, "the panel never passes it")
 			}
 			if !dbNameRe.MatchString(a) {
-				return nil, notAllowed("mysqldump of "+a, "a database name is letters, digits and _")
+				return nil, notAllowed("mysqldump of "+a, "a database name is letters, digits, _ and -")
 			}
 			names++
 		}
 	}
 	if !databases || names == 0 || !seen["--protocol=socket"] {
 		return nil, refuseArgs("mysqldump", c.args, "the panel dumps named databases over the socket (--protocol=socket … --databases <name>)")
+	}
+	for _, t := range ignored {
+		if db, table, _ := strings.Cut(t, "."); table == "" || !dbNameRe.MatchString(db) || !slices.Contains(c.args, db) {
+			return nil, notAllowed("mysqldump --ignore-table="+t, "a table of the database that is dumped")
+		}
 	}
 	plan := &toolPlan{args: c.args}
 	if c.outputFile != "" {
@@ -137,7 +154,18 @@ func (s *Server) planMySQLDump(c *toolCall) (*toolPlan, error) {
 	return plan, nil
 }
 
-var backupRunRe = regexp.MustCompile(`^run-[0-9]{1,19}$`)
+// dumpIgnoredMax is how much of a database may be broken for a dump of the
+// rest.
+const dumpIgnoredMax = 1000
+
+// backupRunRe is a run's directory of dumps, or its other one: for the dumps
+// that go without a table (IncompleteDumps).
+var backupRunRe = regexp.MustCompile(`^run-[0-9]{1,19}(?:` + IncompleteDumps + `)?$`)
+
+// IncompleteDumps is at the end of the name of a run's directory whose dumps
+// are not all of their databases: a snapshot is asked for what it has by its
+// paths.
+const IncompleteDumps = "-incomplete"
 
 // backupTmpDir is where a backup run keeps its dumps (internal/api/
 // ops_backup.go jobBackupRun: <data_dir>/backups/tmp/run-<id>).

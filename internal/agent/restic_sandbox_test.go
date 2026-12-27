@@ -368,6 +368,7 @@ func TestResticRulesPerPlan(t *testing.T) {
 		{"snapshots", []string{"snapshots", "--json", "--tag", "monopanel"}, local, false, "", false},
 		{"cat config", []string{"cat", "config"}, sftp, false, "", true},
 		{"init", []string{"init"}, local, false, "", false},
+		{"unlock", []string{"unlock"}, local, false, "", false},
 		{"forget", []string{"forget", "--prune", "--tag", "monopanel", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3"}, s3, false, "", false},
 	} {
 		acc, err := s.resticRules(bin, c.args, c.repo)

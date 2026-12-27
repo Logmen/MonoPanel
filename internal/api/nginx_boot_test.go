@@ -27,7 +27,7 @@ func TestNginxSurvivesBootWithLateIPv6(t *testing.T) {
 
 	f.s.refreshDefaultServers(f.ctx)
 	sysctl, ok := f.agent.File(nginxSysctlPath)
-	if !ok || !strings.Contains(sysctl, "net.ipv6.ip_nonlocal_bind = 1") {
+	if !ok || !strings.Contains(sysctl, "\nnet.ipv6.ip_nonlocal_bind = 1\n") || !strings.Contains(sysctl, "\n-fs.leases-enable = 0\n") {
 		t.Errorf("sysctl: %v %q", ok, sysctl)
 	}
 	dropIn, ok := f.agent.File("/etc/systemd/system/nginx.service.d/monopanel.conf")

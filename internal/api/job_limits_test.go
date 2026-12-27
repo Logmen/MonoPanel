@@ -13,13 +13,14 @@ import (
 )
 
 // The jobs that may run past the runner's default hour have limits of their
-// own: a backup restic's backup and the retention's prune, each for as long
-// as the agent lets restic run, and an hour before them; a restore restic's
+// own: a backup the dumps, restic's backup — three times as long as one run
+// may take, for one that has to begin again without somebody who keeps it busy
+// — and the retention's prune, and an hour before them; a restore restic's
 // restore and an hour; a migration, which takes a whole account over, four
 // of the agent's streams. Every other job type keeps the hour.
 func TestJobLimitsFitTheirWork(t *testing.T) {
 	f := newSiteFixture(t)
-	want := map[string]time.Duration{"backup.run": 8 * time.Hour, "backup.restore": 7 * time.Hour, "migrate.run": 24 * time.Hour, "sites.move-ip": 2 * time.Hour}
+	want := map[string]time.Duration{"backup.run": 24 * time.Hour, "backup.restore": 7 * time.Hour, "migrate.run": 24 * time.Hour, "sites.move-ip": 2 * time.Hour}
 	for _, typ := range []string{
 		"user.provision", "user.delete", "stack.install", "apache.migrate", "apache.backend", "stack.remove", "stack.upgrade",
 		"cert.issue", "php.install", "php.remove", "site.apply", "site.fix", "site.cms", "site.delete", "sites.move-ip",
@@ -58,11 +59,11 @@ func TestJobLimitsFitTheirWork(t *testing.T) {
 			given[tool.Args[0]] = time.Duration(tool.TimeoutSeconds) * time.Second
 		}
 	}
-	if given["backup"] != 6*time.Hour || given["forget"] != time.Hour || given["restore"] != 6*time.Hour {
+	if given["backup"] != 18*time.Hour || given["forget"] != time.Hour || given["restore"] != 6*time.Hour {
 		t.Fatalf("restic was given %v", given)
 	}
-	if got := f.s.jobs.Limit("backup.run"); got < given["backup"]+given["forget"]+time.Hour {
-		t.Errorf("a backup's limit %s leaves restic's backup %s and the prune %s no hour before them", got, given["backup"], given["forget"])
+	if got := f.s.jobs.Limit("backup.run"); got < time.Hour+f.s.dumpTimes.total+given["backup"]+given["forget"] {
+		t.Errorf("a backup's limit %s leaves the dumps %s, restic's backup %s and the prune %s no hour before them", got, f.s.dumpTimes.total, given["backup"], given["forget"])
 	}
 	if got := f.s.jobs.Limit("backup.restore"); got < given["restore"]+time.Hour {
 		t.Errorf("a restore's limit %s leaves restic's restore %s no hour more", got, given["restore"])

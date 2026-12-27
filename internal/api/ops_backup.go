@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -37,10 +38,21 @@ const keepNothing = "keep at least one snapshot: a retention of 0/0/0 would forg
 // — grouped by the snapshots' tags (monopanel, scope=<scope>) and host. By
 // restic's own grouping, host and paths, each snapshot with a dump was a group
 // of its own — the dumps' directory is the run's — and was kept for good.
-// The host stays in it: a repository two servers share keeps each one's.
-func forgetArgs(t *store.BackupTarget) []string {
-	return []string{"forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags",
+// It is about this server's own, host's: another one that shares the repository
+// has a retention of its own, and knows what its snapshots lack. Those made
+// since then, when it is given, stay besides (heldSnapshots).
+func forgetArgs(t *store.BackupTarget, host string, since time.Time) []string {
+	args := []string{"forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags",
 		"--keep-daily", strconv.Itoa(t.KeepDaily), "--keep-weekly", strconv.Itoa(t.KeepWeekly), "--keep-monthly", strconv.Itoa(t.KeepMonthly)}
+	if agent.ResticHost(host) {
+		args = append(args, "--host", host)
+	}
+	if !since.IsZero() {
+		// restic counts back from the newest: whole days, and one for an
+		// hour the clocks were changed by.
+		args = append(args, "--keep-within", strconv.Itoa(int(time.Since(since)/(24*time.Hour))+2)+"d")
+	}
+	return args
 }
 
 type targetsOutput struct {
@@ -97,6 +109,8 @@ type backupPayload struct {
 	Databases map[string]string `json:"databases,omitempty"`
 	// What names the part restored (RestoreRequest.Scope), for the log.
 	What string `json:"what,omitempty"`
+	// Lacks is what the snapshot has not of what is restored, for the log.
+	Lacks []string `json:"lacks,omitempty"`
 }
 
 func (s *Server) resticEnv(t *store.BackupTarget) ([]string, error) {
@@ -204,8 +218,31 @@ func checkTargetEnv(env map[string]string) error {
 	return nil
 }
 
+// restic runs restic through the agent. Where a lock in the repository keeps
+// it out, the dead ones are taken off and it is run once more: a prune that
+// was killed leaves one no backup goes past, and a killed backup one that no
+// prune does. restic unlock leaves the lock of a process that is there on this
+// host, and one that was renewed within the last half hour.
 func (s *Server) restic(ctx context.Context, env []string, timeout int, args ...string) (*agent.ToolResponse, error) {
-	return s.agent.Tool(ctx, &agent.ToolRequest{Name: "restic", Args: args, Env: env, TimeoutSeconds: timeout})
+	run := func(timeout int, args ...string) (*agent.ToolResponse, error) {
+		return s.agent.Tool(ctx, &agent.ToolRequest{Name: "restic", Args: args, Env: env, TimeoutSeconds: timeout})
+	}
+	res, err := run(timeout, args...)
+	if err != nil || !resticLocked(res) {
+		return res, err
+	}
+	if off, err := run(300, "unlock"); err != nil || off.ExitCode != 0 {
+		s.log.Warn("restic: the repository is locked, and its dead locks cannot be taken off", "command", args[0], "err", err)
+		return res, nil
+	}
+	return run(timeout, args...)
+}
+
+// resticLocked tells restic's answer where a lock kept it out of the
+// repository: the exit code 11 from restic 0.17 on. What a backup prints that
+// was made (0 and 3) holds names an account chose.
+func resticLocked(res *agent.ToolResponse) bool {
+	return res.ExitCode == 11 || res.ExitCode == 1 && strings.Contains(res.Output, "repository is already locked ")
 }
 
 func (s *Server) loadTarget(ctx context.Context, ref string) (*store.BackupTarget, error) {
@@ -498,20 +535,31 @@ func (s *Server) registerBackups() {
 			if snap, err = s.snapshotOf(ctx, t, b.Snapshot); err != nil {
 				return nil, err
 			}
+			lacks := snap.LeftOut
+			if len(b.Include) > 0 {
+				lacks = nil
+			}
+			for _, inc := range b.Include {
+				all, some := snapshotWithout(snap, inc)
+				if all {
+					return nil, huma.Error422UnprocessableEntity(leftOutErr(snap, inc))
+				}
+				lacks = append(lacks, some...)
+			}
+			payload.Lacks = namedLacks(lacks)
 			if b.InPlace {
 				if payload.Databases, err = s.includedDumps(ctx, snap, b.Include); err != nil {
 					return nil, err
 				}
 			}
 		default:
-			var include []string
-			var dumps map[string]string
-			if snap, include, dumps, err = s.restoreSnapshot(ctx, t, b.Snapshot, b.Scope); err != nil {
+			var part *restorePart
+			if snap, part, err = s.restoreSnapshot(ctx, t, b.Snapshot, b.Scope); err != nil {
 				return nil, err
 			}
-			payload.Include, payload.What = include, b.Scope
+			payload.Include, payload.What, payload.Lacks = part.include, b.Scope, namedLacks(part.lacks)
 			if b.InPlace {
-				payload.Databases = dumps
+				payload.Databases = part.dumps
 			}
 		}
 		details := map[string]any{"in_place": b.InPlace, "include": payload.Include, "scope": b.Scope}
@@ -529,7 +577,9 @@ func (s *Server) registerBackups() {
 	})
 }
 
-func parseSnapshots(out string) []apitypes.Snapshot {
+// parseSnapshots reads restic snapshots --json: the list on a line of its own,
+// null (or []) when there are none. What restic says besides stands around it.
+func parseSnapshots(out string) ([]apitypes.Snapshot, error) {
 	var raw []struct {
 		ID       string   `json:"id"`
 		ShortID  string   `json:"short_id"`
@@ -537,19 +587,19 @@ func parseSnapshots(out string) []apitypes.Snapshot {
 		Hostname string   `json:"hostname"`
 		Paths    []string `json:"paths"`
 		Tags     []string `json:"tags"`
+		Excludes []string `json:"excludes"`
 	}
-	list := []apitypes.Snapshot{}
 	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") {
-			if json.Unmarshal([]byte(line), &raw) == nil {
-				for _, r := range raw {
-					list = append(list, apitypes.Snapshot{ID: r.ID, ShortID: r.ShortID, Time: r.Time, Hostname: r.Hostname, Paths: r.Paths, Tags: r.Tags})
-				}
-			}
+		if line = strings.TrimSpace(line); line != "null" && (!strings.HasPrefix(line, "[") || json.Unmarshal([]byte(line), &raw) != nil) {
+			continue
 		}
+		list := make([]apitypes.Snapshot, 0, len(raw))
+		for _, r := range raw {
+			list = append(list, apitypes.Snapshot{ID: r.ID, ShortID: r.ShortID, Time: r.Time, Hostname: r.Hostname, Paths: r.Paths, Tags: r.Tags, LeftOut: leftOutOf(r.Excludes)})
+		}
+		return list, nil
 	}
-	return list
+	return nil, errors.New("restic printed no list of the snapshots: " + clip(cleanText(lastLinesJoin(out, 3), false), 500))
 }
 
 // validateScope checks that what a scope names is there: an account, a
@@ -587,7 +637,7 @@ func (e *scopeGone) Error() string { return "no " + e.kind + " " + e.name + " in
 func (e *scopeGone) Unwrap() error { return store.ErrNotFound }
 
 // backupPaths resolves the file paths and databases of a scope.
-func (s *Server) backupPaths(ctx context.Context, scope string) (paths []string, dbs []string, err error) {
+func (s *Server) backupPaths(ctx context.Context, scope string) (paths []string, dbs []*store.Database, err error) {
 	kind, arg, _ := strings.Cut(scope, ":")
 	switch kind {
 	case "server":
@@ -598,12 +648,8 @@ func (s *Server) backupPaths(ctx context.Context, scope string) (paths []string,
 		if s.loadMailConfig(ctx).Installed {
 			paths = append(paths, mailBase)
 		}
-		all, err := s.db.ListDatabases(ctx, 0)
-		if err != nil {
+		if dbs, err = s.db.ListDatabases(ctx, 0); err != nil {
 			return nil, nil, err
-		}
-		for _, d := range all {
-			dbs = append(dbs, d.Name)
 		}
 	case "user":
 		u, err := s.db.GetUserByLogin(ctx, arg)
@@ -615,9 +661,8 @@ func (s *Server) backupPaths(ctx context.Context, scope string) (paths []string,
 			home = path.Join(s.cfg.WWWRoot, u.Login)
 		}
 		paths = []string{home}
-		list, _ := s.db.ListDatabases(ctx, u.ID)
-		for _, d := range list {
-			dbs = append(dbs, d.Name)
+		if dbs, err = s.db.ListDatabases(ctx, u.ID); err != nil {
+			return nil, nil, err
 		}
 	case "site":
 		site, err := s.db.GetSiteByDomain(ctx, arg)
@@ -630,12 +675,15 @@ func (s *Server) backupPaths(ctx context.Context, scope string) (paths []string,
 		}
 		l := s.layoutFor(site, u)
 		paths = []string{l.siteRoot}
-		list, _ := s.db.ListDatabases(ctx, u.ID)
-		for _, d := range list {
-			dbs = append(dbs, d.Name)
+		if dbs, err = s.db.ListDatabases(ctx, u.ID); err != nil {
+			return nil, nil, err
 		}
 	case "db":
-		dbs = []string{arg}
+		d, err := s.db.GetDatabaseByName(ctx, arg)
+		if err != nil {
+			return nil, nil, err
+		}
+		dbs = []*store.Database{d}
 	}
 	return paths, dbs, nil
 }
@@ -693,7 +741,7 @@ func (s *Server) jobBackupRun(ctx context.Context, jc *jobs.Context) error {
 			if noRepository(res) {
 				return fail(errors.New(repositoryGone(t, res) + "; bring it back (mount it), or remove the target and add it again to start a new repository there"))
 			}
-			return fail(fmt.Errorf("restic cat config (exit %d): %s", res.ExitCode, lastLinesJoin(res.Output, 3)))
+			return fail(fmt.Errorf("restic cat config (exit %d): %s", res.ExitCode, lastLinesJoin(res.Output, 4)))
 		}
 		jc.Logf("initialising repository %s", secrets.ShowURL(t.Repository))
 		init, err := s.restic(ctx, env, 300, "init")
@@ -712,7 +760,10 @@ func (s *Server) jobBackupRun(ctx context.Context, jc *jobs.Context) error {
 	// A directory of this name is a leftover of an earlier run that had this
 	// id — SQLite gives a run the id of the newest one removed with its
 	// target — and its dumps would stop this run's (O_EXCL).
-	if err := os.RemoveAll(tmp); err != nil {
+	clear := func() error {
+		return errors.Join(os.RemoveAll(tmp), os.RemoveAll(tmp+agent.IncompleteDumps))
+	}
+	if err := clear(); err != nil {
 		return fail(err)
 	}
 	if err := os.MkdirAll(tmp, 0o750); err != nil {
@@ -722,35 +773,35 @@ func (s *Server) jobBackupRun(ctx context.Context, jc *jobs.Context) error {
 	// the dumps come through the agent's stream into files the API makes —
 	// so it goes the same way: the agent writes and removes nothing below
 	// the API's data directory.
-	defer os.RemoveAll(tmp) //nolint:errcheck // cleanup: the caller already reports the real error
+	defer clear() //nolint:errcheck // cleanup: the caller already reports the real error
 	jc.Progress(15, "database dumps")
-	inst, instErr := s.db.GetDBInstance(ctx)
-	if len(dbs) > 0 && (instErr != nil || inst.Status != store.DBReady) {
-		jc.Logf("database server not installed; skipping %d dumps", len(dbs))
-		dbs = nil
+	// Whether the server is there each dump finds out for itself: the state
+	// the panel has on record stays "error" after a failed install on a
+	// server that was started again since, and the runs went on without a
+	// single database, as done.
+	dumps, err := s.dumpDatabases(ctx, jc, dbs, tmp)
+	if err != nil {
+		return fail(err)
 	}
-	for _, name := range dbs {
-		out := filepath.Join(tmp, name+".sql")
-		if err := s.dumpDatabase(ctx, name, out); err != nil {
-			return fail(err)
-		}
-		paths = append(paths, out)
-		jc.Logf("dumped %s", name)
-	}
+	paths, missing := append(paths, dumps.files...), dumps.missing
 	if scope == "server" {
 		dbCopy := filepath.Join(tmp, "panel.db")
 		if _, err := s.db.SQL().ExecContext(ctx, "VACUUM INTO ?", dbCopy); err != nil {
+			missing = append(missing, missingDump{why: "the panel's own (panel.db): " + clip(err.Error(), 200)})
 			jc.Logf("warning: panel database copy failed: %v", err)
 		} else {
 			paths = append(paths, dbCopy)
 		}
 	}
 	if len(paths) == 0 {
+		if len(missing) > 0 {
+			return fail(errors.New("nothing to back up: " + missing[0].String()))
+		}
 		return fail(errors.New("nothing to back up"))
 	}
 	jc.Progress(30, "restic backup")
 	args := append([]string{"backup", "--json", "--tag", "monopanel", "--tag", "scope=" + scope}, paths...)
-	res, err := s.restic(ctx, env, seconds(resticLimit), args...)
+	res, err := s.restic(ctx, env, seconds(backupRuns*resticLimit), args...)
 	if err != nil {
 		return fail(err)
 	}
@@ -760,7 +811,8 @@ func (s *Server) jobBackupRun(ctx context.Context, jc *jobs.Context) error {
 		Bytes      int64  `json:"total_bytes_processed"`
 		Added      int64  `json:"data_added"`
 	}
-	for _, line := range strings.Split(res.Output, "\n") {
+	over, ran := readLeftOut(jc, res.Output)
+	for _, line := range strings.Split(ran, "\n") {
 		if strings.Contains(line, `"message_type":"summary"`) {
 			_ = json.Unmarshal([]byte(line), &summary)
 		}
@@ -772,26 +824,78 @@ func (s *Server) jobBackupRun(ctx context.Context, jc *jobs.Context) error {
 	// it could not read them — the agent's sandbox refuses what a symlink in
 	// a home leads to outside it) holds everything else and restores: the
 	// run is not failed for it, and it is not "done" either. It is
-	// "partial", with what was left out, on the run and on the target.
-	status, note := "done", ""
+	// "partial", with what was left out, on the run and on the target. So is
+	// one without a database that could not be dumped.
+	var gaps []string
+	lost := slices.Clone(dumps.damaged)
+	if n := len(missing); n > 0 {
+		what := make([]string, n)
+		for i, m := range missing {
+			if what[i] = m.String(); m.name != "" {
+				lost = append(lost, m)
+			}
+		}
+		gaps = append(gaps, lacks("the snapshot is without "+counted(n, "database"), what, n))
+	}
+	whole, some := over.gaps()
+	if whole != "" {
+		gaps = append(gaps, whole)
+	}
+	if n := len(dumps.damaged); n > 0 {
+		what := make([]string, n)
+		for i, d := range dumps.damaged {
+			what[i] = d.String()
+		}
+		gaps = append(gaps, lacks(counted(n, "database")+" dumped without a table that is damaged", what, n))
+	}
+	// The snapshot is there with everybody's else. But what is in no backup has
+	// to be heard of, and a list of runs is not where anybody looks at night:
+	// the job fails for it, as it did when the whole run did, and its webhook
+	// goes out.
+	var failed error
+	if len(gaps) > 0 {
+		failed = fmt.Errorf("backup %s is made, but %s", summary.SnapshotID[:8], strings.Join(gaps, "; "))
+	}
+	if n := len(dumps.lacking); n > 0 {
+		gaps = append(gaps, lacks(counted(n, "database")+" dumped without what is broken in it", dumps.lacking, n))
+	}
+	if some != "" {
+		gaps = append(gaps, some)
+	}
 	if res.ExitCode != 0 {
-		status, note = "partial", incompleteBackup(res.ExitCode, res.Output)
+		gaps = append(gaps, incompleteBackup(res.ExitCode, ran))
+	}
+	// The last snapshot that has what this one lacks stays for a while.
+	host, since, gap := s.keepHeld(ctx, jc, t, summary.SnapshotID, namesOf(lost))
+	if gap != "" {
+		gaps = append(gaps, gap)
+	}
+	status, note := "done", strings.Join(gaps, "; ")
+	if note != "" {
+		status = "partial"
 		jc.Logf("warning: %s", note)
 	}
 	jc.Logf("snapshot %s: %d files, %s processed, %s added", summary.SnapshotID[:8], summary.Files, humanBytes(summary.Bytes), humanBytes(summary.Added))
 	jc.Progress(80, "retention")
-	forget, err := s.restic(ctx, env, seconds(pruneLimit), forgetArgs(t)...)
+	forget, err := s.restic(ctx, env, seconds(pruneLimit), forgetArgs(t, host, since)...)
 	if err != nil {
 		jc.Logf("warning: forget: %v", err)
 	} else if forget.ExitCode != 0 {
-		jc.Logf("warning: forget exit %d: %s", forget.ExitCode, lastLinesJoin(forget.Output, 3))
+		jc.Logf("warning: forget exit %d: %s", forget.ExitCode, lastLinesJoin(forget.Output, 4))
 	}
 	if err := s.db.FinishBackup(context.WithoutCancel(ctx), run.ID, status, summary.SnapshotID, summary.Bytes, summary.Files, note); err != nil {
 		return err
 	}
 	_ = s.db.SetBackupTargetRun(context.WithoutCancel(ctx), t.ID, status, note)
+	if failed != nil {
+		return failed
+	}
 	if status == "partial" {
-		jc.Progress(100, "backup "+summary.SnapshotID[:8]+" done without some files")
+		what := "files"
+		if res.ExitCode == 0 && some == "" {
+			what = "broken views"
+		}
+		jc.Progress(100, "backup "+summary.SnapshotID[:8]+" done without some "+what)
 		return nil
 	}
 	jc.Progress(100, "backup "+summary.SnapshotID[:8]+" done")
@@ -916,6 +1020,11 @@ func (s *Server) jobBackupRestore(ctx context.Context, jc *jobs.Context) error {
 	for _, inc := range p.Include {
 		args = append(args, "--include", inc)
 	}
+	after := ""
+	if len(p.Lacks) > 0 {
+		after = ", but for what the snapshot lacks"
+		jc.Logf("warning: the snapshot is without a part of this, which stays as it is now; an earlier one may have it: %s", clip(cleanText(strings.Join(p.Lacks, ", "), false), 4000))
+	}
 	jc.Progress(10, "restic restore")
 	res, err := s.restic(ctx, env, seconds(resticLimit), args...)
 	if err != nil {
@@ -939,7 +1048,7 @@ func (s *Server) jobBackupRestore(ctx context.Context, jc *jobs.Context) error {
 			return err
 		}
 	}
-	jc.Progress(100, "restored to "+target)
+	jc.Progress(100, "restored to "+target+after)
 	return nil
 }
 
@@ -1088,25 +1197,6 @@ func overlapping(paths []string, dir string) string {
 		}
 	}
 	return ""
-}
-
-// dumpDatabase writes the dump of a database into out, a file of the API's
-// own: mysqldump runs as root through the agent's stream, and its output
-// arrives here instead of being written by root into the API's directory.
-func (s *Server) dumpDatabase(ctx context.Context, name, out string) (err error) {
-	f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-	}()
-	if err := s.agent.StreamOut(ctx, &agent.StreamRequest{Name: "mysqldump", Args: []string{"--protocol=socket", "--single-transaction", "--routines", "--triggers", "--events", "--databases", name}, TimeoutSeconds: 3600}, f); err != nil {
-		return fmt.Errorf("mysqldump %s: %w", name, err)
-	}
-	return nil
 }
 
 func lastLinesJoin(s string, n int) string {

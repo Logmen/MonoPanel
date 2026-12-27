@@ -175,7 +175,7 @@ func TestToolPolicyAcceptsThePanelsCallsDebian(t *testing.T) {
 	home := filepath.Join(www, "alex")
 	site := filepath.Join(home, "data", "www", "shop.example.com")
 	run := filepath.Join(data, "backups", "tmp", "run-42")
-	mkdirs(t, site, run, s.cfg.DownloadsDir())
+	mkdirs(t, site, run, run+IncompleteDumps, s.cfg.DownloadsDir())
 	archive := filepath.Join(s.cfg.DownloadsDir(), "roundcubemail-1.6.11-complete.tar.gz")
 	if err := os.WriteFile(archive, nil, 0o640); err != nil {
 		t.Fatal(err)
@@ -199,10 +199,16 @@ func TestToolPolicyAcceptsThePanelsCallsDebian(t *testing.T) {
 		{"loadDump", tc(modeStreamIn, "mysql", "--protocol=socket", "--binary-mode", "--local-infile=0", "--user=alex_wp", "alex_wp")},
 		// ops_backup.go dumps, ops_migrate.go dump stream
 		{"backup dump", withOutput(tc(modeTool, "mysqldump", "--protocol=socket", "--single-transaction", "--routines", "--triggers", "--events", "--databases", "alex_wp"), filepath.Join(run, "alex_wp.sql"))},
+		{"dump of a hyphenated login's database", tc(modeStreamOut, "mysqldump", "--protocol=socket", "--single-transaction", "--routines", "--triggers", "--events", "--databases", "my-shop_wp")},
+		{"load into it", tc(modeStreamIn, "mysql", "--protocol=socket", "--binary-mode", "--local-infile=0", "--user=my-shop_wp", "my-shop_wp")},
+		{"its backup", withEnv(tc(modeTool, "restic", "backup", "--json", "--tag", "monopanel", "--tag", "scope=db:my-shop_wp", filepath.Join(run, "my-shop_wp.sql")), repo...)},
+		{"what is broken in a database", tc(modeStreamOut, "mysqldump", "--protocol=socket", "--single-transaction", "--routines", "--triggers", "--events", "--force", "--no-data", "--databases", "alex_wp")},
+		{"backup dump without what is broken", tc(modeStreamOut, "mysqldump", "--protocol=socket", "--single-transaction", "--routines", "--triggers", "--events", "--ignore-table=alex_wp.v", "--ignore-table=alex_wp.a `b`.c=--force", "--databases", "alex_wp")},
 		{"migrate dump", tc(modeStreamOut, "mysqldump", "--protocol=socket", "--single-transaction", "--routines", "--triggers", "--events", "--set-gtid-purged=OFF", "--comments", "--skip-compact", "--databases", "alex_wp")},
 		// ops_backup.go restic
 		{"snapshots", withEnv(tc(modeTool, "restic", "snapshots", "--json", "--tag", "monopanel"), repo...)},
 		{"cat config", withEnv(tc(modeTool, "restic", "cat", "config"), s3...)},
+		{"unlock", withEnv(tc(modeTool, "restic", "unlock"), repo...)},
 		{"init sftp", withEnv(tc(modeTool, "restic", "init"), sftp...)},
 		{"init sftp url", withEnv(tc(modeTool, "restic", "init"), sftpURL...)},
 		{"init sftp alias", withEnv(tc(modeTool, "restic", "init"), sftpAlias...)},
@@ -216,6 +222,11 @@ func TestToolPolicyAcceptsThePanelsCallsDebian(t *testing.T) {
 		{"backup site", withEnv(tc(modeTool, "restic", "backup", "--json", "--tag", "monopanel", "--tag", "scope=site:shop.example.com", site), repo...)},
 		{"backup db", withEnv(tc(modeTool, "restic", "backup", "--json", "--tag", "monopanel", "--tag", "scope=db:alex_wp", filepath.Join(run, "alex_wp.sql")), repo...)},
 		{"forget", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3"), repo...)},
+		{"forget, the last weeks kept", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3", "--keep-within", "31d"), repo...)},
+		{"forget, this server's alone", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3", "--host", "web-01.example.com"), repo...)},
+		{"forget, this server's alone, the last weeks kept", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3", "--host", "Büro 2", "--keep-within", "3d"), repo...)},
+		{"backup of a dump that goes without a table", withEnv(tc(modeTool, "restic", "backup", "--json", "--tag", "monopanel", "--tag", "scope=db:alex_wp", filepath.Join(run+IncompleteDumps, "alex_wp.sql")), repo...)},
+		{"restore of one in place", withEnv(tc(modeTool, "restic", "restore", "1a2b3c4d", "--target", "/", "--include", filepath.Join(run+IncompleteDumps, "alex_wp.sql")), repo...)},
 		{"restore aside", withEnv(tc(modeTool, "restic", "restore", "1a2b3c4d", "--target", filepath.Join(RestoreDir, "1a2b3c4d")), repo...)},
 		{"restore aside latest", withEnv(tc(modeTool, "restic", "restore", "latest", "--target", filepath.Join(RestoreDir, "latest"), "--include", "/var/lib/monopanel/certs"), repo...)},
 		{"restore in place", withEnv(tc(modeTool, "restic", "restore", "1a2b3c4d", "--target", "/", "--include", home, "--include", filepath.Join(s.cfg.ConfigDir, "templates")), repo...)},
@@ -360,7 +371,7 @@ func TestToolPolicyRefusesTheRest(t *testing.T) {
 	home := filepath.Join(www, "alex")
 	site := filepath.Join(home, "data", "www", "shop.example.com")
 	run := filepath.Join(data, "backups", "tmp", "run-42")
-	mkdirs(t, site, run, s.cfg.DownloadsDir())
+	mkdirs(t, site, run, run+"-other", s.cfg.DownloadsDir())
 	// a home whose data directory the account swapped for a symlink
 	if err := os.Symlink("/etc", filepath.Join(www, "bob")); err != nil {
 		t.Fatal(err)
@@ -410,11 +421,18 @@ func TestToolPolicyRefusesTheRest(t *testing.T) {
 		{"mysql host env", withEnv(tc(modeTool, "mysql", sock...), "MYSQL_HOST=evil.example.com")},
 		{"mysql out", tc(modeStreamOut, "mysql", sock...)},
 		// mysqldump
+		{"dump of a name that is an option", tc(modeStreamOut, "mysqldump", "--protocol=socket", "--databases", "-wp")},
+		{"mysql account that is an option", tc(modeStreamIn, "mysql", "--protocol=socket", "--user=-wp", "alex_wp")},
+		{"backup scope of a name that is an option", withEnv(tc(modeTool, "restic", "backup", "--json", "--tag", "monopanel", "--tag", "scope=db:-wp", filepath.Join(run, "x.sql")), "RESTIC_REPOSITORY=/var/backups/monopanel", "RESTIC_PASSWORD=x")},
 		{"dump result-file", tc(modeStreamOut, "mysqldump", append(dump, "--result-file=/etc/cron.d/x")...)},
 		{"dump tab", tc(modeStreamOut, "mysqldump", append(dump, "--tab=/etc")...)},
 		{"dump log-error", tc(modeStreamOut, "mysqldump", append(dump, "--log-error=/etc/x")...)},
 		{"dump plugin", tc(modeStreamOut, "mysqldump", append(dump, "--plugin-dir=/tmp", "--default-auth=x")...)},
 		{"dump no databases", tc(modeStreamOut, "mysqldump", "--protocol=socket", "alex_wp")},
+		{"dump without another's table", tc(modeStreamOut, "mysqldump", append(dump, "--ignore-table=bob_wp.t")...)},
+		{"dump without an option", tc(modeStreamOut, "mysqldump", append(dump, "--ignore-table=--protocol=socket.t")...)},
+		{"dump without no table", tc(modeStreamOut, "mysqldump", append(dump, "--ignore-table=alex_wp")...)},
+		{"dump without a line", tc(modeStreamOut, "mysqldump", append(dump, "--ignore-table=alex_wp.a\nb")...)},
 		{"dump stream in", tc(modeStreamIn, "mysqldump", dump...)},
 		{"dump into cron", withOutput(tc(modeTool, "mysqldump", dump...), "/etc/cron.d/x.sql")},
 		{"dump unclean", withOutput(tc(modeTool, "mysqldump", dump...), run+"/../../x.sql")},
@@ -463,8 +481,18 @@ func TestToolPolicyRefusesTheRest(t *testing.T) {
 		{"restic in place etc", withEnv(tc(modeTool, "restic", "restore", "latest", "--target", "/", "--include", "/etc"), repo...)},
 		{"restic in place unclean", withEnv(tc(modeTool, "restic", "restore", "latest", "--target", "/", "--include", home+"/../../etc"), repo...)},
 		{"restic exclude", withEnv(tc(modeTool, "restic", "restore", "latest", "--target", filepath.Join(RestoreDir, "latest"), "--exclude", "x"), repo...)},
+		{"restic unlock all", withEnv(tc(modeTool, "restic", "unlock", "--remove-all"), repo...)},
 		{"restic forget", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags", "--keep-daily", "-1", "--keep-weekly", "4", "--keep-monthly", "3"), repo...)},
 		// by host and paths, restic's own grouping, every snapshot with a dump is a group of its own and kept
+		{"restic forget, no days", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3", "--keep-within", "0d"), repo...)},
+		{"restic forget, another option", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3", "--keep-last", "3"), repo...)},
+		{"restic forget, no host", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3", "--host", ""), repo...)},
+		{"restic forget, no name of a host", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3", "--host", "web\n01"), repo...)},
+		{"restic forget, an option for a host", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3", "--host", "--dry-run"), repo...)},
+		{"restic forget, two hosts", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3", "--host", "a", "--host", "b"), repo...)},
+		{"restic forget, half an option", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3", "--host"), repo...)},
+		{"restic forget, the days before the host", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "host,tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3", "--keep-within", "3d", "--host", "a"), repo...)},
+		{"backup of a dump elsewhere", withEnv(tc(modeTool, "restic", "backup", "--json", "--tag", "monopanel", "--tag", "scope=db:alex_wp", filepath.Join(run+"-other", "alex_wp.sql")), repo...)},
 		{"restic forget by paths", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3"), repo...)},
 		// by tags alone, a repository two servers share would forget one's snapshots for the other's
 		{"restic forget across hosts", withEnv(tc(modeTool, "restic", "forget", "--prune", "--tag", "monopanel", "--group-by", "tags", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "3"), repo...)},
