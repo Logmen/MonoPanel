@@ -141,7 +141,7 @@ func TestSiteLogDepth(t *testing.T) {
 func TestControlCharacters(t *testing.T) {
 	refuse(t, "/etc/postfix/main.cf", "myhostname = a\rdaemon_directory = /tmp\n", "carriage return")
 	refuse(t, "/etc/php/8.4/cli/conf.d/99-monopanel.ini", "memory_limit = 1G\rauto_prepend_file = /tmp/x.php\n", "carriage return")
-	refuse(t, "/etc/apache2/monopanel/httpd.conf", "ServerTokens Prod \\\r\nLoadModule x /tmp/x.so\n", "carriage return")
+	refuse(t, "/etc/apache2/monopanel/accounts/alex/httpd.conf", "ServerTokens Prod \\\r\nLoadModule x /tmp/x.so\n", "carriage return")
 	refuse(t, "/etc/nginx/monopanel/http.d/x.conf", "gzip on;\x00", "NUL")
 }
 

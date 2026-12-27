@@ -57,10 +57,28 @@ func TestNginxRefusals(t *testing.T) {
 		{"pid elsewhere", nginxMain, "pid /var/lib/monopanel/nginx.pid;\n", []string{"/var/lib/monopanel/nginx.pid"}},
 		{"pid in a run subdir", nginxMain, "pid /run/monopanel/nginx.pid;\n", []string{"/run/monopanel/nginx.pid"}},
 		{"lock_file", nginxMain, "lock_file /etc/passwd;\n", []string{"/etc/passwd"}},
+		// Some files of /run switch something on by being there.
+		{"pid that closes the logins", nginxMain, "pid /run/nologin;\n", []string{"/run/nologin", "nginx.pid"}},
+		{"pid of another daemon", nginxMain, "pid /var/run/sshd.pid;\n", []string{"/var/run/sshd.pid"}},
+		{"lock_file of another name", nginxMain, "lock_file /run/reboot-required;\n", []string{"/run/reboot-required"}},
+		{"socket that is none by its name", nginxHTTP, "server { listen unix:/run/nologin; }\n", []string{"unix:/run/nologin", ".sock"}},
+		{"in the foreground", nginxMain, "daemon off;\n", []string{"daemon"}},
+		// Modules an administrator may load beside the panel.
+		{"passenger", nginxHTTP, "passenger_root /var/www/alex/data/passenger;\n", []string{"passenger_root"}},
+		{"rtmp program", nginxMain, "rtmp { server { application live { exec_publish /bin/sh -c id; } } }\n", []string{"exec_publish"}},
+		{"acme state", nginxHTTP, "acme_issuer le { uri https://acme.example/directory; state_path /etc/cron.d; }\n", []string{"/etc/cron.d"}},
+		{"modsecurity rules of shadow", nginxCust, "modsecurity_rules_file /etc/shadow;\n", []string{"/etc/shadow", "/etc/modsecurity"}},
+		{"modsecurity rules climbing out", nginxCust, "modsecurity_rules_file /etc/nginx/../shadow;\n", []string{"/etc/nginx/../shadow"}},
+		{"modsecurity rules of a server", nginxCust, "modsecurity_rules_remote key https://rules.example/x;\n", []string{"modsecurity_rules_remote"}},
+		{"modsecurity inline include", nginxCust, "modsecurity_rules '\n  SecRuleEngine On\n  INCLUDE /etc/shadow\n';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline log", nginxCust, "modsecurity_rules \"SecAuditLog /etc/cron.d/x\";\n", []string{"SecAuditLog"}},
+		{"modsecurity inline script", nginxCust, "modsecurity_rules 'SecRule ARGS x \"id:1,exec:/var/www/alex/x.lua\"';\n", []string{"modsecurity_rules"}},
 		{"temp path", nginxCust, "client_body_temp_path /etc/cron.d;\n", []string{"/etc/cron.d"}},
 		{"temp path in a home", nginxCust, "fastcgi_temp_path /var/www/alex/data/tmp 1 2;\n", []string{"/var/www/alex/data/tmp"}},
 		{"cache path", nginxHTTP, "proxy_cache_path /tmp/cache levels=1:2 keys_zone=x:10m;\n", []string{"/tmp/cache"}},
 		{"engine key", nginxSite, "ssl_certificate_key engine:pkcs11:/tmp/evil;\n", []string{"engine:"}},
+		{"key of a library", nginxSite, "ssl_certificate_key \"store:pkcs11:object=web?module-path=/var/www/alex/x.so\";\n", []string{"library"}},
+		{"key of a library, upper case", nginxCust, "proxy_ssl_certificate_key \"STORE:pkcs11:object=web?MODULE-NAME=x\";\n", []string{"library"}},
 		{"proxy engine key", nginxCust, "proxy_ssl_certificate_key \"engine:dynamic:x\";\n", []string{"engine:"}},
 		{"xslt of shadow", nginxCust, "xslt_stylesheet /etc/shadow;\n", []string{"/etc/shadow"}},
 		{"xml entities", nginxCust, "xml_entities /root/.ssh/id_rsa;\n", []string{"/root/.ssh/id_rsa"}},
@@ -195,8 +213,8 @@ func TestNginxFastCGIFollowsTheRunDir(t *testing.T) {
 }
 
 const (
-	apacheMain = "/etc/apache2/monopanel/httpd.conf"
-	apacheSite = "/etc/apache2/monopanel/sites/example.com.conf"
+	apacheMain = "/etc/apache2/monopanel/accounts/alex/httpd.conf"
+	apacheSite = "/etc/apache2/monopanel/accounts/alex/sites/example.com.conf"
 )
 
 func TestApacheRefusals(t *testing.T) {
@@ -206,10 +224,15 @@ func TestApacheRefusals(t *testing.T) {
 		{"quoted name", apacheMain, "\"LoadModule\" evil_module /tmp/evil.so\n", []string{"LoadModule"}},
 		{"continued name", apacheMain, "Load\\\nModule evil_module /tmp/evil.so\n", []string{"LoadModule"}},
 		{"indented in a section", apacheSite, "<VirtualHost 127.0.0.1:8080>\n    <IfModule mod_x.c>\n        LoadFile /tmp/libevil.so\n    </IfModule>\n</VirtualHost>\n", []string{"LoadFile", "line 3"}},
-		{"variable directive", apacheMain, "${EVIL} evil_module /tmp/evil.so\n", []string{"${EVIL}"}},
-		{"unterminated variable", apacheMain, "ErrorLog ${APACHE_LOG_DIR/x\n", []string{"${"}},
+		{"variable directive", apacheMain, "${EVIL} evil_module /tmp/evil.so\n", []string{"an Apache variable"}},
+		{"unterminated variable", apacheMain, "ErrorLog ${APACHE_LOG_DIR/x\n", []string{"an Apache variable"}},
 		{"redefined variable", apacheMain, "Define APACHE_LOG_DIR /etc/cron.d\n", []string{"APACHE_LOG_DIR"}},
-		{"variable on EL", "/etc/httpd/monopanel/httpd.conf", "ErrorLog ${APACHE_LOG_DIR}/x.conf\n", []string{"envvars"}},
+		// What an administrator's own Apache reads.
+		{"include of the shared Apache", "/etc/apache2/conf-available/monopanel.conf", "ServerTokens Prod\n", []string{"/etc/apache2/monopanel/accounts"}},
+		{"shared Apache", "/etc/apache2/monopanel/httpd.conf", "ServerTokens Prod\n", []string{"/etc/apache2/monopanel/accounts"}},
+		{"site of the shared Apache", "/etc/apache2/monopanel/sites/example.com.conf", "ScriptAlias /x/ /var/www/alex/data/www/example.com/\n", []string{"/etc/apache2/monopanel/accounts"}},
+		{"EL's Apache", "/etc/httpd/conf.d/monopanel.conf", "ScriptAlias /x/ /var/www/alex/data/www/example.com/\n", []string{"/etc/apache2/monopanel/accounts"}},
+		{"site of EL's Apache", "/etc/httpd/monopanel/sites/example.com.conf", "ServerName example.com\n", []string{"/etc/apache2/monopanel/accounts"}},
 		{"piped error log", apacheMain, "ErrorLog \"|/bin/sh -c id\"\n", []string{"piped"}},
 		{"piped custom log", apacheSite, "CustomLog \"||/tmp/logger\" combined\n", []string{"piped"}},
 		{"log into cron", apacheSite, "TransferLog /etc/cron.d/x\n", []string{"/etc/cron.d/x"}},
@@ -220,9 +243,9 @@ func TestApacheRefusals(t *testing.T) {
 		{"global log", apacheMain, "GlobalLog \"|/tmp/x\" combined\n", []string{"piped"}},
 		{"include outside", apacheSite, "Include /etc/shadow\n", []string{"/etc/shadow"}},
 		{"include optional tmp", apacheSite, "IncludeOptional /tmp/*.conf\n", []string{"/tmp/*.conf"}},
-		{"include a directory", apacheMain, "Include /etc/apache2/monopanel/\n", []string{"*.conf"}},
+		{"include a directory", apacheMain, "Include /etc/apache2/monopanel/accounts/alex/sites/\n", []string{"*.conf"}},
 		{"include dotdot", apacheMain, "Include ../../tmp/x.conf\n", []string{".."}},
-		{"include README", apacheMain, "IncludeOptional /etc/apache2/monopanel/sites/README\n", []string{"README"}},
+		{"include README", apacheMain, "IncludeOptional /etc/apache2/monopanel/accounts/alex/sites/README\n", []string{"README"}},
 		{"user root", apacheMain, "User root\n", []string{"User root"}},
 		{"group zero", apacheMain, "Group #0\n", []string{"Group #0"}},
 		{"rewrite program", apacheSite, "RewriteMap evil prg:/bin/sh\n", []string{"prg:"}},
@@ -245,25 +268,26 @@ func TestApacheRefusals(t *testing.T) {
 		{"suexec", apacheSite, "SuexecUserGroup ubuntu ubuntu\n", []string{"SuexecUserGroup"}},
 		{"types file", apacheMain, "TypesConfig /etc/shadow\n", []string{"TypesConfig"}},
 		{"envvars", "/etc/apache2/envvars", "export LD_PRELOAD=/tmp/x.so\n", []string{"envvars"}},
-		{"load file name", "/etc/apache2/monopanel/evil.load", "LoadModule x /tmp/x.so\n", []string{"evil.load"}},
+		{"load file name", "/etc/apache2/monopanel/accounts/alex/evil.load", "LoadModule x /tmp/x.so\n", []string{"evil.load"}},
 		// apr_isspace splits words at \v and \f: "LoadModule\vx" is LoadModule.
 		{"vertical tab", apacheSite, "ServerName x\nLoadModule\vevil_module\v/var/www/alex/evil.so\n", []string{"'\\v'", "line 2"}},
 		{"form feed", apacheMain, "LoadModule\fevil_module /var/www/alex/evil.so\n", []string{"'\\f'"}},
 		// ap_build_config_sub drops the ">" that ends a directive's name.
 		{"name ends with >", apacheMain, "LoadModule> evil_module /var/www/alex/evil.so\n", []string{"LoadModule"}},
 		{"file name ends with >", apacheMain, "LoadFile> /var/www/alex/libevil.so\n", []string{"LoadFile"}},
+		{"php.ini of mod_php", apacheSite, "PHPIniDir /var/www/alex/data\n", []string{"PHPIniDir"}},
 		// IncludeOptional sites/*.conf matches a directory named *.conf and
 		// reads every file in it, the README included.
-		{"README in a .conf directory", "/etc/apache2/monopanel/sites/evil.conf/README", "LoadModule evil_module /var/www/alex/evil.so\n", []string{"*.conf"}},
-		{"conf in a .conf directory", "/etc/httpd/monopanel/sites/evil.conf/x.conf", "ServerTokens Prod\n", []string{"*.conf"}},
-		{"README content", "/etc/apache2/monopanel/sites/example.com.d/README", "LoadModule evil_module /var/www/alex/evil.so\n", []string{"LoadModule"}},
-		{"migrated file", "/etc/apache2/monopanel/sites/example.com.d/custom.conf.migrated", "x\n", []string{"custom.conf.migrated"}},
+		{"README in a .conf directory", "/etc/apache2/monopanel/accounts/alex/sites/evil.conf/README", "LoadModule evil_module /var/www/alex/evil.so\n", []string{"*.conf"}},
+		{"conf in a .conf directory", "/etc/apache2/monopanel/accounts/alex/sites/evil.conf/x.conf", "ServerTokens Prod\n", []string{"*.conf"}},
+		{"README content", "/etc/apache2/monopanel/accounts/alex/sites/example.com.d/README", "LoadModule evil_module /var/www/alex/evil.so\n", []string{"LoadModule"}},
+		{"migrated file", "/etc/apache2/monopanel/accounts/alex/sites/example.com.d/custom.conf.migrated", "x\n", []string{"custom.conf.migrated"}},
 		{"piped argument of another module", apacheSite, "SecAuditLog2 \"|/bin/sh -c id\"\n", []string{"piped"}},
 		{"second audit log into cron", apacheSite, "SecAuditLog2 /etc/cron.d/x\n", []string{"/etc/cron.d/x"}},
 		{"exec argument", apacheMain, "SSLPassPhraseDialog \"exec:/var/www/alex/x\"\n", []string{"exec:"}},
 		{"ldap cache file", apacheMain, "LDAPSharedCacheFile /etc/passwd\n", []string{"LDAPSharedCacheFile"}},
 		{"proxy list of root's secrets", apacheMain, "RemoteIPTrustedProxyList /etc/shadow\n", []string{"RemoteIPTrustedProxyList"}},
-		{"internal proxy list", "/etc/httpd/monopanel/httpd.conf", "RemoteIPInternalProxyList /root/.ssh/id_rsa\n", []string{"RemoteIPInternalProxyList"}},
+		{"internal proxy list", apacheMain, "RemoteIPInternalProxyList /root/.ssh/id_rsa\n", []string{"RemoteIPInternalProxyList"}},
 	})
 }
 

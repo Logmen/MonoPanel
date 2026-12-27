@@ -177,6 +177,16 @@ func (c *checker) nginxDirective(p string, s ngxStmt) error {
 		strings.Contains(name, "_by_php"), strings.HasPrefix(name, "wasm"), strings.HasPrefix(name, "proxy_wasm"),
 		strings.HasPrefix(name, "python"):
 		return notAllowed(what, "it runs embedded code, some of it in the root master at configuration time")
+	case strings.HasPrefix(name, "passenger"), strings.HasPrefix(name, "exec"):
+		return notAllowed(what, "the module (Passenger, RTMP) starts programs, as root or as nginx's user")
+	case strings.HasPrefix(name, "modsecurity_rules"):
+		return nginxModSecurity(what, name, s.args)
+	case name == "daemon":
+		// nginx.service waits for the master to go into the background.
+		if len(s.args) == 1 && strings.EqualFold(s.args[0], "on") {
+			return nil
+		}
+		return notAllowed(what+" "+strings.Join(s.args, " "), "systemd starts the master as a daemon and stops one that stays in the foreground")
 	case name == "master_process":
 		if len(s.args) == 1 && strings.EqualFold(s.args[0], "on") {
 			return nil
@@ -280,14 +290,19 @@ func (c *checker) nginxDirective(p string, s ngxStmt) error {
 		if len(s.args) != 1 {
 			return notAllowed(what, "it takes one path")
 		}
+		// Not any name of /run: some switch something on by being there
+		// (/run/nologin closes the logins).
+		if !nginxRunFileRe.MatchString(path.Base(s.args[0])) {
+			return notAllowed(fmt.Sprintf("%s %s", what, s.args[0]), "root writes and removes the file; its name in /run is nginx's own (nginx.pid, nginx.lock)")
+		}
 		return runFile(what, s.args[0])
-	case strings.HasSuffix(name, "_temp_path") || strings.HasSuffix(name, "_cache_path"):
+	case strings.HasSuffix(name, "_temp_path") || strings.HasSuffix(name, "_cache_path") || name == "state_path":
 		// ngx_create_paths runs mkdir and then chown(path, worker user) as
 		// root, following symlinks. The directories below /var/cache/nginx
 		// are the worker's own (nginx chowned them on an earlier start), so
 		// whoever runs as the worker could put a symlink to /etc/passwd
 		// there; /var/cache/nginx itself is root's (nginx.org's packages).
-		if len(s.args) == 0 {
+		if len(s.args) == 0 || (name == "state_path" && s.args[0] == "off") {
 			return nil
 		}
 		v, ok := absPath(s.args[0])
@@ -301,8 +316,8 @@ func (c *checker) nginxDirective(p string, s ngxStmt) error {
 		// swapped for a symlink between the two calls.
 		if len(s.args) > 0 && strings.HasPrefix(s.args[0], "unix:") {
 			v, ok := absPath(strings.TrimPrefix(s.args[0], "unix:"))
-			if !ok || !plainPathRe.MatchString(v) || !(directChild(v, "/run") || directChild(v, "/var/run")) {
-				return notAllowed(fmt.Sprintf("%s %s", what, s.args[0]), "the root master binds the socket and changes its mode by path; it belongs right in /run")
+			if !ok || !plainPathRe.MatchString(v) || !(directChild(v, "/run") || directChild(v, "/var/run")) || !(strings.HasSuffix(v, ".sock") || strings.HasSuffix(v, ".socket")) {
+				return notAllowed(fmt.Sprintf("%s %s", what, s.args[0]), "the root master binds the socket and changes its mode by path; it belongs right in /run, under a name that ends in .sock")
 			}
 		}
 		return nil
@@ -317,13 +332,40 @@ func (c *checker) nginxDirective(p string, s ngxStmt) error {
 		return nil
 	case strings.Contains(name, "certificate"):
 		for _, a := range s.args {
-			if strings.HasPrefix(strings.ToLower(a), "engine:") {
+			l := strings.ToLower(a)
+			if strings.HasPrefix(l, "engine:") {
 				return notAllowed(fmt.Sprintf("%s %s", what, a), "an engine: key loads an OpenSSL engine, a shared object of any path, into the root master")
+			}
+			// store:pkcs11:…?module-path=<library> (RFC 7512).
+			if strings.HasPrefix(l, "store:") && strings.Contains(l, "module-") {
+				return notAllowed(fmt.Sprintf("%s %s", what, a), "the URI of the key names the library that holds it, which the root master would load")
 			}
 		}
 		return nil
 	}
 	return nil
+}
+
+// nginxRunFileRe is a name of nginx's in /run.
+var nginxRunFileRe = regexp.MustCompile(`^nginx[A-Za-z0-9._-]*\.(pid|lock)$`)
+
+// nginxModSecurityFiles is what ModSecurity's inline rules open or run.
+var nginxModSecurityFiles = regexp.MustCompile(`(?i)include|exec:|file|sec(audit|debug)log|remoterules|(tmp|data|storage)dir|\.lua|geolookup`)
+
+// nginxModSecurity binds the rules of ModSecurity's module, which an
+// administrator may load beside the panel: the root master parses them, opens
+// their logs, and quotes the line it cannot read into nginx -t's output, which
+// the agent hands back.
+func nginxModSecurity(what, name string, args []string) error {
+	switch {
+	case name == "modsecurity_rules" && len(args) == 1 && !nginxModSecurityFiles.MatchString(args[0]):
+		return nil
+	case name == "modsecurity_rules_file" && len(args) == 1:
+		if p, ok := absPath(args[0]); ok && plainPathRe.MatchString(p) && underAny(p, nginxDir, "/etc/modsecurity", "/usr/share/modsecurity-crs") {
+			return nil
+		}
+	}
+	return notAllowed(fmt.Sprintf("%s %s", what, strings.Join(args, " ")), "the root master parses the rules, opens the files they name and quotes what it cannot read: rules with files, logs or scripts lie in a file of root's in %s or /etc/modsecurity", nginxDir)
 }
 
 // nginxUser allows the worker user only in nginx.conf and only as the web
