@@ -101,6 +101,13 @@ func (s *Server) service(ctx context.Context, req *ServiceRequest) (*ServiceResp
 	}
 	switch req.Action {
 	case "start", "restart", "reload", "reload-or-restart":
+		// Not while a file is in place its check may refuse: a reload would
+		// fail on it, and a restart leave the daemon down.
+		unlock, err := s.lockConf(ctx, nil, nil, []string{unit})
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
 		if err := s.vetRootDaemonTrees(ctx, []string{unit}, nil); err != nil {
 			return nil, err
 		}

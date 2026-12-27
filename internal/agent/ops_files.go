@@ -766,6 +766,11 @@ func (s *Server) removePaths(ctx context.Context, req *RemovePathsRequest) (*Rem
 			return nil, &Error{Status: http.StatusForbidden, Message: err.Error()}
 		}
 	}
+	unlock, err := s.lockConf(ctx, req.Paths, req.Validate, req.Reload)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := s.vetRootDaemonTrees(ctx, req.Reload, req.Validate); err != nil {
 		return nil, err
 	}

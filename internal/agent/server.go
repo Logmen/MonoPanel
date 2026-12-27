@@ -34,6 +34,9 @@ type Server struct {
 	// panelMu serialises edits of config.yaml: each one reads the file,
 	// changes some keys and writes it back.
 	panelMu sync.Mutex
+	// confLocks keep the calls that change or check the configuration of one
+	// daemon apart (conflock.go).
+	confLocks confLocks
 	// siteLogTreeErr is why the agent's start did not finish taking the site
 	// log tree over and clearing it, nil once it did (roottrees.go);
 	// siteLogTreeMu guards it.
@@ -332,7 +335,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		return c.UID == 0 || (serviceUID >= 0 && int(c.UID) == serviceUID)
 	}
 	srv := &http.Server{Handler: s.Handler(), ConnContext: peercred.ConnContext, ReadHeaderTimeout: 10 * time.Second}
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -341,6 +346,10 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	s.log.Info("agent listening", "socket", sock, "family", s.profile.Family(), "os", s.profile.Release().PrettyName)
 	err = srv.Serve(&peercred.Listener{Listener: ln, Allow: allow})
 	if errors.Is(err, http.ErrServerClosed) {
+		// Serve returns as the shutdown begins. The calls under way get
+		// their time: one cut off between writing a configuration and
+		// putting the old one back would leave what its check refused.
+		<-stopped
 		return nil
 	}
 	return err

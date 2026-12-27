@@ -255,10 +255,20 @@ func (s *Server) applyConfigSet(ctx context.Context, req *ApplyConfigSetRequest)
 			return nil, &Error{Status: http.StatusForbidden, Message: err.Error()}
 		}
 	}
+	units := slices.Concat(req.Reload, req.Restart, req.TryReload)
+	paths := make([]string, len(req.Files))
+	for i, f := range req.Files {
+		paths[i] = f.Path
+	}
+	unlock, err := s.lockConf(ctx, paths, req.Validate, units)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	// php-fpm, nginx and Apache act as root, by name, on paths in the
 	// php-fpm socket directory and the site log tree: not while those are
 	// someone else's (roottrees.go). Vetted before anything is written.
-	if err := s.vetRootDaemonTrees(ctx, append(append(append([]string{}, req.Reload...), req.Restart...), req.TryReload...), req.Validate); err != nil {
+	if err := s.vetRootDaemonTrees(ctx, units, req.Validate); err != nil {
 		return nil, err
 	}
 	if err := s.closeConfDirs(ctx, req.Files); err != nil {
@@ -270,8 +280,7 @@ func (s *Server) applyConfigSet(ctx context.Context, req *ApplyConfigSetRequest)
 	for i, f := range req.Files {
 		changed, err := tx.write(f, contents[i], s.managedDepth(f.Path))
 		if err != nil {
-			tx.rollback()
-			return nil, walkErr("write "+f.Path, err)
+			return nil, tx.undo(walkErr("write "+f.Path, err))
 		}
 		if changed {
 			resp.Written = append(resp.Written, f.Path)
@@ -285,9 +294,8 @@ func (s *Server) applyConfigSet(ctx context.Context, req *ApplyConfigSetRequest)
 		}
 		out, err := s.runCheck(ctx, argv)
 		if err != nil {
-			tx.rollback()
-			s.log.Warn("config validation failed; rolled back", "origin", req.Origin, "validator", argv[0], "err", err)
-			return nil, &Error{Status: http.StatusUnprocessableEntity, Message: "validation failed: " + strings.Join(argv, " "), Output: out}
+			s.log.Warn("config validation failed; rolling back", "origin", req.Origin, "validator", argv[0], "err", err)
+			return nil, tx.undo(&Error{Status: http.StatusUnprocessableEntity, Message: "validation failed: " + strings.Join(argv, " "), Output: out})
 		}
 		resp.Validated++
 	}
@@ -435,17 +443,35 @@ func (t *fileTx) write(f FileSpec, content []byte, follow int) (bool, error) {
 	return true, nil
 }
 
-// rollback puts back every file written so far, newest first.
-func (t *fileTx) rollback() {
+// rollback puts back every file written so far, newest first. Its error is
+// about those it could not put back — on a disk that filled up meanwhile —,
+// which stay as they were written.
+func (t *fileTx) rollback() error {
+	var errs []error
 	for i := len(t.entries) - 1; i >= 0; i-- {
 		e := t.entries[i]
+		var err error
 		if e.existed {
-			_ = writeFileTimesAt(e.dir.fd, e.dir.resolved, e.name, e.oldContent, e.oldMode, e.oldUID, e.oldGID, e.oldTimes)
-		} else {
-			_ = unix.Unlinkat(e.dir.fd, e.name, 0)
+			err = writeFileTimesAt(e.dir.fd, e.dir.resolved, e.name, e.oldContent, e.oldMode, e.oldUID, e.oldGID, e.oldTimes)
+		} else if err = unix.Unlinkat(e.dir.fd, e.name, 0); errors.Is(err, unix.ENOENT) {
+			err = nil
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", e.path, err))
 		}
 	}
 	t.entries = nil
+	return errors.Join(errs...)
+}
+
+// undo rolls back for a call that failed with e, which then says as well
+// what stays of the call.
+func (t *fileTx) undo(e *Error) *Error {
+	if err := t.rollback(); err != nil {
+		t.s.log.Error("configuration files were not put back and stay as the failed call wrote them", "err", err)
+		e.Output = strings.TrimSpace(strings.TrimSpace(e.Output) + "\nnot put back, stays as this call wrote it: " + err.Error())
+	}
+	return e
 }
 
 // close releases the directories the transaction opened.
