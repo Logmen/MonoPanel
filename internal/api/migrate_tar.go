@@ -63,6 +63,11 @@ type migrateTarStats struct {
 	first   string // the first member left out, for the job log
 	// confined keeps symlinks below their own directory (the mail store).
 	confined bool
+	// owner is the login of the account on a MonoPanel source whose home the
+	// archive is of ("" for any other archive), and shares are the folders in
+	// it that other accounts share with it there: left out (sharedDir).
+	owner  string
+	shares []tarShare
 	// home is where the tree is unpacked: an absolute symlink target below it
 	// becomes relative (see tarHomeLink).
 	home string
@@ -76,8 +81,12 @@ type migrateTarStats struct {
 // reader is the clean stream. done is closed once the filter is finished with
 // src and the stats are final.
 func migrateTar(src io.Reader, confined bool, home string) (out io.ReadCloser, stats *migrateTarStats, done <-chan struct{}) {
+	return (&migrateTarStats{confined: confined, home: home}).start(src)
+}
+
+// start is migrateTar with what st says about the archive.
+func (st *migrateTarStats) start(src io.Reader) (io.ReadCloser, *migrateTarStats, <-chan struct{}) {
 	pr, pw := io.Pipe()
-	st := &migrateTarStats{confined: confined, home: home}
 	fin := make(chan struct{})
 	go func() {
 		defer close(fin)
@@ -85,6 +94,32 @@ func migrateTar(src io.Reader, confined bool, home string) (out io.ReadCloser, s
 		pw.CloseWithError(st.err) //nolint:errcheck // a pipe's CloseWithError never fails
 	}()
 	return pr, st, fin
+}
+
+// tarShare is a folder of another account in the archive of a home.
+type tarShare struct{ name, owner string }
+
+// sharedDir tells whether a member is a folder that another account of the
+// source shares with this one, by what the panel makes of it (ops_shares.go):
+// a directory right in the home, with the setgid bit, the login and the group
+// of the account that owns its site. In the home of an account without a
+// shell the folder is mounted, and the archive of an older panel follows it:
+// its files are the other account's, and unpacked here they would become
+// this one's.
+func (st *migrateTarStats) sharedDir(name string, h *tar.Header) bool {
+	return st.owner != "" && h.Typeflag == tar.TypeDir && name != "." && !strings.Contains(name, "/") && h.Mode&0o2000 != 0 &&
+		h.Uname != "" && h.Uname == h.Gname && h.Uname != "root" && h.Uname != st.owner
+}
+
+// inShare names the left out shared folder a path lies in, if any.
+func (st *migrateTarStats) inShare(name string) string {
+	top, _, _ := strings.Cut(name, "/")
+	for _, sh := range st.shares {
+		if sh.name == top {
+			return top
+		}
+	}
+	return ""
 }
 
 func (st *migrateTarStats) drop(name, why string) {
@@ -175,6 +210,12 @@ func (st *migrateTarStats) copy(src io.Reader, dst io.Writer) error {
 			st.drop(h.Name, "inside the symlink "+under)
 			continue
 		}
+		if st.sharedDir(name, h) {
+			st.shares = append(st.shares, tarShare{name, h.Uname})
+		}
+		if st.inShare(name) != "" {
+			continue // named as a whole (migrateFiles)
+		}
 		out := &tar.Header{Name: h.Name, ModTime: h.ModTime, Mode: h.Mode & 0o777}
 		switch h.Typeflag {
 		case tar.TypeReg, tar.TypeGNUSparse:
@@ -210,7 +251,7 @@ func (st *migrateTarStats) copy(src io.Reader, dst io.Writer) error {
 			}
 		case tar.TypeLink:
 			target, ok := tarMemberPath(h.Linkname)
-			if !ok || tarUnderLink(target, links) != "" {
+			if !ok || tarUnderLink(target, links) != "" || st.inShare(target) != "" {
 				st.drop(h.Name, "a hard link to "+shown(h.Linkname))
 				continue
 			}

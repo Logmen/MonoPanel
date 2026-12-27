@@ -844,8 +844,13 @@ func (s *Server) migrateFiles(ctx context.Context, jc *jobs.Context, src migrate
 	// tar -x runs as root: only files, directories and links reach it, and
 	// in the mail store, where every Maildir is vmail's, no link leads out of
 	// its directory (see migrate_tar.go). An absolute link target the source
-	// rewrote to this home stays as a relative one.
-	clean, st, done := migrateTar(body, part == "mail", dest)
+	// rewrote to this home stays as a relative one. What other accounts share
+	// with this one on another MonoPanel is left out of its home.
+	filter := &migrateTarStats{confined: part == "mail", home: dest}
+	if _, ok := src.(*migrateHTTP); ok && part != "mail" {
+		filter.owner = strings.TrimPrefix(p.Scope, "user:")
+	}
+	clean, st, done := filter.start(body)
 	out, err := s.agent.StreamIn(ctx, &agent.StreamRequest{Name: "tar", Args: args}, clean)
 	clean.Close()
 	body.Close()
@@ -866,6 +871,9 @@ func (s *Server) migrateFiles(ctx context.Context, jc *jobs.Context, src migrate
 	}
 	if err != nil {
 		return err
+	}
+	for _, sh := range st.shares {
+		jc.Logf("warning: the folder %s in the home is one the account %s of the source shares with this one: its files are not this account's and stayed there; give the account its access here again with mp user share add", shown(sh.name), shown(sh.owner))
 	}
 	if st.dropped > 0 {
 		jc.Logf("%s: %d members of the source's archive left out (only files, directories and links inside the tree are taken), the first: %s", part, st.dropped, st.first)
