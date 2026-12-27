@@ -725,6 +725,9 @@ func (s *Server) vetSite(site *store.Site) (changed []string, err error) {
 	if site.Mode == store.ModeProxy {
 		site.PHPVersion = ""
 	}
+	if err := s.socketFits(site.Domain, site.Mode, site.PHPVersion); err != nil {
+		return nil, fmt.Errorf("domain: %w", err)
+	}
 	// In every mode, as sites-create: a backend kept with another mode is
 	// rendered the moment the mode changes. An administrator runs the
 	// migration, so a socket outside the home comes too, as one set by hand;

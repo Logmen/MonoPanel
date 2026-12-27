@@ -1157,3 +1157,63 @@ func TestRefreshLeavesASiteUnderItsLock(t *testing.T) {
 		t.Fatalf("own php-fpm %v, its pool %v, Apache %v: the refresh took away what the switch started", fpm, pool, apache)
 	}
 }
+
+// hostName is a host name of n characters: labels of 40 at most.
+func hostName(n int, end string) string {
+	var labels []string
+	for left := n - len(end); left > 0; {
+		k := min(left-1, 40)
+		if left-1-k == 1 { // nothing would be left for the last label
+			k--
+		}
+		labels, left = append(labels, strings.Repeat("a", k)), left-1-k
+	}
+	return strings.Join(labels, ".") + "." + end
+}
+
+// A pool's socket is named after its site, and the path of a unix socket is
+// short: php-fpm cuts a longer one, and what is left can be the socket of
+// another account's site. A site of such a name is refused where it is made,
+// where it changes to a mode or a branch that makes the path longer, and in a
+// move; without PHP, and as an alias, the name may be as long as DNS has it.
+func TestASiteWhoseSocketPathIsTooLongIsRefused(t *testing.T) {
+	f := newApacheFixture(t)
+	f.followSockets()
+	fpm := maxSocketPath - len(f.s.sharedPoolSocket(""))
+	apache := maxSocketPath - len(f.s.ownPoolSocket("", "8.4"))
+	if fpm-apache != len("_8.4") {
+		t.Fatalf("room for %d characters in fpm mode and for %d in apache mode", fpm, apache)
+	}
+	site := func(domain, mode string) map[string]any {
+		return map[string]any{"domain": domain, "user": "alex", "php_version": "8.4", "ssl": "none", "mode": mode}
+	}
+	refused := func(method, path string, body map[string]any, room int) {
+		t.Helper()
+		status, out := f.do(method, path, body)
+		if status != http.StatusUnprocessableEntity || !strings.Contains(string(out), fmt.Sprintf("leaves %d characters for the name", room)) {
+			t.Fatalf("%s %s: %d %s", method, path, status, out)
+		}
+	}
+	refused(http.MethodPost, "/sites", site(hostName(fpm+1, "fpm.test"), "fpm"), fpm)
+	refused(http.MethodPost, "/sites", site(hostName(apache+1, "apache.test"), "apache"), apache)
+	if _, out := f.do(http.MethodPost, "/sites", map[string]any{"domain": hostName(fpm+1, "none.test"), "user": "alex", "ssl": "none"}); !strings.Contains(string(out), "with PHP in fpm mode") {
+		t.Fatalf("no mode named: %s", out)
+	}
+
+	longest := hostName(fpm, "fpm.test")
+	if len(longest) != fpm {
+		t.Fatalf("%s has %d characters, want %d", longest, len(longest), fpm)
+	}
+	f.createSite(site(longest, "fpm"))
+	refused(http.MethodPatch, "/sites/"+longest, map[string]any{"mode": "apache"}, apache)
+	f.createSite(site(hostName(apache, "apache.test"), "apache"))
+
+	proxy := hostName(fpm+20, "proxy.test")
+	f.createSite(map[string]any{"domain": proxy, "user": "alex", "ssl": "none", "mode": "proxy", "backend": "http://127.0.0.1:3000"})
+	refused(http.MethodPatch, "/sites/"+proxy, map[string]any{"mode": "fpm", "php_version": "8.4"}, fpm)
+	f.createSite(map[string]any{"domain": "short.test", "user": "alex", "php_version": "8.4", "ssl": "none", "aliases": []string{hostName(fpm+20, "alias.test")}})
+
+	if _, err := f.s.vetSite(&store.Site{Domain: hostName(fpm+1, "move.test"), Mode: store.ModeFPM, PHPVersion: "8.4"}); err == nil || !strings.Contains(err.Error(), "is too long a name for a site with PHP") {
+		t.Fatalf("in a move: %v", err)
+	}
+}

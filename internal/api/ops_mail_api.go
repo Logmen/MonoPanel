@@ -922,6 +922,9 @@ func (s *Server) registerMail() {
 			if _, err := s.validateNames(ctx, payload.Domain, nil, 0, 0); err != nil {
 				return nil, huma.Error422UnprocessableEntity(err.Error())
 			}
+			if err := s.socketFits(payload.Domain, store.ModeFPM, "8.5"); err != nil { // any branch: the name alone counts
+				return nil, huma.Error422UnprocessableEntity(err.Error())
+			}
 		}
 		if payload.Port != 0 && payload.Port != c.WebmailPort {
 			if err := s.webmailPortError(ctx, c, payload.Port); err != nil {

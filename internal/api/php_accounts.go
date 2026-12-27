@@ -66,6 +66,32 @@ func (s *Server) ownPoolSocket(domain, version string) string {
 	return path.Join(s.cfg.RunDir, "php", domain+"_"+version+".sock")
 }
 
+// maxSocketPath is how long the path of a unix socket can be: 108 bytes with
+// the zero after it.
+const maxSocketPath = 107
+
+// socketFits refuses a site whose name is too long for its php-fpm socket,
+// which is named after it. nginx refuses such a path, while php-fpm cuts it
+// short and listens on what is left: the site is not served, and the rest can
+// be the socket of another account's site, whose name the long one begins
+// with.
+func (s *Server) socketFits(domain, mode, version string) error {
+	if mode == store.ModeProxy || version == "" {
+		return nil
+	}
+	if mode == "" {
+		mode = store.ModeFPM
+	}
+	p := s.sharedPoolSocket(domain)
+	if mode == store.ModeApache {
+		p = s.ownPoolSocket(domain, version)
+	}
+	if over := len(p) - maxSocketPath; over > 0 {
+		return fmt.Errorf("%s is too long a name for a site with PHP in %s mode: its php-fpm socket is named after it, which leaves %d characters for the name; an alias may be longer", domain, mode, len(domain)-over)
+	}
+	return nil
+}
+
 // accountFPMs says whether an account may have a php-fpm of its own on this
 // server: its Apache is what needs one.
 func (s *Server) accountFPMs(ctx context.Context) bool {

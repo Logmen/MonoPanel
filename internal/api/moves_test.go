@@ -142,7 +142,7 @@ func heldPanel(t *testing.T, wait time.Duration) (db *store.DB, runner *jobs.Run
 	t.Cleanup(cancel)
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
-	cfg.RunDir = t.TempDir()
+	cfg.RunDir = shortRunDir(t)
 	db, err := store.Open(ctx, filepath.Join(cfg.DataDir, "panel.db"))
 	if err != nil {
 		t.Fatal(err)

@@ -45,6 +45,19 @@ func newSiteFixture(t *testing.T) *siteFixture { return newFixture(t, nil) }
 // codename goes into the vendors' apt sources, as on a real Debian 13.
 var fixtureOSRelease = "ID=debian\nVERSION_ID=13\nVERSION_CODENAME=trixie\n"
 
+// shortRunDir is a run directory whose path does not have the test's name in
+// it, as t.TempDir's does: the sockets of the sites' pools are in it, and a
+// site whose socket path is too long is refused.
+func shortRunDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "mp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 // newFixture is newSiteFixture with a say in the configuration, for tests that
 // need a pinned release key or another data directory.
 func newFixture(t *testing.T, tweak func(*config.Config)) *siteFixture {
@@ -55,7 +68,7 @@ func newFixture(t *testing.T, tweak func(*config.Config)) *siteFixture {
 	fake := agenttest.Start(t)
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
-	cfg.RunDir = t.TempDir()
+	cfg.RunDir = shortRunDir(t)
 	// Template overrides of the test's own, not the host's
 	// /etc/monopanel/templates: a test writes them into cfg.TemplatesDir.
 	cfg.TemplatesDir = t.TempDir()

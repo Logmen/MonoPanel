@@ -528,6 +528,9 @@ func (s *Server) registerSites() {
 				site.IP = ips[0]
 			}
 		}
+		if err := s.socketFits(site.Domain, site.Mode, site.PHPVersion); err != nil {
+			return nil, huma.Error422UnprocessableEntity(err.Error())
+		}
 		if err := s.poolChange(ctx, p, owner, nil, site); err != nil {
 			return nil, err
 		}
@@ -777,6 +780,11 @@ func (s *Server) registerSites() {
 		}
 		if site.Status == store.SiteError {
 			site.Status = store.SitePending
+		}
+		if site.Mode != was.Mode || site.PHPVersion != was.PHPVersion {
+			if err := s.socketFits(site.Domain, site.Mode, site.PHPVersion); err != nil {
+				return nil, huma.Error422UnprocessableEntity(err.Error())
+			}
 		}
 		if err := s.poolChange(ctx, p, owner, was, site); err != nil {
 			return nil, err

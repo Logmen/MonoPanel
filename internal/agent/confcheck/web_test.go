@@ -376,6 +376,7 @@ func TestPHPRefusals(t *testing.T) {
 		{"pool group of the API", phpPool, "[example.com]\nuser = alex\ngroup = monopanel\n", []string{"monopanel"}},
 		{"pool socket elsewhere", phpPool, goodPool + "listen = /etc/cron.d/x\n", []string{"/etc/cron.d/x"}},
 		{"pool socket dotdot", phpPool, goodPool + "listen = /run/monopanel/php/../../../etc/x\n", []string{"listen"}},
+		{"pool socket cut short", phpPool, goodPool + "listen = /run/monopanel/php/" + strings.Repeat("a", 79) + ".test.sock\n", []string{"107 bytes"}},
 		{"pool socket pool variable", phpPool, goodPool + "listen = /run/monopanel/php/$pool.sock\n", []string{"$pool"}},
 		{"pool status socket", phpPool, goodPool + "pm.status_listen = /var/lib/monopanel/s.sock\n", []string{"pm.status_listen"}},
 		{"slowlog", phpPool, goodPool + "slowlog = /etc/cron.d/x\n", []string{"/etc/cron.d/x"}},

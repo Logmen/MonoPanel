@@ -769,6 +769,10 @@ func (c *checker) fpmPool(e iniEntry) error {
 
 var fpmTCPRe = regexp.MustCompile(`^(?:(?:[0-9.]+|\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):)?[0-9]{1,5}$`)
 
+// maxSocketPath is what fits into a unix socket's address (sun_path), the zero
+// at its end aside.
+const maxSocketPath = 107
+
 var fpmSocketNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*\.sock$`)
 
 // fpmListen allows TCP addresses and sockets in the panel's socket
@@ -780,6 +784,9 @@ var fpmSocketNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*\.sock$`)
 func (c *checker) fpmListen(what, v string) error {
 	if fpmTCPRe.MatchString(v) {
 		return nil
+	}
+	if len(v) > maxSocketPath {
+		return notAllowed(fmt.Sprintf("%s = %s", what, v), "the path of a unix socket has %d bytes at most; php-fpm cuts a longer one short, and what is left can be another site's socket", maxSocketPath)
 	}
 	if fp, ok := absPath(v); ok && directChild(fp, c.l.phpRunDir()) && fpmSocketNameRe.MatchString(path.Base(fp)) {
 		return nil

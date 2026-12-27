@@ -47,7 +47,7 @@ func newPanelHost(t *testing.T) *panelHost {
 	fake := agenttest.Start(t)
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
-	cfg.RunDir = t.TempDir()
+	cfg.RunDir = shortRunDir(t)
 	fake.Config = cfg
 	cfg.SecretKeyFile = filepath.Join(cfg.DataDir, "secret.key")
 	if err := os.WriteFile(cfg.SecretKeyFile, []byte(strings.Repeat("k", 48)), 0o600); err != nil {
