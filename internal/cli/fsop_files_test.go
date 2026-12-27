@@ -272,6 +272,80 @@ func TestSaveFileWritesThroughLinks(t *testing.T) {
 	}
 }
 
+// In a directory others write to, what they put under a name does not lead a
+// save: a link of theirs would choose which of this user's files is written,
+// and a file of theirs which bits the new one has — with setuid it would run
+// as whoever saved it.
+func TestSaveFileIsNotLedByOthers(t *testing.T) {
+	umask(t, 0o022)
+	dir := t.TempDir()
+	mine := filepath.Join(dir, "mine")
+	writeMode(t, mine, "precious", 0o600)
+	link := filepath.Join(dir, "link")
+	lead := func(to string) {
+		t.Helper()
+		os.Remove(link) // the file of before
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Without the leave to replace something, a link is something that is
+	// there, this user's own as well, and whether its file is there or not.
+	for _, to := range []string{"mine", "gone"} {
+		lead(to)
+		if _, err := saveFile(link, strings.NewReader("x"), save{perm: 0o666, exclusive: true}); !errors.Is(err, fs.ErrExist) {
+			t.Errorf("a link to %s that is there: %v", to, err)
+		}
+	}
+
+	saverUID = func() int { return os.Geteuid() + 1 } // all of it is another's now
+	t.Cleanup(func() { saverUID = os.Geteuid })
+	for _, to := range []string{"mine", "gone"} {
+		lead(to)
+		if _, err := saveFile(link, strings.NewReader("new"), save{perm: 0o666}); err != nil {
+			t.Errorf("over a link to %s: %v", to, err)
+		}
+		wantFile(t, link, "new", 0o644)
+	}
+	wantFile(t, mine, "precious", 0o600)
+
+	// One this user may write into stays theirs, and the temporary file has
+	// nothing of it meanwhile.
+	theirs := filepath.Join(dir, "theirs")
+	writeMode(t, theirs, "before", 0o4777)
+	old, err := os.Stat(theirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp, err := createTemp(dir+"/", 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tmp.Close()
+	if takeAfter(tmp, theirs, old) {
+		t.Error("the file of another user passed for this one's")
+	}
+	wantFile(t, tmp.Name(), "", 0o600)
+	os.Remove(tmp.Name())
+	if _, err := saveFile(theirs, strings.NewReader("after"), save{perm: 0o666}); err != nil {
+		t.Error(err)
+	}
+	if now, err := os.Stat(theirs); err != nil || !os.SameFile(old, now) {
+		t.Errorf("another file took its place: %v", err)
+	}
+	// One that is closed to this user is replaced by a new file.
+	if os.Getuid() != 0 { // no file is closed to root
+		writeMode(t, theirs, "before", 0o4555)
+		if _, err := saveFile(theirs, strings.NewReader("after"), save{perm: 0o666}); err != nil {
+			t.Error(err)
+		}
+		wantFile(t, theirs, "after", 0o644)
+	}
+	if got := names(t, dir); !slices.Equal(got, []string{"link", "mine", "theirs"}) {
+		t.Errorf("left behind: %v", got)
+	}
+}
+
 // A save that fails changes nothing and leaves nothing: neither a source
 // that ends early, nor a directory or a FIFO in the place of the file, nor a
 // disk without the room.

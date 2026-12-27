@@ -143,6 +143,17 @@ func TestFilesGet(t *testing.T) {
 	if out, err := mp(t, "", "files", "get", "own", "-", "--user", "alex"); err != nil || out != string(want) {
 		t.Errorf("to stdout: %q %v", out, err)
 	}
+	// A link whose file is gone is there as well: whoever put it into the
+	// directory does not choose where the download goes.
+	if err := os.Symlink("elsewhere", filepath.Join(dir, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mp(t, "", "files", "get", "own", filepath.Join(dir, "gone"), "--user", "alex"); exitCode(err) != 2 {
+		t.Errorf("over a link: %v", err)
+	}
+	if got := names(t, dir); !slices.Equal(got, []string{"gone", "link", "own", "site.tar"}) {
+		t.Errorf("made: %v", got)
+	}
 }
 
 // mp files put sends a file as it reads it, with its length; what comes from

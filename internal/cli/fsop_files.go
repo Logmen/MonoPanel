@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -111,16 +112,26 @@ type save struct {
 // temporary file next to it first, which does not outlive an error.
 //
 // The file stays what it was to everybody else. A symbolic link is written
-// through to the file it names. An existing file keeps its permissions —
-// mode, access list, group —, and one that cannot be made again as it was
-// (another account's in a shared folder, a group this account is not in) is
-// written over in its place and stays its owner's.
+// through to the file it names (linkTarget). An existing file keeps its
+// permissions — mode, access list, group —, and one that cannot be made again
+// as it was (another account's in a shared folder, a group this account is
+// not in) is written over in its place and stays its owner's.
+//
+// Others may write to the directory as well, in a shared folder or in /tmp,
+// and what they put under the name decides neither where the content goes
+// nor what this account's file may do: a link of theirs, or a file of theirs
+// that is closed to this account, is replaced by a new file.
 func saveFile(p string, src io.Reader, o save) (int64, error) {
-	target, err := linkTarget(p)
-	if err != nil {
-		return 0, err
+	target := p
+	if !o.exclusive {
+		// A link is something that is there, wherever it leads.
+		var err error
+		if target, err = linkTarget(p); err != nil {
+			return 0, err
+		}
 	}
 	old, err := os.Lstat(target)
+	own := err == nil && ownedBy(old, saverUID())
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		old = nil
@@ -128,10 +139,25 @@ func saveFile(p string, src io.Reader, o save) (int64, error) {
 		return 0, err
 	case o.exclusive:
 		return 0, &os.PathError{Op: "open", Path: p, Err: os.ErrExist}
+	case old.Mode()&os.ModeSymlink != 0:
+		old = nil // one that linkTarget does not follow
 	default:
 		if err := checkRegular(target, old); err != nil {
 			return 0, err
 		}
+		if !own {
+			f, err := openOver(target)
+			switch {
+			case err == nil:
+				f.Close() //nolint:errcheck // nothing was written yet
+			case errors.Is(err, os.ErrPermission):
+				old = nil // the right to its directory is enough to replace it
+			default:
+				return 0, err
+			}
+		}
+	}
+	if old != nil {
 		// What replaces a closed file is closed from its first byte on.
 		o.perm = 0o600
 	}
@@ -162,9 +188,8 @@ func saveFile(p string, src io.Reader, o save) (int64, error) {
 		if err == nil {
 			return n, nil
 		}
-		// Without the right to write into it, the right to its directory is
-		// enough to put a file of this account in its place.
-		if !errors.Is(err, os.ErrPermission) {
+		// A read-only one of its own: the right to its directory is enough.
+		if !own || !errors.Is(err, os.ErrPermission) {
 			return 0, err
 		}
 	}
@@ -188,18 +213,34 @@ func saveFile(p string, src io.Reader, o save) (int64, error) {
 	return n, nil
 }
 
+// saverUID is the user a save runs as; a test, which has no second user to
+// make files as, puts another one here.
+var saverUID = os.Geteuid
+
+// ownedBy tells whether the entry is one of these users'.
+func ownedBy(st os.FileInfo, uids ...int) bool {
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	return ok && slices.Contains(uids, int(sys.Uid))
+}
+
 // linkTarget follows the symbolic links at p to the name they end at, whether
 // a file is there or not: writing through a link whose file is gone makes
-// that file, as open(2) does.
+// that file, as open(2) does. It goes no further than a link that is neither
+// this user's own nor root's, and names that one: whoever put it there would
+// choose which of this user's files is written. The kernel keeps to such a
+// rule in directories like /tmp (fs.protected_symlinks), but it does not see
+// a link that is followed here by its text.
 func linkTarget(p string) (string, error) {
 	name := p
 	for range 40 {
 		st, err := os.Lstat(name)
-		if errors.Is(err, os.ErrNotExist) || err == nil && st.Mode()&os.ModeSymlink == 0 {
+		switch {
+		case errors.Is(err, os.ErrNotExist):
 			return name, nil
-		}
-		if err != nil {
+		case err != nil:
 			return "", err
+		case st.Mode()&os.ModeSymlink == 0 || !ownedBy(st, saverUID(), 0):
+			return name, nil
 		}
 		to, err := os.Readlink(name)
 		if err != nil {
@@ -264,10 +305,12 @@ const aclXattr = "system.posix_acl_access"
 
 // takeAfter gives the new file the group, the access list and the mode of
 // the old one at target, and tells whether that made it the same: the owner
-// is only ever this account.
+// is only ever this account. Of another's file it takes nothing, not for a
+// moment: with that one's setuid bit, what comes in would run as this
+// account.
 func takeAfter(f *os.File, target string, old os.FileInfo) bool {
 	want, ok := old.Sys().(*syscall.Stat_t)
-	if !ok {
+	if !ok || int(want.Uid) != saverUID() {
 		return false
 	}
 	fd := int(f.Fd())
@@ -290,20 +333,37 @@ func takeAfter(f *os.File, target string, old os.FileInfo) bool {
 	return unix.Fstat(fd, &got) == nil && err == nil && got.Uid == want.Uid && got.Gid == want.Gid && got.Mode == want.Mode
 }
 
+// openOver opens the existing file at target to be written over. It asks to
+// create it although it is there: only then does the kernel refuse a file
+// somebody left in a directory like /tmp for others to write into
+// (fs.protected_regular).
+func openOver(target string) (*os.File, error) {
+	f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err == nil {
+		err = checkRegular(target, st)
+	}
+	if err != nil {
+		f.Close() //nolint:errcheck // nothing was written
+		return nil, err
+	}
+	return f, nil
+}
+
 // writeOver writes the size bytes of the finished file src into the file at
 // target. A reader may see it half-written for a moment, which a file put in
 // its place would not show; its owner, its group and its permissions are the
 // ones this account cannot give another file.
 func writeOver(target string, src *os.File, size int64) error {
-	f, err := os.OpenFile(target, os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := openOver(target)
 	if err != nil {
 		return err
 	}
 	defer f.Close() //nolint:errcheck // closed below, where it counts
 	st, err := f.Stat()
-	if err == nil {
-		err = checkRegular(target, st)
-	}
 	if err != nil {
 		return err
 	}

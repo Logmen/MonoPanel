@@ -175,7 +175,9 @@ func saveDownload(local string, f *client.Download, force bool) error {
 		// what cannot be replaced is written into.
 		st, err := os.Stat(local)
 		if err == nil && !st.IsDir() && (!st.Mode().IsRegular() || unix.Access(filepath.Dir(local), unix.W_OK) != nil) {
-			out, err := os.OpenFile(local, os.O_WRONLY|os.O_TRUNC, 0)
+			// It is there; the kernel guards a FIFO or a file somebody left
+			// in /tmp only against those who would create it.
+			out, err := os.OpenFile(local, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 			if err != nil {
 				return err
 			}
