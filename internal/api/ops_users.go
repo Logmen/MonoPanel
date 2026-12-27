@@ -162,15 +162,22 @@ func (s *Server) registerUserUpdate() {
 				return nil, huma.Error422UnprocessableEntity(err.Error() + "; choose another one")
 			}
 		}
-		if b.Password != "" && p.UserID == u.ID && p.Via != "peercred" && u.PasswordHash != "" {
+		if b.Password != "" && p.UserID == u.ID {
 			// Your own password needs the current one: whoever holds a stolen
 			// session or token could otherwise set a new password and, with
 			// it, turn two-factor sign-in off. Over the local socket the system
 			// has already authenticated the account.
-			if err := s.confirmPassword(ctx, u, b.CurrentPassword, "user.password", u.Login); errors.Is(err, errWrongPassword) {
-				return nil, huma.Error403Forbidden("changing your own password needs your current password (current_password)")
-			} else if err != nil {
-				return nil, err
+			if p.Via != "peercred" && u.PasswordHash != "" {
+				if err := s.confirmPassword(ctx, u, b.CurrentPassword, "user.password", u.Login); errors.Is(err, errWrongPassword) {
+					return nil, huma.Error403Forbidden("changing your own password needs your current password (current_password)")
+				} else if err != nil {
+					return nil, err
+				}
+			} else if wait, _ := s.limiter.take(clientOf(ctx).key); wait > 0 {
+				// Nothing is asked here, but every new password takes a turn
+				// at argon2 (auth.Checker), and one account that sets them
+				// without end would leave none to the sign-ins of the others.
+				return nil, tooMany("too many new passwords", wait)
 			}
 		}
 		if b.Password != "" {

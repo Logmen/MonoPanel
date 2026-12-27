@@ -456,6 +456,24 @@ func TestSignInOverTheLocalSocket(t *testing.T) {
 		f.signIn(shell, "admin", "wrong-password", "").wants(t, "alex at admin's account", http.StatusUnauthorized, "")
 	}
 	f.signIn(shell, "admin", "secret-password", "").wants(t, "one more", http.StatusTooManyRequests, "")
+
+	// Its own password it sets there without the current one, as often as a
+	// client tries passwords: each takes the turn of somebody's sign-in.
+	fakeProcesses(t, map[int]aProcess{1: {name: "systemd", cgroup: "/init.scope"}, 400: {name: "mp", ppid: 1, cgroup: sshSession}})
+	shell.peer.PID = 400
+	f.s.limiter.forget("uid " + strconv.Itoa(*alex.UnixUID))
+	set := func(c caller, i int) answer {
+		return f.as(c, http.MethodPatch, "/users/alex", map[string]any{"password": "alex-password-" + strconv.Itoa(i)})
+	}
+	for i := range clientTries {
+		set(shell, i).wants(t, "a new password of its own", http.StatusOK, "")
+	}
+	set(shell, clientTries).wants(t, "one more new password", http.StatusTooManyRequests, "too many new passwords; try again in ")
+	f.as(shell, http.MethodPatch, "/users/alex", map[string]any{"email": "alex@example.com"}).wants(t, "anything else", http.StatusOK, "")
+	for i := range clientTries + 5 {
+		set(root, i).wants(t, "a new password from root", http.StatusOK, "")
+	}
+	f.signIn(caller{peer: &peercred.Cred{UID: 1777, PID: 1}}, "admin", "secret-password", "").wants(t, "another unix user", http.StatusOK, "")
 }
 
 // The current password asked for in a session is no way round the sign-in's
