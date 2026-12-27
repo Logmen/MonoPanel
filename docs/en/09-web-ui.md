@@ -479,8 +479,9 @@ ssh refuses an unknown host key. S3/B2/REST credentials go in the target's varia
 a private CA for a REST server goes into the system store (`update-ca-certificates` /
 `update-ca-trust`): root's own files such as `~/.aws/credentials` are out of the
 sandbox's reach, and the file `RESTIC_CACERT` or `RESTIC_TLS_CLIENT_CERT` names has to lie
-where only root writes and to hold certificates (`/usr/local/share/ca-certificates`,
-`/etc/ssl/certs`, `/etc/pki/ca-trust`); a run with another one is refused. A local repository is a
+where only root writes and to hold certificates (a directory in `/etc/ssl/certs` will do, in
+`/etc/pki/tls/certs` on Enterprise Linux); a run with another one is refused, and `mp doctor`
+names such a target with the commands that mend it. A local repository is a
 directory of restic's own (such as `/var/backups/monopanel`): the agent refuses one that
 holds other files too, and the panel registers none with a space in its path, in the
 system's directories (`/run`, `/etc`, `/root` …), in the web root or the web root itself. When `mp doctor` says a backup follows the symlinks in the trees

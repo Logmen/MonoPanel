@@ -228,12 +228,12 @@ func (s *Server) resticEnv(env []string) ([]string, error) {
 		case k == "RESTIC_CACERT" && v != "":
 			for _, p := range strings.Split(v, ",") { // as restic reads it
 				if !s.holdsCertificates(p, false) {
-					return nil, notAllowed(k+" "+strconv.Quote(p), "it has to be a file with CA certificates in a directory only root writes (/usr/local/share/ca-certificates, /etc/ssl/certs, /etc/pki/ca-trust)")
+					return nil, notAllowed(k+" "+strconv.Quote(p), "it has to be a file with CA certificates where only root can put one: copy it below /etc/ssl/certs, or /etc/pki/tls/certs on Enterprise Linux, and give the target the new path with mp backup target set <name> --env "+k+"=<file>")
 				}
 			}
 		case k == "RESTIC_TLS_CLIENT_CERT" && v != "":
 			if !s.holdsCertificates(v, true) {
-				return nil, notAllowed(k+" "+strconv.Quote(v), "it has to be a file with a client certificate and its key in a directory only root writes (/etc/ssl/certs, /etc/pki/tls/certs)")
+				return nil, notAllowed(k+" "+strconv.Quote(v), "it has to be a file with a client certificate and its key where only root can put one: copy it below /etc/ssl/certs, or /etc/pki/tls/certs on Enterprise Linux, readable by root alone, and give the target the new path with mp backup target set <name> --env "+k+"=<file>")
 			}
 		case k == "RESTIC_CACHE_DIR":
 			continue // the agent's own cache below
@@ -335,7 +335,7 @@ func (s *Server) openAdminEntry(p string) (f *os.File, target string, err error)
 	case err != nil:
 	case st.Mode&unix.S_IFMT != unix.S_IFREG:
 		err = errNotPlainFile
-	case !trust.rootPut(&dir, &st):
+	case !trust.rootPut(w.resolved, &dir, &st):
 		err = fmt.Errorf("%w: %s (uid %d) lies where others than root can put files", errUntrusted, p, st.Uid)
 	}
 	if err != nil {
@@ -345,11 +345,22 @@ func (s *Server) openAdminEntry(p string) (f *os.File, target string, err error)
 	return f, "", nil
 }
 
-// rootPut tells that root put the file st into the directory dir. In root's
-// sticky directories others have files of their own: everybody in /tmp, the
-// API in the run and the log directory.
-func (t *dirTrust) rootPut(dir, st *unix.Stat_t) bool {
-	return t.aloneOrSticky(dir) && (dir.Mode&0o022 == 0 || t.rootOwned(st.Uid))
+// rootPut tells that root put the file st into the directory dir, whose path
+// is p and which root goes through (dirTrust.check). In root's sticky
+// directories others have files of their own: everybody in /tmp, the API in
+// the run and the log directory. A group the distribution lets write there
+// (Debian's staff below /usr/local) is an administrator's, and its members'
+// files are their own just the same.
+func (t *dirTrust) rootPut(p string, dir, st *unix.Stat_t) bool {
+	switch {
+	case !t.rootOwned(dir.Uid):
+		return false
+	case dir.Mode&0o022 == 0:
+		return true
+	case !t.rootOwned(st.Uid):
+		return false
+	}
+	return dir.Mode&unix.S_ISVTX != 0 || dir.Mode&0o002 == 0 && groupWriteAllowed(p, dir.Gid)
 }
 
 // checkResticRepository accepts the backends the panel offers, by the rules

@@ -233,6 +233,9 @@ type Agent struct {
 	ReloadRefused map[string]time.Time
 	// ToolHook, when set, may answer a tool call itself (nil = default).
 	ToolHook func(req agent.ToolRequest) *agent.ToolResponse
+	// ToolRefuses, when set, holds a tool call to the agent's rules: what it
+	// says is the refusal (403), "" lets the call through.
+	ToolRefuses func(req agent.ToolRequest) string
 	// MissingTools are not installed: a tool call answers as the agent does
 	// ("tool not installed: <name>", 400) until a package of the tool's
 	// name is installed.
@@ -1196,6 +1199,14 @@ func (a *Agent) respond(path string, body []byte) any {
 		var req agent.ToolRequest
 		json.Unmarshal(body, &req) //nolint:errcheck // test double
 		a.tools = append(a.tools, req)
+		if a.ToolRefuses != nil {
+			if why := a.ToolRefuses(req); why != "" {
+				return &agent.Error{Status: http.StatusForbidden, Message: why}
+			}
+		}
+		if req.Check {
+			return agent.ToolResponse{}
+		}
 		if a.MissingTools[req.Name] {
 			return &agent.Error{Status: http.StatusBadRequest, Message: "tool not installed: " + req.Name}
 		}

@@ -466,8 +466,9 @@ restic работает в песочнице ([01 §7](01-architecture.md#7-б�
 (`update-ca-certificates` / `update-ca-trust`): файлы root вроде `~/.aws/credentials` в
 песочнице restic недоступны, а файл, который называют `RESTIC_CACERT` и
 `RESTIC_TLS_CLIENT_CERT`, должен лежать там, куда пишет только root, и содержать
-сертификаты (`/usr/local/share/ca-certificates`, `/etc/ssl/certs`, `/etc/pki/ca-trust`),
-иначе запуск получает отказ. Локальный
+сертификаты (подойдёт каталог в `/etc/ssl/certs`, на Enterprise Linux — в
+`/etc/pki/tls/certs`), иначе запуск получает отказ. Такую цель называет `mp doctor` — с
+командами, которые это исправят. Локальный
 репозиторий — отдельный каталог только для restic (например, `/var/backups/monopanel`):
 каталог, где лежат и другие файлы, агент не принимает, а путь с пробелами, в системных
 каталогах (`/run`, `/etc`, `/root` …), в веб-корне или сам веб-корень панель не

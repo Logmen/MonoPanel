@@ -467,6 +467,11 @@ type ToolRequest struct {
 	// for minutes and must not slow the sites down meanwhile. Only du takes
 	// it (planTool).
 	Idle bool `json:"idle,omitempty"`
+	// Check asks for the policy's word alone: nothing runs, and the answer
+	// is empty, or the refusal a run would end with. The doctor asks it of
+	// every backup target (internal/api/doctor_backup.go). Only restic takes
+	// it (planTool).
+	Check bool `json:"check,omitempty"`
 }
 
 // ToolResponse returns the exit status and output.

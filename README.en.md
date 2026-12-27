@@ -188,7 +188,7 @@ Under each heading are that area's `mp` commands.
 
 ### Backups
 
-`mp backup target add|list|rm`, `mp backup run|list|snapshots|restore`
+`mp backup target add|set|list|rm`, `mp backup run|list|snapshots|restore`
 
 - restic in local, SFTP, S3, B2 or REST: files, MySQL dumps and a copy of panel.db.
 - Retention by days, weeks and months, a daily or weekly schedule at a set time (changeable on an existing repository); restore into `/var/lib/monopanel-agent/restore/<snapshot>` (root's alone) or in place.

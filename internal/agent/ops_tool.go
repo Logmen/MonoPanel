@@ -20,11 +20,14 @@ import (
 // toolpolicy.go): the tool, its arguments, its environment and its output
 // file are all checked against what the panel sends.
 func (s *Server) tool(ctx context.Context, req *ToolRequest) (*ToolResponse, error) {
-	plan, err := s.planTool(&toolCall{name: req.Name, args: req.Args, env: req.Env, mode: modeTool, outputFile: req.OutputFile, run: req.Run, idle: req.Idle})
+	plan, err := s.planTool(&toolCall{name: req.Name, args: req.Args, env: req.Env, mode: modeTool, outputFile: req.OutputFile, run: req.Run, idle: req.Idle, check: req.Check})
 	if err != nil {
 		return nil, err
 	}
 	defer plan.close()
+	if req.Check {
+		return &ToolResponse{}, nil
+	}
 	timeout := 10 * time.Minute
 	if req.TimeoutSeconds > 0 {
 		timeout = time.Duration(req.TimeoutSeconds) * time.Second
