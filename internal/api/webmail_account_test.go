@@ -962,6 +962,9 @@ func TestWebmailMovesIntoAnAccountOfItsOwn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, command := range []string{"php /var/www/alex/data/www/webmail.example.com/bin/cleandb.sh", "php data/www/shop.example.com/cron.php"} {
+		f.call(http.MethodPost, "/users/alex/cron", map[string]any{"schedule": "0 4 * * *", "command": command}, http.StatusCreated, nil)
+	}
 	answer, job := webmailDone(t, f, home, map[string]any{"domain": "webmail.example.com", "own_account": true})
 	if answer.User != "" || answer.Shared != nil {
 		t.Errorf("the answer: %+v", answer)
@@ -975,13 +978,14 @@ func TestWebmailMovesIntoAnAccountOfItsOwn(t *testing.T) {
 		"mp files rm --user alex data/www/webmail.example.com removes them",
 		"backup target t-db: its schedule",
 		"backup target t-user saves the account alex on its schedule, and the webmail is not in it any more",
+		"cron job #1 of alex goes on working in those files, not in the webmail: mp cron rm 1 removes it",
 	} {
 		if !strings.Contains(job.Log, want) {
 			t.Errorf("the log does not say %q:\n%s", want, job.Log)
 		}
 	}
-	if strings.Contains(job.Log, "t-site") {
-		t.Errorf("a backup of the site follows it:\n%s", job.Log)
+	if strings.Contains(job.Log, "t-site") || strings.Contains(job.Log, "cron job #2") {
+		t.Errorf("a backup of the site follows it, and the other cron job is not the webmail's:\n%s", job.Log)
 	}
 	if strings.Contains(job.Log, "rm -rf") || strings.Contains(job.Log, "stay root's") {
 		t.Errorf("root is to remove something in alex's directories:\n%s", job.Log)
@@ -1292,6 +1296,37 @@ func TestWebmailMoveOfAccountsThatAreGone(t *testing.T) {
 	}
 }
 
+// A move that stopped half way has everybody's contacts in the new database.
+// Should the first one be filled anew after that — an earlier version of the
+// panel sets the webmail up again for the account its site names — the panel
+// mixes nothing, and says which of the two people have used: the advice is not
+// to be what loses the contacts. Without the other one the move goes on.
+func TestWebmailMoveWithTwoDatabases(t *testing.T) {
+	const domain = "webmail.example.com"
+	own := map[string]any{"domain": domain, "own_account": true}
+	f, my, home := newWebmailAccounts(t)
+	was := movable(t, f, my, home)
+	old, _ := f.db.GetSiteByDomain(f.ctx, domain)
+	my.refuse("TRUNCATE TABLE", "ERROR 2002 (HY000): Can't connect to local MySQL server")
+	if _, job := webmailRan(t, f, home, own); job.Status != store.JobFailed || my.tables("webmail_roundcube")["contacts"] != "everybody's" {
+		t.Fatalf("the first run: %s %s", job.Status, job.Error)
+	}
+	my.refuse("", "")
+	my.with(func(m *accountsMySQL) {
+		m.dbs["alex_roundcube"] = map[string]string{"system": m.dbs["webmail_roundcube"]["system"], "users": "mail.example.com", "contacts": "nobody's"}
+		m.users = map[string]int{"alex_roundcube": 1, "webmail_roundcube": 214}
+	})
+	_, job := webmailRan(t, f, home, own)
+	const want = "both alex_roundcube, the webmail's database (1 user), and webmail_roundcube, the one of its own account (214 users), hold Roundcube's tables, and the panel does not mix them: " +
+		"remove the one whose contacts nobody needs (mp db rm alex_roundcube or mp db rm webmail_roundcube), then run this again"
+	if job.Status != store.JobFailed || job.Error != want {
+		t.Fatalf("%s: %s", job.Status, job.Error)
+	}
+	f.call(http.MethodDelete, "/databases/alex_roundcube", nil, http.StatusNoContent, nil)
+	webmailDone(t, f, home, own)
+	movedWebmail(t, f, my, was, old)
+}
+
 // The account the webmail has left can go while the server still runs the
 // webmail as that account, the apply after the move having failed: the
 // removal does not see the site, and php-fpm would not start again with the
@@ -1390,6 +1425,24 @@ func TestWebmailMoveLeavesWhatIsNotRoundcubes(t *testing.T) {
 	}
 	if my.tables("webmail_roundcube")["contacts"] != "everybody's" || was.dbPassword == "" {
 		t.Error("the contacts did not move")
+	}
+}
+
+// A database without a table can still hold what somebody wrote for it.
+func TestWebmailMoveLeavesTheAccountsRoutines(t *testing.T) {
+	for name, there := range map[string]func(m *accountsMySQL){
+		"a routine": func(m *accountsMySQL) { m.routines = map[string][]string{"alex_roundcube": {"cleanup"}} },
+		"an event":  func(m *accountsMySQL) { m.events = map[string][]string{"alex_roundcube": {"cleanup"}} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, my, home := newWebmailAccounts(t)
+			movable(t, f, my, home)
+			my.with(there)
+			_, job := webmailDone(t, f, home, map[string]any{"domain": "webmail.example.com", "own_account": true})
+			if !strings.Contains(job.Log, "the database alex_roundcube, which the webmail does not use any more, stays: it holds cleanup; mp db rm alex_roundcube removes it") || my.tables("alex_roundcube") == nil {
+				t.Errorf("the log:\n%s", job.Log)
+			}
+		})
 	}
 }
 

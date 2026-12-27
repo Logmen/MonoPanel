@@ -535,7 +535,11 @@ func (s *Server) webmailTables(ctx context.Context, plan *webmailPlan) (webmailT
 		return t, nil
 	}
 	if t.version != 0 {
-		return t, fmt.Errorf("both %s, the webmail's database, and %s, the one of its own account, hold Roundcube's tables, and the panel does not mix them: remove the second if nobody needs it (mp db rm %s), then run this again", was, t.name, t.name)
+		// Either can have the contacts: a move that stopped half way leaves
+		// them in the second, and a run of an earlier version after it fills
+		// the first anew.
+		return t, fmt.Errorf("both %s, the webmail's database (%s), and %s, the one of its own account (%s), hold Roundcube's tables, and the panel does not mix them: remove the one whose contacts nobody needs (mp db rm %s or mp db rm %s), then run this again",
+			was, s.webmailUsersIn(ctx, was), t.name, s.webmailUsersIn(ctx, t.name), was, t.name)
 	}
 	// RENAME TABLE takes no table with a trigger into another database.
 	// Roundcube has none.
@@ -551,6 +555,20 @@ func (s *Server) webmailTables(ctx context.Context, plan *webmailPlan) (webmailT
 	}
 	t.version, t.take = version, was
 	return t, nil
+}
+
+// webmailUsersIn says how many people have signed in to the webmail of a
+// database: the one with the contacts is told by it.
+func (s *Server) webmailUsersIn(ctx context.Context, db string) string {
+	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT COUNT(*) FROM `%s`.`users` %s;\n", db, tableOnly))
+	n, nerr := strconv.Atoi(strings.TrimSpace(out))
+	switch {
+	case err != nil || nerr != nil:
+		return "its users cannot be counted"
+	case n == 1:
+		return "1 user"
+	}
+	return fmt.Sprintf("%d users", n)
 }
 
 // webmailKeptOver takes from the configuration of the account the webmail
@@ -771,7 +789,15 @@ func (s *Server) webmailLeft(ctx context.Context, jc *jobs.Context, site *store.
 		if _, err := s.agent.Chown(ctx, &agent.ChownRequest{Path: l.siteRoot, Owner: from.Login, Group: from.Login, Recursive: true}); err != nil {
 			jc.Logf("warning: some of the old files in %s stay root's, and %s cannot remove those: %v", l.siteRoot, from.Login, err)
 		}
-		jc.Logf("the old files stay in %s, and nothing serves them any more: mp files rm --user %s %s removes them; the logs so far are in %s (%s.*.log)", l.siteRoot, from.Login, strings.TrimPrefix(l.siteRoot, l.home+"/"), s.siteLogDir(from.Login), site.Domain)
+		rel := strings.TrimPrefix(l.siteRoot, l.home+"/")
+		jc.Logf("the old files stay in %s, and nothing serves them any more: mp files rm --user %s %s removes them; the logs so far are in %s (%s.*.log)", l.siteRoot, from.Login, rel, s.siteLogDir(from.Login), site.Domain)
+		if list, err := s.db.ListCronJobs(ctx, from.ID); err == nil {
+			for _, j := range list {
+				if j.Enabled && strings.Contains(j.Command, rel) {
+					jc.Logf("cron job #%d of %s goes on working in those files, not in the webmail: mp cron rm %d removes it", j.ID, from.Login, j.ID)
+				}
+			}
+		}
 	}
 	if err := s.db.DeleteSetting(context.WithoutCancel(ctx), settingWebmailMove); err != nil {
 		jc.Logf("warning: %v", err)
@@ -789,7 +815,9 @@ func (s *Server) dropEmptiedWebmailDB(ctx context.Context, jc *jobs.Context, fro
 	if err != nil {
 		return err
 	}
-	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = %s;\n", sqlString(name)))
+	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = %[1]s;\n"+
+		"SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = %[1]s;\n"+
+		"SELECT EVENT_NAME FROM information_schema.EVENTS WHERE EVENT_SCHEMA = %[1]s;\n", sqlString(name)))
 	if err != nil {
 		return err
 	}
