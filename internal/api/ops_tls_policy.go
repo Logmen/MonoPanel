@@ -340,9 +340,9 @@ type probeDialError struct{ err error }
 func (e *probeDialError) Error() string { return e.err.Error() }
 func (e *probeDialError) Unwrap() error { return e.err }
 
-// dialTLSProbe dials an endpoint with Go's TLS client — which offers the
-// X25519MLKEM768 and X25519 key shares, as browsers do — and says which
-// group it negotiated. The certificate is not checked: the probe is about
+// dialTLSProbe dials an endpoint with Go's TLS client — which sends the
+// X25519MLKEM768 key share first, as browsers do, and P-384's beside it where
+// they send X25519's — and says which group it negotiated. The certificate is not checked: the probe is about
 // the key exchange, and a self-signed certificate on the mail server or a
 // site's certificate on an address are both what a client meets.
 func dialTLSProbe(ctx context.Context, ep tlsProbeTarget) (string, error) {

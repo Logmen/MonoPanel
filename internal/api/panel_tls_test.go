@@ -21,8 +21,13 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// browserGroups makes Go's client send what browsers do: the key shares of the
+// hybrid and of X25519. Its own defaults send P-384 beside the hybrid instead
+// (Go 1.27.5 and later).
+var browserGroups = []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384}
+
 // panelHandshake dials a TLS listener with the client's groups (nil: Go's
-// defaults, X25519MLKEM768 first, as browsers) and says which one won.
+// defaults, X25519MLKEM768 first) and says which one won.
 func panelHandshake(t *testing.T, addr string, groups []tls.CurveID) (tls.CurveID, error) {
 	t.Helper()
 	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", addr, &tls.Config{InsecureSkipVerify: true, CurvePreferences: groups}) //nolint:gosec // a test of the key exchange
@@ -64,14 +69,19 @@ func TestPanelListenerKeyExchange(t *testing.T) {
 	addr := ln.Addr().String()
 
 	f.s.tlsPQ.Store(true)
-	if g, err := panelHandshake(t, addr, nil); err != nil || g != tls.X25519MLKEM768 {
-		t.Fatalf("PQ on, a client with the hybrid: %v %v", g, err)
+	for _, client := range [][]tls.CurveID{nil, browserGroups} {
+		if g, err := panelHandshake(t, addr, client); err != nil || g != tls.X25519MLKEM768 {
+			t.Fatalf("PQ on, a client of %v: %v %v", client, g, err)
+		}
 	}
 	if g, err := panelHandshake(t, addr, []tls.CurveID{tls.X25519}); err != nil || g != tls.X25519 {
 		t.Fatalf("PQ on, a client without it: %v %v", g, err)
 	}
 	f.s.tlsPQ.Store(false)
-	if g, err := panelHandshake(t, addr, nil); err != nil || g != tls.X25519 {
+	if g, err := panelHandshake(t, addr, nil); err != nil || g != tls.CurveP384 {
+		t.Fatalf("PQ off, Go's own client: %v %v", g, err)
+	}
+	if g, err := panelHandshake(t, addr, browserGroups); err != nil || g != tls.X25519 {
 		t.Fatalf("PQ off: %v %v", g, err)
 	}
 	if _, err := panelHandshake(t, addr, []tls.CurveID{tls.X25519MLKEM768}); err == nil {
