@@ -177,13 +177,16 @@ func TestPathAllowed(t *testing.T) {
 		// Units go through /v1/units/*, never config/apply.
 		"/etc/systemd/system/monopanel-app-alex-bot.service": false,
 		"/etc/systemd/system/nginx.service.d/monopanel.conf": false,
-		// The panel's templates and SELinux module, but not its trust anchor
-		// and not the key of its secrets.
-		"/etc/monopanel/templates/nginx/site.conf.tmpl": true,
-		"/etc/monopanel/selinux/monopanel.cil":          true,
-		"/etc/monopanel/config.yaml":                    false,
-		"/etc/monopanel/secret.key":                     false,
-		"/etc/monopanel/templates/../config.yaml":       false,
+		// The apps' variables and the panel's SELinux module, but not its trust
+		// anchor, not the key of its secrets, and no override of a template:
+		// those are an administrator's (mp config templates).
+		"/etc/monopanel/apps/monopanel-app-alex-bot.env": true,
+		"/etc/monopanel/selinux/monopanel.cil":           true,
+		"/etc/monopanel/templates/nginx/site.conf.tmpl":  false,
+		"/etc/monopanel/templates":                       false,
+		"/etc/monopanel/config.yaml":                     false,
+		"/etc/monopanel/secret.key":                      false,
+		"/etc/monopanel/templates/../config.yaml":        false,
 	} {
 		if got := s.pathAllowed(filepath.Clean(p)); got != want {
 			t.Errorf("%s: got %v want %v", p, got, want)

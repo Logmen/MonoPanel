@@ -46,6 +46,12 @@ func TestDoctorSendmail(t *testing.T) {
 		t.Errorf("a relative link: %q", got)
 	}
 
+	// Where the agent does not look, what root chose is left at that.
+	f.agent.StatLinks["/usr/sbin/sendmail"] = "/var/qmail/bin/sendmail"
+	if got := f.doctorCheck("sendmail"); !strings.HasPrefix(got, "ok: /usr/sbin/sendmail → /var/qmail/bin/sendmail ") {
+		t.Errorf("qmail: %q", got)
+	}
+
 	// A loop ends, and is no sendmail; nor is a directory.
 	f.agent.StatLinks["/usr/sbin/sendmail"] = "/usr/sbin/sendmail"
 	if got := f.doctorCheck("sendmail"); got != want {

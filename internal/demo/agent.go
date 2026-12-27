@@ -401,6 +401,9 @@ func (a *Agent) applyConfigSet(_ context.Context, req *agent.ApplyConfigSetReque
 	if err := agent.CheckReloads(req.Reload, req.Restart, req.TryReload); err != nil {
 		return nil, err
 	}
+	if err := agent.CheckRestore(req.Restore); err != nil {
+		return nil, err
+	}
 	resp := &agent.ApplyConfigSetResponse{Written: []string{}, Unchanged: []string{}, Validated: len(req.Validate)}
 	for _, f := range req.Files {
 		content := f.Content
@@ -776,6 +779,9 @@ func (a *Agent) apacheLegacy(_ context.Context, req *agent.ApacheLegacyRequest) 
 }
 
 func (a *Agent) stat(_ context.Context, req *agent.StatRequest) (*agent.StatResponse, error) {
+	if err := agent.CheckStat(a.cfg, req.Paths...); err != nil {
+		return nil, err
+	}
 	resp := &agent.StatResponse{Entries: make([]agent.StatEntry, 0, len(req.Paths))}
 	for _, p := range req.Paths {
 		e := agent.StatEntry{Path: p}

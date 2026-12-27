@@ -24,8 +24,8 @@ import (
 const historyKeep = 20
 
 // protectedFiles are config.yaml and the secret key. /etc/monopanel/ is on
-// the write allow-list for the panel's templates and SELinux module, but these
-// two are root's: config.yaml holds the release key that vouches for packages
+// the write allow-list for the variables of the app services and the panel's
+// SELinux module, but these two are root's: config.yaml holds the release key that vouches for packages
 // installed as root, and the secret key decrypts every stored secret. Only
 // mp setup, mp update trust and mp config set --local (root, no agent) write
 // them, and the panel's own settings in config.yaml change through
@@ -181,6 +181,22 @@ func walkErr(what string, err error) *Error {
 	return &Error{Message: what, Output: err.Error()}
 }
 
+// restorePaths are what config/apply restores the SELinux label of besides
+// the files it wrote: the pid file nginx -t makes.
+var restorePaths = map[string]bool{"/run/nginx.pid": true}
+
+// CheckRestore refuses any other path in ApplyConfigSetRequest.Restore: a
+// label an administrator or a container runtime gave a file is not the
+// API's to reset. The agent's doubles answer with it as well.
+func CheckRestore(paths []string) error {
+	for _, p := range paths {
+		if !restorePaths[p] {
+			return &Error{Status: http.StatusForbidden, Message: "restoring the label of " + p + " is not allowed: config/apply restores those of the files it writes and of nginx's pid file"}
+		}
+	}
+	return nil
+}
+
 func (s *Server) applyConfigSet(ctx context.Context, req *ApplyConfigSetRequest) (*ApplyConfigSetResponse, error) {
 	if len(req.Files) == 0 && len(req.Reload) == 0 && len(req.Restart) == 0 && len(req.TryReload) == 0 && len(req.Validate) == 0 {
 		return nil, &Error{Status: http.StatusBadRequest, Message: "empty config set"}
@@ -190,6 +206,9 @@ func (s *Server) applyConfigSet(ctx context.Context, req *ApplyConfigSetRequest)
 		return nil, err
 	}
 	if err := s.vetMountReloads(req.Reload, req.Restart, req.TryReload); err != nil {
+		return nil, err
+	}
+	if err := CheckRestore(req.Restore); err != nil {
 		return nil, err
 	}
 	contents := make([][]byte, len(req.Files))

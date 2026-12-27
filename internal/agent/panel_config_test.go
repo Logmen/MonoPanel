@@ -232,8 +232,8 @@ func TestGenericWritesSpareConfigAndSecretKey(t *testing.T) {
 		}
 	}
 	// The rest of the directory is still the panel's.
-	if _, err := cl.ApplyConfigSet(ctx, &ApplyConfigSetRequest{Files: []FileSpec{{Path: filepath.Join(etc, "templates", "nginx", "site.conf.tmpl"), Content: "x"}}}); err != nil {
-		t.Fatalf("a template override: %v", err)
+	if _, err := cl.ApplyConfigSet(ctx, &ApplyConfigSetRequest{Files: []FileSpec{{Path: filepath.Join(etc, "other.conf"), Content: "x"}}}); err != nil {
+		t.Fatalf("another file: %v", err)
 	}
 
 	for _, req := range []RemovePathsRequest{
@@ -289,5 +289,63 @@ func TestGenericWritesSpareConfigAndSecretKey(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(path); !bytes.Equal(b, cfgBefore) {
 		t.Fatal("removing a symlink to the directory reached config.yaml")
+	}
+}
+
+// The overrides of the configuration templates are an administrator's word on
+// what the panel writes: the panel reads them, and no operation of the agent
+// writes or removes one, or changes their directory.
+func TestTemplateOverridesAreRoots(t *testing.T) {
+	ctx := t.Context()
+	_, path, cfg := panelConfigFixture(t)
+	_, cl := serveAgent(t, cfg)
+	dir := cfg.TemplatesDir
+	own := filepath.Join(dir, "nginx", "site.conf.tmpl")
+	if err := os.MkdirAll(filepath.Dir(own), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(own, []byte("root's"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{own, filepath.Join(dir, "mail", "main.cf.tmpl"), filepath.Join(filepath.Dir(path), "x", "..", "templates", "a.tmpl")} {
+		if _, err := cl.ApplyConfigSet(ctx, &ApplyConfigSetRequest{Files: []FileSpec{{Path: p, Content: "x"}}}); agentStatus(err) != http.StatusForbidden || !strings.Contains(err.Error(), "mp config templates") {
+			t.Errorf("config/apply %s: %v, want 403", p, err)
+		}
+	}
+	for _, p := range []string{own, filepath.Dir(own), dir} {
+		if _, err := cl.RemovePaths(ctx, &RemovePathsRequest{Paths: []string{p}, Recursive: true}); agentStatus(err) != http.StatusForbidden {
+			t.Errorf("paths/remove %s: %v, want 403", p, err)
+		}
+	}
+	for _, p := range []string{dir, filepath.Join(dir, "mail")} {
+		if _, err := cl.EnsureDirs(ctx, &EnsureDirsRequest{Dirs: []DirSpec{{Path: p, Mode: 0o777}}}); agentStatus(err) != http.StatusForbidden {
+			t.Errorf("dirs/ensure %s: %v, want 403", p, err)
+		}
+	}
+	if b, err := os.ReadFile(own); err != nil || string(b) != "root's" {
+		t.Errorf("the override: %q %v", b, err)
+	}
+	if got, _ := os.ReadDir(dir); len(got) != 1 {
+		t.Errorf("in the directory: %v", got)
+	}
+}
+
+// config/apply restores the labels of what it writes and of nginx's pid
+// file: a request with another path is refused before it writes anything.
+func TestConfigApplyRestoresNoOtherLabel(t *testing.T) {
+	root, path, cfg := panelConfigFixture(t)
+	_, cl := serveAgent(t, cfg)
+	f := filepath.Join(filepath.Dir(path), "other.conf")
+	for _, p := range []string{root, "/srv/data", "/run/nginx.pid/../../etc/shadow", "run/nginx.pid"} {
+		_, err := cl.ApplyConfigSet(t.Context(), &ApplyConfigSetRequest{Files: []FileSpec{{Path: f, Content: "x"}}, Restore: []string{"/run/nginx.pid", p}})
+		if agentStatus(err) != http.StatusForbidden || !strings.Contains(err.Error(), "restoring the label of "+p) {
+			t.Errorf("%s: %v, want 403", p, err)
+		}
+	}
+	if _, err := os.Stat(f); err == nil {
+		t.Error("written all the same")
+	}
+	if _, err := cl.ApplyConfigSet(t.Context(), &ApplyConfigSetRequest{Files: []FileSpec{{Path: f, Content: "x"}}, Restore: []string{"/run/nginx.pid"}}); err != nil {
+		t.Errorf("nginx's pid file: %v", err)
 	}
 }

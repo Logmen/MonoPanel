@@ -114,6 +114,10 @@ type Agent struct {
 	// FailStatus is the HTTP status of a Fail answer (default 502), e.g. 422
 	// for a configuration a validator refused.
 	FailStatus map[string]int
+	// Config is the configuration of the server under test, for what depends
+	// on its directories: the paths agent.Stat answers for. The default one
+	// unless a test sets it, before the first call.
+	Config config.Config
 	// Stat answers agent.Stat for these paths as existing files; a path with
 	// a trailing "/" is reported as a directory. Unknown paths do not exist.
 	Stat map[string]bool
@@ -303,11 +307,12 @@ const unitDir = "/etc/systemd/system"
 // API through config/apply, paths/remove or dirs/ensure: systemd's trees (the
 // units go through /v1/units/*), systemd-tmpfiles' configuration (the
 // php-fpm socket directory comes with the package), the API's own data
-// directory (it writes there itself) and the agent's own directory. The fake
+// directory (it writes there itself), the agent's own directory and the
+// overrides of the configuration templates (mp config templates). The fake
 // refuses them too, so that a call site still using them fails its test.
 func refused(p string) bool {
 	p = filepath.Clean(p)
-	for _, t := range []string{"/etc/systemd", "/run/systemd", "/usr/lib/systemd", "/lib/systemd", "/etc/tmpfiles.d", config.Default().DataDir, config.DefaultAgentStateDir} {
+	for _, t := range []string{"/etc/systemd", "/run/systemd", "/usr/lib/systemd", "/lib/systemd", "/etc/tmpfiles.d", config.Default().DataDir, config.DefaultAgentStateDir, config.Default().TemplatesDir} {
 		if p == t || strings.HasPrefix(p, t+"/") {
 			return true
 		}
@@ -367,6 +372,7 @@ func Start(t *testing.T) *Agent {
 		unixUsers:    map[string]bool{},
 		Fail:         map[string]string{},
 		ServiceFails: map[string]string{},
+		Config:       config.Default(),
 		Stat:         map[string]bool{},
 		StatLinks:    map[string]string{},
 		ReadFile:     map[string]string{},
@@ -663,6 +669,9 @@ func (a *Agent) respond(path string, body []byte) any {
 		// Like the agent: the units to reload or restart pass the service
 		// policy before anything is written.
 		if err := agent.CheckReloads(req.Reload, req.Restart, req.TryReload); err != nil {
+			return err
+		}
+		if err := agent.CheckRestore(req.Restore); err != nil {
 			return err
 		}
 		for _, f := range req.Files {
@@ -1200,10 +1209,18 @@ func (a *Agent) respond(path string, body []byte) any {
 	case "/v1/stat":
 		var req agent.StatRequest
 		json.Unmarshal(body, &req) //nolint:errcheck // test double
+		// Like the agent: it answers for the panel's trees alone.
+		if err := agent.CheckStat(a.Config, req.Paths...); err != nil {
+			return err
+		}
 		entries := make([]agent.StatEntry, 0, len(req.Paths))
 		for _, p := range req.Paths {
 			if t, ok := a.ModTime[p]; ok {
 				entries = append(entries, agent.StatEntry{Path: p, Exists: true, Size: int64(len(a.ReadFile[p])), Mode: "-rw-r-----", ModTime: t.UTC().Format(time.RFC3339)})
+				continue
+			}
+			if link := a.linkOnWay(p); link != "" {
+				entries = append(entries, agent.StatEntry{Path: p, Blocked: "a symlink is in the way: refusing " + link})
 				continue
 			}
 			if t, ok := a.StatLinks[p]; ok {
@@ -1918,6 +1935,20 @@ func (a *Agent) symlinkOnWay(p string) string {
 
 func (a *Agent) belowWebRoot(p string) bool {
 	return strings.HasPrefix(filepath.Clean(p), filepath.Clean(a.UnitHost.WWWRoot)+"/")
+}
+
+// linkOnWay is the symlink on the way to p below the web root which the
+// agent does not go through, "" when there is none.
+func (a *Agent) linkOnWay(p string) string {
+	link := ""
+	for d := filepath.Dir(filepath.Clean(p)); a.belowWebRoot(d); d = filepath.Dir(d) {
+		_, there := a.StatLinks[d]
+		_, made := a.symlinks[d]
+		if there || made {
+			link = d
+		}
+	}
+	return link
 }
 
 // rootsAlone tells a directory spec that leaves it root's and writable by

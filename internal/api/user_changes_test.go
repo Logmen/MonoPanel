@@ -46,6 +46,7 @@ func newPanelHost(t *testing.T) *panelHost {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.RunDir = t.TempDir()
+	fake.Config = cfg
 	cfg.SecretKeyFile = filepath.Join(cfg.DataDir, "secret.key")
 	if err := os.WriteFile(cfg.SecretKeyFile, []byte(strings.Repeat("k", 48)), 0o600); err != nil {
 		t.Fatal(err)

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"monopanel/internal/config"
 )
 
 // Root's writes, removals, chown and chmod outside the web root go through
@@ -592,7 +594,8 @@ func loginDefsGIDMin() int {
 // the panel's units go through /v1/units/* and their checks), the classic
 // places whose content root runs or trusts at login (cron, sudoers, PAM,
 // ld.so.preload, the account databases, root's home), and the agent's own
-// state (the configuration history).
+// state (the configuration history). The overrides of the configuration
+// templates are closed as well (templateDirs).
 var rootTrees = []string{
 	"/etc/systemd", "/run/systemd", "/lib/systemd", "/usr/lib/systemd", "/usr/local/lib/systemd",
 	"/etc/cron.d", "/etc/cron.hourly", "/etc/cron.daily", "/etc/cron.weekly", "/etc/cron.monthly",
@@ -603,10 +606,30 @@ var rootTrees = []string{
 	"/root",
 }
 
+// templateDirs is where root keeps the overrides of the panel's
+// configuration templates: templates_dir, and its default. The API renders
+// what lies there and writes none of it — mp config templates does, as root
+// and without the agent —, so an override that turns up is an
+// administrator's, or came back with the server's backup (inPlaceConfig).
+func (s *Server) templateDirs() []string {
+	out := []string{config.Default().TemplatesDir}
+	if d := s.cfg.TemplatesDir; d != "" {
+		out = append(out, filepath.Clean(d))
+	}
+	return out
+}
+
 // inRootTree reports whether p is one of rootTrees, lies below one, or is a
-// directory above one (a removal or re-moding of /etc would reach them).
+// directory above one (a removal or re-moding of /etc would reach them). Of
+// the template overrides it is their directory and what is in it, not what
+// lies above: templates_dir may be anywhere.
 func (s *Server) inRootTree(p string) bool {
 	p = filepath.Clean(p)
+	for _, d := range s.templateDirs() {
+		if atOrBelow(p, d) {
+			return true
+		}
+	}
 	trees := append([]string{filepath.Clean(s.cfg.AgentStateDir())}, rootTrees...)
 	for _, t := range trees {
 		if p == t || strings.HasPrefix(p, t+"/") || p == "/" || strings.HasPrefix(t, p+"/") {
@@ -650,5 +673,5 @@ func (s *Server) managedDepth(p string, roots ...string) int {
 
 // rootTreeErr is the refusal for a path in one of them.
 func rootTreeErr(p string) *Error {
-	return &Error{Status: http.StatusForbidden, Message: "path not allowed: " + p + " is in a tree only root manages (systemd units, cron, sudoers, PAM, the account databases, root's home, the agent's own state); units go through /v1/units/apply"}
+	return &Error{Status: http.StatusForbidden, Message: "path not allowed: " + p + " is in a tree only root manages (systemd units, cron, sudoers, PAM, the account databases, root's home, the agent's own state, the overrides of the configuration templates); units go through /v1/units/apply, overrides through mp config templates"}
 }

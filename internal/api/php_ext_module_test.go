@@ -46,15 +46,16 @@ func extCallIndex(calls []agenttest.Call, path string, holds ...string) int {
 func TestPHPExtensionModuleGone(t *testing.T) {
 	f := newSiteFixture(t)
 	mods, so := "/etc/php/8.4/mods-available", "/usr/lib/php/20240924"
-	f.agent.DirEntries[mods] = []string{"opcache.ini", "memcache.ini", "imagick.ini", "custom.ini", "tuning.ini", "odd.ini"}
+	f.agent.DirEntries[mods] = []string{"opcache.ini", "memcache.ini", "imagick.ini", "custom.ini", "tuning.ini", "odd.ini", "srv.ini"}
 	f.agent.DirEntries["/etc/php/8.4/fpm/conf.d"] = []string{"10-opcache.ini", "20-memcache.ini", "20-imagick.ini", "30-custom.ini"}
 	f.agent.Stat[so+"/opcache.so"] = false
 	f.agent.Stat[so+"/imagick.so"] = false
 	f.agent.Stat[so+"/xcustom.so"] = false // custom.ini loads it by name, quoted
 	f.agent.ReadFile[mods+"/memcache.ini"] = "; configuration for php memcache module\n; priority=20\nextension=memcache.so\n"
 	f.agent.ReadFile[mods+"/custom.ini"] = "extension = \"xcustom\" ; a local build\n"
-	f.agent.ReadFile[mods+"/tuning.ini"] = "memory_limit = 256M\n" // settings alone: nothing to miss
-	f.agent.ReadFile[mods+"/odd.ini"] = "extension=xodd\n"         // named otherwise, and gone
+	f.agent.ReadFile[mods+"/tuning.ini"] = "memory_limit = 256M\n"      // settings alone: nothing to miss
+	f.agent.ReadFile[mods+"/odd.ini"] = "extension=xodd\n"              // named otherwise, and gone
+	f.agent.ReadFile[mods+"/srv.ini"] = "extension=/srv/build/own.so\n" // where the agent does not look
 	f.agent.PackageFiles = map[string][]string{"php8.4-memcache": {so + "/memcache.so"}}
 
 	var out apitypes.PHPExtensions
@@ -66,7 +67,7 @@ func TestPHPExtensionModuleGone(t *testing.T) {
 	if e := got["odd"]; e.Installed || e.Missing != so+"/xodd.so" {
 		t.Errorf("odd.ini loads xodd, which is gone: %+v", e)
 	}
-	for _, name := range []string{"opcache", "imagick", "custom", "tuning", "sodium"} {
+	for _, name := range []string{"opcache", "imagick", "custom", "tuning", "sodium", "srv"} {
 		if e := got[name]; !e.Installed || e.Missing != "" {
 			t.Errorf("%s is there: %+v", name, e)
 		}
