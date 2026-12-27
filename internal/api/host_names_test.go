@@ -23,7 +23,7 @@ func (f *siteFixture) refusedName(method, path string, body map[string]any, want
 			Value    any
 		}
 	}
-	if err := json.Unmarshal([]byte(raw), &e); err != nil || code != http.StatusUnprocessableEntity || !strings.Contains(e.Detail, want) {
+	if err := json.Unmarshal(raw, &e); err != nil || code != http.StatusUnprocessableEntity || !strings.Contains(e.Detail, want) {
 		f.t.Fatalf("%s %s %v: %d %s (want 422 with %q)", method, path, body, code, raw, want)
 	}
 	for _, d := range e.Errors {
