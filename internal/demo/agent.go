@@ -24,6 +24,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -958,6 +959,9 @@ func (a *Agent) fsop(ctx context.Context, login string, args ...string) (*exec.C
 	cmd := exec.CommandContext(ctx, a.self, append([]string{"fsop"}, args...)...)
 	cmd.Env = []string{"HOME=" + u.Home, "PATH=/usr/bin:/bin", "MP_LANG=en"}
 	cmd.Dir = u.Home
+	// Told to stop, as the agent tells its helper: one that is killed leaves
+	// the temporary file of an upload that broke off.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 	return cmd, nil
 }
