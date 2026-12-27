@@ -46,6 +46,8 @@ type fakeCall struct {
 type fakeResp struct {
 	status int
 	body   any
+	// by picks the answer by what was sent.
+	by func(body map[string]any) fakeResp
 }
 
 func newFakeAPI(t *testing.T, routes map[string]fakeResp) *fakeAPI {
@@ -75,6 +77,11 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		json.NewEncoder(w).Encode(map[string]any{"status": 404, "title": "Not Found", "detail": "no route " + r.Method + " " + p}) //nolint:errcheck // test server
 		return
+	}
+	if resp.by != nil {
+		var sent map[string]any
+		json.Unmarshal(body, &sent) //nolint:errcheck // test server: no body is an empty one
+		resp = resp.by(sent)
 	}
 	if resp.status == 0 {
 		resp.status = http.StatusOK
@@ -128,6 +135,14 @@ func (c fakeCall) body(t *testing.T) map[string]any {
 // terminal (as under the TUI), and returns what it printed on stdout.
 func mp(t *testing.T, stdinText string, args ...string) (string, error) {
 	t.Helper()
+	stdout, _, err := mpAt(t, false, stdinText, args...)
+	return stdout, err
+}
+
+// mpAt is mp with or without a person at a terminal; it returns what the
+// command wrote to stderr too, where questions are asked.
+func mpAt(t *testing.T, terminal bool, stdinText string, args ...string) (string, string, error) {
+	t.Helper()
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -136,10 +151,12 @@ func mp(t *testing.T, stdinText string, args ...string) (string, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldOut, oldErr, oldIn, oldTTY := os.Stdout, os.Stderr, stdin, stdinIsTerminal
+	oldOut, oldErr, oldIn, oldTTY, oldNoEcho := os.Stdout, os.Stderr, stdin, stdinIsTerminal, readNoEcho
 	os.Stdout, os.Stderr = outW, errW
-	stdin, stdinIsTerminal = strings.NewReader(stdinText), func() bool { return false }
-	defer func() { os.Stdout, os.Stderr, stdin, stdinIsTerminal = oldOut, oldErr, oldIn, oldTTY }()
+	stdin, stdinIsTerminal, readNoEcho = strings.NewReader(stdinText), func() bool { return terminal }, stdinLine
+	defer func() {
+		os.Stdout, os.Stderr, stdin, stdinIsTerminal, readNoEcho = oldOut, oldErr, oldIn, oldTTY, oldNoEcho
+	}()
 	out, errOut := make(chan string), make(chan string)
 	go func() { b, _ := io.ReadAll(outR); out <- string(b) }()
 	go func() { b, _ := io.ReadAll(errR); errOut <- string(b) }()
@@ -150,7 +167,7 @@ func mp(t *testing.T, stdinText string, args ...string) (string, error) {
 	if testing.Verbose() && stderr != "" {
 		t.Logf("stderr of mp %s:\n%s", strings.Join(args, " "), stderr)
 	}
-	return stdout, runErr
+	return stdout, stderr, runErr
 }
 
 func exitCode(err error) int {
@@ -1650,6 +1667,103 @@ func TestMigratePlanNamesTargets(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("plan: no %q in\n%s", want, out)
 		}
+	}
+}
+
+// The panel does not send an ssh password to a host key nobody has confirmed.
+// A script is told the flag and its value, a person at a terminal is asked,
+// and only a yes sends the request again, with the key.
+func TestMigrateHostKey(t *testing.T) {
+	const key = "SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFQ"
+	routes := map[string]fakeResp{}
+	for path, ok := range map[string]fakeResp{
+		"POST /migrate/plan": {body: map[string]any{"bundle": map[string]any{"panel": "fastpanel", "user": map[string]any{"login": "shop"}, "sizes": map[string]any{}}, "login": "shop", "host_key": key, "ok": true}},
+		"POST /migrate/run":  {status: 202, body: map[string]any{"job_id": 7}},
+	} {
+		routes[path] = fakeResp{by: func(body map[string]any) fakeResp {
+			if body["password"] == nil || body["host_key"] == key {
+				return ok
+			}
+			return fakeResp{status: 422, body: map[string]any{"status": 422, "title": "Unprocessable Entity", "detail": "the password was not sent", "errors": []map[string]any{
+				{"location": "source.host_key", "message": "fingerprint", "value": key},
+				{"location": "source.host_key_kind", "message": "kind", "value": "ECDSA"},
+			}}}
+		}}
+	}
+	sent := func(f *fakeAPI) []any {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		keys := []any{}
+		for _, c := range f.calls {
+			keys = append(keys, c.body(t)["host_key"])
+		}
+		return keys
+	}
+	for _, cmd := range []string{"plan", "run"} {
+		args := func(more ...string) []string {
+			return append([]string{"--no-wait", "migrate", cmd, "--from", "fastpanel", "--source", "root@old.example.com", "--scope", "user:shop", "--password-stdin"}, more...)
+		}
+
+		f := newFakeAPI(t, routes)
+		out, stderr, err := mpAt(t, false, "pw\ny\n", args()...)
+		if exitCode(err) != 2 || out != "" || len(sent(f)) != 1 || strings.Contains(stderr, "[y/N]") {
+			t.Errorf("%s in a script: %v, sent %v\n%s%s", cmd, err, sent(f), out, stderr)
+		}
+		for _, want := range []string{"root@old.example.com", "--host-key " + key, "ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub"} {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s in a script: no %q in %v", cmd, want, err)
+			}
+		}
+
+		// The flag takes the fingerprint and the whole line ssh-keygen prints.
+		for _, value := range []string{key, "256 " + key + " root@old (ECDSA)"} {
+			f = newFakeAPI(t, routes)
+			out, _, err = mpAt(t, false, "pw\n", args("--host-key", value)...)
+			if err != nil || !reflect.DeepEqual(sent(f), []any{key}) {
+				t.Errorf("%s --host-key %q: %v, sent %v", cmd, value, err, sent(f))
+			}
+			if cmd == "plan" && !strings.Contains(out, "mp migrate run … --host-key "+key+"\n") {
+				t.Errorf("the plan does not say what holds the run to the same server:\n%s", out)
+			}
+		}
+
+		f = newFakeAPI(t, routes)
+		_, stderr, err = mpAt(t, true, "pw\ny\n", args()...)
+		if err != nil || !reflect.DeepEqual(sent(f), []any{nil, key}) {
+			t.Errorf("%s at a terminal, yes: %v, sent %v", cmd, err, sent(f))
+		}
+		if !strings.Contains(stderr, "\n  "+key+"\n") || !strings.Contains(stderr, "\n  ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub\n") {
+			t.Errorf("%s: the question:\n%s", cmd, stderr)
+		}
+		for _, answer := range []string{"n\n", "\n", ""} {
+			f = newFakeAPI(t, routes)
+			if _, _, err = mpAt(t, true, "pw\n"+answer, args()...); exitCode(err) != 1 || len(sent(f)) != 1 {
+				t.Errorf("%s at a terminal, answer %q: %v, sent %v", cmd, answer, err, sent(f))
+			}
+		}
+
+		f = newFakeAPI(t, routes)
+		for _, value := range []string{"SHA256:short", "MD5:16:27:ac:a5:76:28:2d:36:63:1b:56:4d:eb:df:a6:48", key + "Q"} {
+			if _, _, err = mpAt(t, true, "pw\n", args("--host-key", value)...); exitCode(err) != 2 {
+				t.Errorf("%s --host-key %q: %v", cmd, value, err)
+			}
+		}
+		if _, _, err = mpAt(t, true, "", "migrate", cmd, "--source", "https://old.example.com:8443", "--token", "t", "--scope", "user:shop", "--host-key", key); exitCode(err) != 2 {
+			t.Errorf("%s from MonoPanel with --host-key: %v", cmd, err)
+		}
+		if len(sent(f)) != 0 {
+			t.Errorf("%s: sent with a wrong --host-key: %v", cmd, sent(f))
+		}
+	}
+
+	// A key instead of a password: nothing is asked, as before.
+	pem := filepath.Join(t.TempDir(), "id")
+	if err := os.WriteFile(pem, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeAPI(t, routes)
+	if _, err := mp(t, "", "--no-wait", "migrate", "run", "--from", "fastpanel", "--source", "root@old.example.com", "--scope", "user:shop", "--key", pem); err != nil || !reflect.DeepEqual(sent(f), []any{nil}) {
+		t.Errorf("run with an ssh key: %v, sent %v", err, sent(f))
 	}
 }
 

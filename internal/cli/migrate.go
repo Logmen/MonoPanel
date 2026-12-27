@@ -1,14 +1,19 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"monopanel/internal/apitypes"
+	"monopanel/internal/client"
 )
 
 func migrateCmd() *cobra.Command {
@@ -38,7 +43,7 @@ func migrateCmd() *cobra.Command {
 
 	var src apitypes.MigrationSourceRequest
 	var passwordStdin, tokenStdin bool
-	var keyFile string
+	var keyFile, hostKey string
 	addSourceFlags := func(cmd *cobra.Command) {
 		cmd.Flags().StringVar(&src.Panel, "from", "monopanel", T("откуда переносим: monopanel | fastpanel | bitrixvm", "the panel to move from: monopanel | fastpanel | bitrixvm"))
 		cmd.Flags().StringVar(&src.Source, "source", "", T("MonoPanel: https://old.example.com:8443; чужая панель: root@old.example.com[:22]", "MonoPanel: https://old.example.com:8443; a foreign panel: root@old.example.com[:22]"))
@@ -49,6 +54,7 @@ func migrateCmd() *cobra.Command {
 		cmd.Flags().BoolVar(&src.Insecure, "insecure", false, T("не проверять сертификат источника (MonoPanel)", "do not verify the source's certificate (MonoPanel)"))
 		cmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, T("прочитать пароль ssh источника из stdin (чужие панели)", "read the source's ssh password from stdin (foreign panels)"))
 		cmd.Flags().StringVar(&keyFile, "key", "", T("приватный ключ ssh для источника (по умолчанию ~/.ssh/id_ed25519 или id_rsa)", "private ssh key for the source (defaults to ~/.ssh/id_ed25519 or id_rsa)"))
+		cmd.Flags().StringVar(&hostKey, "host-key", "", T("отпечаток ssh-ключа хоста источника, SHA256:…, как его печатает на нём ssh-keygen -lf: переезд идёт только с сервером, у которого этот ключ; для входа по паролю обязателен (чужие панели)", "fingerprint of the source's ssh host key, SHA256:…, as ssh-keygen -lf prints it there: the move deals only with a server that has this key; required to sign in with a password (foreign panels)"))
 		cmd.Flags().StringVar(&src.Domain, "domain", "", T("BitrixVM: доменное имя основного сайта (в его nginx стоит server_name _)", "BitrixVM: the domain name of the main site (its nginx config has server_name _)"))
 		cmd.MarkFlagRequired("source") //nolint:errcheck // флаг объявлен строкой выше
 	}
@@ -66,10 +72,18 @@ func migrateCmd() *cobra.Command {
 			if src.Token == "" || src.Scope == "" {
 				return &exitError{code: 2, msg: T("для переезда с MonoPanel нужны --token и --scope", "a move from MonoPanel needs --token and --scope")}
 			}
+			if hostKey != "" {
+				return &exitError{code: 2, msg: T("--host-key — для источников, которые читаются по ssh (--from fastpanel или bitrixvm); MonoPanel узнают по сертификату", "--host-key is for sources read over ssh (--from fastpanel or bitrixvm); a MonoPanel is known by its certificate")}
+			}
 			return nil
 		case "fastpanel", "bitrixvm":
 		default:
 			return &exitError{code: 2, msg: T("--from: monopanel, fastpanel или bitrixvm", "--from: monopanel, fastpanel or bitrixvm")}
+		}
+		if hostKey != "" {
+			if src.HostKey = hostKeyRe.FindString(hostKey); src.HostKey == "" {
+				return &exitError{code: 2, msg: T("--host-key: нужен отпечаток SHA256:… (43 знака после двоеточия) или вся строка ssh-keygen -lf", "--host-key: a fingerprint SHA256:… (43 characters after the colon) or the whole line of ssh-keygen -lf is expected")}
+			}
 		}
 		if err := secretFlag(cmd, "password-stdin", "", T("Пароль ssh источника: ", "The source's ssh password: "), &src.Password); err != nil {
 			return err
@@ -107,7 +121,7 @@ func migrateCmd() *cobra.Command {
 		if src.Panel != "" && src.Panel != "monopanel" {
 			fmt.Fprintln(os.Stderr, T("читаю источник по ssh — на старом сервере с медленным DNS каждая команда может занимать секунды…", "reading the source over ssh — on an old server with slow DNS each command can take seconds…"))
 		}
-		plan, err := cl.MigratePlan(cmd.Context(), src)
+		plan, err := withHostKey(cmd.Context(), &src, func() (*apitypes.MigrationPlan, error) { return cl.MigratePlan(cmd.Context(), src) })
 		if err != nil {
 			return err
 		}
@@ -155,7 +169,12 @@ func migrateCmd() *cobra.Command {
 			fmt.Printf("✗ %s%s\n", issueText(c), fixHint(c.Fix))
 		}
 		if plan.OK {
-			fmt.Println(T("\nПрепятствий нет: mp migrate run …", "\nNothing stands in the way: mp migrate run …"))
+			next := "mp migrate run …"
+			if plan.HostKey != "" {
+				// The run then deals with the server this plan was read from.
+				next += " --host-key " + plan.HostKey
+			}
+			fmt.Println(T("\nПрепятствий нет: ", "\nNothing stands in the way: ") + next)
 		} else {
 			return &exitError{code: 3, msg: T("перенос пока невозможен, см. отметки ✗", "the move is not possible yet, see the ✗ marks")}
 		}
@@ -171,7 +190,7 @@ func migrateCmd() *cobra.Command {
 		if err := prepareSource(cmd); err != nil {
 			return err
 		}
-		res, err := cl.MigrateRun(cmd.Context(), src)
+		res, err := withHostKey(cmd.Context(), &src, func() (*apitypes.JobRef, error) { return cl.MigrateRun(cmd.Context(), src) })
 		if err != nil {
 			return err
 		}
@@ -189,6 +208,65 @@ func migrateSourceNote(what string) string {
 	return what + "\n\n" + T(`Флаги --token и --insecure здесь относятся к источнику. Свой токен и проверку сертификата для --server
 эта команда берёт из окружения: $MP_TOKEN и $MP_INSECURE=1.`, `The --token and --insecure flags here belong to the source. For --server, this command takes its own token
 and certificate check from the environment: $MP_TOKEN and $MP_INSECURE=1.`)
+}
+
+// hostKeyRe finds the fingerprint in what people paste: alone, or in the line
+// ssh-keygen -lf prints ("256 SHA256:… root@old (ED25519)").
+var hostKeyRe = regexp.MustCompile(`\bSHA256:[A-Za-z0-9+/]{43}\b`)
+
+// withHostKey sends a request about a source. The panel does not send an ssh
+// password to a server whose host key nobody has confirmed: it answers with
+// the key instead. A person at a terminal is asked about it and the request
+// goes out again with the answer; anywhere else the flag is what confirms it.
+func withHostKey[T any](ctx context.Context, src *apitypes.MigrationSourceRequest, send func() (T, error)) (T, error) {
+	res, err := send()
+	var ae *client.APIError
+	if src.HostKey != "" || !errors.As(err, &ae) {
+		return res, err
+	}
+	key, kind := ae.Value(apitypes.MigrationHostKey), ae.Value(apitypes.MigrationHostKeyKind)
+	if key == "" {
+		return res, err
+	}
+	if err := confirmHostKey(ctx, src.Source, key, kind); err != nil {
+		return res, err
+	}
+	src.HostKey = key
+	return send()
+}
+
+func confirmHostKey(ctx context.Context, source, key, kind string) error {
+	look := "ssh-keygen -lf /etc/ssh/ssh_host_" + strings.ToLower(kind) + "_key.pub"
+	if !stdinIsTerminal() {
+		return &exitError{code: 2, msg: fmt.Sprintf(T("%s отвечает ssh-ключом хоста %s (%s), который никто не подтвердил: пароль не отправлен. Сравните отпечаток с тем, что печатает сам старый сервер (%s), и повторите команду с --host-key %s",
+			"%s answers with the ssh host key %s (%s), which nobody has confirmed: the password was not sent. Compare the fingerprint with what the old server itself prints (%s) and run the command again with --host-key %s"), source, key, kind, look, key)}
+	}
+	fmt.Fprintf(os.Stderr, T(`%s отвечает ssh-ключом хоста (%s):
+
+  %s
+
+Пароль ему ещё не отправлен. Сравните отпечаток с тем, что печатает сам старый сервер — в консоли хостера или в уже открытом сеансе:
+
+  %s
+
+Это тот же отпечаток? [y/N] `, `%s answers with this ssh host key (%s):
+
+  %s
+
+The password has not been sent to it. Compare the fingerprint with what the old server itself prints — in the provider's console or in a session that is already open:
+
+  %s
+
+Is it the same fingerprint? [y/N] `), source, kind, key, look)
+	line, err := stdinLine(ctx)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "y", "yes", T("д", "y"), T("да", "yes"):
+		return nil
+	}
+	return &exitError{code: 1, msg: T("ключ не подтверждён, пароль не отправлен", "the key is not confirmed, the password was not sent")}
 }
 
 // issueText names what an issue is about: two sites already served here give
