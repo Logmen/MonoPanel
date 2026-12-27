@@ -220,6 +220,12 @@ type Agent struct {
 	// rules: its unit is active and its table gone, until the unit is
 	// reloaded or restarted — a start does nothing to an active oneshot.
 	MailGuardGone bool
+	// LocalGuard is the guard of the services the accounts share as the
+	// agent keeps it, nil while nothing is guarded: guard/apply sets it and
+	// loads its table. A test empties LocalGuard.Table's rules by setting it
+	// to "missing", and has nft not answer with LocalGuardError.
+	LocalGuard      *agent.LocalGuardStatus
+	LocalGuardError string
 	// ServiceFails makes a service call fail with the output (502), keyed
 	// by unit and action as ServiceActions lists them ("dovecot.service
 	// restart"): one daemon that does not start again while the rest of
@@ -1187,6 +1193,31 @@ func (a *Agent) respond(path string, body []byte) any {
 		} else {
 			return agent.ToolResponse{ExitCode: 0, Output: out}
 		}
+
+	case "/v1/guard/apply":
+		var req agent.LocalGuardRequest
+		json.Unmarshal(body, &req) //nolint:errcheck // test double
+		if len(req.Services) == 0 && !req.SMTP {
+			a.LocalGuard = nil
+			return agent.LocalGuardStatus{}
+		}
+		was := a.LocalGuard
+		a.LocalGuard = &agent.LocalGuardStatus{Services: req.Services, SMTP: req.SMTP, Table: "loaded", Enabled: true}
+		// A unit an administrator disabled stays so but for a request.
+		if was != nil && !was.Enabled && !req.Enable {
+			a.LocalGuard.Table, a.LocalGuard.Enabled = was.Table, false
+		}
+		return *a.LocalGuard
+
+	case "/v1/guard/status":
+		if a.LocalGuard == nil {
+			return agent.LocalGuardStatus{}
+		}
+		st := *a.LocalGuard
+		if a.LocalGuardError != "" {
+			st.Table, st.Error = "", a.LocalGuardError
+		}
+		return st
 
 	case "/v1/ssh/ports":
 		if a.SSHPorts != nil {

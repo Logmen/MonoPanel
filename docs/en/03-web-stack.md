@@ -349,7 +349,18 @@ An account with sites in apache mode gets a master of its own, one for each PHP 
 | Disk | filesystem quotas per uid (`quota` / `xfs_quota`); without quotas — accounting by `du` in the metrics | planned |
 | CPU/RAM per site | an isolated pool: a separate master `monopanel-php-fpm@<X.Y>-<domain>.service` in `Slice=monopanel-<user>.slice` with `MemoryMax`, `CPUQuota`, `TasksMax`, `PrivateTmp`, `ProtectSystem=strict`, `ReadWritePaths=/var/www/<user>` | planned |
 | SSH | shell only by a flag; SFTP-only chroot (`Match Group monopanel-sftp`) | in place, SFTP only by default |
-| Network | outgoing PHP connections are not restricted (APIs, payments); blocking outgoing SMTP through an nft rule per uid (`meta skuid`) | planned |
+| Shared services | memcached and Sphinx are one each for the server and have no passwords: only the accounts on a service's list connect, the others are refused by uid (the nftables table `monopanel_guard`) | in place, on (0.9.18) |
+| Network | outgoing PHP connections are not restricted (APIs, payments); port 25 of other hosts can be left to the panel's mail server alone: `mp mail settings --block-direct-smtp true` ([06 §12](06-mail.md#12-limitations)) | on request (0.9.18) |
+
+### Shared services: memcached and Sphinx
+
+memcached (`127.0.0.1:11211`) and Sphinx (`127.0.0.1:9306`) are one each for the server and do not ask who connects: everything in them is open to whoever does. Since 0.9.18 each has a list of accounts, and the server holds them to it: the nftables table `inet monopanel_guard` looks at the uid a packet to the service's port comes from and answers everyone who is not on the list with "Connection refused".
+
+- **Who is on the list.** On a server that updates, every account it has at that moment: nothing changes for their sites. The ones made later are not. When the panel installs the service, the server's only account goes on the list right away (or the first one, when there is none yet); with several, nobody does, and an administrator names them: `mp stack memcached --allow <login>`, `mp stack sphinx --allow <login>` or the Extensions page. The logs of the install and of a new account say so. `--deny <login>` takes an account off and cuts its open connections.
+- **A list is shared access.** The accounts on it still read and change everything the others keep in the service. Where that must not be, leave one account on the list and give the others a Valkey of their own ([02 §9](02-platform-matrix.md#9-valkey-per-account)); `mp doctor` (`shared services`) warns while there is more than one.
+- **Who the list is not about.** root, the service itself, nginx and the other system users, users with a dynamic uid of systemd, and ordinary users of the server whose home is not below `www_root`. Users of a directory service (LDAP) that are not in `/etc/passwd` do not connect. Sites in apache mode, PHP pools, cron, app services and shells run under the account's uid: the list is about them. nginx connects for everybody, so an ordinary account cannot point a proxy site of its own at a shared service's port; an administrator can, and `mp doctor` (`site backends`) names such sites.
+- **An account's containers** (rootless podman with `--network host`): the container's root is the account's own uid, which the list is about; the container's other users come with a uid from `/etc/subuid` and are refused even when the account is on the list.
+- **The table.** `monopanel-guard.service` loads it at every boot and after `nftables.service`; the panel's firewall is not needed for it. When `nft flush ruleset` took it away, the panel puts it back at its start and once an hour, and `systemctl reload-or-restart monopanel-guard` does at once; until then `mp doctor` shows a failure. It needs the nftables package, which the panel installs itself. Where the table does not load (a container without the right to nftables), the service is not installed for several accounts.
 
 ## 7. TLS / ACME
 

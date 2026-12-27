@@ -178,7 +178,7 @@ func openStack(m *model, a *area) screen {
 		if err != nil {
 			return nil, err
 		}
-		res := &result{info: []string{styleMuted.Render(T("PHP ставится в разделе PHP · m — memcached, p — реальный IP за прокси, a — ежедневное обновление", "PHP is installed in the PHP area · m — memcached, p — the real IP behind proxies, a — the daily upgrade"))}}
+		res := &result{info: []string{styleMuted.Render(T("PHP ставится в разделе PHP · m — memcached, x — sphinx, p — реальный IP за прокси, a — ежедневное обновление", "PHP is installed in the PHP area · m — memcached, x — sphinx, p — the real IP behind proxies, a — the daily upgrade"))}}
 		for _, c := range list {
 			state, ver := T("не установлен", "not installed"), "—"
 			tn := toneMuted
@@ -255,7 +255,7 @@ func openStack(m *model, a *area) screen {
 		{path: "stack upgrade", key: "U", label: T("Обновить nginx, PHP и Apache", "Upgrade nginx, PHP and Apache")},
 		{path: "stack list", quick: true},
 	}
-	s.links = []link{{key: "m", label: "memcached", open: memcachedScreen}, {key: "p", label: "real-ip", open: realIPScreen}, {key: "a", label: "auto-upgrade", open: autoUpgradeScreen}, allLink(a)}
+	s.links = []link{{key: "m", label: "memcached", open: memcachedScreen}, {key: "x", label: "sphinx", open: sphinxScreen}, {key: "p", label: "real-ip", open: realIPScreen}, {key: "a", label: "auto-upgrade", open: autoUpgradeScreen}, allLink(a)}
 	return s
 }
 
@@ -270,14 +270,70 @@ func memcachedScreen(m *model) screen {
 		if st.Installed {
 			state = T("установлен, 127.0.0.1:11211", "installed, 127.0.0.1:11211")
 		}
-		return &result{info: []string{fmt.Sprintf(T("memcached: %s · память %d МБ · соединений %d", "memcached: %s · memory %d MB · connections %d"), state, st.MemoryMB, st.MaxConnections)},
+		info := []string{fmt.Sprintf(T("memcached: %s · память %d МБ · соединений %d", "memcached: %s · memory %d MB · connections %d"), state, st.MemoryMB, st.MaxConnections)}
+		info = append(info, serviceAccessLines(ctx, cl, "memcached")...)
+		return &result{info: info,
 			// name and installed: installing it again says it runs again.
 			vals: map[string]string{"memory-mb": strconv.Itoa(st.MemoryMB), "max-conn": strconv.Itoa(st.MaxConnections), "name": "memcached", "installed": tf(st.Installed)}}, nil
 	}
 	h.entries = []entry{
-		{act: &act{path: "stack memcached", label: T("Изменить и применить", "Change and apply"), prefill: same("memory-mb", "max-conn"), change: true}, key: "s"},
+		{act: &act{path: "stack memcached", label: T("Изменить и применить", "Change and apply"), prefill: same("memory-mb", "max-conn"), only: []string{"memory-mb", "max-conn"}, change: true}, key: "s"},
+		{act: accessAct("memcached"), key: "a", when: isInstalled},
 		{act: &act{path: "stack install", label: T("Установить memcached", "Install memcached"), args: []string{"=memcached"}}},
-		{act: &act{path: "stack memcached", label: T("Показать (mp stack memcached)", "Show (mp stack memcached)"), quick: true, hide: []string{"memory-mb", "max-conn"}}},
+		{act: &act{path: "stack memcached", label: T("Показать (mp stack memcached)", "Show (mp stack memcached)"), quick: true, hide: []string{"memory-mb", "max-conn", "allow", "deny"}}},
+	}
+	return h
+}
+
+func isInstalled(v map[string]string) bool { return v["installed"] == "true" }
+
+// accessAct changes who connects to a service the accounts share.
+func accessAct(service string) *act {
+	return &act{path: "stack " + service, label: T("Кто подключается: добавить или убрать аккаунты", "Who connects: add or remove accounts"), only: []string{"allow", "deny"}, note: func(map[string]string) string {
+		return T("Пароля у службы нет: каждый аккаунт из списка читает и меняет всё, что держат в ней остальные. У того, кого убрали, открытые соединения оборвутся, а сайты, которые пользуются службой, начнут получать отказ.", "The service has no password: every account on the list reads and changes everything the others keep in it. One taken off loses its open connections, and its sites that use the service are refused.")
+	}}
+}
+
+// serviceAccessLines tell who connects to a shared service; nothing when it
+// is not installed, or cannot be asked: the screen has more to show.
+func serviceAccessLines(ctx context.Context, cl *client.Client, service string) []string {
+	a, err := cl.ServiceAccess(ctx, service)
+	if err != nil || !a.Installed {
+		return nil
+	}
+	out := []string{fmt.Sprintf(T("Подключаются: %s", "Accounts that connect: %s"), dash(strings.Join(a.Accounts, ", ")))}
+	if len(a.Others) > 0 {
+		out = append(out, fmt.Sprintf(T("Не подключаются: %s", "Refused: %s"), strings.Join(a.Others, ", ")))
+	}
+	switch a.Table {
+	case apitypes.AccessTableMissing:
+		out = append(out, toneErr.render(T("Таблица, которая отказывает остальным, не загружена — подключаются все: systemctl reload-or-restart monopanel-guard", "The table that refuses the others is not loaded, and everybody connects: systemctl reload-or-restart monopanel-guard")))
+	case apitypes.AccessTableOutdated:
+		out = append(out, toneWarn.render(T("Таблица собрана для других аккаунтов, чем есть сейчас: systemctl reload-or-restart monopanel-guard", "The table was made for other accounts than there are now: systemctl reload-or-restart monopanel-guard")))
+	case apitypes.AccessTableUnknown:
+		out = append(out, toneWarn.render(T("Не удалось узнать, загружена ли таблица, которая отказывает остальным: ", "Cannot tell whether the table that refuses the others is loaded: ")+a.TableError))
+	}
+	return out
+}
+
+func sphinxScreen(*model) screen {
+	h := &hubScreen{screenBase: screenBase{title: "sphinx"}}
+	h.fetch = func(ctx context.Context, cl *client.Client) (*result, error) {
+		a, err := cl.ServiceAccess(ctx, "sphinx")
+		if err != nil {
+			return nil, err
+		}
+		state := T("не установлен", "not installed")
+		if a.Installed {
+			state = fmt.Sprintf(T("установлен, %s", "installed, %s"), a.Address)
+		}
+		return &result{info: append([]string{"Sphinx: " + state}, serviceAccessLines(ctx, cl, "sphinx")...),
+			vals: map[string]string{"name": "sphinx", "installed": tf(a.Installed)}}, nil
+	}
+	h.entries = []entry{
+		{act: accessAct("sphinx"), key: "a", when: isInstalled},
+		{act: &act{path: "stack install", label: T("Установить Sphinx", "Install Sphinx"), args: []string{"=sphinx"}}},
+		{act: &act{path: "stack sphinx", label: T("Показать (mp stack sphinx)", "Show (mp stack sphinx)"), quick: true, hide: []string{"allow", "deny"}}},
 	}
 	return h
 }

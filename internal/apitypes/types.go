@@ -181,6 +181,36 @@ type MemcachedUpdate struct {
 	MaxConnections int `json:"max_connections" minimum:"64" maximum:"65536" doc:"Simultaneous connections (-c)"`
 }
 
+// What became of the table that holds the accounts to the lists of the
+// shared services (ServiceAccess.Table).
+const (
+	AccessTableLoaded   = "loaded"
+	AccessTableMissing  = "missing"
+	AccessTableOutdated = "outdated"
+	AccessTableUnknown  = "unknown"
+)
+
+// ServiceAccess tells which accounts connect to a service all of them share.
+type ServiceAccess struct {
+	Service   string `json:"service" enum:"memcached,sphinx"`
+	Installed bool   `json:"installed"`
+	Address   string `json:"address" doc:"Where sites find it, e.g. 127.0.0.1:11211"`
+	// Accounts share everything in the service: it has no passwords.
+	Accounts []string `json:"accounts" doc:"Accounts that may connect; each of them reads and changes everything in it"`
+	Others   []string `json:"others" doc:"The other hosting accounts: their connections are refused"`
+	// Table tells whether the server holds the accounts to the list.
+	Table      string `json:"table,omitempty" enum:"loaded,missing,outdated,unknown" doc:"The nftables table that refuses the others: loaded; missing — everybody connects; outdated — made for other accounts than there are now; unknown — nft did not answer (table_error)"`
+	TableError string `json:"table_error,omitempty"`
+	Refused    int64  `json:"refused,omitempty" doc:"Connections of accounts not on the list refused since the table was loaded"`
+}
+
+// ServiceAccessChange puts accounts on the list of a shared service and
+// takes others off it.
+type ServiceAccessChange struct {
+	Allow []string `json:"allow,omitempty" maxItems:"1000" doc:"Logins of accounts that may connect from now on"`
+	Deny  []string `json:"deny,omitempty" maxItems:"1000" doc:"Logins of accounts that may no longer: their open connections are reset"`
+}
+
 // JobRef points at an asynchronous job.
 type JobRef struct {
 	JobID int64 `json:"job_id"`
@@ -375,7 +405,7 @@ type SiteRequest struct {
 	Aliases         []string          `json:"aliases,omitempty"`
 	WWW             bool              `json:"www,omitempty" doc:"Add www.<domain> alias"`
 	Mode            string            `json:"mode,omitempty" enum:"fpm,apache,proxy"`
-	Backend         string            `json:"backend,omitempty" doc:"proxy mode: http://127.0.0.1:PORT or http://unix:/path.sock: — a socket in the account's home; only an administrator names one elsewhere"`
+	Backend         string            `json:"backend,omitempty" doc:"proxy mode: http://127.0.0.1:PORT or http://unix:/path.sock: — a socket in the account's home; only an administrator names one elsewhere, or the port of a service the accounts share (memcached, Sphinx)"`
 	PHPVersion      string            `json:"php_version,omitempty"`
 	Docroot         string            `json:"docroot,omitempty" doc:"Subdirectory of the site root, e.g. public"`
 	IP              string            `json:"ip,omitempty"`
@@ -1131,26 +1161,29 @@ type PHPExtensionRequest struct {
 
 // MailStatus is the mail page payload.
 type MailStatus struct {
-	Installed   bool              `json:"installed"`
-	Hostname    string            `json:"hostname,omitempty"`
-	Domains     int               `json:"domains"`
-	Mailboxes   int               `json:"mailboxes"`
-	Aliases     int               `json:"aliases"`
-	TLS         string            `json:"tls,omitempty" doc:"acme | selfsigned | none"`
-	CertName    string            `json:"cert_name,omitempty"`
-	CertUntil   *time.Time        `json:"cert_until,omitempty"`
-	POP3        bool              `json:"pop3"`
-	DKIM        bool              `json:"dkim"`
-	Port25      bool              `json:"port25"`
-	Listen      string            `json:"listen" enum:"public,local" doc:"Where postfix and dovecot listen: public — every address; local — 127.0.0.1 and ::1 only (the sites send through sendmail and 127.0.0.1:25, no port is opened in the firewall)"`
-	MaxSizeMB   int               `json:"max_size_mb"`
-	SendLimit   int               `json:"send_limit" doc:"Recipients the mail of one account may have within an hour, over all its mailboxes and sites; 0 — no limit"`
-	RBL         []string          `json:"rbl,omitempty"`
-	Webmail     string            `json:"webmail,omitempty"`
-	WebmailURL  string            `json:"webmail_url,omitempty"`
-	WebmailPort int               `json:"webmail_port,omitempty"`
-	Versions    map[string]string `json:"versions,omitempty"`
-	Services    []systemd.Status  `json:"services,omitempty"`
+	Installed bool       `json:"installed"`
+	Hostname  string     `json:"hostname,omitempty"`
+	Domains   int        `json:"domains"`
+	Mailboxes int        `json:"mailboxes"`
+	Aliases   int        `json:"aliases"`
+	TLS       string     `json:"tls,omitempty" doc:"acme | selfsigned | none"`
+	CertName  string     `json:"cert_name,omitempty"`
+	CertUntil *time.Time `json:"cert_until,omitempty"`
+	POP3      bool       `json:"pop3"`
+	DKIM      bool       `json:"dkim"`
+	Port25    bool       `json:"port25"`
+	Listen    string     `json:"listen" enum:"public,local" doc:"Where postfix and dovecot listen: public — every address; local — 127.0.0.1 and ::1 only (the sites send through sendmail and 127.0.0.1:25, no port is opened in the firewall)"`
+	MaxSizeMB int        `json:"max_size_mb"`
+	SendLimit int        `json:"send_limit" doc:"Recipients the mail of one account may have within an hour, over all its mailboxes and sites; 0 — no limit"`
+	// BlockDirectSMTP: the accounts' programs reach other hosts' port 25
+	// only through this mail server.
+	BlockDirectSMTP bool              `json:"block_direct_smtp" doc:"Only root and postfix connect to port 25 of other hosts; the accounts' mail goes through this server's postfix, where the mail policy looks at it"`
+	RBL             []string          `json:"rbl,omitempty"`
+	Webmail         string            `json:"webmail,omitempty"`
+	WebmailURL      string            `json:"webmail_url,omitempty"`
+	WebmailPort     int               `json:"webmail_port,omitempty"`
+	Versions        map[string]string `json:"versions,omitempty"`
+	Services        []systemd.Status  `json:"services,omitempty"`
 	// Ports lists the listeners the panel expects and whether they answer.
 	Ports []MailPort `json:"ports,omitempty"`
 	// Warnings are things an administrator has to fix by hand.
@@ -1169,13 +1202,14 @@ type MailPort struct {
 
 // MailSettingsRequest changes the server-wide mail settings.
 type MailSettingsRequest struct {
-	Hostname  string    `json:"hostname,omitempty" doc:"Mail server hostname (MX, HELO, certificate name)"`
-	MaxSizeMB int       `json:"max_size_mb,omitempty" minimum:"1" maximum:"512"`
-	SendLimit *int      `json:"send_limit,omitempty" minimum:"0" maximum:"1000000" doc:"Recipients the mail of one account may have within an hour, over all its mailboxes and sites; past it mail is answered 451 and waits. 0 — no limit"`
-	POP3      *bool     `json:"pop3,omitempty"`
-	DKIM      *bool     `json:"dkim,omitempty"`
-	Port25    *bool     `json:"port25,omitempty" doc:"Accept mail on port 25"`
-	RBL       *[]string `json:"rbl,omitempty" maxItems:"8" doc:"Blocklists for incoming mail, e.g. zen.spamhaus.org"`
+	Hostname        string    `json:"hostname,omitempty" doc:"Mail server hostname (MX, HELO, certificate name)"`
+	MaxSizeMB       int       `json:"max_size_mb,omitempty" minimum:"1" maximum:"512"`
+	SendLimit       *int      `json:"send_limit,omitempty" minimum:"0" maximum:"1000000" doc:"Recipients the mail of one account may have within an hour, over all its mailboxes and sites; past it mail is answered 451 and waits. 0 — no limit"`
+	POP3            *bool     `json:"pop3,omitempty"`
+	DKIM            *bool     `json:"dkim,omitempty"`
+	Port25          *bool     `json:"port25,omitempty" doc:"Accept mail on port 25"`
+	BlockDirectSMTP *bool     `json:"block_direct_smtp,omitempty" doc:"Let only root and postfix connect to port 25 of other hosts. An account's program could otherwise send past the mail policy, from this server's address and any domain that names it in SPF. A site that speaks to an outside relay on port 25 stops sending; ports 465 and 587 stay open"`
+	RBL             *[]string `json:"rbl,omitempty" maxItems:"8" doc:"Blocklists for incoming mail, e.g. zen.spamhaus.org"`
 	// WebmailPort публикует вебпочту на порту почтового хоста; 0 выключает.
 	WebmailPort *int `json:"webmail_port,omitempty" minimum:"0" maximum:"65535"`
 	// Listen: localhost only suits a host whose domains are all send-only;

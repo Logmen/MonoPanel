@@ -230,12 +230,13 @@ Under each heading are that area's `mp` commands.
 
 ### Apache and extensions
 
-`mp stack list`, `mp stack install apache`, `mp stack install|remove memcached|jpegoptim|git|composer|sphinx`, `mp stack memcached --memory-mb --max-conn`, `mp stack upgrade [nginx|php|apache|db]`, `mp stack auto-upgrade [--on|--off] [--hour 4]`
+`mp stack list`, `mp stack install apache`, `mp stack install|remove memcached|jpegoptim|git|composer|sphinx`, `mp stack memcached --memory-mb --max-conn --allow --deny`, `mp stack sphinx --allow --deny`, `mp stack upgrade [nginx|php|apache|db]`, `mp stack auto-upgrade [--on|--off] [--hour 4]`
 
 - Apache 2.4 on Debian/Ubuntu: every account with sites in apache mode gets an instance of its own, `monopanel-apache@<login>.service`; the root parent listens on `127.<100+uid>>16>.<(uid>>8)&255>.<uid&255>:81` (a privileged port on an address of that account alone), and the children run as the account and read only what it reads. The configuration is `/etc/apache2/monopanel/accounts/<login>/` (`httpd.conf`, `backend.conf`, `sites/<domain>.conf`, `sites/<domain>.d/*.conf`); mpm_event and a short module list without cgi, include, lua, ext_filter, status and info; `.htaccess` may do anything (`AllowOverride All`) except in shared folders with `--no-php`, where no `.htaccess` is read and no PHP runs. Only nginx talks to an account's Apache: every request nginx sends carries the account's secret (the `X-MonoPanel-Backend` header), and a local process connecting to the Apache's address directly gets 403, so a site's `--allow` list, rate limit and client address cannot be bypassed past nginx; PHP never sees the secret. What nginx answers 404 for (dotfiles such as `.env` and `.git/`, `composer.json`, `.user.ini`) the account's Apache refuses even with the secret. The panel stops and disables the distribution's `apache2.service` and takes `www-data` out of `monopanel-web`. A site's custom directives (`sites/<domain>.d/`) live as long as the site does: a mode change or a suspension leaves them alone.
 - The stack packages the panel installed — nginx from nginx.org, the PHP branches from Sury or Remi, Apache from the distribution, Percona or MySQL — are upgraded from their repositories by `mp stack upgrade` or the Upgrade button on the Extensions page, and only the installed packages of the panel's set. The running version checks the configuration of nginx, PHP and the database server before the upgrade (`nginx -t`, `php-fpm -t`, `mysqld --validate-config`): their packages restart those services themselves, and a component that fails is not upgraded. After the upgrade the new version checks the configuration, each account's Apache included (`apache2 -t`), and then the services reload or restart. On Debian and Ubuntu the PHP packages do not restart a running php-fpm during the panel's runs of apt — every upgrade of a branch restarted it twice before, cutting the requests —, and the panel reloads every branch whose packages changed, an extension's upgrade alone included; a php-fpm its package restarted during the upgrade (Remi's on EL) is not restarted a second time, and the others reload: the master takes up the new binary once the requests that run have finished. While the move of the sites onto their accounts' Apaches after an upgrade from 0.8.19 has not finished, the shared `apache2.service` that still serves the sites not moved is checked with `apache2ctl -t` before the upgrade — Apache is not upgraded when that fails — and restarted after it (gracefully when its binary is unchanged). A service that fails the check after the upgrade is not reloaded and runs on as it was — unless its own package's restart during the upgrade has already taken it down: then it stays down, and the job says so. Nothing is rolled back. The panel upgrades nginx, PHP and Apache by itself as well, every day at 04:00 server time (`mp stack auto-upgrade`, Settings); the database server only by name (`mp stack upgrade db`), as its restart is downtime for the sites. `mp doctor` names the components with an update waiting and the services that still run a binary an upgrade replaced. The stack upgrade and the panel's self-update never run at the same time; the panel runs the installs and upgrades of packages (apt, dnf) as a systemd unit of their own (`monopanel-pkg-<run>.service`), so an agent restart does not break them off in the middle of a transaction.
-- The "Extensions" page in the web UI: memcached (127.0.0.1 only, memory and connections adjustable, restarted on change), jpegoptim, git, composer (from getcomposer.org with the published checksum, running on the newest PHP branch the panel installed, for the accounts and not for root; installing again updates it).
+- The "Extensions" page in the web UI: memcached (127.0.0.1 only and for the accounts on its list only, memory and connections adjustable, restarted on change), jpegoptim, git, composer (from getcomposer.org with the published checksum, running on the newest PHP branch the panel installed, for the accounts and not for root; installing again updates it).
 - Sphinx for 1C-Bitrix: the distribution's Sphinx 2.2 on Debian/Ubuntu, the sphinxsearch.com build of Sphinx 3 on EL; the `bitrix` index as Bitrix's own settings page documents it, a stale index on disk is recreated, SphinxQL on 127.0.0.1:9306.
+- memcached and Sphinx are one each for the server and have no passwords, so only the accounts on a service's list connect to it: the server refuses the others by uid (0.9.18). On a server that updates every account it has is on the list; an administrator adds the ones made later. More: [docs/en/03-web-stack.md](docs/en/03-web-stack.md#6-isolation-and-limits).
 
 ### Firewall and real IP
 
@@ -852,6 +853,13 @@ the newer one: then the package's script says what breaks and what to do. After
 keeps the accounts' Apache template and the php-fpm socket directory's line all the same,
 but names only what stops — the steps below are needed then too.
 
+Going back to 0.9.17 or earlier with memcached or Sphinx installed, or with port 25 of
+other hosts left to the mail server alone (`mp mail settings --block-direct-smtp`): the
+older version does not know the lists of accounts, so the package's script takes the table
+`monopanel_guard` away, and everybody connects again. The next update brings it back with
+the lists as they were; add the accounts made before it yourself: `mp stack memcached
+--allow <login>`.
+
 Going back to 0.9.16 or earlier with a sending limit set (`mp mail settings
 --send-limit`): the older version does not know this field of the mail policy file, and
 the accounts' mail waits (answered 451) until it writes the file its own way — `mp mail
@@ -1014,7 +1022,8 @@ Database credentials come from `bitrix/.settings.php` (or `dbconn.php`) and the
 MySQL account is recreated with the same password; `/home/bitrix` paths are
 rewritten in `dbconn.php`, `.settings*.php`, cron commands and the symlinks of link
 sites. The Bitrix cache, the push server, memcached and msmtp of the environment do
-not travel (`mp stack install memcached` if needed). Works from bitrix-env 7 on
+not travel (`mp stack install memcached` if needed, and on a server with several
+accounts `mp stack memcached --allow <login>` as well). Works from bitrix-env 7 on
 CentOS 7 too: the MySQL 5.7 dump is adjusted for MySQL 8 on the way.
 
 **From FASTPANEL 2.** The same root ssh. Without `--scope` the dry run lists the

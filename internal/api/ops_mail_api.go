@@ -235,6 +235,9 @@ func (s *Server) registerMail() {
 			if b.SendLimit != nil {
 				cur.SendLimit = *b.SendLimit
 			}
+			if b.BlockDirectSMTP != nil {
+				cur.BlockDirectSMTP = *b.BlockDirectSMTP
+			}
 			if b.POP3 != nil {
 				cur.POP3 = *b.POP3
 			}
@@ -253,6 +256,11 @@ func (s *Server) registerMail() {
 		})
 		if err != nil {
 			return nil, err
+		}
+		if c.Installed && b.BlockDirectSMTP != nil {
+			if _, err := s.applyLocalGuard(context.WithoutCancel(ctx), true); err != nil {
+				return nil, huma.Error502BadGateway("the setting is kept, but the table that decides who connects to port 25 of other hosts did not follow it (the panel tries again within the hour): " + err.Error())
+			}
 		}
 		if c.Installed {
 			// Saved: the render and what follows run to their end whatever

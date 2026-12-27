@@ -519,6 +519,10 @@ func (s *Server) provisionUser(ctx context.Context, p userProvisionPayload, logf
 	// sign-in, sessions, tokens and the local socket all want an active
 	// account) and leaves its unix side — shell, password, sites, cron — as
 	// it is, and the shell set here is the one asked for.
+	was, err := s.db.GetUserByID(ctx, p.UserID)
+	if err != nil {
+		return err
+	}
 	if err := s.db.SetUserUnix(ctx, p.UserID, u.UID, u.GID, u.Home); err != nil {
 		return err
 	}
@@ -533,6 +537,7 @@ func (s *Server) provisionUser(ctx context.Context, p userProvisionPayload, logf
 	if err := s.applySiteLogrotate(ctx); err != nil {
 		logf("site log rotation not updated: %v", err)
 	}
+	s.guardFollowsAccount(ctx, p.Login, was.UnixUID == nil, logf)
 	progress(100, "user ready")
 	return nil
 }

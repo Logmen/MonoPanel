@@ -62,6 +62,8 @@ contents:
     dst: /usr/lib/systemd/system/monopanel-mailpolicy-inet.socket
   - src: ./packaging/systemd/monopanel-mailguard.service
     dst: /usr/lib/systemd/system/monopanel-mailguard.service
+  - src: ./packaging/systemd/monopanel-guard.service
+    dst: /usr/lib/systemd/system/monopanel-guard.service
   - src: ./packaging/sysusers.d/monopanel.conf
     dst: /usr/lib/sysusers.d/monopanel.conf
   - src: ./packaging/tmpfiles.d/monopanel.conf

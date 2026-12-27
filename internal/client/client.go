@@ -512,6 +512,20 @@ func (c *Client) SetMemcachedSettings(ctx context.Context, req apitypes.Memcache
 	return &out, c.do(ctx, http.MethodPut, "/stack/memcached", req, &out)
 }
 
+// ServiceAccess tells which accounts connect to a service all of them share
+// (memcached, sphinx).
+func (c *Client) ServiceAccess(ctx context.Context, service string) (*apitypes.ServiceAccess, error) {
+	var out apitypes.ServiceAccess
+	return &out, c.do(ctx, http.MethodGet, "/stack/"+url.PathEscape(service)+"/access", nil, &out)
+}
+
+// ChangeServiceAccess lets accounts connect to a shared service, or stops
+// letting them.
+func (c *Client) ChangeServiceAccess(ctx context.Context, service string, req apitypes.ServiceAccessChange) (*apitypes.ServiceAccess, error) {
+	var out apitypes.ServiceAccess
+	return &out, c.do(ctx, http.MethodPut, "/stack/"+url.PathEscape(service)+"/access", req, &out)
+}
+
 // DBEngineTune re-renders the MySQL configuration and restarts the server.
 func (c *Client) DBEngineTune(ctx context.Context) (*apitypes.DBEngineStatus, error) {
 	var out apitypes.DBEngineStatus

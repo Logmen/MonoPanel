@@ -506,7 +506,7 @@ func (b *bitrixVMSource) bundle(ctx context.Context, _ string, withSecrets bool)
 	out.Notes = append(out.Notes, cronNotes(out.Cron)...)
 	for _, site := range b.sites {
 		if site.cache != "" {
-			out.Notes = append(out.Notes, "site "+site.domain+": the Bitrix cache is "+site.cache+". Check that it works here (memcached: mp stack install memcached; the cluster cache needs the cluster module and its tables) or switch to files in bitrix/.settings.php: with a broken cache the templates recompute everything on every hit and tie up all the php-fpm processes")
+			out.Notes = append(out.Notes, "site "+site.domain+": the Bitrix cache is "+site.cache+". Check that it works here (memcached: mp stack install memcached, then mp stack memcached --allow "+b.login+" where the server has several accounts; the cluster cache needs the cluster module and its tables) or switch to files in bitrix/.settings.php: with a broken cache the templates recompute everything on every hit and tie up all the php-fpm processes")
 		}
 		if n := len(site.hardcoded); n > 0 {
 			list := site.hardcoded
@@ -542,7 +542,7 @@ func (b *bitrixVMSource) bundle(ctx context.Context, _ string, withSecrets bool)
 	}
 	out.Notes = append(out.Notes,
 		"the Bitrix cache (bitrix/cache, managed_cache, stack_cache) is not moved: it will be rebuilt",
-		"the push server and memcached of the BitrixVM environment do not move: set them up here separately (mp stack install memcached)",
+		"the push server and memcached of the BitrixVM environment do not move: set them up here separately (mp stack install memcached; where the server has several accounts, mp stack memcached --allow "+b.login+" lets the site connect)",
 		"BitrixVM's default server answers TLS clients without SNI with its certificate, here they get a refused handshake: if the sites sit behind a reverse proxy that connects by IP, run mp site set "+mainDomain+" --default-tls after the move",
 		"the account has no web-panel password: mp user set "+b.login+" --generate")
 	if withSecrets {

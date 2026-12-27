@@ -49,6 +49,7 @@ func panelUnits() []panelUnit {
 		{mailPolicyUnixName, mailPolicyUnixSocketUnit, false},
 		{mailPolicyInetName, mailPolicyInetSocketUnit, false},
 		{mailGuardUnitName, mailGuardUnit, true},
+		{localGuardUnitName, localGuardUnit, true},
 	}
 	// Templates too: an account's own php-fpm, one for each PHP branch.
 	return append(units, accountFPMUnits()...)
@@ -258,7 +259,8 @@ func unitHistory() map[string][][]string {
 		mailPolicyInetName: {{mailPolicyInetSocketUnit}},
 		// The guard of 0.9.0 to 0.9.17 did not come back with
 		// nftables.service.
-		mailGuardUnitName: {{mailGuardUnit090}, {mailGuardUnit}},
+		mailGuardUnitName:  {{mailGuardUnit090}, {mailGuardUnit}},
+		localGuardUnitName: {{localGuardUnit}},
 	}
 	for _, u := range accountFPMUnits() {
 		history[u.name] = [][]string{{u.text}}

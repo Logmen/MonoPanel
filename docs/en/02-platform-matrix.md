@@ -232,6 +232,7 @@ The `sphinx` extension installs the search server that Bitrix expects in "Settin
 - `charset_table` in both configs is Latin, Russian and the letters of the Kazakh (Ә Ғ Қ Ң Ө Ұ Ү Һ І), Ukrainian (Є Ї Ґ) and Belarusian (Ў) alphabets: without a table Sphinx 3 splits a word on a letter beyond basic Cyrillic ("Қазақстан" → "аза" + "стан"). After a change of the table the index needs a reindex.
 - `mp stack install sphinx` writes the config from the template every time: a change by hand goes (the previous version stays in the agent's configuration history). Changes of your own live in a copy of the template — `/etc/monopanel/templates/sphinx/sphinx3.conf.tmpl` (EL) or `sphinx.conf.tmpl` (Debian/Ubuntu): the panel takes it instead of its own. Make the copy with `mp config templates copy sphinx/sphinx3.conf.tmpl`: it freezes the template at this version, so compare it with the built-in after updates — `mp config templates diff sphinx/sphinx3.conf.tmpl`.
 - sphinxsearch.com serves the archive (40 MB) slowly, up to a minute and a half: the panel's downloads are limited not by an overall timeout but by idle time (a minute without data).
+- Sphinx is one for the server and has no password: `mp stack sphinx --allow|--deny <login>` says which accounts connect ([03 §6](03-web-stack.md#6-isolation-and-limits)).
 
 ## 9. Valkey per account
 

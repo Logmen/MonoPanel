@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"monopanel/internal/termsafe"
 	"monopanel/internal/tui"
@@ -768,7 +769,8 @@ func stackCmd() *cobra.Command {
 		return followJob(cmd, cl, ref.JobID)
 	}}
 	var mem apitypes.MemcachedUpdate
-	memcached := &cobra.Command{Use: "memcached", Short: T("настройки memcached: без флагов показать, с флагами изменить и применить", "memcached settings: show them without flags, change and apply them with flags"), RunE: func(cmd *cobra.Command, _ []string) error {
+	var memAccess apitypes.ServiceAccessChange
+	memcached := &cobra.Command{Use: "memcached", Short: T("настройки memcached и кто к нему подключается: без флагов показать, с флагами изменить и применить", "memcached settings and who connects to it: show them without flags, change and apply them with flags"), Long: sharedServiceHelp("memcached"), RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := newClient()
 		if err != nil {
 			return err
@@ -792,18 +794,52 @@ func stackCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		access, err := sharedServiceAccess(cmd, cl, "memcached", memAccess)
+		if err != nil {
+			return err
+		}
 		if g.json {
-			return printJSON(st)
+			return printJSON(struct {
+				*apitypes.MemcachedSettings
+				Access *apitypes.ServiceAccess `json:"access,omitempty"`
+			}{st, access})
 		}
 		state := T("не установлен", "not installed")
 		if st.Installed {
 			state = T("установлен, 127.0.0.1:11211", "installed, 127.0.0.1:11211")
 		}
 		fmt.Printf(T("memcached: %s\nпамять:    %d MB\nсоединений: %d\n", "memcached:   %s\nmemory:      %d MB\nconnections: %d\n"), state, st.MemoryMB, st.MaxConnections)
+		printServiceAccess(access)
 		return nil
 	}}
 	memcached.Flags().IntVar(&mem.MemoryMB, "memory-mb", 128, T("размер кеша в МБ", "cache size in MB"))
 	memcached.Flags().IntVar(&mem.MaxConnections, "max-conn", 1024, T("одновременных соединений", "concurrent connections"))
-	c.AddCommand(list, install, remove, memcached, stackRealIPCmd(), stackUpgradeCmd(), stackAutoUpgradeCmd())
+	accessFlags(memcached, &memAccess)
+	var sphinxAccess apitypes.ServiceAccessChange
+	sphinx := &cobra.Command{Use: "sphinx", Short: T("кто подключается к Sphinx: без флагов показать, с флагами изменить", "who connects to Sphinx: show it without flags, change it with flags"), Long: sharedServiceHelp("Sphinx"), RunE: func(cmd *cobra.Command, _ []string) error {
+		cl, err := newClient()
+		if err != nil {
+			return err
+		}
+		access, err := sharedServiceAccess(cmd, cl, "sphinx", sphinxAccess)
+		if err != nil {
+			return err
+		}
+		if access == nil {
+			return errors.New(T("эта версия панели не знает, кто подключается к Sphinx", "this version of the panel does not know who connects to Sphinx"))
+		}
+		if g.json {
+			return printJSON(access)
+		}
+		state := T("не установлен", "not installed")
+		if access.Installed {
+			state = fmt.Sprintf(T("установлен, %s", "installed, %s"), access.Address)
+		}
+		fmt.Printf("Sphinx: %s\n", state)
+		printServiceAccess(access)
+		return nil
+	}}
+	accessFlags(sphinx, &sphinxAccess)
+	c.AddCommand(list, install, remove, memcached, sphinx, stackRealIPCmd(), stackUpgradeCmd(), stackAutoUpgradeCmd())
 	return c
 }

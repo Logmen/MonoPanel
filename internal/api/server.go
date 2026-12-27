@@ -214,6 +214,9 @@ type Server struct {
 	// left and shut SSH. A leaf: nothing else is taken under it. A load
 	// takes seconds (packages, the agent's nft -c and nft -f).
 	firewallMu sync.Mutex
+	// guardMu lets one change of who connects to the shared services reach
+	// the agent at a time (applyLocalGuard).
+	guardMu sync.Mutex
 	// mailSizes keeps the measurings of the Maildirs for the lists of
 	// mailboxes (refreshMailboxSizes).
 	mailSizes mailboxSizes
@@ -577,6 +580,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 		s.registerSSLCA()
 		s.registerTLSPolicy()
 		s.registerTools()
+		s.registerServiceAccess()
 		s.registerUserDelete()
 		s.registerSiteNginx()
 		s.registerPresets()

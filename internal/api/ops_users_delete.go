@@ -357,6 +357,11 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 		s.db.Audit(context.WithoutCancel(ctx), store.AuditEntry{Actor: "system", Action: "token.revoke", Target: t.Name, Details: map[string]any{"id": t.ID, "scopes": t.Scopes, "reason": "the account " + u.Login + " was deleted"}})
 	}
 	s.retireBackupScopes(context.WithoutCancel(ctx), "the account was deleted", jc.Logf, "user:"+u.Login)
+	// The lists of the shared services lost it with its row: the table that
+	// holds the server to them lets its uid through no longer.
+	if _, err := s.applyLocalGuard(context.WithoutCancel(ctx), false); err != nil {
+		jc.Logf("warning: the table that decides which accounts connect to the shared services still names %s's uid; the panel loads it again within the hour: %v", u.Login, err)
+	}
 	// Its Apache's backend secret, should retiring it have kept the secret
 	// (retireApacheInstance): a later account must not find it by its id.
 	if err := s.db.DeleteSetting(context.WithoutCancel(ctx), apacheBackendSetting(u)); err != nil {

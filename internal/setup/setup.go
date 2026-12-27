@@ -29,6 +29,7 @@ import (
 	"monopanel/internal/client"
 	"monopanel/internal/config"
 	"monopanel/internal/i18n"
+	"monopanel/internal/localguard"
 	"monopanel/internal/mailpolicy"
 	"monopanel/internal/osprofile"
 	"monopanel/internal/phpmyadmin"
@@ -350,6 +351,40 @@ PrivateTmp=yes
 WantedBy=multi-user.target
 `
 
+const localGuardUnit = `[Unit]
+Description=MonoPanel local guard (which accounts connect to memcached, Sphinx and other hosts' port 25)
+# memcached and Sphinx are one instance each on a loopback port, and ask
+# nobody who they are: every local process could read and change what the
+# sites of all accounts keep there. An nftables table of its own resets the
+# connections of the accounts that are not on a service's list and, where
+# the mail settings say so, those of anyone but root and postfix to port 25
+# of other hosts, from before the network and the accounts' processes start.
+# The panel enables and starts it when there is something to guard.
+# nftables.service empties every table when it starts, stops, restarts or
+# reloads: the guard comes after it, and goes and comes with it.
+DefaultDependencies=no
+After=local-fs.target nftables.service
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
+Before=network-pre.target memcached.service sphinxsearch.service monopanel-sphinx.service cron.service crond.service shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=%s local-guard
+# The table replaces itself in one transaction: a reload leaves no moment
+# without it, as a stop and a start would.
+ExecReload=%s local-guard
+ExecStop=%s local-guard --remove
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+`
+
 // The panel's units (panelUnits).
 const (
 	agentService       = "monopanel-agent.service"
@@ -360,6 +395,7 @@ const (
 	mailPolicyUnixName = mailpolicy.SocketUnitUnix
 	mailPolicyInetName = mailpolicy.SocketUnitInet
 	mailGuardUnitName  = mailpolicy.GuardUnit
+	localGuardUnitName = localguard.Unit
 )
 
 // resetPassword gives an account a new password and ends its sessions, as an

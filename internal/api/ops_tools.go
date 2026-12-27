@@ -22,6 +22,7 @@ import (
 	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/jobs"
+	"monopanel/internal/localguard"
 	"monopanel/internal/osprofile"
 	"monopanel/internal/render"
 	"monopanel/internal/store"
@@ -210,10 +211,16 @@ func everyAccount(string) bool { return true }
 // real-time index and a local SphinxQL listener, the service.
 func (s *Server) installSphinx(ctx context.Context, jc *jobs.Context) error {
 	sx := osprofile.Sphinx(s.profile)
+	// Before the package, whose daemon starts with it: who connects.
+	undo, err := s.guardSharedService(ctx, jc, localguard.Sphinx)
+	if err != nil {
+		return err
+	}
 	version := ""
 	if sx.Engine == "sphinx3" {
 		v, err := s.installSphinx3Binaries(ctx, jc, sx)
 		if err != nil {
+			undo()
 			return err
 		}
 		version = v
@@ -221,6 +228,7 @@ func (s *Server) installSphinx(ctx context.Context, jc *jobs.Context) error {
 		jc.Progress(15, "installing "+sx.Engine)
 		res, err := s.agent.Pkg(ctx, "install", sx.Packages...)
 		if err != nil {
+			undo()
 			return err
 		}
 		logTail(jc, res.Output, 2)
@@ -298,6 +306,7 @@ func (s *Server) installSphinx(ctx context.Context, jc *jobs.Context) error {
 		jc.Logf("SphinxQL answers on 127.0.0.1:9306, index %s is served with every column Bitrix expects", model.Index)
 	}
 	jc.Logf("sphinx %s: SphinxQL on 127.0.0.1:9306, index bitrix; in Bitrix: Settings → Search → Sphinx, connection 127.0.0.1:9306", version)
+	s.logSharedAccess(ctx, jc, localguard.Sphinx)
 	jc.Progress(100, "sphinx ready")
 	return nil
 }
@@ -477,9 +486,15 @@ func (s *Server) writeMemcachedConfig(ctx context.Context, st apitypes.Memcached
 
 func (s *Server) installMemcached(ctx context.Context, jc *jobs.Context) error {
 	mc := osprofile.Memcached(s.profile)
+	// Before the package, whose daemon starts with it: who connects.
+	undo, err := s.guardSharedService(ctx, jc, localguard.Memcached)
+	if err != nil {
+		return err
+	}
 	jc.Progress(10, "installing memcached")
 	res, err := s.agent.Pkg(ctx, "install", mc.Package)
 	if err != nil {
+		undo()
 		return err
 	}
 	logTail(jc, res.Output, 2)
@@ -499,6 +514,7 @@ func (s *Server) installMemcached(ctx context.Context, jc *jobs.Context) error {
 		return fmt.Errorf("memcached is %s after install", status.Status.ActiveState)
 	}
 	jc.Logf("memcached %s: 127.0.0.1:11211, %d MB, %d connections; PHP sites need the memcached extension of their branch (mp php ext enable)", res.Installed[mc.Package], st.MemoryMB, st.MaxConnections)
+	s.logSharedAccess(ctx, jc, localguard.Memcached)
 	jc.Progress(100, "memcached ready")
 	return nil
 }
@@ -680,6 +696,9 @@ func (s *Server) jobStackRemove(ctx context.Context, jc *jobs.Context) error {
 		}
 	default:
 		return fmt.Errorf("%s cannot be removed from the panel", p.Component)
+	}
+	if _, shared := sharedServiceTitle[p.Component]; shared {
+		s.endAccess(ctx, p.Component, jc.Logf)
 	}
 	jc.Logf("%s removed", p.Component)
 	jc.Progress(100, "removed")

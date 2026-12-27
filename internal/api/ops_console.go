@@ -48,7 +48,7 @@ var consoleBinary = func() string {
 // server (mp demo; the demo's own guard looks only at the first argument),
 // and app-exec and sandbox-exec, which exec any program (as the panel's
 // service account, from the console).
-var consoleForbidden = map[string]bool{"api": true, "agent": true, "helper": true, "fsop": true, "setup": true, "update-run": true, "demo": true, "app-exec": true, "sandbox-exec": true, "mail-policy": true, "mail-guard": true}
+var consoleForbidden = map[string]bool{"api": true, "agent": true, "helper": true, "fsop": true, "setup": true, "update-run": true, "demo": true, "app-exec": true, "sandbox-exec": true, "mail-policy": true, "mail-guard": true, "local-guard": true}
 
 // consoleRootOnly are the commands for root on the server alone. mp update
 // trust sets the key every release is checked with before the agent installs

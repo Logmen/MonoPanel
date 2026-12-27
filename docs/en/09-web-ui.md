@@ -158,6 +158,13 @@ red: those sites answer 502. The PHP branches are listed here too, with the stat
 their php-fpm, and are managed on the PHP page. The memory and the number of connections
 for memcached are set here as well.
 
+memcached and Sphinx are one each for the server and have no passwords, so below the list of
+components each installed one has a card, "who connects" (0.9.18): the accounts that may, and
+a list of the others with a "Let it connect" button. The accounts on the list read and change
+everything in the service, as the confirmation reminds. An account taken off loses its open
+connections at once. When the table that refuses the others is not loaded, the card says so
+in red and shows the command ([03 §6](03-web-stack.md#6-isolation-and-limits)).
+
 When a component's repository has a newer version than the installed one, the version
 carries a "→ new version" tag (the tooltip says where from) and the row an Upgrade
 button. When updates of nginx, PHP or Apache wait, a banner above the list offers

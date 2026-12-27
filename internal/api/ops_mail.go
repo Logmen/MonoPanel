@@ -82,12 +82,15 @@ type mailConfig struct {
 	RBL       []string `json:"rbl,omitempty"`
 	// SendLimit is how many recipients an account's mail may have within an
 	// hour (the mail policy's HourlyRecipients); 0, the default, is no limit.
-	SendLimit      int    `json:"send_limit,omitempty"`
-	VmailUID       int    `json:"vmail_uid,omitempty"`
-	VmailGID       int    `json:"vmail_gid,omitempty"`
-	Webmail        string `json:"webmail,omitempty"`
-	WebmailPort    int    `json:"webmail_port,omitempty"`
-	WebmailVersion string `json:"webmail_version,omitempty"`
+	SendLimit int `json:"send_limit,omitempty"`
+	// BlockDirectSMTP leaves port 25 of other hosts to root and postfix
+	// (applyLocalGuard).
+	BlockDirectSMTP bool   `json:"block_direct_smtp,omitempty"`
+	VmailUID        int    `json:"vmail_uid,omitempty"`
+	VmailGID        int    `json:"vmail_gid,omitempty"`
+	Webmail         string `json:"webmail,omitempty"`
+	WebmailPort     int    `json:"webmail_port,omitempty"`
+	WebmailVersion  string `json:"webmail_version,omitempty"`
 	// WebmailServer is the server the webmail's config.inc.php names, as
 	// the webmail job wrote it: the mail server's name (its certificate
 	// checked) or localhost (webmailFollowsCertificate).

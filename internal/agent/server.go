@@ -62,8 +62,11 @@ type Server struct {
 	// poolDirs are the directories with php-fpm's pools: phpPoolDirs but in
 	// tests.
 	poolDirs func() []string
-	// mainCFPath and procRootPath are postfix's main.cf and where
-	// proc/net is, for the mail policy's probe: the host's but in tests.
+	// localGuardMu orders the changes of the guard's state and table.
+	localGuardMu sync.Mutex
+	// mainCFPath and procRootPath are postfix's main.cf and where proc/net
+	// is, for the mail policy's probe, and etc/passwd, for the guard of the
+	// shared services: the host's but in tests.
 	mainCFPath, procRootPath string
 	// sshdUnits tells what systemd runs and holds for sshd: systemdSSHD but
 	// in tests.
@@ -171,6 +174,8 @@ func (s *Server) Handler() http.Handler {
 	r.Post("/v1/shares/records", handle(s.listShareRecords))
 	r.Post("/v1/mailpolicy/probe", handle(s.mailPolicyProbe))
 	r.Post("/v1/ssh/ports", handle(s.sshPorts))
+	r.Post("/v1/guard/apply", handle(s.localGuardApply))
+	r.Post("/v1/guard/status", handle(s.localGuardStatus))
 	r.Post("/v1/phpmyadmin", handle(s.phpMyAdmin))
 	// Потоки идут мимо handle(): у них тело — это данные, а не JSON.
 	r.Post("/v1/stream/out", s.streamOut)

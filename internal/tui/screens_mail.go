@@ -29,6 +29,9 @@ func mailStatusLines(st *apitypes.MailStatus) []string {
 	if st.SendLimit > 0 {
 		out = append(out, fmt.Sprintf(T("Отправка: до %d получателей в час на аккаунт", "Sending: up to %d recipients an hour per account"), st.SendLimit))
 	}
+	if st.BlockDirectSMTP {
+		out = append(out, T("К порту 25 других серверов подключаются только root и postfix", "Only root and postfix connect to port 25 of other hosts"))
+	}
 	if st.Listen == "local" {
 		out = append(out, T("Слушает только localhost: сайты шлют через sendmail и 127.0.0.1:25, порты почты в файрволе закрыты", "Listens on localhost only: the sites send through sendmail and 127.0.0.1:25, the mail ports are closed in the firewall"))
 	}
@@ -78,14 +81,14 @@ func openMail(m *model, a *area) screen {
 			return nil, err
 		}
 		vals := map[string]string{"installed": tf(st.Installed), "hostname": st.Hostname, "max-size": strconv.Itoa(st.MaxSizeMB), "send-limit": strconv.Itoa(st.SendLimit), "pop3": tf(st.POP3), "dkim": tf(st.DKIM),
-			"port25": tf(st.Port25), "rbl": joinList(st.RBL), "webmail-port": strconv.Itoa(st.WebmailPort), "webmail": st.Webmail, "listen": st.Listen}
+			"port25": tf(st.Port25), "block-direct-smtp": tf(st.BlockDirectSMTP), "rbl": joinList(st.RBL), "webmail-port": strconv.Itoa(st.WebmailPort), "webmail": st.Webmail, "listen": st.Listen}
 		return &result{info: mailStatusLines(st), vals: vals}, nil
 	}
 	h.entries = []entry{
 		{label: T("Домены", "Domains"), key: "d", open: mailDomainsScreen},
 		{label: T("Ящики", "Mailboxes"), key: "b", open: func(m *model) screen { return mailboxesScreen(m, "") }},
 		{label: T("Алиасы", "Aliases"), key: "a", open: func(m *model) screen { return aliasesScreen(m, "") }},
-		{act: &act{path: "mail settings", prefill: same("hostname", "max-size", "send-limit", "pop3", "dkim", "port25", "rbl", "webmail-port", "listen"), change: true}, key: "s"},
+		{act: &act{path: "mail settings", prefill: same("hostname", "max-size", "send-limit", "pop3", "dkim", "port25", "block-direct-smtp", "rbl", "webmail-port", "listen"), change: true}, key: "s"},
 		{act: &act{path: "mail apply", quick: true}, key: "p"},
 		{act: &act{path: "mail webmail"}, key: "w"},
 		{act: &act{path: "mail install"}, key: "i"},

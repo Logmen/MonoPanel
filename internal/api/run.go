@@ -415,6 +415,8 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// its unit, its file, main.cf with it before opendkim (mail.apply).
 	step(s.moveMailPolicy)
 	step(s.keepMailGuard)
+	// Which accounts connect to memcached, Sphinx and other hosts' port 25.
+	step(s.keepLocalGuard)
 	// Once on EL: smtpd reads the mail server's self-signed certificate.
 	step(s.refreshSELinuxMailTLS)
 	// /etc/aliases, which Debian's and Ubuntu's postfix did not make for
@@ -473,6 +475,7 @@ func (s *Server) retryMoves(ctx context.Context) {
 	s.refreshApacheInstances(ctx)
 	s.moveMailPolicy(ctx)
 	s.keepMailGuard(ctx)
+	s.keepLocalGuard(ctx)
 	// A write of the mail policy that failed is done again.
 	s.refreshMailPolicy(ctx)
 	// So is a render for the host name's place in mydestination.

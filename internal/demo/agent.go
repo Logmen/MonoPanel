@@ -32,6 +32,7 @@ import (
 	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/buildinfo"
 	"monopanel/internal/config"
+	"monopanel/internal/localguard"
 	"monopanel/internal/mailpolicy"
 	"monopanel/internal/osprofile"
 	"monopanel/internal/sysinfo"
@@ -194,11 +195,31 @@ func (a *Agent) Handler() http.Handler {
 	r.Post("/v1/shares/unbind", handle(a.shareUnbind))
 	r.Post("/v1/shares/status", handle(a.shareStatus))
 	r.Post("/v1/shares/records", handle(a.shareRecords))
-	// The demo's mail policy answers as the real one would: the unit runs
-	// as far as the pretend systemd is concerned.
 	r.Post("/v1/ssh/ports", handle(func(context.Context, *struct{}) (*agent.SSHPortsResponse, error) {
 		return &agent.SSHPortsResponse{Ports: []int{22}}, nil
 	}))
+	// Nobody but the visitor is on the demo's server: the guard of the
+	// services the accounts share loads and refuses nobody.
+	var guard agent.LocalGuardStatus
+	var guardMu sync.Mutex
+	r.Post("/v1/guard/apply", handle(func(_ context.Context, req *agent.LocalGuardRequest) (*agent.LocalGuardStatus, error) {
+		guardMu.Lock()
+		defer guardMu.Unlock()
+		guard = agent.LocalGuardStatus{}
+		if len(req.Services) > 0 || req.SMTP {
+			guard = agent.LocalGuardStatus{Services: req.Services, SMTP: req.SMTP, Table: localguard.TableLoaded, Enabled: true}
+		}
+		st := guard
+		return &st, nil
+	}))
+	r.Post("/v1/guard/status", handle(func(context.Context, *struct{}) (*agent.LocalGuardStatus, error) {
+		guardMu.Lock()
+		defer guardMu.Unlock()
+		st := guard
+		return &st, nil
+	}))
+	// The demo's mail policy answers as the real one would: the unit runs
+	// as far as the pretend systemd is concerned.
 	r.Post("/v1/mailpolicy/probe", handle(func(context.Context, *struct{}) (*agent.MailPolicyProbeResponse, error) {
 		return &agent.MailPolicyProbeResponse{OK: true, Listener: mailpolicy.SocketPath, Configured: true}, nil
 	}))

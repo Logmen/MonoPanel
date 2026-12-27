@@ -242,6 +242,7 @@ func TestUnitsAreThePackages(t *testing.T) {
 		mailPolicyUnixName:          mailPolicyUnixSocketUnit,
 		mailPolicyInetName:          mailPolicyInetSocketUnit,
 		mailGuardUnitName:           unitText(mailGuardUnit, "/usr/bin/monopanel"),
+		localGuardUnitName:          unitText(localGuardUnit, "/usr/bin/monopanel"),
 	}
 	fpm := accountFPMUnits()
 	for _, u := range fpm {
@@ -266,7 +267,7 @@ func TestUnitsAreThePackages(t *testing.T) {
 	if !strings.Contains(string(nfpm), "src: ./packaging/systemd/monopanel-apache@.service\n    dst: /usr/lib/systemd/system/monopanel-apache@.service\n") {
 		t.Error("the package does not ship monopanel-apache@.service")
 	}
-	shipped := []string{mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName}
+	shipped := []string{mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName, localGuardUnitName}
 	for _, u := range fpm {
 		shipped = append(shipped, u.name)
 	}
@@ -300,6 +301,10 @@ func TestUnitsAreThePackages(t *testing.T) {
 		// EL's guard loads its table before the network and the accounts'
 		// processes, and before opendkim and postfix (review r1 F1).
 		mailGuardUnit: {"\nType=oneshot\n", "\nRemainAfterExit=yes\n", "\nExecStart=%s mail-guard\n", "\nExecReload=%s mail-guard\n", "\nExecStop=%s mail-guard --remove\n", "\nDefaultDependencies=no\n", "\nBefore=network-pre.target opendkim.service postfix.service monopanel-mailpolicy-inet.socket shutdown.target\n",
+			"\nAfter=local-fs.target nftables.service\n", "\nPartOf=nftables.service\n", "\nReloadPropagatedFrom=nftables.service\n"},
+		// So does the guard of the services the accounts share, and cron,
+		// which waits for no network, starts after it.
+		localGuardUnit: {"\nType=oneshot\n", "\nRemainAfterExit=yes\n", "\nExecStart=%s local-guard\n", "\nExecReload=%s local-guard\n", "\nExecStop=%s local-guard --remove\n", "\nDefaultDependencies=no\n", "\nBefore=network-pre.target memcached.service sphinxsearch.service monopanel-sphinx.service cron.service crond.service shutdown.target\n",
 			"\nAfter=local-fs.target nftables.service\n", "\nPartOf=nftables.service\n", "\nReloadPropagatedFrom=nftables.service\n"},
 	} {
 		for _, line := range lines {
@@ -364,7 +369,7 @@ func TestInstallUnitsWritesTheSocket(t *testing.T) {
 	}
 
 	res := install(false)
-	if res.SocketErr != nil || !slices.Equal(res.Wrote, append([]string{agentService, apiSocket, apacheUnitName, mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName}, fpmTemplates()...)) || !res.Moved || reloads != 2 {
+	if res.SocketErr != nil || !slices.Equal(res.Wrote, append([]string{agentService, apiSocket, apacheUnitName, mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName, localGuardUnitName}, fpmTemplates()...)) || !res.Moved || reloads != 2 {
 		t.Fatalf("first: %+v, %d reloads", res, reloads)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, agentService)); string(b) != unitText(agentUnit, "/usr/bin/monopanel") {
@@ -386,7 +391,7 @@ func TestInstallUnitsWritesTheSocket(t *testing.T) {
 	if res := install(false); res.SocketErr != nil || len(res.Wrote) != 0 || res.Moved || reloads != 2 {
 		t.Fatalf("again: %+v, %d reloads", res, reloads)
 	}
-	if res := install(true); res.SocketErr != nil || !slices.Equal(res.Wrote, append([]string{agentService, apiSocket, apiService, apacheUnitName, mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName}, fpmTemplates()...)) {
+	if res := install(true); res.SocketErr != nil || !slices.Equal(res.Wrote, append([]string{agentService, apiSocket, apiService, apacheUnitName, mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName, localGuardUnitName}, fpmTemplates()...)) {
 		t.Fatalf("--install-units: %+v", res)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, apiService)); string(b) != fmt.Sprintf(apiUnit, "/usr/bin/monopanel") {
@@ -493,7 +498,7 @@ func TestInstallUnitsOnAPackageInstall(t *testing.T) {
 	}
 
 	res, err = installUnits(ctx, dir, packaged, cfg, "/opt/monopanel/bin/monopanel", false, reload)
-	if err != nil || !slices.Equal(res.Wrote, []string{agentService, apiService, mailPolicyUnitName, mailGuardUnitName}) || len(res.Removed)+len(res.Shadowing) != 0 {
+	if err != nil || !slices.Equal(res.Wrote, []string{agentService, apiService, mailPolicyUnitName, mailGuardUnitName, localGuardUnitName}) || len(res.Removed)+len(res.Shadowing) != 0 {
 		t.Fatalf("--binary of its own: %+v %v", res, err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, apiService)); string(b) != fmt.Sprintf(apiUnit, "/opt/monopanel/bin/monopanel") {
@@ -501,7 +506,7 @@ func TestInstallUnitsOnAPackageInstall(t *testing.T) {
 	}
 	// Back on the package's binary, that unit runs another binary: it stays,
 	// and so does the warning that it overrides the package's.
-	if res, err := installUnits(ctx, dir, packaged, cfg, bin, false, reload); err != nil || len(res.Removed) != 0 || !slices.Equal(res.Shadowing, []string{filepath.Join(dir, agentService), filepath.Join(dir, apiService), filepath.Join(dir, mailPolicyUnitName), filepath.Join(dir, mailGuardUnitName)}) {
+	if res, err := installUnits(ctx, dir, packaged, cfg, bin, false, reload); err != nil || len(res.Removed) != 0 || !slices.Equal(res.Shadowing, []string{filepath.Join(dir, agentService), filepath.Join(dir, apiService), filepath.Join(dir, mailPolicyUnitName), filepath.Join(dir, mailGuardUnitName), filepath.Join(dir, localGuardUnitName)}) {
 		t.Fatalf("units of another binary: %+v %v", res, err)
 	}
 }
@@ -647,6 +652,8 @@ func TestUnitHistoryKeepsEveryRelease(t *testing.T) {
 		mailGuardUnit090:         "31fe4555b30a7c8fce0d69e8cd9eb6dc0224949dd9dca56d8f51625e0a95b583",
 		// EL's guard since it goes with nftables.service.
 		mailGuardUnit: "456d0f637f4b1b5318a2b3335c0ea2c7ad421bd13e88e5c173c8ecf85431b93f",
+		// 0.9.18's guard of memcached, Sphinx and port 25.
+		localGuardUnit: "38d3ae84ef1d78cfaa71be5fec9771bbab0de3d861e2dc623cdb28ee9b800d53",
 		// The accounts' own php-fpm, one template a PHP branch.
 		accountFPMUnitText: "66dbebdd5e5deba09bd56f2be862da062550c6c7ee7a63f330caadce270b2d86",
 	} {

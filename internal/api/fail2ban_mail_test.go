@@ -136,12 +136,13 @@ func TestTheStartGivesFail2banNft(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, pkg := f.s.fail2banPackages()
-	f.agent.NotInstalled = map[string]bool{"nftables": true, pkg: true}
+	// Nor is there a service whose guard needs nft (service_access.go).
+	f.hostWithout("nftables", pkg, "memcached", "sphinxsearch")
 	f.s.startupRefresh(f.ctx)
 	if !f.agent.NotInstalled["nftables"] {
 		t.Error("nftables was installed for a fail2ban that is not there")
 	}
-	f.agent.NotInstalled = map[string]bool{"nftables": true}
+	f.hostWithout("nftables", "memcached", "sphinxsearch")
 	f.s.startupRefresh(f.ctx)
 	if f.agent.NotInstalled["nftables"] {
 		t.Error("fail2ban is left without nft")

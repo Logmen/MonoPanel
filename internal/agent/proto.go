@@ -777,6 +777,35 @@ type SSHPortsResponse struct {
 	ConfigError string `json:"config_error,omitempty"`
 }
 
+// LocalGuardRequest is /v1/guard/apply: who may connect to the services the
+// accounts share (internal/localguard). With nothing in it the guard goes.
+type LocalGuardRequest struct {
+	// Services maps memcached and sphinx to the logins of the accounts that
+	// may connect; one that is not named is open to everyone.
+	Services map[string][]string `json:"services,omitempty"`
+	// SMTP leaves port 25 of other hosts to root and postfix.
+	SMTP bool `json:"smtp,omitempty"`
+	// Enable enables a unit an administrator disabled: the call comes of
+	// somebody's request, not of the panel's own look after the guard.
+	Enable bool `json:"enable,omitempty"`
+}
+
+// LocalGuardStatus answers /v1/guard/apply and /v1/guard/status.
+type LocalGuardStatus struct {
+	Services map[string][]string `json:"services,omitempty"`
+	SMTP     bool                `json:"smtp,omitempty"`
+	// Table is loaded, missing or outdated (localguard.TableLoaded…): made
+	// for other accounts than there are now. Empty: nothing is guarded, or
+	// it is not known, for Error's reason.
+	Table string `json:"table,omitempty"`
+	Error string `json:"error,omitempty"`
+	// Enabled: the unit loads the table at boot.
+	Enabled bool `json:"enabled,omitempty"`
+	// Refused counts the packets turned away since the table was loaded, by
+	// service (smtp for port 25).
+	Refused map[string]int64 `json:"refused,omitempty"`
+}
+
 // PhpMyAdminRequest is /v1/phpmyadmin: the panel's phpMyAdmin
 // (internal/phpmyadmin) at its fixed places, which no generic call writes
 // with these owners.
