@@ -55,6 +55,8 @@ func (s *Server) templateChecks() []apitypes.Check {
 		case len(o.Problems) > 0:
 			out = append(out, check("template "+o.Name, "fail", fmt.Sprintf("the override %s does not fit this version: %s — every render of it fails, and what it configures keeps the configuration it had; port it to this version's built-in (mp config templates diff %s) or remove it (mp config templates rm %s)",
 				o.Path, strings.Join(o.Problems, "; "), o.Name, o.Name)))
+		case overrideCatches(o):
+			out = append(out, check("template "+o.Name, "warn", fmt.Sprintf("the override %s %s", o.Path, catchingOverride)))
 		case overrideRefused(o) != "":
 			out = append(out, check("template "+o.Name, "fail", fmt.Sprintf("the override %s %s — what it configures keeps the file it has, and the next change of it fails; remove the line from the override",
 				o.Path, overrideRefused(o))))
@@ -90,28 +92,30 @@ func (s *Server) templateChecks() []apitypes.Check {
 }
 
 // catchingOverride is what an override of a pool's template, a site's or
-// phpMyAdmin's, does that has the line the agent refuses.
-const catchingOverride = "switches catch_workers_output on, and the agent writes no pool that has it: a worker of such a pool can get root through the php-fpm master (CVE-2026-129291)"
+// phpMyAdmin's, does that has the line the panel leaves out
+// (render.PoolOutputOff).
+const catchingOverride = "switches catch_workers_output on; the panel writes the pool with it off, because a worker of such a pool can get root through the php-fpm master (CVE-2026-129291); remove the line from the override"
+
+// overrideCatches reports whether an override of a pool's template switches
+// catch_workers_output on.
+func overrideCatches(o render.Override) bool {
+	if path.Base(o.Name) != "pool.conf.tmpl" {
+		return false
+	}
+	src, err := os.ReadFile(o.Path)
+	return err == nil && len(catchingPools(string(src))) > 0
+}
 
 // overrideRefused is what the agent would not write of an override that
-// fits, "" when nothing is known to be. It looks at the two templates people
-// add a line of their own to and whose lines stand by themselves: a php-fpm
-// pool, for catch_workers_output, and PHP's shared ini, for whatever
-// confcheck refuses there.
+// fits, "" when nothing is known to be. It looks at the template people add a
+// line of their own to and whose lines stand by themselves, PHP's shared ini.
 func overrideRefused(o render.Override) string {
-	pool, ini := path.Base(o.Name) == "pool.conf.tmpl", o.Name == "php/monopanel.ini.tmpl"
-	if !pool && !ini {
+	if o.Name != "php/monopanel.ini.tmpl" {
 		return ""
 	}
 	src, err := os.ReadFile(o.Path)
 	if err != nil {
 		return ""
-	}
-	if pool {
-		if len(catchingPools(string(src))) == 0 {
-			return ""
-		}
-		return catchingOverride
 	}
 	if err := confcheck.Check(overrideIni, []byte(plainLines(string(src)))); err != nil {
 		return "has a line the agent does not write: " + err.Error()

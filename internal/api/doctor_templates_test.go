@@ -142,7 +142,7 @@ func TestDoctorNamesAnOverrideTheAgentRefuses(t *testing.T) {
 			t.Fatalf("%s says nothing of catch_workers_output", name)
 		}
 		p := f.override(name, on)
-		if got := f.doctorCheck("template " + name); !strings.HasPrefix(got, "fail: the override "+p+" switches catch_workers_output on, and the agent writes no pool that has it") || !strings.Contains(got, "CVE-2026-129291") {
+		if got := f.doctorCheck("template " + name); !strings.HasPrefix(got, "warn: the override "+p+" switches catch_workers_output on; the panel writes the pool with it off") || !strings.Contains(got, "CVE-2026-129291") {
 			t.Errorf("%s: %q", name, got)
 		}
 		// As the built-in has it, and as a comment.
