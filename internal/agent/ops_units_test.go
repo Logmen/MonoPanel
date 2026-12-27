@@ -102,6 +102,14 @@ func TestCheckUnitAcceptsThePanelsUnits(t *testing.T) {
 	if err := CheckUnit("monopanel-app-bob-bot.service", []byte(legacy), h); err != nil {
 		t.Errorf("app with Environment= lines: %v", err)
 	}
+	// An overridden template that takes more away from the app, and one that
+	// waits for more than the network.
+	narrow := strings.Replace(plain, "Restart=no", "NoNewPrivileges=yes\nPrivateDevices=true\nProtectKernelTunables=on\nProtectControlGroups=1\nRestrictSUIDSGID=yes\nLockPersonality=yes\nProtectHome=yes\nProtectProc=invisible\n"+
+		"TasksMax=512\nMemoryHigh=75%\nMemoryMax=2G\nMemorySwapMax=0\nCPUQuota=200%\nLimitNOFILE=65536\nLimitNPROC=512:1024\nLimitCORE=0\nOOMScoreAdjust=500\nRestart=no", 1)
+	narrow = strings.Replace(narrow, "Wants=network-online.target", "Wants=network-online.target remote-fs.target  time-sync.target", 1)
+	if err := CheckUnit("monopanel-app-bob-bot.service", []byte(narrow), h); err != nil {
+		t.Errorf("app with limits: %v", err)
+	}
 	// The mount units of the older panels are theirs: read as such for the
 	// takeover, never written again.
 	for name, content := range oldShareUnits() {
@@ -168,6 +176,16 @@ func TestCheckUnitRefuses(t *testing.T) {
 		{"an unknown section", "monopanel-app-alex-web.service", app + "\n[Socket]\nListenStream=80\n"},
 		{"OnFailure", "monopanel-app-alex-web.service", add(app, "Unit", "OnFailure=evil.service")},
 		{"Wants= pulls a root shell in", "monopanel-app-alex-web.service", sub(app, "Wants=network-online.target", "Wants=debug-shell.service")},
+		{"Wants= puts the host to sleep", "monopanel-app-alex-web.service", sub(app, "Wants=network-online.target", "Wants=suspend.target")},
+		{"Wants= switches the host off", "monopanel-app-alex-web.service", sub(app, "Wants=network-online.target", "Wants=network-online.target poweroff.target")},
+		{"Wants= of a name that only begins like a target", "monopanel-app-alex-web.service", sub(app, "Wants=network-online.target", "Wants=network-online.target.evil.target")},
+		{"the firewall putting the host to sleep", "monopanel-firewall.service", sub(firewall, "Wants=network-pre.target", "Wants=network-pre.target hibernate.target")},
+		{"a sandbox switch turned off", "monopanel-app-alex-web.service", add(app, "Service", "RestrictSUIDSGID=no")},
+		{"a memory limit that is none", "monopanel-app-alex-web.service", add(app, "Service", "MemoryMax=lots")},
+		{"last to be killed", "monopanel-app-alex-web.service", add(app, "Service", "OOMScoreAdjust=-1000")},
+		{"a priority", "monopanel-app-alex-web.service", add(app, "Service", "Nice=-20")},
+		{"a real-time priority", "monopanel-app-alex-web.service", add(app, "Service", "LimitRTPRIO=99")},
+		{"a cgroup of its own", "monopanel-app-alex-web.service", add(app, "Service", "Delegate=yes")},
 		{"the firewall pulling a service in", "monopanel-firewall.service", sub(firewall, "Wants=network-pre.target", "Wants=network-pre.target debug-shell.service")},
 		{".include", "monopanel-app-alex-web.service", ".include /var/www/alex/evil.service\n" + app},
 		{"an assignment outside a section", "monopanel-app-alex-web.service", "User=root\n" + app},
