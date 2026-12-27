@@ -30,7 +30,7 @@ import (
 	"golang.org/x/mod/semver"
 )
 
-// Channels. Beta also considers prereleases; stable never does.
+// Channels. Beta also considers prereleases; stable never does (prerelease).
 const (
 	ChannelStable = "stable"
 	ChannelBeta   = "beta"
@@ -316,12 +316,18 @@ type ghRelease struct {
 }
 
 func (g ghRelease) release() *Release {
-	r := &Release{Tag: g.TagName, Version: Version(g.TagName), Name: g.Name, Notes: g.Body, Prerelease: g.Prerelease, PublishedAt: g.PublishedAt}
+	r := &Release{Tag: g.TagName, Version: Version(g.TagName), Name: g.Name, Notes: g.Body, Prerelease: g.Prerelease || prerelease(g.TagName), PublishedAt: g.PublishedAt}
 	for _, a := range g.Assets {
 		r.Assets = append(r.Assets, Asset{Name: a.Name, ID: a.ID, Size: a.Size})
 	}
 	return r
 }
+
+// prerelease tells a prerelease by its version (1.0.0-rc.1). GitHub's own
+// mark is set by hand, or forgotten, and the release's signature does not
+// cover it: a version of this kind is for the beta channel alone, marked or
+// not.
+func prerelease(tag string) bool { return semver.Prerelease(Normalize(tag)) != "" }
 
 // Latest returns the newest release of the channel. Releases are ordered by
 // version, not by publication date, so re-publishing an old tag cannot push a
@@ -333,7 +339,7 @@ func (c *Client) Latest(ctx context.Context, channel string) (*Release, error) {
 	res, err := c.get(ctx, "/repos/"+c.Repo+"/releases?per_page=30", "application/vnd.github+json")
 	if err != nil {
 		if errors.Is(err, ErrRateLimited) && c.Token == "" {
-			return c.latestWithoutAPI(ctx)
+			return c.latestWithoutAPI(ctx, channel)
 		}
 		return nil, err
 	}
@@ -344,10 +350,10 @@ func (c *Client) Latest(ctx context.Context, channel string) (*Release, error) {
 	}
 	var best *Release
 	for _, g := range list {
-		if g.Draft || (g.Prerelease && channel != ChannelBeta) {
+		r := g.release()
+		if g.Draft || (r.Prerelease && channel != ChannelBeta) {
 			continue
 		}
-		r := g.release()
 		if !semver.IsValid(Normalize(r.Version)) {
 			continue
 		}
@@ -391,7 +397,7 @@ func (c *Client) ByTag(ctx context.Context, tag string) (*Release, error) {
 // site redirects /releases/latest to the tag page. That is GitHub's own
 // notion of latest (the most recent non-prerelease), good enough while the
 // API's anonymous quota is gone; whoever installs still compares versions.
-func (c *Client) latestWithoutAPI(ctx context.Context) (*Release, error) {
+func (c *Client) latestWithoutAPI(ctx context.Context, channel string) (*Release, error) {
 	loc, err := c.redirect(ctx, c.site()+"/"+c.Repo+"/releases/latest")
 	if err != nil {
 		return nil, err
@@ -400,6 +406,9 @@ func (c *Client) latestWithoutAPI(ctx context.Context) (*Release, error) {
 	tag := loc[strings.LastIndex(loc, "/")+1:]
 	if !strings.HasPrefix(tag, "v") || !semver.IsValid(Normalize(Version(tag))) {
 		return nil, ErrNoRelease
+	}
+	if prerelease(tag) && channel != ChannelBeta {
+		return nil, fmt.Errorf("%w, and the release found without it, %s, is a prerelease, which the stable channel does not take", ErrRateLimited, tag)
 	}
 	return c.releaseWithoutAPI(ctx, tag)
 }
@@ -416,7 +425,7 @@ func (c *Client) releaseWithoutAPI(ctx context.Context, tag string) (*Release, e
 		return nil, err
 	}
 	version := Version(tag)
-	r := &Release{Tag: tag, Version: version, Name: "MonoPanel " + version}
+	r := &Release{Tag: tag, Version: version, Name: "MonoPanel " + version, Prerelease: prerelease(tag)}
 	names := []string{SumsFile, SigFile}
 	for _, kind := range []string{"deb", "rpm", "bin"} {
 		for _, arch := range []string{"amd64", "arm64"} {

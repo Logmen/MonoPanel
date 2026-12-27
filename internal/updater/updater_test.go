@@ -199,7 +199,9 @@ func newFakeReleases(t *testing.T, releases ...map[string]any) *fakeReleases {
 
 func TestClientPicksTheHighestVersion(t *testing.T) {
 	f := newFakeReleases(t,
-		map[string]any{"tag_name": "v0.7.0", "prerelease": true},
+		map[string]any{"tag_name": "v0.7.0-rc.2"}, // published without the mark
+		map[string]any{"tag_name": "v0.7.0-rc.1", "prerelease": true},
+		map[string]any{"tag_name": "v0.6.5", "prerelease": true},
 		map[string]any{"tag_name": "v0.6.0", "assets": []map[string]any{{"name": "monopanel_0.6.0_amd64.deb", "id": 11, "size": 3}}},
 		map[string]any{"tag_name": "v0.6.1", "draft": true},
 		map[string]any{"tag_name": "v0.5.9"},
@@ -220,8 +222,8 @@ func TestClientPicksTheHighestVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if beta.Version != "0.7.0" {
-		t.Fatalf("beta channel picked %s, want 0.7.0", beta.Version)
+	if beta.Version != "0.7.0-rc.2" || !beta.Prerelease {
+		t.Fatalf("beta channel picked %s (prerelease %v), want 0.7.0-rc.2, a prerelease", beta.Version, beta.Prerelease)
 	}
 
 	a, err := Select(rel, "debian", "amd64")
@@ -322,7 +324,9 @@ func TestClientFallsBackWithoutAPIWhenRateLimited(t *testing.T) {
 			http.Redirect(w, r, "/acme/panel/releases/tag/v0.7.2", http.StatusFound)
 		case "/acme/empty/releases/latest":
 			http.Redirect(w, r, "/acme/empty/releases", http.StatusFound)
-		case "/acme/panel/releases/download/v0.7.2/SHA256SUMS":
+		case "/acme/early/releases/latest": // a prerelease published without the mark
+			http.Redirect(w, r, "/acme/early/releases/tag/v0.8.0-rc.1", http.StatusFound)
+		case "/acme/panel/releases/download/v0.7.2/SHA256SUMS", "/acme/early/releases/download/v0.8.0-rc.1/SHA256SUMS":
 			http.Redirect(w, r, "/objects/sums", http.StatusFound)
 		case "/objects/sums":
 			fmt.Fprint(w, "0000  monopanel_0.7.2_amd64.deb\n")
@@ -353,6 +357,13 @@ func TestClientFallsBackWithoutAPIWhenRateLimited(t *testing.T) {
 	}
 	if _, err := (&Client{Repo: "acme/empty", API: api.URL, Site: site.URL}).Latest(ctx, ChannelStable); !errors.Is(err, ErrNoRelease) {
 		t.Fatalf("a repository without releases: %v", err)
+	}
+	early := &Client{Repo: "acme/early", API: api.URL, Site: site.URL}
+	if rel, err := early.Latest(ctx, ChannelStable); !errors.Is(err, ErrRateLimited) || !strings.Contains(err.Error(), "v0.8.0-rc.1, is a prerelease") {
+		t.Fatalf("a prerelease on the stable channel: %v %+v", err, rel)
+	}
+	if rel, err := early.Latest(ctx, ChannelBeta); err != nil || rel.Version != "0.8.0-rc.1" || !rel.Prerelease {
+		t.Fatalf("the same one on the beta channel: %v %+v", err, rel)
 	}
 	c.Token = "token"
 	if _, err := c.Latest(ctx, ChannelStable); !errors.Is(err, ErrRateLimited) {

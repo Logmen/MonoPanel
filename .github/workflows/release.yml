@@ -89,7 +89,11 @@ jobs:
             echo '```'
             echo 'Панель скачает пакет для своей ОС, проверит подпись и перезапустится сама.'
           } > /tmp/notes.md
-          gh release create "$TAG" --title "MonoPanel $VERSION" --notes-file /tmp/notes.md \
+          # A tag with a suffix (v1.0.0-rc.1) is for the beta channel: not
+          # GitHub's latest release, which install.sh takes.
+          mark=()
+          case "$TAG" in *-*) mark=(--prerelease --latest=false) ;; esac
+          gh release create "$TAG" "${mark[@]}" --title "MonoPanel $VERSION" --notes-file /tmp/notes.md \
             $(ls dist/monopanel_${VERSION}_*.deb dist/monopanel-${VERSION}.*.rpm dist/monopanel-linux-* dist/SHA256SUMS dist/SHA256SUMS.sig 2>/dev/null)
 
       - uses: actions/upload-artifact@v7

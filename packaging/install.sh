@@ -87,6 +87,14 @@ else
 	tag="v${MONOPANEL_VERSION#v}"
 fi
 [ -n "$tag" ] || { echo "no release found in $REPO" >&2; exit 1; }
+# A version with a suffix (1.0.0-rc.1) is a prerelease, whatever GitHub calls
+# it: only somebody who names it gets one.
+case "${MONOPANEL_VERSION:-latest} $tag" in
+"latest "*-*)
+	echo "the latest release of $REPO is a prerelease, $tag: set MONOPANEL_VERSION=${tag#v} to install it, or the version you want" >&2
+	exit 1
+	;;
+esac
 version="${tag#v}"
 
 if [ "$KIND" = deb ]; then
