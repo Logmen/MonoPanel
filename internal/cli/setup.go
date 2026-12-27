@@ -7,8 +7,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"monopanel/internal/api"
 	"monopanel/internal/osprofile"
+	"monopanel/internal/secrets"
 	"monopanel/internal/setup"
+	"monopanel/internal/store"
 )
 
 func setupCmd() *cobra.Command {
@@ -65,6 +68,54 @@ The command can be run again: what exists is left alone, what is missing is crea
 	c.Flags().BoolVar(&opts.InstallUnits, "install-units", false, T("перезаписать systemd-units в /etc/systemd/system, даже если они есть (кроме тех, что ставит пакет)", "overwrite the systemd units in /etc/systemd/system even if they exist (but those the package installs)"))
 	c.Flags().StringVar(&opts.BinaryPath, "binary", "", T("путь к бинарнику для units (по умолчанию текущий)", "path to the binary for the units (default: the current one)"))
 	c.Flags().BoolVar(&noStart, "no-start", false, T("не запускать сервисы", "do not start the services"))
+	return c
+}
+
+// dbUnsealCmd is monopanel db-unseal, before a version older than 0.9.18 is
+// installed over this one: that one reads the variables of apps, the
+// addresses and secrets of webhooks and a repository's password only as they
+// are, and this one keeps them encrypted. The package's preremove runs it
+// where dpkg names the version to come; before dnf downgrade root does, as
+// rpm runs that script with the older binary in place already. The panel may
+// run meanwhile, and encrypts nothing again until this version starts anew.
+//
+// --probe does nothing and exits 0: so preremove learns from the binary rpm
+// left whether it is one that reads them encrypted.
+func dbUnsealCmd() *cobra.Command {
+	var probe bool
+	c := &cobra.Command{Use: "db-unseal", Short: T("записать секреты базы панели так, как их читают версии до 0.9.18 (перед возвратом на такую версию)", "write the secrets of the panel's database the way versions before 0.9.18 read them (before going back to one)"), Hidden: true, Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if probe {
+				return nil
+			}
+			if geteuid() != 0 {
+				return &exitError{code: 4, msg: T("db-unseal выполняется только от root", "db-unseal must run as root")}
+			}
+			cfg, err := loadConfig()
+			if err != nil {
+				return err
+			}
+			if _, err := os.Stat(cfg.DBPath()); errors.Is(err, os.ErrNotExist) {
+				return nil // never set up: there is nothing to read
+			}
+			ctx := cmd.Context()
+			db, err := store.Open(ctx, cfg.DBPath())
+			if err != nil {
+				return err
+			}
+			defer db.Close() //nolint:errcheck // cleanup
+			if box, err := secrets.Open(cfg.SecretKeyFile); err == nil {
+				db.UseKey(box)
+			} // without it the error below names what stays encrypted
+			n, err := api.UnsealDB(ctx, db)
+			if n > 0 && !g.json {
+				fmt.Printf(T("секреты в базе панели записаны открыто (%d): версии до 0.9.18 иначе их не читают. Эта версия зашифрует их снова, когда запустится\n",
+					"the secrets in the panel's database are in the clear now (%d): versions before 0.9.18 read them no other way. This version encrypts them again once it starts\n"), n)
+			}
+			return err
+		}}
+	c.Flags().BoolVar(&probe, "probe", false, T("ничего не делать и выйти с 0: так скрипт пакета узнаёт, что бинарник читает зашифрованное", "do nothing and exit 0: so the package's script learns that the binary reads what is encrypted"))
+	_ = c.Flags().MarkHidden("probe")
 	return c
 }
 

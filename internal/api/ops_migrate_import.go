@@ -356,12 +356,21 @@ type migratePayload struct {
 	// Учётные данные ssh лежат в задаче только зашифрованными.
 	PasswordEnc string `json:"password_enc,omitempty"`
 	KeyEnc      string `json:"key_enc,omitempty"`
+	// Токен другой панели — тоже; в открытом виде он остаётся, только пока
+	// секреты базы ещё не шифруются (store.DB.Seal).
+	TokenEnc string `json:"token_enc,omitempty"`
 }
 
-// sealMigratePayload moves the ssh credentials of a foreign source into the
-// encrypted fields: the jobs table must never hold a root password in the open.
-func (s *Server) sealMigratePayload(req apitypes.MigrationSourceRequest, login string) (migratePayload, error) {
+// sealMigratePayload moves the credentials for the source — the ssh ones of a
+// foreign panel, the token of a MonoPanel — into the encrypted fields: the
+// jobs table must never hold a root password in the open.
+func (s *Server) sealMigratePayload(ctx context.Context, req apitypes.MigrationSourceRequest, login string) (migratePayload, error) {
 	p := migratePayload{MigrationSourceRequest: req, Login: login}
+	if enc, err := s.db.Seal(ctx, req.Token); err != nil {
+		return p, err
+	} else if enc != req.Token {
+		p.TokenEnc, p.Token = enc, ""
+	}
 	if req.Password == "" && req.Key == "" {
 		return p, nil
 	}
@@ -385,6 +394,11 @@ func (s *Server) sealMigratePayload(req apitypes.MigrationSourceRequest, login s
 
 func (s *Server) unsealMigratePayload(p *migratePayload) error {
 	var err error
+	if p.TokenEnc != "" {
+		if p.Token, err = s.db.Unseal(p.TokenEnc); err != nil {
+			return err
+		}
+	}
 	if p.PasswordEnc != "" {
 		if p.Password, err = s.secrets.Decrypt(p.PasswordEnc); err != nil {
 			return err
@@ -436,7 +450,7 @@ func (s *Server) registerMigrateImport() {
 			}
 			return nil, huma.Error409Conflict("migration not started: " + first.Text)
 		}
-		payload, err := s.sealMigratePayload(in.Body, plan.Login)
+		payload, err := s.sealMigratePayload(ctx, in.Body, plan.Login)
 		if err != nil {
 			return nil, err
 		}

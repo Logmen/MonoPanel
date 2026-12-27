@@ -29,15 +29,31 @@ const (
 	KeyLogLevel    = "log.level"
 	KeyLogFormat   = "log.format"
 	KeyJobsWorkers = "jobs.workers"
+	KeyJobsKeep    = "jobs.keep_days"
+	KeyAuditKeep   = "log.audit_keep_days"
 )
 
 // MaxJobsWorkers bounds jobs.workers: every worker may be running a package
 // manager, a backup or a migration at the same time.
 const MaxJobsWorkers = 64
 
+// MinKeepDays and MaxKeepDays bound jobs.keep_days and log.audit_keep_days
+// where they are not 0, for ever. The panel looks back at its own jobs — the
+// doctor at the last day's, a backup's schedule at the run of the week
+// before — and an administrator at both when something went wrong.
+const (
+	MinKeepDays = 30
+	MaxKeepDays = 3650
+)
+
 // PanelKeys lists the panel's own settings in the order they are shown.
 func PanelKeys() []string {
-	return []string{KeyHostname, KeyListen, KeyLogLevel, KeyLogFormat, KeyJobsWorkers}
+	return []string{KeyHostname, KeyListen, KeyLogLevel, KeyLogFormat, KeyAuditKeep, KeyJobsWorkers, KeyJobsKeep}
+}
+
+// numberKey tells whether config.yaml keeps the key's value as a number.
+func numberKey(key string) bool {
+	return key == KeyJobsWorkers || key == KeyJobsKeep || key == KeyAuditKeep
 }
 
 // IsPanelKey reports whether key is one of PanelKeys.
@@ -127,6 +143,12 @@ func NormalizePanelValue(key, value string) (string, error) {
 			return "", fmt.Errorf("jobs.workers must be a number from 1 to %d, not %q", MaxJobsWorkers, value)
 		}
 		return strconv.Itoa(n), nil
+	case KeyJobsKeep, KeyAuditKeep:
+		n, err := strconv.Atoi(v)
+		if err != nil || n != 0 && (n < MinKeepDays || n > MaxKeepDays) {
+			return "", fmt.Errorf("%s must be a number of days from %d to %d, or 0 to keep them for ever, not %q", key, MinKeepDays, MaxKeepDays, value)
+		}
+		return strconv.Itoa(n), nil
 	}
 	return "", fmt.Errorf("%s cannot be changed from the panel; the keys are %s", key, strings.Join(PanelKeys(), ", "))
 }
@@ -145,6 +167,10 @@ func (c Config) PanelValue(key string) string {
 		return c.Log.Format
 	case KeyJobsWorkers:
 		return strconv.Itoa(c.Jobs.Workers)
+	case KeyJobsKeep:
+		return strconv.Itoa(c.Jobs.KeepDays)
+	case KeyAuditKeep:
+		return strconv.Itoa(c.Log.AuditKeepDays)
 	}
 	return ""
 }
@@ -171,6 +197,10 @@ func (c *Config) setPanelValue(key, v string) {
 		c.Log.Format = v
 	case KeyJobsWorkers:
 		c.Jobs.Workers, _ = strconv.Atoi(v)
+	case KeyJobsKeep:
+		c.Jobs.KeepDays, _ = strconv.Atoi(v)
+	case KeyAuditKeep:
+		c.Log.AuditKeepDays, _ = strconv.Atoi(v)
 	}
 }
 
@@ -245,11 +275,10 @@ func editKeys(data []byte, values map[string]string) (out []byte, changed []stri
 	}()
 	// Compared as Load reads the file, defaults included: a key the file
 	// leaves out already has its default, and setting that changes nothing.
-	before := Default()
-	if err := yaml.Unmarshal(data, &before); err != nil {
+	before, err := decode(data)
+	if err != nil {
 		return nil, nil, fmt.Errorf("config.yaml does not parse: %w", err)
 	}
-	before.applyDefaults()
 	want := before
 	for _, k := range fileKeys() {
 		v, ok := values[k]
@@ -267,11 +296,10 @@ func editKeys(data []byte, values map[string]string) (out []byte, changed []stri
 	if out, err = editYAML(data, values, changed); err != nil {
 		return nil, nil, err
 	}
-	after := Default()
-	if err := yaml.Unmarshal(out, &after); err != nil {
+	after, err := decode(out)
+	if err != nil {
 		return nil, nil, fmt.Errorf("config.yaml: the edited file does not parse (%v); change the file by hand or with mp config set --local", err)
 	}
-	after.applyDefaults()
 	if !reflect.DeepEqual(after, want) {
 		return nil, nil, errors.New("config.yaml: the edit would change more than the requested keys; change the file by hand or with mp config set --local")
 	}
@@ -445,7 +473,7 @@ func appendSettings(data []byte, values map[string]string, keys []string) []byte
 // yamlScalar writes a normalized value as a YAML scalar, quoted only where
 // YAML needs it — the way Save writes the same value.
 func yamlScalar(key, value string) string {
-	if key == KeyJobsWorkers {
+	if numberKey(key) {
 		return value
 	}
 	b, err := yaml.Marshal(value)

@@ -72,7 +72,7 @@ func TestPanelConfigReadsTheFile(t *testing.T) {
 	})
 	var pc apitypes.PanelConfig
 	f.call(http.MethodGet, "/system/config", nil, http.StatusOK, &pc)
-	if pc.Path != path || pc.Hostname != "panel.example.com" || pc.Listen != ":8443" || pc.LogLevel != "info" || pc.LogFormat != "text" || pc.JobsWorkers != 2 ||
+	if pc.Path != path || pc.Hostname != "panel.example.com" || pc.Listen != ":8443" || pc.LogLevel != "info" || pc.LogFormat != "text" || pc.JobsWorkers != 2 || pc.JobsKeepDays != 180 || pc.AuditKeepDays != 365 ||
 		pc.DataDir != f.s.cfg.DataDir || pc.TemplatesDir != f.s.cfg.TemplatesDir || pc.KeyPinned || pc.RestartPending {
 		t.Fatalf("config: %+v", pc)
 	}
@@ -229,6 +229,10 @@ func TestPanelConfigRefusesWhatCannotWork(t *testing.T) {
 		"unknown log format":      {"log_format": "xml"},
 		"no workers":              {"jobs_workers": 0},
 		"too many workers":        {"jobs_workers": 100},
+		"jobs kept for a day":     {"jobs_keep_days": 1},
+		"an audit log of a week":  {"audit_keep_days": 7},
+		"a term below zero":       {"audit_keep_days": -1},
+		"a term of a century":     {"jobs_keep_days": 36500},
 	} {
 		code, detail := fwCall(f, http.MethodPut, "/system/config", body)
 		if code != http.StatusUnprocessableEntity {
@@ -244,6 +248,25 @@ func TestPanelConfigRefusesWhatCannotWork(t *testing.T) {
 	f.call(http.MethodPut, "/system/config", map[string]any{"listen": fmt.Sprintf("localhost:%d", freePort(t))}, http.StatusOK, nil)
 	if n := len(f.agent.PanelConfigs()); n != 1 {
 		t.Fatalf("a good address did not reach the agent: %d calls", n)
+	}
+}
+
+// How long finished jobs and the audit log are kept is set like the rest; 0,
+// for ever, is a value of its own.
+func TestPanelConfigTermsOfKeeping(t *testing.T) {
+	f, path := newConfigFixture(t, nil)
+	var res apitypes.PanelConfigResult
+	f.call(http.MethodPut, "/system/config", map[string]any{"jobs_keep_days": 0, "audit_keep_days": 730}, http.StatusOK, &res)
+	back, err := config.Load(path)
+	if err != nil || back.Jobs.KeepDays != 0 || back.Log.AuditKeepDays != 730 || back.Jobs.Workers != 2 {
+		t.Fatalf("file: %+v %+v %v", back.Jobs, back.Log, err)
+	}
+	if c := res.Config; c.JobsKeepDays != 0 || c.AuditKeepDays != 730 || !c.RestartPending {
+		t.Fatalf("answer: %+v", c)
+	}
+	f.call(http.MethodPut, "/system/config", map[string]any{"jobs_keep_days": 0}, http.StatusOK, &res)
+	if n := len(f.agent.PanelConfigs()); n != 1 {
+		t.Fatalf("an unchanged term went to the agent: %d calls", n)
 	}
 }
 

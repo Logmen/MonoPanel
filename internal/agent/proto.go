@@ -595,10 +595,11 @@ type InstallPanelResponse struct {
 
 // PanelConfigRequest changes the panel's own settings in config.yaml: the
 // keys of config.PanelKeys (web.hostname, web.listen, log.level, log.format,
-// jobs.workers) and nothing else. The release key, the paths and the write
-// allow-list stay root's to edit by hand — the panel must not move its own
-// trust anchor. Path is the file the API process reads: the agent writes only
-// its own configuration file and refuses when the two differ.
+// log.audit_keep_days, jobs.workers, jobs.keep_days) and nothing else. The
+// release key, the paths and the write allow-list stay root's to edit by hand
+// — the panel must not move its own trust anchor. Path is the file the API
+// process reads: the agent writes only its own configuration file and refuses
+// when the two differ.
 type PanelConfigRequest struct {
 	Path string            `json:"path,omitempty"`
 	Set  map[string]string `json:"set"`

@@ -25,7 +25,11 @@ const crbEnabledMark = "enabled: opendkim needs libmilter and libmemcached from 
 // mail install of 0.8.15 switched it on. An administrator who enabled it on
 // purpose sees nothing: only the panel's own step is recognised, by its log.
 func (s *Server) crbLeftoverCheck(ctx context.Context) *apitypes.Check {
-	if s.profile.Family() == osprofile.FamilyDebian || !s.db.JobLogContains(ctx, crbEnabledMark) {
+	if s.profile.Family() == osprofile.FamilyDebian {
+		return nil
+	}
+	// Kept as a setting (rememberCRB): the log goes with its job.
+	if v, _ := s.db.GetSetting(ctx, settingCRBByPanel); v == "no" || v == "" && !s.db.JobLogContains(ctx, crbEnabledMark) {
 		return nil
 	}
 	id, enabled := s.crbRepo(ctx, true)

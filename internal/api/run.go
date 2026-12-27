@@ -194,6 +194,10 @@ func (s *Server) Serve(ctx context.Context, l *Listeners) error {
 		}
 	})
 	g.Go(func() error {
+		s.dbKeepLoop(gctx)
+		return nil
+	})
+	g.Go(func() error {
 		// phpMyAdmin's temporary accounts end with their sessions: a
 		// sign-out is picked up within ten minutes.
 		t := time.NewTicker(10 * time.Minute)

@@ -35,7 +35,14 @@ type BackupTarget struct {
 	LastError    string     `json:"last_error,omitempty"`
 	CreatedAt    Time       `json:"created_at"`
 	UpdatedAt    Time       `json:"updated_at"`
+	// repoErr is why the repository's address could not be read; it is
+	// empty then.
+	repoErr error
 }
+
+// RepositoryErr is not nil when the repository's address is encrypted and
+// cannot be read (ErrSealed, ErrNoKey).
+func (t *BackupTarget) RepositoryErr() error { return t.repoErr }
 
 // Backup is one run.
 type Backup struct {
@@ -53,7 +60,7 @@ type Backup struct {
 
 const targetCols = `id, name, type, repository, password_enc, env_enc, keep_daily, keep_weekly, keep_monthly, schedule, enabled, last_run_at, last_status, last_error, created_at, updated_at, schedule_at, schedule_scope`
 
-func scanTarget(s scanner) (*BackupTarget, error) {
+func (d *DB) scanTarget(s scanner) (*BackupTarget, error) {
 	var t BackupTarget
 	var enabled int
 	var last sql.NullString
@@ -64,6 +71,7 @@ func scanTarget(s scanner) (*BackupTarget, error) {
 		}
 		return nil, err
 	}
+	t.Repository, t.repoErr = d.Unseal(t.Repository)
 	t.Enabled = enabled != 0
 	t.LastRunAt = parseTimePtr(last)
 	if scheduleAt != "" {
@@ -75,9 +83,13 @@ func scanTarget(s scanner) (*BackupTarget, error) {
 
 // CreateBackupTarget inserts a target.
 func (d *DB) CreateBackupTarget(ctx context.Context, t *BackupTarget) error {
+	repo, err := d.sealRepository(ctx, t.Repository)
+	if err != nil {
+		return err
+	}
 	ts := now()
-	err := d.sql.QueryRowContext(ctx, `INSERT INTO backup_targets(name, type, repository, password_enc, env_enc, keep_daily, keep_weekly, keep_monthly, schedule, enabled, created_at, updated_at, schedule_at, schedule_scope) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
-		t.Name, t.Type, t.Repository, t.PasswordEnc, t.EnvEnc, t.KeepDaily, t.KeepWeekly, t.KeepMonthly, t.Schedule, boolInt(t.Enabled), ts, ts, ts, t.scope()).Scan(&t.ID)
+	err = d.sql.QueryRowContext(ctx, `INSERT INTO backup_targets(name, type, repository, password_enc, env_enc, keep_daily, keep_weekly, keep_monthly, schedule, enabled, created_at, updated_at, schedule_at, schedule_scope) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+		t.Name, t.Type, repo, t.PasswordEnc, t.EnvEnc, t.KeepDaily, t.KeepWeekly, t.KeepMonthly, t.Schedule, boolInt(t.Enabled), ts, ts, ts, t.scope()).Scan(&t.ID)
 	if err != nil {
 		if isUnique(err) {
 			return ErrExists
@@ -122,7 +134,7 @@ func (d *DB) UpdateBackupTargetSettings(ctx context.Context, t *BackupTarget, sc
 // is found by its own name. Asked by name or id in one query, the target of
 // the lower id came first, whichever of the two the reference named.
 func (d *DB) GetBackupTarget(ctx context.Context, ref string) (*BackupTarget, error) {
-	t, err := scanTarget(d.sql.QueryRowContext(ctx, `SELECT `+targetCols+` FROM backup_targets WHERE name=?`, ref))
+	t, err := d.scanTarget(d.sql.QueryRowContext(ctx, `SELECT `+targetCols+` FROM backup_targets WHERE name=?`, ref))
 	if !errors.Is(err, ErrNotFound) {
 		return t, err
 	}
@@ -135,7 +147,7 @@ func (d *DB) GetBackupTarget(ctx context.Context, ref string) (*BackupTarget, er
 // GetBackupTargetByID returns a target by its id alone: what a queued job
 // names its target by.
 func (d *DB) GetBackupTargetByID(ctx context.Context, id int64) (*BackupTarget, error) {
-	return scanTarget(d.sql.QueryRowContext(ctx, `SELECT `+targetCols+` FROM backup_targets WHERE id=?`, id))
+	return d.scanTarget(d.sql.QueryRowContext(ctx, `SELECT `+targetCols+` FROM backup_targets WHERE id=?`, id))
 }
 
 // ListBackupTargets returns all targets.
@@ -147,7 +159,7 @@ func (d *DB) ListBackupTargets(ctx context.Context) ([]*BackupTarget, error) {
 	defer rows.Close()
 	out := []*BackupTarget{}
 	for rows.Next() {
-		t, err := scanTarget(rows)
+		t, err := d.scanTarget(rows)
 		if err != nil {
 			return nil, err
 		}

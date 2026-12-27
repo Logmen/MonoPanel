@@ -26,9 +26,10 @@ import (
 )
 
 // The panel's own settings in config.yaml — its name, its HTTPS address,
-// logging and the number of job workers — for every client. The API process
-// cannot write /etc (ProtectSystem=strict), and must not: the same file holds
-// the release key. The agent changes these five keys and nothing else.
+// logging, the number of job workers and how long finished jobs and the audit
+// log are kept — for every client. The API process cannot write /etc
+// (ProtectSystem=strict), and must not: the same file holds the release key.
+// The agent changes these seven keys and nothing else.
 
 type panelConfigOutput struct {
 	Body apitypes.PanelConfig
@@ -107,6 +108,8 @@ func (s *Server) panelConfigView(file config.Config) apitypes.PanelConfig {
 		LogLevel:       logLevelName(file.Log.Level),
 		LogFormat:      logFormatName(file.Log.Format),
 		JobsWorkers:    file.Jobs.Workers,
+		JobsKeepDays:   file.Jobs.KeepDays,
+		AuditKeepDays:  file.Log.AuditKeepDays,
 		DataDir:        file.DataDir,
 		TemplatesDir:   file.TemplatesDir,
 		AuditFile:      s.cfg.Log.AuditFile, // the file this process writes to; another in the file takes over at the restart
@@ -140,7 +143,7 @@ func logFormatName(v string) string {
 
 func (s *Server) registerPanelConfig() {
 	huma.Register(s.api, huma.Operation{
-		OperationID: "system-config-get", Method: http.MethodGet, Path: "/system/config", Summary: "The panel's own settings in config.yaml: name, HTTPS address, logging, job workers", Tags: []string{"system"}, Security: secured, Metadata: adminOnly,
+		OperationID: "system-config-get", Method: http.MethodGet, Path: "/system/config", Summary: "The panel's own settings in config.yaml: name, HTTPS address, logging, job workers, how long jobs and the audit log are kept", Tags: []string{"system"}, Security: secured, Metadata: adminOnly,
 		Description: "Read from the file on every call, but for audit_file and key_pinned: those are what the running monopanel-api uses, and one changed in the file takes over at its restart. restart_pending says that the file differs from what the running monopanel-api loaded. The release key (update.public_key) is not here: root changes it with mp update trust.",
 	}, func(_ context.Context, _ *struct{}) (*panelConfigOutput, error) {
 		file, err := s.panelConfigFile()
@@ -152,7 +155,7 @@ func (s *Server) registerPanelConfig() {
 
 	huma.Register(s.api, huma.Operation{
 		OperationID: "system-config-set", Method: http.MethodPut, Path: "/system/config", Summary: "Change the panel's own settings; with restart, monopanel-api restarts right after the answer", Tags: []string{"system"}, Security: secured, Metadata: adminOnly,
-		Description: "Omitted fields keep their value. The agent writes config.yaml (these five keys only). A new web.listen must be an address this server can listen on, and its port is opened in the firewall (the panel's nftables table or a running firewalld) before anything is written. The change takes effect after monopanel-api restarts; with restart, the web.listen the restart applies is checked the same way and the agent must be able to restart the unit, else nothing changes. Reconnect a few seconds after a restart, at the new address when it changed.",
+		Description: "Omitted fields keep their value. The agent writes config.yaml (these seven keys only). A new web.listen must be an address this server can listen on, and its port is opened in the firewall (the panel's nftables table or a running firewalld) before anything is written. The change takes effect after monopanel-api restarts; with restart, the web.listen the restart applies is checked the same way and the agent must be able to restart the unit, else nothing changes. Reconnect a few seconds after a restart, at the new address when it changed.",
 	}, s.setPanelConfig)
 
 	huma.Register(s.api, huma.Operation{
@@ -195,9 +198,11 @@ func (s *Server) setPanelConfig(ctx context.Context, in *panelConfigSetInput) (*
 	}
 	b := in.Body
 	asked := map[string]*string{config.KeyHostname: b.Hostname, config.KeyListen: b.Listen, config.KeyLogLevel: b.LogLevel, config.KeyLogFormat: b.LogFormat}
-	if b.JobsWorkers != nil {
-		n := strconv.Itoa(*b.JobsWorkers)
-		asked[config.KeyJobsWorkers] = &n
+	for key, v := range map[string]*int{config.KeyJobsWorkers: b.JobsWorkers, config.KeyJobsKeep: b.JobsKeepDays, config.KeyAuditKeep: b.AuditKeepDays} {
+		if v != nil {
+			n := strconv.Itoa(*v)
+			asked[key] = &n
+		}
 	}
 	// Only what differs from the file goes to the agent: a form sent back
 	// unchanged writes nothing, and a value the file already has is not

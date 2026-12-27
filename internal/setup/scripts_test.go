@@ -121,7 +121,8 @@ func TestPackageScriptsOrderTheSocket(t *testing.T) {
 // in a test: each logs its arguments to $STUB_LOG and answers as the
 // environment says — $ACTIVE and $ENABLED list the units that are, $OLDER the
 // versions dpkg takes for older than the one asked, $PROBE is the panel
-// binary's answer to the probe, $MOVE=1 makes api-socket-sync write $DROPIN.
+// binary's answer to the probe, $SEALED its answer to db-unseal and the probe
+// of that, $MOVE=1 makes api-socket-sync write $DROPIN.
 var stubs = map[string]string{
 	"systemctl": `#!/bin/sh
 echo "systemctl $*" >> "$STUB_LOG"
@@ -151,6 +152,7 @@ api-socket-sync)
 	[ "${MOVE:-0}" = 1 ] && printf '[Socket]\nListenStream=moved\n' > "$DROPIN"
 	exit 0 ;;
 prune-unit-copies) exit "${PRUNE:-0}" ;;
+db-unseal) exit "${SEALED:-0}" ;;
 esac
 exit 0
 `,
@@ -604,8 +606,8 @@ func TestPreremoveOnADowngrade(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{"dpkg to 0.9.18", nil, []string{"upgrade", "0.9.18"}, []string{"dpkg --compare-versions 0.9.18 lt 0.9.0~", "dpkg --compare-versions 0.9.18 lt 0.9.17~"}},
-		{"rpm to 0.9.1", nil, []string{"1"}, []string{"monopanel api-socket-sync --probe"}},
+		{"dpkg to 0.9.18", nil, []string{"upgrade", "0.9.18"}, []string{"dpkg --compare-versions 0.9.18 lt 0.9.0~", "dpkg --compare-versions 0.9.18 lt 0.9.17~", "dpkg --compare-versions 0.9.18 lt 0.9.18~"}},
+		{"rpm to 0.9.18", nil, []string{"1"}, []string{"monopanel api-socket-sync --probe", "monopanel db-unseal --probe"}},
 		{"a failed upgrade", []string{"OLDER=0.8.19"}, []string{"failed-upgrade", "0.9.0", "0.8.19"}, nil},
 	} {
 		t.Run(c.what, func(t *testing.T) {
@@ -619,6 +621,43 @@ func TestPreremoveOnADowngrade(t *testing.T) {
 				if _, err := os.Lstat(p); err == nil {
 					t.Fatalf("%s was made", p)
 				}
+			}
+		})
+	}
+}
+
+// A version before 0.9.18 reads the secrets of the panel's database only in
+// the clear: dpkg names it, and the binary that is still there writes them
+// back, in silence; where it could not, and with rpm, which runs the script
+// with the older binary in place, the notice says what to do. A removal
+// leaves them as they are.
+func TestPreremoveWritesTheSecretsBack(t *testing.T) {
+	const notice = "monopanel db-unseal\n"
+	for _, c := range []struct {
+		what   string
+		env    []string
+		args   []string
+		call   string
+		notice bool
+	}{
+		{"dpkg to 0.9.17", []string{"OLDER=0.9.17<0.9.18~"}, []string{"upgrade", "0.9.17"}, "monopanel db-unseal", false},
+		{"dpkg to 0.8.19", []string{"OLDER=0.8.19"}, []string{"upgrade", "0.8.19"}, "monopanel db-unseal", false},
+		{"dpkg to 0.9.17, the key is gone", []string{"OLDER=0.9.17<0.9.18~", "SEALED=1"}, []string{"upgrade", "0.9.17"}, "monopanel db-unseal", true},
+		{"dpkg to 0.9.19", nil, []string{"upgrade", "0.9.19"}, "", false},
+		{"rpm to 0.9.17", []string{"SEALED=2"}, []string{"1"}, "monopanel db-unseal --probe", true},
+		{"rpm to 0.9.19", nil, []string{"1"}, "monopanel db-unseal --probe", false},
+		{"dpkg, removed", []string{"SEALED=1"}, []string{"remove"}, "", false},
+		{"rpm, removed", []string{"SEALED=1"}, []string{"0"}, "", false},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			r := newScriptRun(t)
+			r.run(r.preremove(), c.env, c.args...)
+			calls := slices.DeleteFunc(slices.Clone(r.calls), func(s string) bool { return !strings.HasPrefix(s, "monopanel db-unseal") })
+			if want := strings.Fields(c.call); len(want) > 0 && !slices.Equal(calls, []string{c.call}) || len(want) == 0 && len(calls) > 0 {
+				t.Errorf("calls: %v", r.calls)
+			}
+			if strings.Contains(r.stderr, notice) != c.notice {
+				t.Errorf("the notice:\n%s", r.stderr)
 			}
 		})
 	}
@@ -645,6 +684,11 @@ func TestPreremoveThresholdAsDpkgOrdersIt(t *testing.T) {
 		"0.9.17~": {
 			"0.8.19": true, "0.9.0": true, "0.9.9": true, "0.9.16": true, "0.9.16~40-gabc1234": true,
 			"0.9.17~rc.1": false, "0.9.17": false, "0.9.17~3-gabc1234": false, "0.9.18": false, "0.10.0": false, "1.0.0": false,
+		},
+		// The secrets encrypted in the panel's database.
+		"0.9.18~": {
+			"0.8.19": true, "0.9.9": true, "0.9.17": true, "0.9.17~60-gabc1234": true,
+			"0.9.18~rc.1": false, "0.9.18": false, "0.9.18~3-gabc1234": false, "0.9.19": false, "0.10.0": false, "1.0.0": false,
 		},
 	}
 	named := 0

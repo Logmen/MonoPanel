@@ -31,7 +31,9 @@ func init() {
 			field("listen", arg("key")),
 			field("log_level", arg("key")),
 			field("log_format", arg("key")),
-			field("jobs_workers", arg("key"))),
+			field("jobs_workers", arg("key")),
+			field("jobs_keep_days", arg("key")),
+			field("audit_keep_days", arg("key"))),
 		op("system-templates", cli("config templates"), web(settings)),
 	)
 }

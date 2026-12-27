@@ -204,6 +204,7 @@ func panelConfigScreen(m *model) screen {
 			T("Файл: ", "File: ") + c.Path,
 			fmt.Sprintf("web.hostname: %s · web.listen: %s", dash(c.Hostname), dash(c.Listen)),
 			fmt.Sprintf("log.level: %s · log.format: %s · jobs.workers: %d", c.LogLevel, c.LogFormat, c.JobsWorkers),
+			fmt.Sprintf(T("jobs.keep_days: %d · log.audit_keep_days: %d (дней, 0 — бессрочно)", "jobs.keep_days: %d · log.audit_keep_days: %d (days, 0 is for ever)"), c.JobsKeepDays, c.AuditKeepDays),
 			fmt.Sprintf(T("Данные: %s · шаблоны: %s · ключ релизов задан: %s", "Data: %s · templates: %s · release key pinned: %s"), c.DataDir, c.TemplatesDir, yesNo(c.KeyPinned)),
 			T("Журнал аудита в файле: ", "Audit log file: ") + auditFileText(c.AuditFile),
 		}

@@ -35,7 +35,7 @@
   let updating = $state('');
   let sel = $state<any>(null);
   let pcfg = $state<any>(null);
-  let pform = $state({ hostname: '', listen: '', log_level: 'info', log_format: 'text', jobs_workers: 1, restart: false });
+  let pform = $state({ hostname: '', listen: '', log_level: 'info', log_format: 'text', jobs_workers: 1, jobs_keep_days: 0, audit_keep_days: 0, restart: false });
   let restarting = $state<{ url: string; sure: boolean; undo: string; late: boolean } | null>(null);
   let tpl = $state<any>(null);
   let tplAll = $state(false);
@@ -205,7 +205,7 @@
   const live = $derived<{ hostname: string; listen: string } | null>(pcfg ? { hostname: pcfg.running_hostname ?? pcfg.hostname ?? '', listen: pcfg.running_listen ?? pcfg.listen ?? '' } : null);
   const hostName = (s: string) => s.trim().toLowerCase().replace(/\.$/, '');
   function setPanel(c: any) {
-    pcfg = c; pform = { hostname: c.hostname ?? '', listen: c.listen ?? '', log_level: c.log_level || 'info', log_format: c.log_format || 'text', jobs_workers: c.jobs_workers || 1, restart: pform.restart };
+    pcfg = c; pform = { hostname: c.hostname ?? '', listen: c.listen ?? '', log_level: c.log_level || 'info', log_format: c.log_format || 'text', jobs_workers: c.jobs_workers || 1, jobs_keep_days: c.jobs_keep_days ?? 0, audit_keep_days: c.audit_keep_days ?? 0, restart: pform.restart };
   }
   // Только изменённые поля: остальные API оставляет как есть. Имя сравнивается
   // нормализованным: в файле оно может быть с заглавными (mp setup берёт имя хоста
@@ -219,6 +219,8 @@
     if (pform.log_level !== pcfg.log_level) b.log_level = pform.log_level;
     if (pform.log_format !== pcfg.log_format) b.log_format = pform.log_format;
     if (Number(pform.jobs_workers) !== pcfg.jobs_workers) b.jobs_workers = Number(pform.jobs_workers);
+    if (Number(pform.jobs_keep_days) !== pcfg.jobs_keep_days) b.jobs_keep_days = Number(pform.jobs_keep_days);
+    if (Number(pform.audit_keep_days) !== pcfg.audit_keep_days) b.audit_keep_days = Number(pform.audit_keep_days);
     return b;
   });
   const panelDirty = $derived(Object.keys(panelBody).length > 0);
@@ -412,6 +414,8 @@
           <div><label class="label" for="pch">{t('settings.panelHostname')}</label><input id="pch" class="input" bind:value={pform.hostname} placeholder="panel.example.com" maxlength="253" title={t('settings.panelHostnamePattern')} pattern={'hostname' in panelBody ? '[A-Za-z0-9]([A-Za-z0-9.\\-]*[A-Za-z0-9])?\\.?' : undefined} /><p class="text-[11px] text-muted mt-1"><span class="font-mono">web.hostname</span> — {t('settings.panelHostnameHint')}</p></div>
           <div><label class="label" for="pcl">{t('settings.panelListen')}</label><input id="pcl" class="input" bind:value={pform.listen} placeholder=":8443" maxlength="64" title={t('settings.panelListenPattern')} pattern={'listen' in panelBody ? '(\\[[0-9A-Fa-f:.]+\\]|[A-Za-z0-9.\\-]*):[0-9]{1,5}' : undefined} required /><p class="text-[11px] text-muted mt-1"><span class="font-mono">web.listen</span> — {t('settings.panelListenHint')}</p></div>
           <div><label class="label" for="pcw">{t('settings.panelWorkers')}</label><input id="pcw" class="input" type="number" min="1" max="64" bind:value={pform.jobs_workers} required /><p class="text-[11px] text-muted mt-1"><span class="font-mono">jobs.workers</span> — {t('settings.panelWorkersHint')}</p></div>
+          <div><label class="label" for="pck">{t('settings.panelJobsKeep')}</label><input id="pck" class="input" type="number" min="0" max="3650" bind:value={pform.jobs_keep_days} required /><p class="text-[11px] text-muted mt-1"><span class="font-mono">jobs.keep_days</span> — {t('settings.panelKeepHint')}</p></div>
+          <div><label class="label" for="pca">{t('settings.panelAuditKeep')}</label><input id="pca" class="input" type="number" min="0" max="3650" bind:value={pform.audit_keep_days} required /><p class="text-[11px] text-muted mt-1"><span class="font-mono">log.audit_keep_days</span> — {t('settings.panelKeepHint')}</p></div>
           <div><label class="label" for="pcv">{t('settings.panelLogLevel')}</label><select id="pcv" class="input" bind:value={pform.log_level}>{#each ['debug', 'info', 'warn', 'error'] as v}<option value={v}>{v}</option>{/each}</select><p class="text-[11px] text-muted mt-1 font-mono">log.level</p></div>
           <div><label class="label" for="pcf">{t('settings.panelLogFormat')}</label><select id="pcf" class="input" bind:value={pform.log_format}><option value="text">text</option><option value="json">json</option></select><p class="text-[11px] text-muted mt-1 font-mono">log.format</p></div>
           <div class="flex flex-col gap-2 sm:pt-5">

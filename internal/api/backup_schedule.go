@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"monopanel/internal/jobs"
+	"monopanel/internal/secrets"
 	"monopanel/internal/store"
 )
 
@@ -95,13 +96,20 @@ func (b backupSchedule) next(now time.Time) time.Time {
 	return b.last(now).AddDate(0, 0, 1)
 }
 
-// withNextRun fills in when each target's schedule comes next, and the time
-// zone its times are in: 03:00 on a server that runs in UTC is 08:00 in
-// Almaty, and the page shows the next run in the browser's own zone.
-func withNextRun(targets ...*store.BackupTarget) {
+// forClients makes targets ready to be shown. It fills in when each one's
+// schedule comes next, and the time zone its times are in: 03:00 on a server
+// that runs in UTC is 08:00 in Almaty, and the page shows the next run in the
+// browser's own zone. The password in a repository's address is hidden: a
+// target shown is no longer one to run restic with.
+func forClients(targets ...*store.BackupTarget) {
 	now := time.Now()
 	zone := serverZone()
 	for _, t := range targets {
+		if err := t.RepositoryErr(); err != nil {
+			t.Repository = "(" + err.Error() + ")"
+		} else {
+			t.Repository = secrets.ShowURL(t.Repository)
+		}
 		t.ScheduleZone = zone
 		if b, ok := parseBackupSchedule(t.Schedule); ok && t.Enabled {
 			n := b.next(now)

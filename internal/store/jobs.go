@@ -6,8 +6,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
+
+	"monopanel/internal/secrets"
 )
 
 // Job statuses.
@@ -263,9 +266,30 @@ func (d *DB) AppendJobLog(ctx context.Context, id int64, text string) error {
 // JobLogContains reports whether some job wrote the text into its log: how
 // the panel recognises a step an earlier version of it took.
 func (d *DB) JobLogContains(ctx context.Context, text string) bool {
-	var one int
-	err := d.sql.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE instr(log, ?) > 0 LIMIT 1`, text).Scan(&one)
-	return err == nil
+	found, err := d.FindInJobLogs(ctx, text)
+	return err == nil && found
+}
+
+// FindInJobLogs is JobLogContains for a caller that keeps the answer: a "no"
+// is no because the logs were read.
+func (d *DB) FindInJobLogs(ctx context.Context, text string) (bool, error) {
+	var found bool
+	err := d.sql.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE instr(log, ?) > 0)`, text).Scan(&found)
+	return found, err
+}
+
+// LastJobID is the id of the newest job, 0 without any.
+func (d *DB) LastJobID(ctx context.Context) (int64, error) {
+	var id int64
+	err := d.sql.QueryRowContext(ctx, `SELECT coalesce(MAX(id), 0) FROM jobs`).Scan(&id)
+	return id, err
+}
+
+// JobsPending tells whether any job waits or runs.
+func (d *DB) JobsPending(ctx context.Context) (bool, error) {
+	var some bool
+	err := d.sql.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE status IN (?,?))`, JobQueued, JobRunning).Scan(&some)
+	return some, err
 }
 
 // FinishJob marks a job done or failed, and takes the secrets out of its
@@ -414,6 +438,64 @@ func (d *DB) RedactEndedJobs(ctx context.Context, after int64, limit int) (next 
 		return 0, nil
 	}
 	return next, nil
+}
+
+// providerKey is how the API key of a DNS provider stands in the errors of
+// orders that versions before 0.9.18 kept: a parameter of the address that
+// could not be reached. One provider the panel offers wants it there.
+var providerKey = regexp.MustCompile(`\bApiKey=[^&"\s]+`)
+
+// RedactProviderKeys takes such keys out of the texts of the jobs that ended,
+// those after the id given, and of the certificates. An order's error comes
+// without them since (acme.Manager.Issue).
+func (d *DB) RedactProviderKeys(ctx context.Context, after int64) error {
+	for _, c := range []struct {
+		list, update string
+		args         []any
+	}{
+		{`SELECT id, error, log FROM jobs WHERE id>? AND status IN (?,?,?) AND (error LIKE '%ApiKey=%' OR log LIKE '%ApiKey=%')`, `UPDATE jobs SET error=?, log=? WHERE id=?`,
+			[]any{after, JobDone, JobFailed, JobCancelled}},
+		{`SELECT id, last_error, '' FROM certificates WHERE last_error LIKE '%ApiKey=%'`, `UPDATE certificates SET last_error=?||? WHERE id=?`, nil},
+	} {
+		list, err := d.textRows(ctx, c.list, c.args...)
+		if err != nil {
+			return err
+		}
+		for _, r := range list {
+			for i, text := range r.texts {
+				r.texts[i] = providerKey.ReplaceAllString(text, "ApiKey="+secrets.Hidden)
+			}
+			if _, err := d.sql.ExecContext(ctx, c.update, r.texts[0], r.texts[1], r.id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// textRow is the id of a row and two of its texts.
+type textRow struct {
+	id    int64
+	texts [2]string
+}
+
+// textRows reads all the rows of a query for an id and two texts, before the
+// first of them is changed.
+func (d *DB) textRows(ctx context.Context, query string, args ...any) ([]textRow, error) {
+	rows, err := d.sql.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []textRow
+	for rows.Next() {
+		var r textRow
+		if err := rows.Scan(&r.id, &r.texts[0], &r.texts[1]); err != nil {
+			return nil, err
+		}
+		list = append(list, r)
+	}
+	return list, rows.Err()
 }
 
 // JobByIdempotencyKey returns the job an idempotency key was given to;

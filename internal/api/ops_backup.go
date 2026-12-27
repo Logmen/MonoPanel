@@ -21,6 +21,7 @@ import (
 	"monopanel/internal/auth"
 	"monopanel/internal/jobs"
 	"monopanel/internal/resticrepo"
+	"monopanel/internal/secrets"
 	"monopanel/internal/store"
 )
 
@@ -101,6 +102,9 @@ func (s *Server) resticEnv(t *store.BackupTarget) ([]string, error) {
 	if s.secrets == nil {
 		return nil, errors.New("secret key unavailable; backups need /etc/monopanel/secret.key readable by the panel")
 	}
+	if err := t.RepositoryErr(); err != nil {
+		return nil, fmt.Errorf("the repository of %s cannot be read: %w", t.Name, err)
+	}
 	pw, err := s.secrets.Decrypt(t.PasswordEnc)
 	if err != nil {
 		return nil, err
@@ -147,7 +151,7 @@ func (s *Server) registerBackups() {
 		if err != nil {
 			return nil, err
 		}
-		withNextRun(list...)
+		forClients(list...)
 		return &targetsOutput{Body: list}, nil
 	})
 
@@ -186,10 +190,10 @@ func (s *Server) registerBackups() {
 		// The rules the agent checks on every restic run: a target saved
 		// against them would fail every run at its first step.
 		if err := resticrepo.Check(b.Repository, s.cfg.WWWRoot, s.cfg.ConfigDir); err != nil {
-			return nil, huma.Error422UnprocessableEntity("the repository " + strconv.Quote(b.Repository) + " is not allowed: " + err.Error())
+			return nil, huma.Error422UnprocessableEntity("the repository " + strconv.Quote(secrets.ShowURL(b.Repository)) + " is not allowed: " + err.Error())
 		}
 		if err := resticrepo.CheckNew(b.Repository, s.cfg.DataDir); err != nil {
-			return nil, huma.Error422UnprocessableEntity("the repository " + strconv.Quote(b.Repository) + " is not allowed: " + err.Error())
+			return nil, huma.Error422UnprocessableEntity("the repository " + strconv.Quote(secrets.ShowURL(b.Repository)) + " is not allowed: " + err.Error())
 		}
 		keep := func(v *int, def int) int {
 			if v == nil {
@@ -245,7 +249,7 @@ func (s *Server) registerBackups() {
 			return nil, err
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "backup.target.create", Target: t.Name, IP: requestInfo(ctx).IP})
-		withNextRun(t)
+		forClients(t)
 		out := &targetOutput{Status: http.StatusCreated, Body: apitypes.BackupTargetResponse{Target: t}}
 		if generated {
 			out.Body.Password = password
@@ -307,7 +311,7 @@ func (s *Server) registerBackups() {
 			return nil, err
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "backup.target.update", Target: t.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"schedule": t.Schedule, "scope": t.ScheduleScope, "keep": fmt.Sprintf("%d/%d/%d", t.KeepDaily, t.KeepWeekly, t.KeepMonthly)}})
-		withNextRun(t)
+		forClients(t)
 		return &targetOutput{Status: http.StatusOK, Body: apitypes.BackupTargetResponse{Target: t}}, nil
 	})
 
@@ -628,7 +632,7 @@ func (s *Server) jobBackupRun(ctx context.Context, jc *jobs.Context) error {
 			}
 			return fail(fmt.Errorf("restic cat config (exit %d): %s", res.ExitCode, lastLinesJoin(res.Output, 3)))
 		}
-		jc.Logf("initialising repository %s", t.Repository)
+		jc.Logf("initialising repository %s", secrets.ShowURL(t.Repository))
 		init, err := s.restic(ctx, env, 300, "init")
 		if err != nil {
 			return fail(err)

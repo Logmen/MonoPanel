@@ -22,6 +22,7 @@ import (
 
 	"monopanel/internal/config"
 	"monopanel/internal/resticrepo"
+	"monopanel/internal/secrets"
 )
 
 // RestoreDir is where a snapshot restored aside lands, as
@@ -241,7 +242,7 @@ func (s *Server) resticEnv(env []string) ([]string, error) {
 // (resticrepo.Check): a local directory, sftp, s3, b2 and rest.
 func (s *Server) checkResticRepository(repo string) error {
 	if err := resticrepo.Check(repo, s.cfg.WWWRoot, s.cfg.ConfigDir); err != nil {
-		return notAllowed("the repository "+strconv.Quote(repo), err.Error())
+		return notAllowed("the repository "+strconv.Quote(secrets.ShowURL(repo)), err.Error())
 	}
 	return nil
 }

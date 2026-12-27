@@ -248,6 +248,9 @@ type Server struct {
 	// this version (moveMailPolicyAfterUpdate), every mailPolicyUpdateStep.
 	mailPolicyAwaitsUpdate atomic.Bool
 	mailPolicyUpdateStep   time.Duration
+	// dbRebuildTried: this process tried to write the database anew
+	// (rebuildDB). The keeper's own goroutine alone reads and sets it.
+	dbRebuildTried bool
 	// strayShares holds why the start-up refresh could not unbind a shared
 	// folder the agent keeps that no share names (an error by mount point,
 	// unbindStrayShares), for the doctor.
@@ -516,6 +519,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	s.tls.find = s.panelCoverFiles
 	if box, err := secrets.Open(cfg.SecretKeyFile); err == nil {
 		s.secrets = box
+		db.UseKey(box)
 	} else {
 		log.Warn("secret key unavailable; encrypted settings (backups, DNS tokens) are disabled", "err", err)
 	}

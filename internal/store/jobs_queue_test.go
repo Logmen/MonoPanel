@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -401,13 +402,87 @@ func TestRebuildLeavesNothingOfTheOld(t *testing.T) {
 	if found := inDatabaseFiles(t, path, "left-behind-"); len(found) == 0 {
 		t.Fatal("the test needs what it looks for in the free pages")
 	}
-	before, _ := db.Size(ctx)
+	if _, free, err := db.Size(ctx); err != nil || free < 100<<10 {
+		t.Fatalf("free pages before: %d %v", free, err)
+	}
+	// Cut off, it leaves the database as it was.
+	cut, cancel := context.WithTimeout(ctx, time.Microsecond)
+	if err := db.Rebuild(cut); err == nil {
+		t.Fatal("a rebuild with no time left went through")
+	}
+	cancel()
+	if found := inDatabaseFiles(t, path, "left-behind-"); len(found) == 0 {
+		t.Fatal("a rebuild cut off changed the file")
+	}
 	if err := db.Rebuild(ctx); err != nil {
 		t.Fatal(err)
 	}
-	after, _ := db.Size(ctx)
-	if found := inDatabaseFiles(t, path, "left-behind-"); len(found) > 0 || after >= before {
-		t.Fatalf("after the rebuild: %v, %d → %d bytes", found, before, after)
+	if found := inDatabaseFiles(t, path, "left-behind-"); len(found) > 0 {
+		t.Fatalf("after the rebuild: %v", found)
+	}
+	if _, free, _ := db.Size(ctx); free != 0 {
+		t.Fatalf("free pages after: %d", free)
+	}
+}
+
+// A database too large to be written anew at once has its free pages
+// overwritten in steps, while others write; nothing of the work stays.
+func TestOverwriteFreeInSteps(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "p.db")
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.sql.SetMaxOpenConns(1)
+	if _, err := db.sql.Exec(`PRAGMA secure_delete=OFF`); err != nil {
+		t.Fatal(err)
+	}
+	kept := queueJob(t, db, "admin", "test", "", `{"n":"kept-row"}`)
+	for range 50 {
+		// The end of a long value: it lies in pages of its own, which the
+		// removal of the row frees.
+		queueJob(t, db, "admin", "test", "", `{"token":"`+strings.Repeat("x", 9000)+`-left-behind-"}`)
+	}
+	if _, err := db.sql.Exec(`DELETE FROM jobs WHERE id<>?`, kept.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Checkpoint(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if found := inDatabaseFiles(t, path, "left-behind-"); len(found) == 0 {
+		t.Fatal("the test needs what it looks for in the free pages")
+	}
+	if _, err := db.sql.Exec(`PRAGMA secure_delete=ON`); err != nil {
+		t.Fatal(err)
+	}
+	db.sql.SetMaxOpenConns(4)
+	done := make(chan error, 1)
+	go func() { done <- db.OverwriteFree(ctx, 32<<10, time.Millisecond) }()
+	writes := 0
+	for busy := true; busy; writes++ {
+		if err := db.SetSetting(ctx, "beside", strconv.Itoa(writes)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			busy = false
+		default:
+		}
+	}
+	if found := inDatabaseFiles(t, path, "left-behind-"); len(found) > 0 || writes < 3 {
+		t.Fatalf("after it: %v, %d writes beside it", found, writes)
+	}
+	if found := inDatabaseFiles(t, path, "kept-row"); len(found) == 0 {
+		t.Fatal("a row in use went")
+	}
+	var tables int
+	if err := db.sql.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name='free_space'`).Scan(&tables); err != nil || tables != 0 {
+		t.Fatalf("its table stayed: %d %v", tables, err)
 	}
 }
 
@@ -527,6 +602,9 @@ func TestQueriesUseTheIndexes(t *testing.T) {
 				t.Fatal(err)
 			}
 			out = append(out, detail)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
 		}
 		return strings.Join(out, "\n")
 	}
