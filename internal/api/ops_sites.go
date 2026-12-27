@@ -1418,6 +1418,9 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	if !proxy && !suspended {
 		jc.Logf("request timeout: %ds (php-fpm request_terminate_timeout; nginx waits %ds), from max_execution_time %s", conf.timeout, conf.site.RequestTimeout, conf.maxExecution)
 	}
+	if !proxy && !suspended && len(catchingPools(conf.pool)) > 0 {
+		return s.siteFail(ctx, site, s.poolNotTaken(ctx, jc, site, tls && p.reloads == nil))
+	}
 	files := []agent.FileSpec{
 		{Path: l.nginxConf, Content: conf.nginx, Mode: 0o644},
 		{Path: path.Join(l.nginxDir, "README"), Content: "Custom nginx directives for " + site.Domain + " (inside server {}): *.conf files here are included by the panel and never overwritten.\n", Mode: 0o644},
@@ -1837,6 +1840,26 @@ func (s *Server) bitrixPoolSize(ctx context.Context) int {
 // worker holds about 100 MB, the rest is for MySQL and the page cache.
 func bitrixMaxChildren(ramMB int) int {
 	return min(max(ramMB/256, 8), 48)
+}
+
+// poolNotTaken is the error of an apply whose pool the agent would refuse:
+// an override of the pool's template switches catch_workers_output on, which
+// the doctor names too (overrideRefused). The apply ends here, with the site
+// as it was: further on a switch of the PHP version takes the old branch's
+// pool away before the agent sees the new one, and the site would be without
+// any. certs has nginx read its certificates again all the same: this may be
+// the apply a renewal asked for, whose files lie under the names the site's
+// server block has, and nginx would serve the old one until it runs out.
+func (s *Server) poolNotTaken(ctx context.Context, jc *jobs.Context, site *store.Site, certs bool) error {
+	if certs {
+		web := s.profile.Web()
+		if _, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Validate: [][]string{web.NginxCheckArgv}, TryReload: []string{web.NginxService}, Force: true, Origin: "site:" + site.Domain}); err != nil {
+			jc.Logf("warning: nginx has not read the certificates again: %v", err)
+		} else {
+			jc.Logf("nginx reloaded with the configuration it has, for a renewed certificate")
+		}
+	}
+	return fmt.Errorf("the site's configuration stays as it is: the override %s %s; remove the line from the override, then mp site apply %s", path.Join(s.cfg.TemplatesDir, "php-fpm/pool.conf.tmpl"), catchingOverride, site.Domain)
 }
 
 // siteConfig is what an apply writes for a site: its server block and, for a

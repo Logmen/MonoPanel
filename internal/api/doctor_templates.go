@@ -89,6 +89,10 @@ func (s *Server) templateChecks() []apitypes.Check {
 	return []apitypes.Check{check("templates", "ok", detail)}
 }
 
+// catchingOverride is what an override of a pool's template, a site's or
+// phpMyAdmin's, does that has the line the agent refuses.
+const catchingOverride = "switches catch_workers_output on, and the agent writes no pool that has it: a worker of such a pool can get root through the php-fpm master (CVE-2026-129291)"
+
 // overrideRefused is what the agent would not write of an override that
 // fits, "" when nothing is known to be. It looks at the two templates people
 // add a line of their own to and whose lines stand by themselves: a php-fpm
@@ -107,7 +111,7 @@ func overrideRefused(o render.Override) string {
 		if len(catchingPools(string(src))) == 0 {
 			return ""
 		}
-		return "switches catch_workers_output on, and the agent writes no pool that has it: a worker of such a pool can get root through the php-fpm master (CVE-2026-129291)"
+		return catchingOverride
 	}
 	if err := confcheck.Check(overrideIni, []byte(plainLines(string(src)))); err != nil {
 		return "has a line the agent does not write: " + err.Error()

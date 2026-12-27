@@ -216,7 +216,9 @@ func (s *Server) catchWorkersCheck(ctx context.Context) *apitypes.Check {
 
 // catchingPools are the pools of a pool file that switch
 // catch_workers_output on, as php-fpm reads its ini: ; and # start a
-// comment, yes, on, true and 1 are on.
+// comment, yes, on, true and 1 are on. A value that does not say off plainly
+// counts too, as it does for the agent (confcheck's iniOff), which writes no
+// such pool; an action of a template is no value yet.
 func catchingPools(content string) []string {
 	pool := ""
 	var out []string
@@ -237,8 +239,11 @@ func catchingPools(content string) []string {
 			v = v[:i]
 		}
 		switch strings.ToLower(strings.Trim(strings.TrimSpace(v), `"'`)) {
-		case "yes", "on", "true", "1":
-			out = append(out, pool)
+		case "", "no", "off", "false", "none", "null", "0":
+		default:
+			if !strings.Contains(v, "{{") {
+				out = append(out, pool)
+			}
 		}
 	}
 	return out
