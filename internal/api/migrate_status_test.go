@@ -98,6 +98,17 @@ func TestMigrationKeepsASuspensionOfTheSource(t *testing.T) {
 			t.Errorf("%s shows the placeholder page: %v\n%s", domain, got, conf)
 		}
 	}
+
+	// What the log names lifts both, as it does for a suspension made here.
+	target.call(http.MethodPatch, "/users/alex2", map[string]any{"status": "active"}, http.StatusOK, nil)
+	target.siteJob(http.MethodPost, "/sites/closed.example.com/unsuspend", nil)
+	if u, err := target.db.GetUserByLogin(target.ctx, "alex2"); err != nil || u.Status != store.UserActive {
+		t.Errorf("the account after its suspension was lifted: %+v %v", u, err)
+	}
+	conf, _ := target.agent.File("/etc/nginx/monopanel/sites/closed.example.com.conf")
+	if site, err := target.db.GetSiteByDomain(target.ctx, "closed.example.com"); err != nil || site.Status != store.SiteActive || strings.Contains(conf, "return 503") {
+		t.Errorf("the site after its suspension was lifted: %+v %v\n%s", site, err, conf)
+	}
 }
 
 // Of two-factor authentication the plan says what the source says: nothing
@@ -151,10 +162,12 @@ func TestMigrationKeepsASuspensionOfFastpanel(t *testing.T) {
 		name    string
 		rows    []string
 		account bool
+		note    bool
 	}{
-		{"without the column", nil, false},
-		{"an active account", []string{column, `UPDATE panel_account SET status='active'`}, false},
-		{"a blocked account", []string{column, `UPDATE panel_account SET status='Blocked'`}, true},
+		{"without the column", nil, false, false},
+		{"an active account", []string{column, `UPDATE panel_account SET status='active'`}, false, false},
+		{"a blocked account", []string{column, `UPDATE panel_account SET status='Blocked'`}, true, false},
+		{"an account of another status", []string{column, `UPDATE panel_account SET status='frozen'`}, false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			remote := fastpanelRemote(t)
@@ -178,6 +191,9 @@ func TestMigrationKeepsASuspensionOfFastpanel(t *testing.T) {
 			notes := plan.Bundle.Notes
 			if !hasNote(notes, "site odd.example.com has the status rebuilding in FASTPANEL") || hasNote(notes, "off.example.com has the status") || hasNote(notes, "two-factor") {
 				t.Errorf("notes: %q", notes)
+			}
+			if got := hasNote(notes, "the account shop has the status frozen in FASTPANEL"); got != c.note {
+				t.Errorf("the account's status is named: %v, want %v: %q", got, c.note, notes)
 			}
 			var ref apitypes.JobRef
 			f.call(http.MethodPost, "/migrate/run", body, http.StatusAccepted, &ref)

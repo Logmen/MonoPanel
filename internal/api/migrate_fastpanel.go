@@ -474,8 +474,11 @@ func (f *fastpanelSource) bundle(ctx context.Context, _ string, withSecrets bool
 		Certificates: []apitypes.MigrationCert{}, Notes: []string{f.fingerprintNote()},
 	}
 	out.User = &store.User{Login: acc.login, Role: store.RoleUser, Shell: acc.shell && shell != "" && !strings.HasSuffix(shell, "nologin"), QuotaMB: acc.quotaMB, Home: acc.home}
-	if fastpanelOff[strings.ToLower(acc.status)] {
+	switch {
+	case fastpanelOff[strings.ToLower(acc.status)]:
 		out.User.Status = store.UserSuspended // the plan says so (vetAccount)
+	case acc.status != "" && acc.status != "active" && acc.status != "enabled":
+		out.Notes = append(out.Notes, fmt.Sprintf("the account %s has the status %s in FASTPANEL", shown(acc.login), shown(acc.status)))
 	}
 	var plain map[string]string
 	if withSecrets {
