@@ -514,3 +514,24 @@ func TestMailSettingsWithoutTheGuard(t *testing.T) {
 		t.Errorf("main.cf: %q, want %q", got, size(70))
 	}
 }
+
+// A site that comes with a migration may have such a backend: an
+// administrator runs the migration, and the plan names it to them.
+func TestMigrationNamesASharedBackend(t *testing.T) {
+	fakeUnixAccounts(t)
+	source := newSiteFixture(t)
+	for domain, backend := range map[string]string{"cache.example.com": "http://localhost:11211", "app.example.com": "http://127.0.0.1:3000"} {
+		source.createSite(map[string]any{"domain": domain, "user": "alex", "mode": "proxy", "backend": backend, "ssl": "none"})
+	}
+	var grant struct {
+		Token string `json:"token"`
+	}
+	source.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1, "current_password": "secret-password"}, http.StatusCreated, &grant)
+	target := newSiteFixture(t)
+	var plan apitypes.MigrationPlan
+	target.call(http.MethodPost, "/migrate/plan", map[string]any{"source": source.ts.URL, "token": grant.Token, "scope": "user:alex", "as": "alex2", "insecure": true}, http.StatusOK, &plan)
+	const text = "is the port of memcached"
+	if !plan.OK || !issueWith(plan.Warnings, "site", "cache.example.com", text) || issueWith(plan.Warnings, "site", "app.example.com", text) {
+		t.Fatalf("the plan (ok: %v, %+v) warns of %+v", plan.OK, plan.Conflicts, plan.Warnings)
+	}
+}

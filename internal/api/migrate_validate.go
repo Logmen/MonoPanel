@@ -679,6 +679,11 @@ func (s *Server) vetSites(ctx context.Context, v *migrateVet, b *apitypes.Migrat
 		if siteSuspended(site) {
 			v.warn("site", target, "the site is suspended on the source and arrives suspended: visitors get the placeholder page", "lift it here when it is time: mp site unsuspend "+site.Domain)
 		}
+		// Only an administrator gives a site such a backend here, and only
+		// one runs a migration: the plan names it, for the choice to be theirs.
+		if name := sharedBackend(site.Backend); name != "" {
+			v.warn("site", target, fmt.Sprintf("its backend %s is the port of %s, which the accounts of a server share: nginx connects there whoever the site belongs to", site.Backend, name), "where nobody chose it, give the site the port of its own application after the migration: mp site set "+site.Domain+" --backend http://127.0.0.1:<port>")
+		}
 		// The site comes: the plan names the php_ini values it comes
 		// without, or with another, only now — a site refused above does
 		// not come at all.
