@@ -542,6 +542,61 @@ func cmsInstallGoesOn(t *testing.T, unmarked bool) {
 	}
 }
 
+// An install a version before this one began is known by how far its job
+// came, and what the run after it takes back is what that install made: not
+// the database of a CMS that was there before, nor another site's.
+func TestCMSInstallOfBeforeTakesBackItsOwn(t *testing.T) {
+	f := cmsFixture(t, nil)
+	site := f.createSite(map[string]any{"domain": "a.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	other := f.createSite(map[string]any{"domain": "b.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	for name, linked := range map[string]*int64{"alex_wp": &site.ID, "alex_b": &other.ID, "alex_free": nil} {
+		d := &store.Database{UserID: site.UserID, Name: name}
+		if err := f.db.CreateDatabase(f.ctx, d); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.SetDatabaseSite(f.ctx, d.ID, linked); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer f.holdKey("held")()
+	const rel = "data/www/a.example.com"
+	for _, c := range []struct {
+		name     string
+		progress int
+		database string
+		reuse    bool
+		want     *store.CMSInstall
+	}{
+		{"before the download", cmsDownloads - 1, "alex_wp", false, nil},
+		{"its own database", cmsDownloads, "alex_wp", false, &store.CMSInstall{CMS: "wordpress", Docroot: rel, Database: "alex_wp"}},
+		{"the database of the CMS before", 60, "alex_wp", true, &store.CMSInstall{CMS: "wordpress", Docroot: rel}},
+		{"another site's database", 60, "alex_b", false, &store.CMSInstall{CMS: "wordpress", Docroot: rel}},
+		{"a database of no site", 60, "alex_free", false, &store.CMSInstall{CMS: "wordpress", Docroot: rel}},
+		{"a database that is not there", 60, "alex_gone", false, &store.CMSInstall{CMS: "wordpress", Docroot: rel}},
+	} {
+		p := cmsPayload{SiteID: site.ID, Domain: site.Domain, CMS: "wordpress", Database: c.database, ReuseDatabase: c.reuse}
+		payload, _ := json.Marshal(p)
+		job := &store.Job{Type: "site.cms", Payload: payload, LockKey: "held"}
+		if err := f.db.EnqueueJob(f.ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.UpdateJobProgress(f.ctx, job.ID, c.progress, ""); err != nil {
+			t.Fatal(err)
+		}
+		if c.want != nil {
+			c.want.JobID = job.ID
+		}
+		got := mustSite(t, f, site.Domain)
+		got.CMSInstall = nil
+		if err := f.s.cmsNoteRunBefore(f.ctx, job.ID, p, got, rel); err != nil {
+			t.Fatal(err)
+		}
+		if in := got.CMSInstall; (in == nil) != (c.want == nil) || in != nil && *in != *c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, in, c.want)
+		}
+	}
+}
+
 // Installs of two sites of an account at once: each has a database of its
 // own, though both requests saw the same name free.
 func TestCMSInstallsAtOnceShareNoDatabase(t *testing.T) {
