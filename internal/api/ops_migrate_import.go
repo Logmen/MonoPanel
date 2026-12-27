@@ -68,6 +68,9 @@ type migrateHTTP struct {
 	base  string
 	token string
 	http  *http.Client
+	// older is a panel up to 0.9.17 (olderMonoPanel), known once its state
+	// was read.
+	older bool
 }
 
 // openMigrateSource picks the adapter for the request and connects to it.
@@ -193,6 +196,7 @@ func (m *migrateHTTP) bundle(ctx context.Context, scope string, withSecrets bool
 	if b.Panel == "" || (b.Panel[0] >= '0' && b.Panel[0] <= '9') {
 		b.Panel = strings.TrimSpace("MonoPanel " + b.Panel)
 	}
+	m.older = olderMonoPanel(&b)
 	return &b, nil
 }
 
@@ -861,9 +865,10 @@ func (s *Server) migrateFiles(ctx context.Context, jc *jobs.Context, src migrate
 	// in the mail store, where every Maildir is vmail's, no link leads out of
 	// its directory (see migrate_tar.go). An absolute link target the source
 	// rewrote to this home stays as a relative one. What other accounts share
-	// with this one on another MonoPanel is left out of its home.
+	// with this one on another MonoPanel is not sent; an older one sends it,
+	// and it is left out here.
 	filter := &migrateTarStats{confined: part == "mail", home: dest}
-	if _, ok := src.(*migrateHTTP); ok && part != "mail" {
+	if m, ok := src.(*migrateHTTP); ok && m.older && part != "mail" {
 		filter.owner = strings.TrimPrefix(p.Scope, "user:")
 	}
 	clean, st, done := filter.start(body)

@@ -431,7 +431,7 @@ func (v *migrateVet) vetDBRights(b *apitypes.MigrationBundle, d *store.Database,
 		g := given[dbAccountKey{d.Name, who}]
 		if g == nil {
 			full = full || acc.Host == "localhost"
-			if len(given) == 0 {
+			if len(given) == 0 && v.older {
 				v.rightsUnsaid = true
 			} else {
 				v.warn("database", d.Name, "account "+who+": the source could not say which rights it has: it arrives with all rights on the database", "if it should only read: REVOKE here by hand, in mysql as root")

@@ -160,6 +160,7 @@ func TestMigrationKeepsDatabaseRights(t *testing.T) {
 	everything := []string{"ALL PRIVILEGES"}
 	for _, c := range []struct {
 		name   string
+		newer  bool // a source that says what it can
 		grants []apitypes.MigrationDBGrant
 		sql    []string // what root's mysql runs
 		not    []string
@@ -239,12 +240,25 @@ func TestMigrationKeepsDatabaseRights(t *testing.T) {
 			not:  []string{importAccountPrefix},
 			note: "the source does not say which rights its database accounts have, as an older MonoPanel does not",
 		},
+		{
+			// A panel that tells the rights and could not read any: that is
+			// said of the account, and not laid to the panel's age.
+			name:  "none is known",
+			newer: true,
+			sql:   []string{"GRANT ALL PRIVILEGES ON `evil\\_db`.* TO 'evil_u'@'localhost';", "GRANT ALL PRIVILEGES ON `evil\\_db`.* TO 'evil_ro'@'localhost';"},
+			warn:  "account evil_ro@localhost: the source could not say which rights it has: it arrives with all rights on the database",
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newMigrationTarget(t)
 			src := newFakeMonoPanel(t)
 			src.plan, src.state = evilBundle(t, false, false), evilBundle(t, false, true)
-			src.plan.DatabaseGrants, src.state.DatabaseGrants = c.grants, c.grants
+			for _, b := range []*apitypes.MigrationBundle{src.plan, src.state} {
+				b.DatabaseGrants = c.grants
+				if c.newer {
+					b.TOTPEnabled = new(bool)
+				}
+			}
 			src.dump = "CREATE TABLE t (id int);\n"
 			ran := mysqlLog(f)
 

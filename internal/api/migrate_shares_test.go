@@ -75,23 +75,21 @@ func TestMigrationLeavesSharedFolders(t *testing.T) {
 
 // A panel before this rule sends the folder with the files in it. The
 // receiving side knows it by what the panel makes of a shared folder, leaves
-// it out whole and says so; what is the account's own arrives.
+// it out whole and says so; what is the account's own arrives. A panel with
+// the rule left the folders out itself: what looks like one there is not.
 func TestMigrationLeavesOutAnOlderSourcesSharedFolder(t *testing.T) {
-	f := newMigrationTarget(t)
-	src := newFakeMonoPanel(t)
-	src.plan, src.state = evilBundle(t, false, false), evilBundle(t, false, true)
-	src.dump = "-- dump\n"
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
-	dir := func(name, owner string, mode int64) {
-		tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeDir, Mode: mode, Uid: 1001, Gid: 1001, Uname: owner, Gname: owner}) //nolint:errcheck // a buffer
+	dirOf := func(name, owner string, uid int, mode int64) {
+		tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeDir, Mode: mode, Uid: uid, Gid: uid, Uname: owner, Gname: owner}) //nolint:errcheck // a buffer
 	}
+	dir := func(name, owner string, mode int64) { dirOf(name, owner, 1001, mode) }
 	file := func(name, owner string) {
 		tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o640, Size: 1, Uname: owner, Gname: owner}) //nolint:errcheck // a buffer
 		tw.Write([]byte("x"))                                                                                            //nolint:errcheck // a buffer
 	}
 	dir("./", "root", 0o755)
-	dir("./data/", "evil", 0o750)
+	dir("./data/", "victim", 0o2750)        // the account's own whoever owns it: no folder is shared under this name
 	dir("./data/upload/", "victim", 0o2770) // not where the panel mounts one
 	file("./data/upload/own.jpg", "victim")
 	dir("./upload/", "victim", 0o2770)
@@ -105,41 +103,64 @@ func TestMigrationLeavesOutAnOlderSourcesSharedFolder(t *testing.T) {
 	file("./unpacked/own.jpg", "")
 	dir("./plain/", "victim", 0o755)
 	file("./plain/own.jpg", "victim")
+	dirOf("./cache/", "www-data", 33, 0o2775) // the web server's, for a site to write: no account shares it
+	file("./cache/own.jpg", "www-data")
 	tw.Close()
 	home := buf.String()
-	src.home = &home
 
-	var ref struct {
-		JobID int64 `json:"job_id"`
-	}
-	f.call(http.MethodPost, "/migrate/run", src.request(), http.StatusAccepted, &ref)
-	job := f.waitJob(ref.JobID)
-	if job.Status != store.JobDone {
-		t.Fatalf("the job: %s %s\n%s", job.Status, job.Error, job.Log)
-	}
-	if !strings.Contains(job.Log, "warning: the folder upload in the home is one the account victim of the source shares with this one") || strings.Count(job.Log, "shares with this one") != 1 {
-		t.Errorf("the job log:\n%s", job.Log)
-	}
-	if !strings.Contains(job.Log, "home: 1 members of the source's archive left out") || !strings.Contains(job.Log, "linked.jpg (a hard link to ./upload/theirs.jpg)") {
-		t.Errorf("a hard link into the folder:\n%s", job.Log)
-	}
-	var names []string
-	for _, st := range f.agent.Streams() {
-		if st.Direction != "in" || st.Name != "tar" || !strings.Contains(strings.Join(st.Args, " "), "/var/www/evil") {
-			continue
+	own := []string{"./", "./data/", "./data/upload/", "./data/upload/own.jpg"}
+	theirs := []string{"./upload/", "./upload/theirs.jpg", "./upload/deep/", "./upload/deep/theirs.jpg", "./linked.jpg"}
+	rest := []string{"./shared-by-me/", "./shared-by-me/own.jpg", "./unpacked/", "./unpacked/own.jpg", "./plain/", "./plain/own.jpg", "./cache/", "./cache/own.jpg"}
+	for _, older := range []bool{true, false} {
+		f := newMigrationTarget(t)
+		src := newFakeMonoPanel(t)
+		src.plan, src.state = evilBundle(t, false, false), evilBundle(t, false, true)
+		src.dump = "-- dump\n"
+		src.home = &home
+		want := slices.Concat(own, rest)
+		if !older {
+			src.plan.TOTPEnabled, src.state.TOTPEnabled = new(bool), new(bool)
+			want = slices.Concat(own, theirs, rest)
 		}
-		for tr := tar.NewReader(bytes.NewReader(st.Head)); ; {
-			h, err := tr.Next()
-			if err == io.EOF {
-				break
-			} else if err != nil {
-				t.Fatal(err)
+
+		var ref struct {
+			JobID int64 `json:"job_id"`
+		}
+		f.call(http.MethodPost, "/migrate/run", src.request(), http.StatusAccepted, &ref)
+		job := f.waitJob(ref.JobID)
+		if job.Status != store.JobDone {
+			t.Fatalf("older %v: the job: %s %s\n%s", older, job.Status, job.Error, job.Log)
+		}
+		told := 0
+		if older {
+			told = 1
+			if !strings.Contains(job.Log, "warning: the folder upload in the home is one the account victim of the source shares with this one") {
+				t.Errorf("the job log:\n%s", job.Log)
 			}
-			names = append(names, h.Name)
+			if !strings.Contains(job.Log, "home: 1 members of the source's archive left out") || !strings.Contains(job.Log, "linked.jpg (a hard link to ./upload/theirs.jpg)") {
+				t.Errorf("a hard link into the folder:\n%s", job.Log)
+			}
 		}
-	}
-	want := []string{"./", "./data/", "./data/upload/", "./data/upload/own.jpg", "./shared-by-me/", "./shared-by-me/own.jpg", "./unpacked/", "./unpacked/own.jpg", "./plain/", "./plain/own.jpg"}
-	if !slices.Equal(names, want) {
-		t.Errorf("unpacked %q, want %q", names, want)
+		if got := strings.Count(job.Log, "shares with this one"); got != told {
+			t.Errorf("older %v: %d folders are called shared, want %d:\n%s", older, got, told, job.Log)
+		}
+		var names []string
+		for _, st := range f.agent.Streams() {
+			if st.Direction != "in" || st.Name != "tar" || !strings.Contains(strings.Join(st.Args, " "), "/var/www/evil") {
+				continue
+			}
+			for tr := tar.NewReader(bytes.NewReader(st.Head)); ; {
+				h, err := tr.Next()
+				if err == io.EOF {
+					break
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				names = append(names, h.Name)
+			}
+		}
+		if !slices.Equal(names, want) {
+			t.Errorf("older %v: unpacked %q, want %q", older, names, want)
+		}
 	}
 }

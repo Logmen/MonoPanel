@@ -63,9 +63,10 @@ type migrateTarStats struct {
 	first   string // the first member left out, for the job log
 	// confined keeps symlinks below their own directory (the mail store).
 	confined bool
-	// owner is the login of the account on a MonoPanel source whose home the
-	// archive is of ("" for any other archive), and shares are the folders in
-	// it that other accounts share with it there: left out (sharedDir).
+	// owner is the login of the account whose home the archive is of, on a
+	// MonoPanel source that sends the folders other accounts share with it
+	// along ("" for any other archive); shares are the ones found: left out
+	// (sharedDir).
 	owner  string
 	shares []tarShare
 	// home is where the tree is unpacked: an absolute symlink target below it
@@ -101,14 +102,15 @@ type tarShare struct{ name, owner string }
 
 // sharedDir tells whether a member is a folder that another account of the
 // source shares with this one, by what the panel makes of it (ops_shares.go):
-// a directory right in the home, with the setgid bit, the login and the group
-// of the account that owns its site. In the home of an account without a
-// shell the folder is mounted, and the archive of an older panel follows it:
-// its files are the other account's, and unpacked here they would become
-// this one's.
+// a directory right in the home, never data, with the setgid bit, the login
+// and the group of the account that owns its site. In the home of an account
+// without a shell the folder is mounted, and the archive of an older panel
+// follows it: its files are the other account's, and unpacked here they would
+// become this one's. A folder of the web server's or another service's is no
+// account's: the site's own, made for it to write to.
 func (st *migrateTarStats) sharedDir(name string, h *tar.Header) bool {
-	return st.owner != "" && h.Typeflag == tar.TypeDir && name != "." && !strings.Contains(name, "/") && h.Mode&0o2000 != 0 &&
-		h.Uname != "" && h.Uname == h.Gname && h.Uname != "root" && h.Uname != st.owner
+	return st.owner != "" && h.Typeflag == tar.TypeDir && name != "." && name != "data" && !strings.Contains(name, "/") && h.Mode&0o2000 != 0 &&
+		h.Uname != "" && h.Uname == h.Gname && h.Uid >= systemUIDMax() && h.Uname != st.owner
 }
 
 // inShare names the left out shared folder a path lies in, if any.

@@ -54,12 +54,14 @@ type migrateVet struct {
 	skipped map[any]string
 	// account says the account itself is refused: nothing is imported.
 	account bool
+	// older is a source that is a MonoPanel up to 0.9.17 (olderMonoPanel).
+	older bool
 	// auth is the authentication of each database account (name@host),
 	// parsed when the bundle carries the secrets.
 	auth map[string]dbAuth
 	// rights is what an account of a database (its entry in the bundle) may
-	// do there, where the source says it (rightsOf); rightsUnsaid is a source
-	// that says it of none.
+	// do there, where the source says it (rightsOf); rightsUnsaid is an older
+	// MonoPanel, which says it of none.
 	rights       map[*store.DBUser]dbPrivs
 	rightsUnsaid bool
 	// rebase moves the old home of an account from a MonoPanel source to its
@@ -157,6 +159,7 @@ func (s *Server) vetBundle(ctx context.Context, req apitypes.MigrationSourceRequ
 	b.Mailboxes = nonNil(v, b.Mailboxes, "mail", "mailbox")
 	b.MailAliases = nonNil(v, b.MailAliases, "mail", "mail alias")
 
+	v.older = (req.Panel == "" || req.Panel == "monopanel") && olderMonoPanel(b)
 	s.vetAccount(ctx, v, req, b, login)
 	var ownerID int64 // an account the bundle merges into keeps its own names
 	if u, err := s.db.GetUserByLogin(ctx, login); err == nil {
@@ -425,6 +428,12 @@ func (s *Server) serviceLogins() map[string]bool {
 	return out
 }
 
+// olderMonoPanel tells a MonoPanel source up to 0.9.17 by what its state
+// lacks: whether the account signs in with two-factor authentication. Such a
+// panel does not say what its database accounts may do either, and sends the
+// folders shared with the account along with its home (sharedDir).
+func olderMonoPanel(b *apitypes.MigrationBundle) bool { return b.TOTPEnabled == nil }
+
 // ------------------------------------------------------------ account ----
 
 func (s *Server) vetAccount(ctx context.Context, v *migrateVet, req apitypes.MigrationSourceRequest, b *apitypes.MigrationBundle, login string) {
@@ -480,7 +489,7 @@ func (s *Server) vetAccount(ctx context.Context, v *migrateVet, req apitypes.Mig
 	switch {
 	case b.TOTPEnabled != nil && *b.TOTPEnabled:
 		v.warn("user", shown(login), "the account signs in with two-factor authentication on the source, which does not move: here the password alone signs it in until its owner sets 2FA up again", "tell the owner: Settings → Two-factor authentication in the panel, or mp totp setup")
-	case b.TOTPEnabled == nil && (req.Panel == "" || req.Panel == "monopanel"):
+	case v.older:
 		// Not worth a warning for every account of an older panel.
 		b.Notes = append(b.Notes, "the source, an older MonoPanel, does not say whether the account signs in with two-factor authentication; if it does, 2FA does not move: here the password alone signs it in until its owner sets it up again")
 	}
