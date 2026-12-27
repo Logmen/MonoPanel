@@ -518,6 +518,53 @@ func TestWriteOver(t *testing.T) {
 	}
 }
 
+// What takes the place of a file is on the disk before it does: a power cut
+// right after the rename would otherwise leave an empty file where a site's
+// configuration was. A new file has nothing to lose.
+func TestSaveFileIsOnTheDiskFirst(t *testing.T) {
+	umask(t, 0o022)
+	dir := t.TempDir()
+	p := filepath.Join(dir, "a.txt")
+	var synced []string
+	var answer error
+	syncFile = func(f *os.File) error {
+		b, err := os.ReadFile(f.Name())
+		if err != nil {
+			t.Error(err)
+		}
+		there, _ := os.ReadFile(p)
+		synced = append(synced, string(b)+" over "+string(there))
+		return answer
+	}
+	t.Cleanup(func() { syncFile = (*os.File).Sync })
+	write := func(name, content string) error {
+		_, err := saveFile(filepath.Join(dir, name), strings.NewReader(content), save{perm: 0o666})
+		return err
+	}
+	for _, content := range []string{"one", "two"} {
+		if err := write("a.txt", content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"two over one"}; !slices.Equal(synced, want) {
+		t.Errorf("synced: %q, want %q", synced, want)
+	}
+
+	answer = unix.EDQUOT // which NFS tells only now
+	if err := write("a.txt", "three"); !errors.Is(err, unix.EDQUOT) {
+		t.Errorf("a file that did not get to the disk: %v", err)
+	}
+	wantFile(t, p, "two", 0o644)
+	answer = unix.EINVAL // a file system that has no such call
+	if err := write("a.txt", "four"); err != nil {
+		t.Error(err)
+	}
+	wantFile(t, p, "four", 0o644)
+	if got := names(t, dir); !slices.Equal(got, []string{"a.txt"}) {
+		t.Errorf("left behind: %v", got)
+	}
+}
+
 // Told to stop, a save ends although nothing more comes in, and takes its
 // temporary file away.
 func TestSaveFileEndsWhenToldTo(t *testing.T) {

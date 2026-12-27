@@ -193,6 +193,14 @@ func saveFile(p string, src io.Reader, o save) (int64, error) {
 			return 0, err
 		}
 	}
+	// The rename takes the old content away, and a file system may write it
+	// down before the new content: a power cut would leave an empty file. A
+	// large one is not waited for, whoever sent it still has it.
+	if old != nil && n <= syncedMax {
+		if err := syncFile(tmp); err != nil && !errors.Is(err, unix.EINVAL) {
+			return 0, err
+		}
+	}
 	// Some file systems report a full disk or a quota only here.
 	if err := tmp.Close(); err != nil {
 		return 0, err
@@ -216,6 +224,13 @@ func saveFile(p string, src io.Reader, o save) (int64, error) {
 // saverUID is the user a save runs as; a test, which has no second user to
 // make files as, puts another one here.
 var saverUID = os.Geteuid
+
+// syncFile puts a file on the disk; a test looks on.
+var syncFile = (*os.File).Sync
+
+// syncedMax is the largest file a save waits for the disk with: what is
+// edited, a site's configuration or a page, is far smaller.
+const syncedMax = 64 << 20
 
 // ownedBy tells whether the entry is one of these users'.
 func ownedBy(st os.FileInfo, uids ...int) bool {
