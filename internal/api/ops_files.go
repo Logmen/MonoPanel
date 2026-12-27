@@ -77,6 +77,35 @@ func (s *Server) fsop(ctx context.Context, u *store.User, stdin []byte, args ...
 	return out, nil
 }
 
+// fsopPath is a path as the file helper takes it. With a dash in front it
+// would be an option of the helper's; it lies below the home either way.
+func fsopPath(p string) string {
+	if strings.HasPrefix(p, "-") {
+		return "/" + p
+	}
+	return p
+}
+
+// auditPaths is how many paths of one operation the journal names.
+const auditPaths = 50
+
+// fileOpDetails is what the journal says about a file operation besides its
+// first path: the other ones, where it went, which mode it set.
+func fileOpDetails(b *apitypes.FileOpRequest) map[string]any {
+	switch b.Op {
+	case "mv", "extract":
+		return map[string]any{"dest": b.Dest}
+	case "chmod":
+		return map[string]any{"mode": b.Mode}
+	case "rm":
+		if len(b.Paths) > 0 {
+			all := append([]string{b.Path}, b.Paths...)
+			return map[string]any{"count": len(all), "paths": all[:min(len(all), auditPaths)]}
+		}
+	}
+	return nil
+}
+
 func (s *Server) registerFiles() {
 	s.registerFileTransfers()
 	huma.Register(s.api, huma.Operation{
@@ -86,7 +115,7 @@ func (s *Server) registerFiles() {
 		if err != nil {
 			return nil, err
 		}
-		out, err := s.fsop(ctx, u, nil, "list", in.Path)
+		out, err := s.fsop(ctx, u, nil, "list", fsopPath(in.Path))
 		if err != nil {
 			return nil, err
 		}
@@ -108,34 +137,44 @@ func (s *Server) registerFiles() {
 			return nil, err
 		}
 		var args []string
+		file, dest := fsopPath(in.Body.Path), fsopPath(in.Body.Dest)
 		switch in.Body.Op {
 		case "mkdir", "size":
-			args = []string{in.Body.Op, in.Body.Path}
+			args = []string{in.Body.Op, file}
 		case "touch":
 			// Создание идёт через O_EXCL и не затирает существующий файл;
 			// force опустошает.
 			if in.Body.Force {
-				args = []string{"write", in.Body.Path}
+				args = []string{"write", file}
 			} else {
-				args = []string{"touch", in.Body.Path}
+				args = []string{"touch", file}
 			}
 		case "rm":
-			args = append([]string{"rm", in.Body.Path}, in.Body.Paths...)
+			args = []string{"rm", file}
+			for _, p := range in.Body.Paths {
+				args = append(args, fsopPath(p))
+			}
 		case "mv", "extract":
 			if in.Body.Dest == "" {
 				return nil, huma.Error422UnprocessableEntity("dest is required")
 			}
-			args = []string{in.Body.Op, in.Body.Path, in.Body.Dest}
+			args = []string{in.Body.Op, file, dest}
 		case "chmod":
 			if in.Body.Mode == "" {
 				return nil, huma.Error422UnprocessableEntity("mode is required")
 			}
-			args = []string{"chmod", in.Body.Mode, in.Body.Path}
+			args = []string{"chmod", in.Body.Mode, file}
 		default:
 			return nil, huma.Error422UnprocessableEntity("unknown op")
 		}
+		entry := store.AuditEntry{Actor: principalFrom(ctx).Login, Action: "files." + in.Body.Op, Target: u.Login + ":" + in.Body.Path, IP: requestInfo(ctx).IP, Details: fileOpDetails(&in.Body)}
 		out, err := s.fsop(ctx, u, nil, args...)
 		if err != nil {
+			// These two may have done a part of it before they failed.
+			if in.Body.Op == "rm" || in.Body.Op == "extract" {
+				entry.Result = "error"
+				s.db.Audit(ctx, entry)
+			}
 			return nil, err
 		}
 		res := apitypes.FileOpResult{OK: true}
@@ -157,7 +196,7 @@ func (s *Server) registerFiles() {
 			n := int64(x.Files)
 			res.Value, res.Extract = &n, &x
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: principalFrom(ctx).Login, Action: "files." + in.Body.Op, Target: u.Login + ":" + in.Body.Path, IP: requestInfo(ctx).IP})
+		s.db.Audit(ctx, entry)
 		return &filesOpOutput{Body: res}, nil
 	})
 }

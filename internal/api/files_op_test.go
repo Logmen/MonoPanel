@@ -2,12 +2,15 @@ package api
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
 	"monopanel/internal/agent"
 	"monopanel/internal/apitypes"
+	"monopanel/internal/store"
 )
 
 // size always carries its value — 0 for an empty directory was dropped by
@@ -79,5 +82,89 @@ func TestExtractHasRootRelabelNothing(t *testing.T) {
 	}
 	if tools := f.agent.Tools()[before:]; len(tools) != 0 {
 		t.Errorf("root was asked for %+v", tools)
+	}
+}
+
+// The journal tells what an operation did, not only where it began: all the
+// paths of a removal, where a move or an extraction went, and one that failed
+// after it had done a part of its work.
+func TestFilesOpAuditNamesEveryPath(t *testing.T) {
+	f := newSiteFixture(t)
+	f.agent.RunAsHook = func(req agent.RunAsUserRequest) *agent.RunAsUserResponse {
+		switch strings.Join(req.Args, " ") {
+		case "extract /a.zip /data":
+			return &agent.RunAsUserResponse{StdoutBase64: base64.StdEncoding.EncodeToString([]byte(`{"files":1}`))}
+		case "rm /one /data", "mv /gone /x":
+			return &agent.RunAsUserResponse{ExitCode: 1, Stderr: "Error: refused"}
+		}
+		return nil
+	}
+	many := make([]string, 200)
+	for i := range many {
+		many[i] = "/f" + strconv.Itoa(i)
+	}
+	for _, c := range []struct {
+		body   map[string]any
+		status int
+		want   string // the newest entry
+	}{
+		{map[string]any{"op": "rm", "path": "/a", "paths": []string{"/b", "/c"}}, http.StatusOK, `files.rm alex:/a ok {"count":3,"paths":["/a","/b","/c"]}`},
+		{map[string]any{"op": "rm", "path": "/only"}, http.StatusOK, `files.rm alex:/only ok {}`},
+		{map[string]any{"op": "rm", "path": "/one", "paths": []string{"/data"}}, http.StatusUnprocessableEntity, `files.rm alex:/one error {"count":2,"paths":["/one","/data"]}`},
+		{map[string]any{"op": "mv", "path": "/a", "dest": "/b"}, http.StatusOK, `files.mv alex:/a ok {"dest":"/b"}`},
+		{map[string]any{"op": "mv", "path": "/gone", "dest": "/x"}, http.StatusUnprocessableEntity, `files.mv alex:/a ok {"dest":"/b"}`},
+		{map[string]any{"op": "extract", "path": "/a.zip", "dest": "/data"}, http.StatusOK, `files.extract alex:/a.zip ok {"dest":"/data"}`},
+		{map[string]any{"op": "chmod", "path": "/a", "mode": "640"}, http.StatusOK, `files.chmod alex:/a ok {"mode":"640"}`},
+	} {
+		c.body["user"] = "alex"
+		if status, body := f.raw(http.MethodPost, "/files/op", c.body); status != c.status {
+			t.Errorf("%v: %d %s", c.body, status, body)
+			continue
+		}
+		if got := newestAudit(t, f); got != c.want {
+			t.Errorf("%v:\n got %s\nwant %s", c.body, got, c.want)
+		}
+	}
+	f.call(http.MethodPost, "/files/op", map[string]any{"user": "alex", "op": "rm", "path": "/first", "paths": many}, http.StatusOK, nil)
+	if got := newestAudit(t, f); !strings.Contains(got, `"count":201`) || !strings.Contains(got, `"/f48"]`) {
+		t.Errorf("a long list is cut and counted: %s", got)
+	}
+}
+
+// newestAudit is the last entry of the journal on one line.
+func newestAudit(t *testing.T, f *siteFixture) string {
+	t.Helper()
+	log, err := f.db.ListAudit(f.ctx, store.AuditFilter{Limit: 1})
+	if err != nil || len(log) != 1 {
+		t.Fatalf("the journal: %+v %v", log, err)
+	}
+	details, err := json.Marshal(log[0].Details)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join([]string{log[0].Action, log[0].Target, log[0].Result, string(details)}, " ")
+}
+
+// A name that begins with a dash is a file's, not an option of the helper.
+func TestFilesOpTakesNamesWithADash(t *testing.T) {
+	f := newSiteFixture(t)
+	f.agent.Reset()
+	for _, body := range []map[string]any{
+		{"op": "rm", "path": "--help", "paths": []string{"-x", "data/-y"}},
+		{"op": "mkdir", "path": "-new"},
+		{"op": "touch", "path": "-n.txt"},
+		{"op": "mv", "path": "-a", "dest": "--b"},
+		{"op": "chmod", "path": "-a", "mode": "600"},
+	} {
+		body["user"] = "alex"
+		f.call(http.MethodPost, "/files/op", body, http.StatusOK, nil)
+	}
+	f.raw(http.MethodGet, "/files?user=alex&path=-dir", nil)
+	var got []string
+	for _, r := range f.agent.RunAs() {
+		got = append(got, strings.Join(r.Args, " "))
+	}
+	if want := "rm /--help /-x data/-y|mkdir /-new|touch /-n.txt|mv /-a /--b|chmod 600 /-a|list /-dir"; strings.Join(got, "|") != want {
+		t.Errorf("the helper was asked for\n%s\nwant\n%s", strings.Join(got, "|"), want)
 	}
 }

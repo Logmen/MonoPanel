@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -363,6 +364,10 @@ func (c *dirCache) open(root int, base, rel string) (int, error) {
 		return root, nil
 	}
 	if fd, ok := c.fds[rel]; ok {
+		// The one used last is closed last: a hard link needs two at a time,
+		// and opening the second must not close the first.
+		i := slices.Index(c.order, rel)
+		c.order = append(slices.Delete(c.order, i, i+1), rel)
 		return fd, nil
 	}
 	fd, err := openDirAt(root, base, rel, true, 0o755)

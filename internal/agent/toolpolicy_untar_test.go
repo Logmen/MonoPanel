@@ -131,6 +131,30 @@ func TestUntarExtractsLikeTar(t *testing.T) {
 	}
 }
 
+// A hard link needs the directory of its file and its own at the same time,
+// also when as many others as are kept open lie between the two.
+func TestUntarHardLinkAcrossManyDirectories(t *testing.T) {
+	for between := dirCacheSize - 2; between <= dirCacheSize+1; between++ {
+		dest := t.TempDir()
+		entries := []tarEntry{{name: "a/f", body: "x"}, {name: "a/g", body: "y"}}
+		for i := range between {
+			entries = append(entries, tarEntry{name: fmt.Sprintf("b%d/x", i), body: "x"})
+		}
+		entries = append(entries, tarEntry{name: "c/f", typ: tar.TypeLink, link: "a/f"}, tarEntry{name: "d/g", typ: tar.TypeLink, link: "a/g"})
+		if code, out := extractInto(t, dest, untarOpts{}, makeTar(t, false, entries...)); code != 0 {
+			t.Errorf("%d directories between: exit %d: %s", between, code, out)
+			continue
+		}
+		for link, file := range map[string]string{"c/f": "a/f", "d/g": "a/g"} {
+			a, _ := os.Stat(filepath.Join(dest, file))
+			b, err := os.Stat(filepath.Join(dest, link))
+			if err != nil || !os.SameFile(a, b) {
+				t.Errorf("%d directories between: %s is not %s: %v", between, link, file, err)
+			}
+		}
+	}
+}
+
 // Members are matched before stripping (OpenCart's upload/).
 func TestUntarMembers(t *testing.T) {
 	dest := t.TempDir()
