@@ -504,3 +504,81 @@ func TestWebmailWashPHP(t *testing.T) {
 		t.Errorf("without a washer: %v %s", err, out)
 	}
 }
+
+// The webmail's database is its account's, to do with it as it likes. A view
+// in the place of a table would have MySQL's root run what the account wrote
+// into it: root reads and changes tables there, and nothing else.
+func TestWebmailRunsNothingOfTheAccountsAsRoot(t *testing.T) {
+	const domain = "webmail.example.com"
+	for _, view := range []string{"system", "users"} {
+		t.Run(view, func(t *testing.T) {
+			f, my, home := newWebmailAccounts(t)
+			webmailDone(t, f, home, map[string]any{"domain": domain, "user": "alex"})
+			before := configured(t, f, webmailConfig("alex", domain))
+			my.with(func(m *accountsMySQL) {
+				if view != "system" {
+					delete(m.dbs["alex_roundcube"], view)
+				}
+				m.views["alex_roundcube"] = []string{view}
+			})
+			// The mail server is localhost for the webmail from now on.
+			if err := f.db.DeleteCertificate(f.ctx, func() int64 { c, _ := f.db.GetCertificateByName(f.ctx, "mail.example.com"); return c.ID }()); err != nil {
+				t.Fatal(err)
+			}
+			_, job := webmailRan(t, f, home, map[string]any{"domain": domain, "user": "alex"})
+			my.with(func(m *accountsMySQL) {
+				if len(m.asRoot) != 0 {
+					t.Errorf("root went through the account's view %v", m.asRoot)
+				}
+			})
+			if job.Status != store.JobFailed || !strings.Contains(job.Error, "Key 'PRIMARY' doesn't exist in table '"+view+"'") {
+				t.Errorf("%s: %s", job.Status, job.Error)
+			}
+			if after := configured(t, f, webmailConfig("alex", domain)); after.imapHost != before.imapHost || after.dbPassword != before.dbPassword {
+				t.Errorf("the configuration changed: %+v, was %+v", after, before)
+			}
+		})
+	}
+}
+
+// Nor does root fill the database: it may be one the account has made before,
+// and has a way into. An account that has this database alone loads the
+// schema, and is gone afterwards, whatever came of it.
+func TestRoundcubesSchemaIsNotLoadedAsRoot(t *testing.T) {
+	for _, swapped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a view in the table's place: %t", swapped), func(t *testing.T) {
+			f, my, home := newWebmailAccounts(t)
+			if swapped {
+				my.with(func(m *accountsMySQL) { m.swapped = []string{"system"} })
+			}
+			_, job := webmailRan(t, f, home, map[string]any{"domain": "webmail.example.com", "user": "alex"})
+			if want := map[bool]string{false: store.JobDone, true: store.JobFailed}[swapped]; job.Status != want || swapped != strings.Contains(job.Error, "Roundcube schema: mysql: ERROR 1142") {
+				t.Errorf("%s: %s", job.Status, job.Error)
+			}
+			var schema []string
+			for _, call := range f.agent.Tools() {
+				if call.Name == "mysql" && strings.Contains(call.Stdin, "CREATE TABLE") {
+					schema = append(schema, call.Args...)
+				}
+			}
+			if len(schema) != 4 || !strings.HasPrefix(schema[3], "--user=mpimp_") {
+				t.Errorf("the schema was loaded with %q", schema)
+			}
+			my.with(func(m *accountsMySQL) {
+				if len(m.asRoot) != 0 {
+					t.Errorf("root went through the account's view %v", m.asRoot)
+				}
+				for name := range m.accounts {
+					if strings.HasPrefix(name, "mpimp_") {
+						t.Errorf("the account %s stays", name)
+					}
+				}
+				for name, db := range m.grants {
+					if db != "alex_roundcube" {
+						t.Errorf("%s was given %s", name, db)
+					}
+				}
+			})
+		})
+	}
+}

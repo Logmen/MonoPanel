@@ -187,10 +187,11 @@ func TestToolPolicyAcceptsThePanelsCallsDebian(t *testing.T) {
 	sftpURL := []string{"RESTIC_REPOSITORY=sftp://backup@backup.example.com:2222//srv/restic", "RESTIC_PASSWORD=secret"}
 	sftpAlias := []string{"RESTIC_REPOSITORY=sftp:backup_box:/srv/restic", "RESTIC_PASSWORD=secret"}
 	mustAccept(t, s, []policyCase{
-		// ops_db.go mysqlExec, mysqlExecWithPassword; ops_mail_webmail.go mysqlSignsIn
+		// ops_db.go mysqlExec, mysqlExecWithPassword; ops_mail_webmail.go mysqlSignsIn, loadRoundcubeSchema
 		{"mysqlExec", tc(modeTool, "mysql", "--protocol=socket", "--batch", "--skip-column-names")},
 		{"mysqlExecWithPassword", withEnv(tc(modeTool, "mysql", "--protocol=socket", "--batch", "--skip-column-names", "--user=root", "--connect-expired-password"), "MYSQL_PWD=temp:pw")},
 		{"mysqlSignsIn", withEnv(tc(modeTool, "mysql", "--protocol=socket", "--batch", "--skip-column-names", "--user=alex_roundcube"), "MYSQL_PWD=pw")},
+		{"loadRoundcubeSchema", tc(modeTool, "mysql", "--protocol=socket", "--batch", "--skip-column-names", "--user=mpimp_0a1b2c3d")},
 		// ops_tools.go sphinxQL
 		{"sphinxQL", tc(modeTool, "mysql", "--protocol=tcp", "-h127.0.0.1", "-P9306", "--batch", "--skip-column-names", "-e", "SHOW TABLES")},
 		// ops_migrate_import.go loadDump

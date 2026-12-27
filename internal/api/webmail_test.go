@@ -28,19 +28,22 @@ import (
 // the schema version of the webmail's database, and the accounts with the
 // passwords the statements of the panel leave them with. Like the real
 // server, it refuses mysql.initial.sql (plain CREATE TABLE) on a loaded
-// database and lets an account in with its own password only.
+// database and lets an account in with its own password only. It takes the
+// schema from the account made for the load, not from root.
 type roundcubeMySQL struct {
 	mu       sync.Mutex
 	tables   []string
 	version  string
 	accounts map[string]string
-	root     []string // every batch run as root, in order
+	loader   string   // the account made to load the schema, while it is there
+	root     []string // every batch, in order: root's, and the schema's
 }
 
 var (
 	rcAccountStmtRe   = regexp.MustCompile(`(?:CREATE USER IF NOT EXISTS|ALTER USER) '([^']+)'@'localhost' IDENTIFIED WITH \w+ BY '((?:[^'\\]|\\.|'')*)'`)
 	rcAccountQueryRe  = regexp.MustCompile(`FROM mysql\.user WHERE user = '([^']+)'`)
 	rcSchemaVersionRe = regexp.MustCompile(`'roundcube-version', '(\d+)'`)
+	rcLoaderRe        = regexp.MustCompile("^CREATE USER '(mpimp_[0-9a-f]+)'@'localhost' IDENTIFIED WITH auth_socket AS 'root';\nGRANT ALL PRIVILEGES ON `[a-z]+\\\\_roundcube`\\.\\* TO '(mpimp_[0-9a-f]+)'@'localhost';\n$")
 )
 
 func (m *roundcubeMySQL) hook(req agent.ToolRequest) *agent.ToolResponse {
@@ -49,8 +52,12 @@ func (m *roundcubeMySQL) hook(req agent.ToolRequest) *agent.ToolResponse {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	loads := false
 	for _, a := range req.Args {
 		if user, ok := strings.CutPrefix(a, "--user="); ok {
+			if loads = user == m.loader; loads {
+				break
+			}
 			password := ""
 			for _, e := range req.Env {
 				password = strings.TrimPrefix(e, "MYSQL_PWD=")
@@ -74,7 +81,15 @@ func (m *roundcubeMySQL) hook(req agent.ToolRequest) *agent.ToolResponse {
 		}
 		return &agent.ToolResponse{Output: "0\n"}
 	}
+	if l := rcLoaderRe.FindStringSubmatch(sql); l != nil && l[1] == l[2] {
+		m.loader = l[1]
+	} else if m.loader != "" && strings.Contains(sql, "DROP USER IF EXISTS '"+m.loader+"'@'localhost';") {
+		m.loader = ""
+	}
 	if strings.HasPrefix(sql, "USE `") && strings.Contains(sql, "CREATE TABLE") {
+		if !loads {
+			return &agent.ToolResponse{ExitCode: 1, Output: "root loads the schema"}
+		}
 		if len(m.tables) > 0 {
 			return &agent.ToolResponse{ExitCode: 1, Output: "ERROR 1050 (42S01) at line 2: Table 'session' already exists"}
 		}

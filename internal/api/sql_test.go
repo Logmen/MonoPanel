@@ -153,8 +153,9 @@ func TestDatabasePasswordStaysInItsLiteral(t *testing.T) {
 // people (a DROP USER to run by hand) counts, since it is run too.
 func TestSQLLiteralsGoThroughTheHelper(t *testing.T) {
 	// Those who may give the mysql client a batch: mysqlExec, root's first
-	// password (mysqlExecWithPassword), a sign-in tried with SELECT 1.
-	runners := map[string]bool{"mysqlExec": true, "mysqlExecWithPassword": true, "mysqlSignsIn": true}
+	// password (mysqlExecWithPassword), a sign-in tried with SELECT 1, and
+	// Roundcube's schema, which is not loaded as root and sets the mode too.
+	runners := map[string]bool{"mysqlExec": true, "mysqlExecWithPassword": true, "mysqlSignsIn": true, "loadRoundcubeSchema": true}
 	words := regexp.MustCompile(`\b(SELECT|INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP|GRANT|REVOKE|SET|SHOW|WHERE|AND|OR|LIKE|VALUES|IDENTIFIED|USER)\b`)
 	verb := regexp.MustCompile(`'[^' ]*%(\[\d+\])?[a-zA-Z]`)   // '%s', '%[1]s%', but not the ' of "it's %d"
 	list := regexp.MustCompile(`^\W*'%[sv]'(\W+'%[sv]')+\W*$`) // ('%s','%s'): no word of SQL in it

@@ -1034,7 +1034,7 @@ func (s *Server) webmailDatabase(ctx context.Context, jc *jobs.Context, owner *s
 	}
 	switch {
 	case version == 0:
-		if _, err := s.mysqlExec(ctx, "USE `"+name+"`;\n"+schema.initial); err != nil {
+		if err := s.loadRoundcubeSchema(ctx, jc.Logf, name, schema.initial); err != nil {
 			return nil, fmt.Errorf("Roundcube schema: %w", err)
 		}
 		jc.Logf("Roundcube schema loaded into %s", name)
@@ -1088,6 +1088,7 @@ func (s *Server) webmailDatabase(ctx context.Context, jc *jobs.Context, owner *s
 // the schema version Roundcube records in its system table for a loaded one,
 // and an error for tables without that version — an interrupted load or
 // somebody else's data, which neither the initial schema nor an update fits.
+// It reads a table only (tableOnly): the database is the owner's.
 func (s *Server) roundcubeSchemaVersion(ctx context.Context, name string) (int64, error) {
 	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT table_name FROM information_schema.tables WHERE table_schema = %s;", sqlString(name)))
 	if err != nil {
@@ -1098,15 +1099,52 @@ func (s *Server) roundcubeSchemaVersion(ctx context.Context, name string) (int64
 		return 0, nil
 	}
 	if slices.Contains(tables, "system") {
-		out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT `value` FROM `%s`.`system` WHERE `name` = 'roundcube-version';", name))
+		out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT `value` FROM `%s`.`system` %s WHERE `name` = 'roundcube-version';", name, tableOnly))
 		if err != nil {
-			return 0, err
+			return 0, fmt.Errorf("database %s, the schema version in its table system: %w", name, err)
 		}
 		if v, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64); err == nil && v > 0 {
 			return v, nil
 		}
 	}
 	return 0, fmt.Errorf("database %s holds %d tables but no Roundcube schema version: an interrupted install or somebody else's data; drop it (mp db rm %s) or empty it and run the webmail install again", name, len(tables), name)
+}
+
+// tableOnly goes after the name of a table with a primary key that the panel
+// reads or changes as MySQL's root in a database of an account's. The account
+// makes there what it likes, and a view in the table's place would have root
+// run the account's own functions. MySQL takes no index hint for a view and
+// refuses the statement; a look at what the name stands for beforehand could
+// be out of date by the time the statement runs.
+const tableOnly = "FORCE INDEX (PRIMARY)"
+
+// loadRoundcubeSchema fills an empty database, for the same reason not as
+// root: the account may have had the database, and a way into it, before the
+// webmail came, and INSERT takes no hint. An account made for this one load
+// has the database and nothing else, as with a dump that is moved in
+// (migrateDatabase); root alone signs in as it, and it goes afterwards.
+func (s *Server) loadRoundcubeSchema(ctx context.Context, logf func(string, ...any), name, schema string) error {
+	loader := importAccountPrefix + randomHex(4)
+	account := sqlAccount(loader, "localhost")
+	defer func() {
+		if _, err := s.mysqlExec(context.WithoutCancel(ctx), "DROP USER IF EXISTS "+account+";\n"); err != nil {
+			logf("warning: the MySQL account %s@localhost, which only root signs in as, stays: %v", loader, err)
+		}
+	}()
+	if _, err := s.mysqlExec(ctx, fmt.Sprintf("CREATE USER %[1]s %[2]s;\nGRANT ALL PRIVILEGES ON %[3]s.* TO %[1]s;\n", account, loaderAuth, grantDB(name))); err != nil {
+		return err
+	}
+	res, err := s.agent.Tool(ctx, &agent.ToolRequest{
+		Name: "mysql", Args: []string{"--protocol=socket", "--batch", "--skip-column-names", "--user=" + loader},
+		Stdin: sqlSession + "USE `" + name + "`;\n" + schema, TimeoutSeconds: 120,
+	})
+	if err != nil {
+		return err
+	}
+	if res.ExitCode != 0 {
+		return fmt.Errorf("mysql: %s", strings.TrimSpace(res.Output))
+	}
+	return nil
 }
 
 // mysqlSignsIn tries a password the way the webmail uses it: as the account,
@@ -1151,7 +1189,7 @@ func (s *Server) webmailUsersFollow(ctx context.Context, logf func(string, ...an
 	if from == "" || strings.EqualFold(from, to) {
 		return nil
 	}
-	out, err := s.mysqlExec(ctx, fmt.Sprintf("UPDATE IGNORE `%s`.`users` SET `mail_host` = %s WHERE `mail_host` = %s;\nSELECT ROW_COUNT();\n", db, sqlString(to), sqlString(from)))
+	out, err := s.mysqlExec(ctx, fmt.Sprintf("UPDATE IGNORE `%s`.`users` %s SET `mail_host` = %s WHERE `mail_host` = %s;\nSELECT ROW_COUNT();\n", db, tableOnly, sqlString(to), sqlString(from)))
 	if err != nil {
 		return fmt.Errorf("the webmail's users, on %s until now: %w", from, err)
 	}

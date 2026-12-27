@@ -161,7 +161,7 @@ func TestWebmailUsersFollowTheMailServersName(t *testing.T) {
 	if !strings.Contains(job.Log, "3 users keep their contacts") {
 		t.Errorf("the log does not say that the users came along:\n%s", job.Log)
 	}
-	if got := users(n); len(got) != 1 || !strings.Contains(got[0], "UPDATE IGNORE `alex_roundcube`.`users` SET `mail_host` = 'localhost' WHERE `mail_host` = 'mail.example.com';") {
+	if got := users(n); len(got) != 1 || !strings.Contains(got[0], "UPDATE IGNORE `alex_roundcube`.`users` FORCE INDEX (PRIMARY) SET `mail_host` = 'localhost' WHERE `mail_host` = 'mail.example.com';") {
 		t.Errorf("the users' server: %q", got)
 	}
 	if conf, _ := f.agent.File(file); !strings.Contains(conf, "'tls://localhost:143'") {
