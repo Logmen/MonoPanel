@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import QRCode from 'qrcode';
-  import { api, ApiError, when } from '$lib/api';
+  import { api, ApiError, nameHolders, when } from '$lib/api';
   import { auth, notify, theme, setTheme, type ThemeMode } from '$lib/state.svelte';
   import { t, lang, setLang, dateLocale, type LangMode, type MsgKey } from '$lib/i18n/index.svelte';
   import PageHead from '$lib/components/PageHead.svelte';
@@ -270,9 +270,10 @@
       run: () => putPanel(restartOnly)
     };
   };
-  async function putPanel(restartOnly: boolean) {
+  // shared: имя есть у обычного аккаунта, и администратор согласился его взять.
+  async function putPanel(restartOnly: boolean, shared = false) {
     error = '';
-    const body: Record<string, unknown> = restartOnly ? { restart: true } : { ...panelBody, ...(pform.restart ? { restart: true } : {}) };
+    const body: Record<string, unknown> = restartOnly ? { restart: true } : { ...panelBody, ...(pform.restart ? { restart: true } : {}), ...(shared ? { shared_name: true } : {}) };
     try {
       const r: any = await api('/system/config', { method: 'PUT', json: body });
       setPanel(r.config);
@@ -280,7 +281,11 @@
       // и от адреса, на котором работает ещё старый процесс, а не из полей формы.
       if (r.restarted) { pform.restart = false; const mv = fileMove(); waitRestart(mv.url, mv.sure, mv.undo); }
       else notify(t(r.config.restart_pending ? 'settings.panelSavedPending' : 'settings.panelSaved'));
-    } catch (e) { fail(e); }
+    } catch (e) {
+      const login = shared ? '' : nameHolders(e), name = hostName(pform.hostname);
+      if (login) ask = { title: t('common.sharedNameTitle', { name }), note: t('common.sharedNameNote', { name, login }), action: t('common.sharedNameAction'), danger: true, run: () => putPanel(restartOnly, true) };
+      else fail(e);
+    }
   }
   // monopanel-api сначала отвечает и сразу после этого перезапускается. Страница
   // ждёт, пока ответит новый процесс (пропал и вернулся, или прочитал config.yaml —

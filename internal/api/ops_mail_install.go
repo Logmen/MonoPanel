@@ -145,6 +145,8 @@ type mailInstallPayload struct {
 	// Listen is the mail setting listen the install sets; "" keeps the
 	// one the settings have.
 	Listen string `json:"listen,omitempty"`
+	// SharedName: the name may be one an account's site has (mailNameFree).
+	SharedName bool `json:"shared_name,omitempty"`
 }
 
 // jobMailInstall installs and configures postfix, dovecot and opendkim.
@@ -185,6 +187,9 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 	}
 	if !strings.Contains(c.Hostname, ".") {
 		return fmt.Errorf("mail server hostname must be fully qualified: %q cannot be used for HELO and the certificate", c.Hostname)
+	}
+	if err := s.mailNameFree(ctx, c.Hostname, p.SharedName); err != nil {
+		return err
 	}
 	if p.POP3 != nil {
 		c.POP3 = *p.POP3

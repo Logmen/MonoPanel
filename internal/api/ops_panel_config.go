@@ -152,7 +152,7 @@ func (s *Server) registerPanelConfig() {
 
 	huma.Register(s.api, huma.Operation{
 		OperationID: "system-config-set", Method: http.MethodPut, Path: "/system/config", Summary: "Change the panel's own settings; with restart, monopanel-api restarts right after the answer", Tags: []string{"system"}, Security: secured, Metadata: adminOnly,
-		Description: "Omitted fields keep their value. The agent writes config.yaml (these five keys only). A new web.listen must be an address this server can listen on, and its port is opened in the firewall (the panel's nftables table or a running firewalld) before anything is written. The change takes effect after monopanel-api restarts; with restart, the web.listen the restart applies is checked the same way and the agent must be able to restart the unit, else nothing changes. Reconnect a few seconds after a restart, at the new address when it changed.",
+		Description: "Omitted fields keep their value. The agent writes config.yaml (these five keys only). A hostname that an ordinary account has — as a site, an alias or a mail domain — is refused unless shared_name says that it is meant. A new web.listen must be an address this server can listen on, and its port is opened in the firewall (the panel's nftables table or a running firewalld) before anything is written. The change takes effect after monopanel-api restarts; with restart, the web.listen the restart applies is checked the same way and the agent must be able to restart the unit, else nothing changes. Reconnect a few seconds after a restart, at the new address when it changed.",
 	}, s.setPanelConfig)
 
 	huma.Register(s.api, huma.Operation{
@@ -220,6 +220,9 @@ func (s *Server) setPanelConfig(ctx context.Context, in *panelConfigSetInput) (*
 			continue
 		}
 		set[key] = nv
+	}
+	if err := s.panelNameFree(ctx, set[config.KeyHostname], b.SharedName); err != nil {
+		return nil, err
 	}
 	listen := cur.Web.Listen
 	_, moved := set[config.KeyListen]

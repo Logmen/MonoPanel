@@ -58,6 +58,7 @@ The command can be run again: what exists is left alone, what is missing is crea
 		},
 	}
 	c.Flags().StringVar(&opts.Hostname, "hostname", "", T("имя хоста панели (для сертификата и ссылок)", "the panel's hostname (for the certificate and links)"))
+	c.Flags().BoolVar(&opts.SharedName, "shared-name", false, T("взять --hostname, даже если у обычного аккаунта есть сайт, алиас или почтовый домен с этим именем", "take --hostname although an ordinary account has a site, an alias or a mail domain by that name"))
 	c.Flags().StringVar(&opts.Listen, "listen", "", T("адрес HTTPS-порта панели, например :8443 или 203.0.113.10:8443", "address of the panel's HTTPS port, e.g. :8443 or 203.0.113.10:8443"))
 	c.Flags().StringVar(&opts.AdminLogin, "admin-login", "admin", T("логин администратора", "administrator login"))
 	c.Flags().StringVar(&opts.AdminPassword, "admin-password", "", T("пароль администратора (иначе генерируется)", "administrator password (generated if omitted)"))

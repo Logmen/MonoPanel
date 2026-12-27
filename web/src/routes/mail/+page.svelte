@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, ApiError, bytes, certDay } from '$lib/api';
+  import { api, ApiError, bytes, certDay, nameHolders } from '$lib/api';
   import { auth, notify } from '$lib/state.svelte';
   import PageHead from '$lib/components/PageHead.svelte';
   import Skeleton from '$lib/components/Skeleton.svelte';
@@ -123,9 +123,16 @@
     } catch (e) { fail(e); }
   }
 
-  async function doInstall() {
+  // Имя почтового сервера есть у обычного аккаунта: сервер берёт его, только
+  // когда администратор согласился (shared), иначе — отказ и вопрос.
+  function nameRefused(e: unknown, name: string, shared: boolean, again: () => Promise<void>) {
+    const login = shared ? '' : nameHolders(e);
+    if (login) ask = { title: t('common.sharedNameTitle', { name }), note: t('common.sharedNameNote', { name, login }), action: t('common.sharedNameAction'), danger: true, run: again };
+    else fail(e);
+  }
+  async function doInstall(shared = false) {
     error = '';
-    try { const r: any = await api('/mail/install', { method: 'POST', json: { hostname: install.hostname.trim(), pop3: install.pop3, listen: install.local ? 'local' : 'public' } }); job = r.job_id; } catch (e) { fail(e); }
+    try { const r: any = await api('/mail/install', { method: 'POST', json: { hostname: install.hostname.trim(), pop3: install.pop3, listen: install.local ? 'local' : 'public', ...(shared ? { shared_name: true } : {}) } }); job = r.job_id; } catch (e) { nameRefused(e, install.hostname.trim(), shared, () => doInstall(true)); }
   }
   // mp mail apply: в отличие от «Сохранить и применить», перечитывает сервисы
   // и тогда, когда ни один файл не изменился.
@@ -134,14 +141,15 @@
     try { const r: any = await api('/mail/apply', { method: 'POST' }); job = r.job_id; notify(t('mail.applying')); } catch (e) { fail(e); }
   }
   const askApply = (): Ask => ({ title: t('mail.askApplyTitle'), note: t('mail.askApplyNote'), action: t('mail.askApplyAction'), run: applyNow });
-  async function saveSettings(e: Event) {
-    e.preventDefault(); error = '';
+  function saveSettings(e: Event) { e.preventDefault(); return putSettings(); }
+  async function putSettings(shared = false) {
+    error = '';
     try {
       const body: any = { hostname: settings.hostname, max_size_mb: Number(settings.max_size_mb), send_limit: Number(settings.send_limit) || 0, pop3: settings.pop3, dkim: settings.dkim, port25: settings.port25,
-        webmail_port: Number(settings.webmail_port) || 0, rbl: addressList(settings.rbl), listen: settings.local ? 'local' : 'public' };
+        webmail_port: Number(settings.webmail_port) || 0, rbl: addressList(settings.rbl), listen: settings.local ? 'local' : 'public', ...(shared ? { shared_name: true } : {}) };
       st = await api('/mail/settings', { method: 'PUT', json: body });
       notify(t('mail.settingsSaved')); showSettings = false; await load();
-    } catch (e) { fail(e); }
+    } catch (e) { nameRefused(e, String(settings.hostname).trim(), shared, () => putSettings(true)); }
   }
   async function addDomain(e: Event) {
     e.preventDefault();

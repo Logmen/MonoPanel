@@ -28,6 +28,7 @@ import (
 
 	"monopanel/internal/agent"
 	"monopanel/internal/config"
+	"monopanel/internal/store"
 )
 
 // fakeAPI stands in for the panel: it records every request and answers from
@@ -128,6 +129,13 @@ func (c fakeCall) body(t *testing.T) map[string]any {
 // terminal (as under the TUI), and returns what it printed on stdout.
 func mp(t *testing.T, stdinText string, args ...string) (string, error) {
 	t.Helper()
+	stdout, _, err := mpAll(t, stdinText, args...)
+	return stdout, err
+}
+
+// mpAll is mp with what the command wrote to stderr as well.
+func mpAll(t *testing.T, stdinText string, args ...string) (string, string, error) {
+	t.Helper()
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +158,7 @@ func mp(t *testing.T, stdinText string, args ...string) (string, error) {
 	if testing.Verbose() && stderr != "" {
 		t.Logf("stderr of mp %s:\n%s", strings.Join(args, " "), stderr)
 	}
-	return stdout, runErr
+	return stdout, stderr, runErr
 }
 
 func exitCode(err error) int {
@@ -2146,5 +2154,58 @@ func TestMailSettingsShowAndListen(t *testing.T) {
 	defer f.mu.Unlock()
 	if len(f.calls) != 0 {
 		t.Errorf("a refused --listen still sent %v", f.calls)
+	}
+}
+
+// config set --local is the way back to a panel that does not start: a name
+// an account has is written all the same, with a warning, and so is one the
+// database cannot be asked about.
+func TestConfigSetLocalWarnsOfAnAccountsName(t *testing.T) {
+	euid := geteuid
+	geteuid = func() int { return 0 }
+	t.Cleanup(func() { geteuid = euid })
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("data_dir: "+dir+"\nrun_dir: "+dir+"\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	set := func(name string) string {
+		t.Helper()
+		_, stderr, err := mpAll(t, "", "--config", path, "config", "set", "web.hostname", name, "--local")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(b), "hostname: "+name) {
+			t.Fatalf("%v\n%s", err, b)
+		}
+		return stderr
+	}
+	if got := set("a.example.com"); got != "" {
+		t.Errorf("without a database: %q", got)
+	}
+	db, err := store.Open(t.Context(), filepath.Join(dir, "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	bob := &store.User{Login: "bob"}
+	if err := db.CreateUser(t.Context(), bob); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateSite(t.Context(), &store.Site{UserID: bob.ID, Domain: "shop.example.com", PHPVersion: "8.4"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := set("shop.example.com"); !strings.Contains(got, "warning: shop.example.com is a site of the account bob too") {
+		t.Errorf("a name bob has: %q", got)
+	}
+	if got := set("panel.example.com"); got != "" {
+		t.Errorf("a name nobody has: %q", got)
+	}
+	if _, err := db.SQL().ExecContext(t.Context(), `ALTER TABLE sites RENAME TO sites_away`); err != nil {
+		t.Fatal(err)
+	}
+	if got := set("b.example.com"); !strings.Contains(got, "was not checked") {
+		t.Errorf("a database that does not answer: %q", got)
 	}
 }

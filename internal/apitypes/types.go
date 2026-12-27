@@ -1157,6 +1157,8 @@ type MailSettingsRequest struct {
 	// Listen: localhost only suits a host whose domains are all send-only;
 	// it is refused while mail is received here.
 	Listen string `json:"listen,omitempty" enum:"public,local" doc:"Where postfix and dovecot listen: public — every address; local — 127.0.0.1 and ::1 only, for a host whose domains are all send-only (refused while a domain receives mail here or a mailbox or alias exists)"`
+	// SharedName: such a hostname is refused otherwise.
+	SharedName bool `json:"shared_name,omitempty" doc:"Take hostname although an ordinary account has that very name, as a site, an alias or a mail domain"`
 }
 
 // MailInstallRequest installs the mail stack.
@@ -1164,7 +1166,14 @@ type MailInstallRequest struct {
 	Hostname string `json:"hostname,omitempty" doc:"Mail server hostname; the host's FQDN by default"`
 	POP3     *bool  `json:"pop3,omitempty"`
 	Listen   string `json:"listen,omitempty" enum:"public,local" doc:"Where postfix and dovecot listen (as in the mail settings); the current setting by default, public on a new server"`
+	// SharedName: such a name is refused otherwise.
+	SharedName bool `json:"shared_name,omitempty" doc:"Take the name although an ordinary account has it, as a site, an alias or a mail domain"`
 }
+
+// SharedName is where the refusal of a host name for the panel or its mail
+// server that ordinary accounts have (shared_name) names them in the error
+// details.
+const SharedName = "shared_name"
 
 // The refusal of a mail domain that an ordinary account has not shown to be
 // its own yet carries the TXT record to publish in the error details, under
@@ -1473,6 +1482,8 @@ type PanelConfigUpdate struct {
 	// Restart restarts monopanel-api right after the answer, so the change
 	// takes effect; the client should reconnect a few seconds later.
 	Restart bool `json:"restart,omitempty"`
+	// SharedName: such a hostname is refused otherwise.
+	SharedName bool `json:"shared_name,omitempty" doc:"Take hostname although an ordinary account has that very name, as a site, an alias or a mail domain: what browsers keep for the panel goes to its site too"`
 }
 
 // PanelConfigResult is the configuration after a change.

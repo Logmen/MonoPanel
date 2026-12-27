@@ -603,7 +603,9 @@ name, lifetime and labels. An administrator also has the "Panel" card: the panel
 (`jobs.workers`), and the log level and format (`log.level`, `log.format`) from
 `config.yaml`. They take effect when `monopanel-api` restarts, which can be done right
 away; if the panel's address changes, the page shows the new one beforehand, together
-with the command root runs to put the old value back. When the address changes, the
+with the command root runs to put the old value back. A name an ordinary account has (a
+site, an alias, a mail domain) is taken only once that is confirmed, and so is the mail
+server's on the Mail page. When the address changes, the
 restart also moves `monopanel-api.socket`, which holds the panel's port while the API
 restarts.
 

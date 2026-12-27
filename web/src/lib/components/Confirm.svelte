@@ -9,6 +9,7 @@
     /** Подпись кнопки действия: глагол, тот же что и в заголовке. */
     action?: string;
     danger?: boolean;
+    /** Может спросить ещё раз: новый вопрос, заданный отсюда, остаётся открытым. */
     run: () => unknown;
   };
 </script>
@@ -27,7 +28,7 @@
     busy = true;
     try {
       await run();
-      ask = null;
+      if (ask?.run === run) ask = null;
     } finally {
       busy = false;
     }

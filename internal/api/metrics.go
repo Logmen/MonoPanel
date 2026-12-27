@@ -768,6 +768,10 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	if c := s.cmsCheck(actx); c != nil {
 		add(*c)
 	}
+	// The names of the panel that an account's site has as well.
+	if c := s.hostNamesCheck(actx); c != nil {
+		add(*c)
+	}
 	if c := s.apiSocketCheck(actx); c != nil {
 		add(*c)
 	}

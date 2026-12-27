@@ -23,6 +23,11 @@ export class ApiError extends Error {
   }
 }
 
+// nameHolders are the accounts that already have the host name a request
+// gives the panel or its mail server, "" when that is not why it was
+// refused. The same request with shared_name takes the name all the same.
+export const nameHolders = (e: unknown): string => (e instanceof ApiError ? e.value('shared_name') : '');
+
 // safePath refuses a request path a name could have bent: the pages build
 // paths from stored names (a login, an app, a mailbox), and a "." or ".."
 // segment would make the browser send the request to another endpoint (a
