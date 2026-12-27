@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os/user"
 	"path"
@@ -275,8 +276,10 @@ var (
 	unitSizeRe   = regexp.MustCompile(`^([0-9]{1,12}[KMGT]?|infinity)$`)
 	unitListRe   = regexp.MustCompile(`^[A-Za-z0-9@_.:-]+\.(target|service|socket|mount|timer|path)( +[A-Za-z0-9@_.:-]+\.(target|service|socket|mount|timer|path))*$`)
 	// Wants= starts what it names with the unit (debug-shell.service is a
-	// root shell): the panel's units only pull targets in.
-	unitTargetsRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]+\.target( +[A-Za-z0-9_.-]+\.target)*$`)
+	// root shell, suspend.target puts the host to sleep): the panel's units
+	// only pull in targets that stand for a step of the boot — the network,
+	// the file systems, the clock, name lookups.
+	unitTargetsRe  = regexp.MustCompile(`^` + unitTarget + `( +` + unitTarget + `)*$`)
 	unitRestarts   = []string{"no", "always", "on-success", "on-failure", "on-abnormal", "on-abort", "on-watchdog"}
 	unitKillModes  = []string{"control-group", "mixed", "process"}
 	unitProtectSys = []string{"yes", "no", "true", "false", "full", "strict"}
@@ -287,6 +290,31 @@ var (
 	unitAppNameRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 	unitPathRe     = regexp.MustCompile(`^(/[A-Za-z0-9._-]+)+$`)
 )
+
+const unitTarget = `(network|network-online|network-pre|remote-fs|local-fs|time-sync|nss-lookup|nss-user-lookup)\.target`
+
+var (
+	unitOnRe      = regexp.MustCompile(`^(yes|true|on|1)$`)
+	unitLimitRe   = regexp.MustCompile(`^([0-9]{1,12}|infinity)(:([0-9]{1,12}|infinity))?$`)
+	unitMemoryRe  = regexp.MustCompile(`^([0-9]{1,12}[KMGT]?|[0-9]{1,2}%|100%|infinity)$`)
+	unitPercentRe = regexp.MustCompile(`^[0-9]{1,5}%$`)
+	// unitOOMRe keeps an app from outliving the services of the host when
+	// memory runs out: only a score above the ordinary 0.
+	unitOOMRe = regexp.MustCompile(`^([0-9]{1,3}|1000)$`)
+)
+
+// appNarrowing are the settings an app's unit may have besides that only take
+// something away from the app: switches of the sandbox, which it turns on and
+// never off, and limits. Nothing here raises a priority or lifts a limit that
+// guards the host (Nice=, LimitRTPRIO=, LimitMEMLOCK=, Delegate=).
+var appNarrowing = map[string]*regexp.Regexp{
+	"NoNewPrivileges": unitOnRe, "PrivateDevices": unitOnRe, "ProtectKernelTunables": unitOnRe, "ProtectKernelModules": unitOnRe,
+	"ProtectKernelLogs": unitOnRe, "ProtectControlGroups": unitOnRe, "ProtectClock": unitOnRe, "ProtectHostname": unitOnRe,
+	"LockPersonality": unitOnRe, "RestrictRealtime": unitOnRe, "RestrictSUIDSGID": unitOnRe, "RestrictNamespaces": unitOnRe,
+	"ProtectHome": regexp.MustCompile(`^(yes|true|read-only|tmpfs)$`), "ProtectProc": regexp.MustCompile(`^(noaccess|invisible|ptraceable)$`),
+	"TasksMax": unitMemoryRe, "MemoryHigh": unitMemoryRe, "MemoryMax": unitMemoryRe, "MemorySwapMax": unitMemoryRe, "CPUQuota": unitPercentRe,
+	"LimitNOFILE": unitLimitRe, "LimitNPROC": unitLimitRe, "LimitCORE": unitLimitRe, "OOMScoreAdjust": unitOOMRe,
+}
 
 // firewallUnit, sphinx and the nginx drop-in run as root or as a system
 // user: their command lines are the panel's, word for word.
@@ -500,11 +528,13 @@ func withInstall(m map[string][]string) map[string][]string {
 }
 
 func checkAppUnit(name string, entries []unitEntry, h *UnitHost) error {
-	v, err := collectUnit(entries, withInstall(map[string][]string{
+	allowed := withInstall(map[string][]string{
 		"Unit": {"Description", "After", "Wants"},
 		"Service": {"Type", "User", "Group", "WorkingDirectory", "ExecStart", "EnvironmentFile", "Environment",
 			"Restart", "RestartSec", "TimeoutStopSec", "KillMode", "UMask", "PrivateTmp", "ProtectSystem"},
-	}))
+	})
+	allowed["Service"] = slices.AppendSeq(allowed["Service"], maps.Keys(appNarrowing))
+	v, err := collectUnit(entries, allowed)
 	if err != nil {
 		return err
 	}
@@ -532,6 +562,9 @@ func checkAppUnit(name string, entries []unitEntry, h *UnitHost) error {
 		v.match("Unit.After", unitListRe),
 		v.match("Unit.Wants", unitTargetsRe),
 		v.is("Install.WantedBy", "multi-user.target"),
+	}
+	for _, key := range slices.Sorted(maps.Keys(appNarrowing)) {
+		errs = append(errs, v.match("Service."+key, appNarrowing[key]))
 	}
 	// The account enters it itself; a path of its home, as the API checks,
 	// written out (no %-specifier, which systemd would expand, no ~ or -).
