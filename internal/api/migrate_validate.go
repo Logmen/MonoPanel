@@ -474,6 +474,16 @@ func (s *Server) vetAccount(ctx context.Context, v *migrateVet, req apitypes.Mig
 	if u.Shell {
 		v.warn("user", shown(login), "the account arrives with SSH shell access, as it has on the source", "keep it to SFTP: mp user set "+shown(login)+" --shell=false")
 	}
+	if u.Status == store.UserSuspended {
+		v.warn("user", shown(login), "the account is suspended on the source and arrives suspended", "lift it here when it is time: mp user set "+shown(login)+" --status active")
+	}
+	switch {
+	case b.TOTPEnabled != nil && *b.TOTPEnabled:
+		v.warn("user", shown(login), "the account signs in with two-factor authentication on the source, which does not move: here the password alone signs it in until its owner sets 2FA up again", "tell the owner: Settings → Two-factor authentication in the panel, or mp totp setup")
+	case b.TOTPEnabled == nil && (req.Panel == "" || req.Panel == "monopanel"):
+		// Not worth a warning for every account of an older panel.
+		b.Notes = append(b.Notes, "the source, an older MonoPanel, does not say whether the account signs in with two-factor authentication; if it does, 2FA does not move: here the password alone signs it in until its owner sets it up again")
+	}
 	if sec := b.Secrets; sec != nil {
 		if sec.PanelPassword != "" {
 			if err := checkPanelHash(sec.PanelPassword); err != nil {
@@ -663,6 +673,9 @@ func (s *Server) vetSites(ctx context.Context, v *migrateVet, b *apitypes.Migrat
 			v.refuse(site, "site", target, dup)
 			continue
 		}
+		if siteSuspended(site) {
+			v.warn("site", target, "the site is suspended on the source and arrives suspended: visitors get the placeholder page", "lift it here when it is time: mp site unsuspend "+site.Domain)
+		}
 		// The site comes: the plan names the php_ini values it comes
 		// without, or with another, only now — a site refused above does
 		// not come at all.
@@ -675,6 +688,11 @@ func (s *Server) vetSites(ctx context.Context, v *migrateVet, b *apitypes.Migrat
 	}
 	return names
 }
+
+// siteSuspended tells whether a site of the bundle is suspended on the
+// source. The suspension is an administrator's decision about the site, and
+// so it comes along; a source that has no such thing says nothing.
+func siteSuspended(site *store.Site) bool { return site.Status == store.SiteSuspended }
 
 // vetSite holds one site to the sites-create rules and puts this host's
 // addresses in place of the source's: the old server's IPs mean nothing here,

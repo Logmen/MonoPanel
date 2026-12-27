@@ -199,7 +199,7 @@
   let runError = $state('');
   const runStarted = $derived(!!plan && !!runKey && runKey === planKey);
   const canRun = $derived(!!plan?.ok && !stale && !runStarted && !runError);
-  let moved = $state<{ login: string; foreign: boolean; status: string; sites: any[] | null } | null>(null);
+  let moved = $state<{ login: string; foreign: boolean; suspended: boolean; totp: boolean; status: string; sites: any[] | null } | null>(null);
   const planHint = $derived(!plan ? '' : runError || (stale ? t('migrate.stale') : !plan.ok ? t('migrate.blockedHint') : runStarted ? t('migrate.startedHint') : t('migrate.readyHint')));
   function askRun(): Ask | null {
     if (!plan) return null;
@@ -224,7 +224,7 @@
       const r = await api<{ job_id: number }>('/migrate/run', { method: 'POST', json: p.host_key ? { ...req, host_key: p.host_key } : req });
       job = r.job_id;
       runKey = JSON.stringify(req);
-      moved = { login: p.login, foreign: req.panel !== 'monopanel', status: 'running', sites: null };
+      moved = { login: p.login, foreign: req.panel !== 'monopanel', suspended: p.bundle.user?.status === 'suspended', totp: !!p.bundle.totp_enabled, status: 'running', sites: null };
       await tick();
       document.getElementById('migrate-job')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     } catch (e) {
@@ -435,6 +435,8 @@
               {/if}
             </li>
             {#if moved.foreign}<li>{t('migrate.afterPassword', { login: moved.login })} <a class="link" href="/users">{t('shell.nav.users')}</a></li>{/if}
+            {#if moved.suspended}<li>{t('migrate.afterSuspended', { login: moved.login })} <a class="link" href="/users">{t('shell.nav.users')}</a></li>{/if}
+            {#if moved.totp}<li>{t('migrate.afterTOTP', { login: moved.login })}</li>{/if}
             <li>{t('migrate.afterDNS')} <a class="link" href="/ssl">{t('shell.nav.ssl')}</a></li>
           </ol>
         </div>

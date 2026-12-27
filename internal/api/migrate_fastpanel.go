@@ -82,6 +82,15 @@ type fpAccount struct {
 	shell    bool
 	quotaMB  *int
 	dataRoot string // /var/www/<login>
+	status   string
+}
+
+// fastpanelOff are the statuses that mean switched off for a site or an
+// account of FASTPANEL: it arrives suspended. Any other but active is passed
+// on in words.
+var fastpanelOff = map[string]bool{
+	"disabled": true, "inactive": true, "suspended": true, "blocked": true, "locked": true,
+	"off": true, "stopped": true, "deactivated": true, "paused": true,
 }
 
 type fpSite struct {
@@ -339,6 +348,14 @@ func (f *fastpanelSource) inventory(ctx context.Context) error {
 		return err
 	}
 	acc.shell = ssh != 0
+	// Not every FASTPANEL has the column: without it the account is not
+	// known to be suspended, and arrives active.
+	if err := f.row(ctx, []any{&acc.status}, `SELECT COALESCE(status,'') FROM panel_account WHERE id=?`, acc.id); err != nil && f.broken != nil {
+		return f.broken
+	}
+	if err := f.take(acc.status); err != nil {
+		return err
+	}
 	if quota.Valid && quota.Int64 > 0 {
 		mb := int(quota.Int64 >> 20)
 		acc.quotaMB = &mb
@@ -457,6 +474,9 @@ func (f *fastpanelSource) bundle(ctx context.Context, _ string, withSecrets bool
 		Certificates: []apitypes.MigrationCert{}, Notes: []string{f.fingerprintNote()},
 	}
 	out.User = &store.User{Login: acc.login, Role: store.RoleUser, Shell: acc.shell && shell != "" && !strings.HasSuffix(shell, "nologin"), QuotaMB: acc.quotaMB, Home: acc.home}
+	if fastpanelOff[strings.ToLower(acc.status)] {
+		out.User.Status = store.UserSuspended // the plan says so (vetAccount)
+	}
 	var plain map[string]string
 	if withSecrets {
 		plain = map[string]string{}
@@ -469,7 +489,10 @@ func (f *fastpanelSource) bundle(ctx context.Context, _ string, withSecrets bool
 		if row.Preset == presetBitrix {
 			row.ClientMaxBody = "256m"
 		}
-		if site.status != "" && site.status != "active" && site.status != "enabled" {
+		switch {
+		case fastpanelOff[strings.ToLower(site.status)]:
+			row.Status = store.SiteSuspended // the plan says so (vetSites)
+		case site.status != "" && site.status != "active" && site.status != "enabled":
 			out.Notes = append(out.Notes, fmt.Sprintf("site %s has the status %s in FASTPANEL", shown(site.domain), shown(site.status)))
 		}
 		if site.manual {

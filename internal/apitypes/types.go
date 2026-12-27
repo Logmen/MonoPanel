@@ -1298,6 +1298,12 @@ type MigrationBundle struct {
 	// does not say it, an older MonoPanel, gets its accounts all rights.
 	DatabaseGrants []MigrationDBGrant `json:"database_grants,omitempty" doc:"The rights of the database accounts, one entry per database and account. Absent: the source does not say, and each account arrives with all rights on its database"`
 
+	// TOTPEnabled tells whether the account signs in with a one-time code as
+	// well. The secret of it does not move: the receiving panel says that the
+	// password alone signs the account in there. Nil is a source that does
+	// not say, an older MonoPanel or another panel.
+	TOTPEnabled *bool `json:"totp_enabled,omitempty" doc:"Two-factor sign-in is on for the account; it is not moved, so the account signs in on the new panel with the password alone until it is set up again. Absent: the source does not say"`
+
 	// Secrets travel only over an authenticated channel and only when the
 	// receiving side asks for the full state: без них пришлось бы менять всем
 	// пароли, а с ними переезд остаётся незаметным для пользователей.

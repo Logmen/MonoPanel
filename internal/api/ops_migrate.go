@@ -135,6 +135,11 @@ func (s *Server) buildMigrationBundle(ctx context.Context, u *store.User, withSe
 	}
 	b.DatabaseSites = true
 	b.DatabaseGrants = databaseGrants(b.Databases, func(name, host string) ([]string, error) { return s.showGrants(ctx, name, host) })
+	_, totp, err := s.db.TOTP(ctx, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	b.TOTPEnabled = &totp
 	if b.Cron, err = s.db.ListCronJobs(ctx, u.ID); err != nil {
 		return nil, err
 	}

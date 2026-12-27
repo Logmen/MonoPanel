@@ -543,9 +543,15 @@ func (s *Server) migrateAccount(ctx context.Context, jc *jobs.Context) error {
 	if v.isRefused(secretPanel) {
 		hash = ""
 	}
+	// Suspended on the source is suspended here, from the first moment on: no
+	// step of the move lifts it (ActivateUser), nor does one that breaks off.
+	suspended := b.User.Status == store.UserSuspended
 	u := &store.User{
 		Login: p.Login, Role: store.RoleUser, Email: b.User.Email, Shell: b.User.Shell,
 		QuotaMB: b.User.QuotaMB, PasswordHash: hash, Status: store.UserPending,
+	}
+	if suspended {
+		u.Status = store.UserSuspended
 	}
 	if err := s.db.CreateUser(ctx, u); err != nil {
 		return fmt.Errorf("account %s: %w", p.Login, err)
@@ -745,17 +751,20 @@ func (s *Server) migrateAccount(ctx context.Context, jc *jobs.Context) error {
 	}
 	failed += mailFailed
 
-	// The account came in pending and its provision above made it active,
-	// as for an account made here: a move that breaks off halfway leaves an
-	// account its administrator can take on from. This activates only one
-	// still pending (ActivateUser) and so changes nothing of what was asked
-	// for during the move: a suspension stays, and so does a removal, which
-	// waits under the account's key and must find the account being removed.
+	// The account came in pending, unless it is suspended on the source, and
+	// its provision above made it active, as for an account made here: a move
+	// that breaks off halfway leaves an account its administrator can take on
+	// from. This activates only one still pending (ActivateUser) and so
+	// changes nothing of what was asked for during the move: a suspension
+	// stays, and so does a removal, which waits under the account's key and
+	// must find the account being removed.
 	switch status, err := s.db.ActivateUser(ctx, u.ID); {
 	case errors.Is(err, store.ErrBeingRemoved):
 		jc.Logf("the account %s is being removed: it stays so, and its removal takes what moved", u.Login)
 	case err != nil:
 		return err
+	case status == store.UserSuspended && suspended:
+		jc.Logf("the account %s is suspended, as on the source: mp user set %s --status active lifts it", u.Login, u.Login)
 	case status == store.UserSuspended:
 		jc.Logf("the account %s was suspended during the move: it stays suspended", u.Login)
 	}
@@ -765,7 +774,14 @@ func (s *Server) migrateAccount(ctx context.Context, jc *jobs.Context) error {
 			mailboxes++
 		}
 	}
-	jc.Progress(100, fmt.Sprintf("account %s moved: %d sites, %d databases, %d mailboxes", p.Login, len(moved), len(imported), mailboxes))
+	result := fmt.Sprintf("account %s moved: %d sites, %d databases, %d mailboxes", p.Login, len(moved), len(imported), mailboxes)
+	if suspended {
+		result += "; it is suspended, as on the source"
+	}
+	if b.TOTPEnabled != nil && *b.TOTPEnabled {
+		result += "; its two-factor authentication did not move: the password alone signs it in until its owner sets 2FA up again"
+	}
+	jc.Progress(100, result)
 	jc.Logf("DNS still points at the source. Check the sites at this server's IP, then switch the records.")
 	if n := len(v.conflicts) + failed; n > 0 {
 		msg := fmt.Sprintf("account %s moved incompletely: %d problem(s) — values of the source this panel refuses, or items that failed to import; see the log", p.Login, n)
@@ -1187,7 +1203,10 @@ func (s *Server) migrateSite(ctx context.Context, jc *jobs.Context, u *store.Use
 	}
 	site.Aliases = names
 	site.ID, site.UserID, site.Login, site.CertificateID, site.CertPinned = 0, u.ID, u.Login, nil, false
-	site.Status, site.LastError = store.SitePending, ""
+	site.LastError = ""
+	if site.Status = store.SitePending; siteSuspended(src) {
+		site.Status = store.SiteSuspended // its first apply here makes the placeholder page
+	}
 	// Sessions stay in Valkey only where PHP can reach it: the instance
 	// itself comes later in this job, from the bundle.
 	if site.SessionStore == store.SessionStoreValkey {
@@ -1216,6 +1235,9 @@ func (s *Server) migrateSite(ctx context.Context, jc *jobs.Context, u *store.Use
 		}
 	}
 	jc.Logf("site %s (PHP %s, mode %s)", site.Domain, site.PHPVersion, site.Mode)
+	if siteSuspended(src) {
+		jc.Logf("site %s is suspended, as on the source: mp site unsuspend %s", site.Domain, site.Domain)
+	}
 	return nil
 }
 
