@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -160,7 +161,8 @@ func TestMigrationKeepsDatabaseRights(t *testing.T) {
 	everything := []string{"ALL PRIVILEGES"}
 	for _, c := range []struct {
 		name   string
-		newer  bool // a source that says what it can
+		newer  bool            // a source that says what it can
+		users  []*store.DBUser // besides the two of the bundle
 		grants []apitypes.MigrationDBGrant
 		sql    []string // what root's mysql runs
 		not    []string
@@ -248,6 +250,23 @@ func TestMigrationKeepsDatabaseRights(t *testing.T) {
 			sql:   []string{"GRANT ALL PRIVILEGES ON `evil\\_db`.* TO 'evil_u'@'localhost';", "GRANT ALL PRIVILEGES ON `evil\\_db`.* TO 'evil_ro'@'localhost';"},
 			warn:  "account evil_ro@localhost: the source could not say which rights it has: it arrives with all rights on the database",
 		},
+		{
+			// The account an earlier move made is the database's own by now:
+			// it comes along and loads the dump, and no other is made.
+			name:  "one of an earlier move",
+			users: []*store.DBUser{{Name: importAccountPrefix + "0a1b2c3d", Host: "localhost"}},
+			grants: []apitypes.MigrationDBGrant{
+				{Database: "evil_db", Account: "evil_u@localhost", Privileges: []string{"SELECT", "INSERT"}},
+				{Database: "evil_db", Account: "evil_ro@localhost", Privileges: []string{"SELECT"}},
+				{Database: "evil_db", Account: importAccountPrefix + "0a1b2c3d@localhost", Privileges: everything},
+			},
+			sql: []string{
+				"CREATE USER '" + importAccountPrefix + "0a1b2c3d'@'localhost' IDENTIFIED WITH auth_socket",
+				"GRANT ALL PRIVILEGES ON `evil\\_db`.* TO '" + importAccountPrefix + "0a1b2c3d'@'localhost';",
+				"ALTER USER '" + importAccountPrefix + "0a1b2c3d'@'localhost' IDENTIFIED WITH mysql_native_password AS '*",
+			},
+			note: "the account evil_u@localhost arrives with the rights it has on the source: SELECT, INSERT",
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newMigrationTarget(t)
@@ -255,8 +274,15 @@ func TestMigrationKeepsDatabaseRights(t *testing.T) {
 			src.plan, src.state = evilBundle(t, false, false), evilBundle(t, false, true)
 			for _, b := range []*apitypes.MigrationBundle{src.plan, src.state} {
 				b.DatabaseGrants = c.grants
+				b.Databases[0].Users = append(b.Databases[0].Users, c.users...)
 				if c.newer {
 					b.TOTPEnabled = new(bool)
+				}
+				if b.Secrets == nil {
+					continue
+				}
+				for _, u := range c.users {
+					b.Secrets.DBUsers[u.Name+"@"+u.Host] = "CREATE USER `" + u.Name + "`@`" + u.Host + "` IDENTIFIED WITH 'mysql_native_password' AS '*0123456789ABCDEF0123456789ABCDEF01234567'"
 				}
 			}
 			src.dump = "CREATE TABLE t (id int);\n"
@@ -319,6 +345,58 @@ func TestMigrationKeepsDatabaseRights(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// No site signs in as the account the panel makes beside a database's own: old
+// PHP among the sites that come is no reason to give it the plugin MySQL keeps
+// off, which takes a restart every site of this server feels.
+func TestMigrationImportAccountRestartsNothing(t *testing.T) {
+	f := newMigrationTarget(t)
+	installPHP(t, f, "7.2")
+	src := newFakeMonoPanel(t)
+	src.plan, src.state = evilBundle(t, false, false), evilBundle(t, false, true)
+	for _, b := range []*apitypes.MigrationBundle{src.plan, src.state} {
+		b.Sites[0].PHPVersion = "7.2"
+		b.DatabaseGrants = nil
+		for _, u := range b.Databases[0].Users {
+			b.DatabaseGrants = append(b.DatabaseGrants, apitypes.MigrationDBGrant{Database: "evil_db", Account: u.Name + "@localhost", Privileges: []string{"SELECT"}})
+		}
+	}
+	hash, err := mysqlCachingSHA2Hash("made-up-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for account := range src.state.Secrets.DBUsers {
+		src.state.Secrets.DBUsers[account] = fmt.Sprintf("CREATE USER `x`@`localhost` IDENTIFIED WITH 'caching_sha2_password' AS 0x%X", hash)
+	}
+	src.dump = "CREATE TABLE t (id int);\n"
+	ran := mysqlLog(f)
+	var ref struct {
+		JobID int64 `json:"job_id"`
+	}
+	f.call(http.MethodPost, "/migrate/run", src.request(), http.StatusAccepted, &ref)
+	job := f.waitJob(ref.JobID)
+	if job.Status != store.JobDone || !strings.Contains(job.Log, "it was loaded as stays beside its own") {
+		t.Fatalf("the job: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if inst, err := f.db.GetDBInstance(f.ctx); err != nil || inst.NativePassword || strings.Contains(job.Log, "MySQL restarts") {
+		t.Errorf("mysql_native_password was switched on for an account nobody uses: %+v %v\n%s", inst, err, job.Log)
+	}
+	if sql := ran(); strings.Contains(sql, "IDENTIFIED WITH mysql_native_password") {
+		t.Errorf("mysql:\n%s", sql)
+	}
+	db, err := f.db.GetDatabaseByName(f.ctx, "evil_db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range db.Users {
+		if u.AuthPlugin != "caching_sha2_password" {
+			t.Errorf("%s is recorded with %s", u.Name, u.AuthPlugin)
+		}
+	}
+	if len(db.Users) != 3 {
+		t.Errorf("the accounts of the database: %+v", db.Users)
 	}
 }
 

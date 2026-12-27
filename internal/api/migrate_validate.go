@@ -853,7 +853,8 @@ var (
 )
 
 // importAccountPrefix names the account a database that arrives without one
-// of its own is loaded as, and keeps (keepImportAccount).
+// of its own is loaded as, and keeps (keepImportAccount). It is the database's
+// from then on, and the next move takes it along like any other.
 const importAccountPrefix = "mpimp_"
 
 // grantDBEscaper keeps a database name literal in a database-level GRANT.
@@ -942,8 +943,8 @@ func (s *Server) vetDatabases(ctx context.Context, v *migrateVet, b *apitypes.Mi
 			switch {
 			case !migrateDBUserRe.MatchString(acc.Name):
 				v.refuse(acc, "database", d.Name, fmt.Sprintf("account %s: the name must match %s", who, migrateDBUserRe))
-			case mysqlSystemUsers[acc.Name] || strings.HasPrefix(acc.Name, importAccountPrefix):
-				v.refuse(acc, "database", d.Name, "account "+who+": a system account of MySQL or the panel")
+			case mysqlSystemUsers[acc.Name]:
+				v.refuse(acc, "database", d.Name, "account "+who+": a system account of MySQL")
 			case !migrateDBHostRe.MatchString(acc.Host):
 				v.refuse(acc, "database", d.Name, fmt.Sprintf("account %s: the host must match %s", who, migrateDBHostRe))
 			case !localDBHosts[acc.Host]:

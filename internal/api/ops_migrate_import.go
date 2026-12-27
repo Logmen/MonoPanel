@@ -1034,8 +1034,11 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 		name = loader.Name
 	} else {
 		// A database without an account of this host gets one of the panel's
-		// making to load the dump as.
+		// making to load the dump as. Beside accounts of the database's own no
+		// site signs in as it: old PHP is no reason then to give it the plugin
+		// that takes a restart of MySQL.
 		name = importAccountPrefix + randomHex(4)
+		legacy = legacy && len(accounts) == 0
 		if _, err := s.mysqlExec(ctx, fmt.Sprintf("CREATE USER %[1]s %[2]s;\nGRANT ALL PRIVILEGES ON %[3]s.* TO %[1]s;\n", sqlAccount(name, "localhost"), loaderAuth, grantDB(d.Name))); err != nil {
 			// Its name is made up just now: one MySQL has after the CREATE
 			// ran and the GRANT failed is the move's, and recorded it goes
