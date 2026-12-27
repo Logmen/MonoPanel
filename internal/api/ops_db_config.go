@@ -29,8 +29,11 @@ import (
 const settingDBConfig = "db.config"
 
 // userConnectionsKey is the one setting of the file that the panel also gives
-// the running server (limitUserConnections).
-const userConnectionsKey = "max_user_connections"
+// the running server (limitUserConnections), a share of maxConnectionsKey.
+const (
+	userConnectionsKey = "max_user_connections"
+	maxConnectionsKey  = "max_connections"
+)
 
 // settingDBConfigLive is the time of zz-monopanel.cnf when everything the
 // panel changed in it since MySQL started is in force in the running server
@@ -170,7 +173,7 @@ func dbDefaults(ramMB int, slowLog string) []render.MySQLSetting {
 		{Key: "innodb_redo_log_capacity", Value: fmt.Sprintf("%dM", redo)},
 		{Key: "innodb_flush_method", Value: "O_DIRECT"},
 		{Key: "innodb_flush_log_at_trx_commit", Value: "2"},
-		{Key: "max_connections", Value: fmt.Sprint(conns)},
+		{Key: maxConnectionsKey, Value: fmt.Sprint(conns)},
 		{Key: userConnectionsKey, Value: fmt.Sprint(dbUserConnections(conns)), Comment: []string{
 			"One MySQL account holds at most these, the rest of max_connections stays for the others."}},
 		{Key: "table_open_cache", Value: "4000"},
@@ -212,7 +215,7 @@ func dbSettings(defaults []render.MySQLSetting, overrides map[string]string) ([]
 		key := dbKey(d.Key)
 		seen[key] = true
 		// The share of one account follows the number an administrator set.
-		if n, err := strconv.Atoi(custom["max_connections"]); key == userConnectionsKey && err == nil && n > 0 {
+		if n, err := strconv.Atoi(custom[maxConnectionsKey]); key == userConnectionsKey && err == nil && n > 0 {
 			d.Value = fmt.Sprint(dbUserConnections(n))
 		}
 		src := "default"

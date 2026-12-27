@@ -37,9 +37,17 @@ func (s *Server) connectionLimits(ctx context.Context) (all, one int, err error)
 	return all, one, err
 }
 
-// setsDBKey tells whether a configuration file of the panel sets a key.
-func setsDBKey(conf, key string) bool {
-	return dbConfWithout(conf, key) != dbConfWithout(conf, "")
+// dbConfNumber is the number a configuration file of the panel gives key; ok
+// is false when it gives none.
+func dbConfNumber(conf, key string) (n int, ok bool) {
+	for _, l := range strings.Split(conf, "\n") {
+		if name, v, found := strings.Cut(l, "="); found && dbKey(name) == key {
+			var err error
+			n, err = strconv.Atoi(strings.TrimSpace(v))
+			ok = err == nil
+		}
+	}
+	return n, ok
 }
 
 // dbConfWithout is a configuration file without its comments and without the
@@ -57,40 +65,58 @@ func dbConfWithout(conf, key string) string {
 	return strings.Join(out, "\n")
 }
 
-// keepUserConnections takes a limit an administrator gave the running server
-// past the panel (another file of MySQL's, SET PERSIST) into the panel's
-// settings, before a file of the panel's sets its own for the first time:
-// mp db config shows it, and the server keeps it.
-func (s *Server) keepUserConnections(ctx context.Context, before string) {
+// keepConnections takes into the panel's settings what an administrator gave
+// MySQL past the panel, in another of its files or with SET PERSIST: a limit
+// of one account, and more connections for all of them. mp db config shows
+// them then, the server keeps them, and the file the panel writes says the
+// same: a share of the panel's own number there would hold again as soon as
+// MySQL restarts. before is the panel's file as it is, which the running
+// server has read unless a restart is due. Fewer connections than it names
+// are nobody's wish: MySQL goes down by itself to what its open files allow.
+func (s *Server) keepConnections(ctx context.Context, before string, restartDue bool) {
+	if before == "" {
+		return
+	}
+	all, one, err := s.connectionLimits(ctx)
+	if err != nil {
+		return
+	}
 	overrides := s.dbOverrides(ctx)
-	if before == "" || setsDBKey(before, userConnectionsKey) || overrides[userConnectionsKey] != "" {
+	taken := map[string]int{}
+	if filed, ok := dbConfNumber(before, maxConnectionsKey); ok && all > filed && !restartDue {
+		taken[maxConnectionsKey] = all
+	}
+	filed, ok := dbConfNumber(before, userConnectionsKey)
+	switch {
+	case !ok && one > 0: // the file of a version that set none
+		taken[userConnectionsKey] = one
+	case ok && one != filed && one != dbUserConnections(all) && !restartDue: // nor the panel's (limitUserConnections)
+		taken[userConnectionsKey] = one
+	}
+	for key, n := range taken {
+		if overrides[key] != "" {
+			delete(taken, key)
+			continue
+		}
+		overrides[key] = strconv.Itoa(n)
+	}
+	if len(taken) == 0 {
 		return
 	}
-	_, one, err := s.connectionLimits(ctx)
-	if err != nil || one <= 0 {
-		return
-	}
-	overrides[userConnectionsKey] = strconv.Itoa(one)
 	if err := s.saveDBOverrides(ctx, overrides); err != nil {
-		s.log.Warn("database config: max_user_connections", "err", err)
+		s.log.Warn("database config: the connections set past the panel", "err", err)
 		return
 	}
-	s.log.Info("database config: MySQL had max_user_connections set past the panel; it is among its settings now (mp db config)", "max_user_connections", one)
+	s.log.Info("database config: MySQL had these set past the panel; they are among its settings now (mp db config)", "settings", taken)
 }
 
 // limitUserConnections gives the running server the limit its file has.
 // before is what the file held until the panel wrote after to it, wasDue
-// whether a restart was due already: when the limit is all that changed, none
-// is due for it.
+// whether a restart was due already: when all that changed is in force in the
+// running server, none is due for it.
 func (s *Server) limitUserConnections(ctx context.Context, inst *store.DBInstance, before, after string, wasDue bool) {
-	want := ""
-	for _, l := range strings.Split(after, "\n") {
-		if name, v, ok := strings.Cut(l, "="); ok && dbKey(name) == userConnectionsKey {
-			want = strings.TrimSpace(v)
-		}
-	}
-	n, err := strconv.Atoi(want)
-	if err != nil {
+	n, ok := dbConfNumber(after, userConnectionsKey)
+	if !ok {
 		return
 	}
 	all, one, err := s.connectionLimits(ctx)
@@ -110,7 +136,11 @@ func (s *Server) limitUserConnections(ctx context.Context, inst *store.DBInstanc
 		}
 		s.log.Info("database config: one MySQL account holds at most so many connections from now on; mp db config changes it", "max_user_connections", n)
 	}
-	if wasDue || before == "" || dbConfWithout(before, userConnectionsKey) != dbConfWithout(after, userConnectionsKey) {
+	was, is := dbConfWithout(before, userConnectionsKey), dbConfWithout(after, userConnectionsKey)
+	if filed, ok := dbConfNumber(after, maxConnectionsKey); ok && filed == all {
+		was, is = dbConfWithout(was, maxConnectionsKey), dbConfWithout(is, maxConnectionsKey)
+	}
+	if wasDue || before == "" || was != is {
 		return
 	}
 	if _, changed, _ := s.dbConfigPending(ctx, inst); !changed.IsZero() {

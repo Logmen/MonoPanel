@@ -715,7 +715,7 @@ func (s *Server) refreshDBConfig(ctx context.Context) {
 	}
 	before := s.dbConfFile(inst)
 	_, due, _ := s.dbConfigPending(ctx, inst)
-	s.keepUserConnections(ctx, before)
+	s.keepConnections(ctx, before, !due.IsZero())
 	after, err := s.applyDBConfig(ctx, inst, false)
 	if err != nil {
 		s.log.Warn("database config", "err", err)

@@ -210,3 +210,90 @@ func TestMySQLConnectionsOfAnAdministrator(t *testing.T) {
 		t.Errorf("doctor: %+v", c)
 	}
 }
+
+// What an administrator gave MySQL past the panel — in a file it reads after
+// the panel's, or with SET PERSIST — is among the panel's settings from the
+// next start of the API on: more connections, and another limit. The panel's
+// file says the same then. A share of the panel's own, smaller number in it
+// would hold as soon as MySQL restarts, and a limit of the panel's given to
+// the running server would undo the administrator's at every start.
+func TestMySQLConnectionsSetPastThePanel(t *testing.T) {
+	same := func(s string) string { return s }
+	conf := func(f *siteFixture) string { return osprofile.DB(f.s.profile, store.EnginePercona).ConfFile }
+	// started runs the start of the API again on the file the last one wrote,
+	// with MySQL restarted since: what the file says holds, unless past says
+	// otherwise.
+	started := func(f *siteFixture, m *runningMySQL, all, one int) string {
+		text, _ := lastDBConfig(t, f)
+		f.hostFiles(map[string][]byte{conf(f): []byte(text)})
+		f.agent.ModTime = map[string]time.Time{conf(f): time.Now().Add(-time.Hour)}
+		f.agent.ActiveSince = map[string]time.Time{"mysql.service": time.Now().Add(-time.Minute)}
+		m.mu.Lock()
+		m.all, m.one, m.sets = all, one, nil
+		m.mu.Unlock()
+		f.s.refreshDBConfig(f.ctx)
+		text, _ = lastDBConfig(t, f)
+		return text
+	}
+	has := func(what, text, all, one string) {
+		t.Helper()
+		if !strings.Contains(text, "\nmax_connections = "+all+"\n") || !strings.Contains(text, "\nmax_user_connections = "+one+"\n") {
+			t.Errorf("%s: not %s and %s:\n%s", what, all, one, text)
+		}
+	}
+
+	f, m := limitFixture(t, 0, same)
+	m.all = 1000
+	f.s.refreshDBConfig(f.ctx)
+	text, _ := lastDBConfig(t, f)
+	has("more connections, at the update", text, "1000", "800")
+	if m.one != 800 {
+		t.Errorf("given to the running server: %d", m.one)
+	}
+	if c := dbLine(f, "mysql config"); c != nil {
+		t.Errorf("a restart is due for a number that is in force: %+v", c)
+	}
+	has("MySQL restarted", started(f, m, 1000, 800), "1000", "800")
+	if len(m.sets) != 0 {
+		t.Errorf("MySQL has what the file says, and is given %v", m.sets)
+	}
+
+	// A limit set past the panel once the panel's file has one of its own.
+	f, m = limitFixture(t, 0, same)
+	f.s.refreshDBConfig(f.ctx)
+	has("another limit", started(f, m, 164, 160), "164", "160")
+	has("no limit at all", started(f, m, 164, 0), "164", "160") // set in the panel by now
+	if len(m.sets) != 1 || m.one != 160 {
+		t.Errorf("the panel's settings go before: %v", m.sets)
+	}
+	f, m = limitFixture(t, 0, same)
+	f.s.refreshDBConfig(f.ctx)
+	has("no limit at all", started(f, m, 164, 0), "164", "0")
+	if len(m.sets) != 0 {
+		t.Errorf("an administrator's limit is undone: %v", m.sets)
+	}
+
+	// Nobody set these: MySQL goes down by itself to what its open files
+	// allow, one that waits for a restart runs with the numbers of an older
+	// file, and what is set in the panel is not asked for.
+	f, m = limitFixture(t, 0, same)
+	m.all = 100
+	f.s.refreshDBConfig(f.ctx)
+	text, _ = lastDBConfig(t, f)
+	has("fewer connections", text, "164", "132")
+	has("fewer connections, at the next start", started(f, m, 100, 80), "164", "132")
+	f, m = limitFixture(t, 0, same)
+	f.agent.ModTime = map[string]time.Time{conf(f): time.Now().Add(-time.Minute)}
+	m.all = 400
+	f.s.refreshDBConfig(f.ctx)
+	text, _ = lastDBConfig(t, f)
+	has("a restart is due", text, "164", "132")
+	f, m = limitFixture(t, 0, same)
+	if err := f.s.saveDBOverrides(f.ctx, map[string]string{"max_connections": "60"}); err != nil {
+		t.Fatal(err)
+	}
+	m.all = 1000
+	f.s.refreshDBConfig(f.ctx)
+	text, _ = lastDBConfig(t, f)
+	has("set in the panel", text, "60", "48")
+}
