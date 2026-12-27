@@ -1937,11 +1937,11 @@ func (a *Agent) belowWebRoot(p string) bool {
 	return strings.HasPrefix(filepath.Clean(p), filepath.Clean(a.UnitHost.WWWRoot)+"/")
 }
 
-// linkOnWay is the symlink on the way to p below the web root which the
-// agent does not go through, "" when there is none.
+// linkOnWay is the symlink on the way to p, below the web root or in place of
+// the mail store, which the agent does not go through, "" when there is none.
 func (a *Agent) linkOnWay(p string) string {
 	link := ""
-	for d := filepath.Dir(filepath.Clean(p)); a.belowWebRoot(d); d = filepath.Dir(d) {
+	for d := filepath.Dir(filepath.Clean(p)); a.belowWebRoot(d) || strings.HasPrefix(d, "/var/mail/"); d = filepath.Dir(d) {
 		_, there := a.StatLinks[d]
 		_, made := a.symlinks[d]
 		if there || made {
