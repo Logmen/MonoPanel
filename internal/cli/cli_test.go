@@ -128,6 +128,13 @@ func (c fakeCall) body(t *testing.T) map[string]any {
 // terminal (as under the TUI), and returns what it printed on stdout.
 func mp(t *testing.T, stdinText string, args ...string) (string, error) {
 	t.Helper()
+	stdout, _, err := mpBoth(t, stdinText, args...)
+	return stdout, err
+}
+
+// mpBoth is mp with what the command said on stderr.
+func mpBoth(t *testing.T, stdinText string, args ...string) (stdout, stderr string, runErr error) {
+	t.Helper()
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -143,14 +150,14 @@ func mp(t *testing.T, stdinText string, args ...string) (string, error) {
 	out, errOut := make(chan string), make(chan string)
 	go func() { b, _ := io.ReadAll(outR); out <- string(b) }()
 	go func() { b, _ := io.ReadAll(errR); errOut <- string(b) }()
-	runErr := execute(context.Background(), newRoot(), args)
+	runErr = execute(context.Background(), newRoot(), args)
 	outW.Close()
 	errW.Close()
-	stdout, stderr := <-out, <-errOut
+	stdout, stderr = <-out, <-errOut
 	if testing.Verbose() && stderr != "" {
 		t.Logf("stderr of mp %s:\n%s", strings.Join(args, " "), stderr)
 	}
-	return stdout, runErr
+	return stdout, stderr, runErr
 }
 
 func exitCode(err error) int {

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // panelFiles is a panel with the content of one file: what it sends, cut
@@ -21,6 +22,32 @@ type panelFiles struct {
 	mu        sync.Mutex
 	size, cut int64
 	got       []upload
+	busy      int  // so many transfers more find no place
+	late      bool // which is said once their content came, as behind a proxy that keeps requests
+	closed    bool // a proxy in front is closed for maintenance
+}
+
+// refused answers a transfer the panel has no place for.
+func (p *panelFiles) refused(w http.ResponseWriter, r *http.Request) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		w.Header().Set("Retry-After", "3600")
+		http.Error(w, "<html>back in an hour</html>", http.StatusServiceUnavailable)
+		return true
+	}
+	if p.busy == 0 {
+		return false
+	}
+	p.busy--
+	if p.late {
+		io.Copy(io.Discard, r.Body) //nolint:errcheck // test server
+	}
+	w.Header().Set("Retry-After", "30")
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(http.StatusTooManyRequests)
+	w.Write([]byte(`{"status":429,"detail":"4 file transfers of alex are running already"}`)) //nolint:errcheck // test server
+	return true
 }
 
 func (p *panelFiles) sends(size, cut int64) {
@@ -47,6 +74,9 @@ func servePanelFiles(t *testing.T) *panelFiles {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/files/content" || r.URL.Query().Get("user") != "alex" {
 			http.NotFound(w, r)
+			return
+		}
+		if p.refused(w, r) {
 			return
 		}
 		if r.Method == http.MethodPut {
@@ -199,5 +229,79 @@ func TestFilesPut(t *testing.T) {
 	}
 	if _, err := mp(t, "", "files", "put", dir, "data/x", "--user", "alex"); err == nil || !strings.Contains(err.Error(), "is a directory") {
 		t.Errorf("a directory: %v", err)
+	}
+}
+
+// A script moves more files side by side than the panel does at a time: each
+// waits for its turn, and then goes through whole.
+func TestFilesWaitForAPlace(t *testing.T) {
+	p := servePanelFiles(t)
+	old := placeAgain
+	placeAgain = time.Millisecond
+	t.Cleanup(func() { placeAgain = old })
+	dir := t.TempDir()
+	big, small := filepath.Join(dir, "big"), filepath.Join(dir, "small")
+	for name, size := range map[string]int64{big: 3 << 20, small: 10} {
+		b, err := io.ReadAll(noise(size))
+		if err == nil {
+			err = os.WriteFile(name, b, 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		p.mu.Lock()
+		p.busy = 3
+		p.mu.Unlock()
+		_, said, err := mpBoth(t, "from stdin", append(append([]string{"files"}, args...), "--user", "alex")...)
+		if err != nil {
+			t.Errorf("%s: %v", args, err)
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.busy != 0 {
+			t.Errorf("%s: gave up", args)
+		}
+		return said
+	}
+	for _, from := range []string{big, small, "-"} {
+		if said := run("put", from, "data/x"); strings.Count(said, "waiting for a turn: 4 file transfers of alex are running already") != 1 {
+			t.Errorf("%s waited and said %q", from, said)
+		}
+	}
+	want := []upload{{3 << 20, 3 << 20, sumOf(noise(3 << 20))}, {10, 10, sumOf(noise(10))}, {-1, 10, sumOf(strings.NewReader("from stdin"))}}
+	if got := p.uploads(); !slices.Equal(got, want) {
+		t.Errorf("sent %v, want %v", got, want)
+	}
+	// Refused after it was sent: a file goes once more from its beginning.
+	// Stdin has none, and what is left of it is not the file.
+	p.mu.Lock()
+	p.late, p.got = true, nil
+	p.mu.Unlock()
+	run("put", big, "data/x")
+	p.mu.Lock()
+	p.busy = 1
+	p.mu.Unlock()
+	if _, _, err := mpBoth(t, "from stdin", "files", "put", "-", "data/x", "--user", "alex"); err == nil || !strings.Contains(err.Error(), "running already") {
+		t.Errorf("stdin that was read before the refusal: %v", err)
+	}
+	if got := p.uploads(); !slices.Equal(got, want[:1]) {
+		t.Errorf("sent %v, want %v", got, want[:1])
+	}
+	p.sends(5, 0)
+	got := filepath.Join(dir, "got")
+	run("get", "data/x", got)
+	if b, err := os.ReadFile(got); err != nil || len(b) != 5 {
+		t.Errorf("got %q %v", b, err)
+	}
+	// The word of a proxy in front is not the panel's: there is no turn to
+	// wait for.
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+	if _, said, err := mpBoth(t, "", "files", "get", "data/x", got+"2", "--user", "alex"); err == nil || !strings.Contains(err.Error(), "503") || said != "" {
+		t.Errorf("behind a closed proxy: %v, said %q", err, said)
 	}
 }

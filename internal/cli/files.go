@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,12 +11,15 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 
 	"monopanel/internal/apitypes"
 	"monopanel/internal/client"
+	"monopanel/internal/termsafe"
 )
 
 func filesCmd() *cobra.Command {
@@ -105,7 +109,9 @@ func filesCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		f, err := cl.FileDownload(cmd.Context(), user, args[0])
+		f, err := onceThereIsAPlace(cmd.Context(), func() (*client.Download, error) {
+			return cl.FileDownload(cmd.Context(), user, args[0])
+		}, func() bool { return true })
 		if err != nil {
 			return err
 		}
@@ -136,7 +142,7 @@ func filesCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		defer src.Close() //nolint:errcheck // read-only
+		defer func() { src.Close() }() //nolint:errcheck // read-only
 		if size == 0 && args[0] == "-" {
 			// A closed stdin (the TUI, a script) must not empty the file.
 			return &exitError{code: 2, msg: T("на stdin пусто; опустошить файл: mp files touch --force", "nothing on stdin; to empty a file: mp files touch --force")}
@@ -147,7 +153,26 @@ func filesCmd() *cobra.Command {
 			// refuse an empty upload.
 			res, err = cl.FilesOp(cmd.Context(), apitypes.FileOpRequest{User: user, Op: "touch", Path: args[1], Force: true})
 		} else {
-			res, err = cl.FileUpload(cmd.Context(), user, args[1], src, size)
+			send := &touchedReader{r: src}
+			res, err = onceThereIsAPlace(cmd.Context(), func() (*apitypes.FileOpResult, error) {
+				return cl.FileUpload(cmd.Context(), user, args[1], send, size)
+			}, func() bool {
+				if !send.touched.Load() {
+					return true // refused before it was sent, as an upload that asks first is
+				}
+				// A small file went out along with the question: once more
+				// from its beginning, which stdin and a pipe do not have.
+				if st, err := os.Stat(args[0]); args[0] == "-" || err != nil || !st.Mode().IsRegular() {
+					return false
+				}
+				f, n, err := uploadSource(args[0])
+				if err != nil {
+					return false
+				}
+				src.Close() //nolint:errcheck // read-only
+				src, size, send = f, n, &touchedReader{r: f}
+				return true
+			})
 		}
 		if err != nil {
 			return err
@@ -163,6 +188,45 @@ func filesCmd() *cobra.Command {
 	}}
 	c.AddCommand(ls, mkdir, touch, rm, mv, chmod, extract, size, get, put)
 	return c
+}
+
+// placeAgain is how soon a transfer the panel has no place for asks again: the
+// panel itself keeps it waiting for some seconds each time.
+var placeAgain = 2 * time.Second
+
+// onceThereIsAPlace runs a file transfer, and again for as long as the panel
+// has too many of them running: a script that moves many files side by side
+// gets through, only later. It says so once. again tells whether another try
+// has anything to send.
+func onceThereIsAPlace[R any](ctx context.Context, transfer func() (R, error), again func() bool) (R, error) {
+	for told := false; ; told = true {
+		res, err := transfer()
+		var busy *client.APIError
+		if !errors.As(err, &busy) || busy.RetryAfter == 0 || !again() {
+			return res, err
+		}
+		if !told {
+			fmt.Fprintf(os.Stderr, T("жду своей очереди: %s\n", "waiting for a turn: %s\n"), termsafe.Line(busy.Error()))
+		}
+		select {
+		case <-ctx.Done():
+			return res, err
+		case <-time.After(min(placeAgain, busy.RetryAfter)):
+		}
+	}
+}
+
+// touchedReader is what an upload sends, and knows whether any of it was read.
+// It hides that its source can be closed: net/http closes what it is given,
+// sent or not.
+type touchedReader struct {
+	r       io.Reader
+	touched atomic.Bool
+}
+
+func (t *touchedReader) Read(p []byte) (int, error) {
+	t.touched.Store(true)
+	return t.r.Read(p)
 }
 
 // saveDownload writes a file that comes from the panel to the local name:

@@ -65,6 +65,9 @@ type APIError struct {
 		Location string `json:"location"`
 		Value    any    `json:"value"`
 	} `json:"errors"`
+	// RetryAfter is when to come again with a file transfer the panel has no
+	// place for right now (Retry-After), 0 for any other refusal.
+	RetryAfter time.Duration `json:"-"`
 }
 
 // Value is the text the error's detail at the location carries, "" when it
@@ -907,6 +910,11 @@ func (c *Client) transfer(req *http.Request) (*http.Response, error) {
 	_ = json.Unmarshal(data, e)
 	if e.Title == "" {
 		e.Title = res.Status
+	}
+	// The panel's own word (a refusal of its API says why): a proxy in front
+	// that is closed for maintenance has a Retry-After too.
+	if after, err := strconv.Atoi(res.Header.Get("Retry-After")); err == nil && after > 0 && e.Detail != "" {
+		e.RetryAfter = time.Duration(after) * time.Second
 	}
 	return nil, e
 }

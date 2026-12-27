@@ -270,7 +270,9 @@ mp app list | show | start | stop | restart | logs [-n 100] | rm <name>   # у c
                                      # rm и user rm сбрасывают запись systemd об упавшем юните (reset-failed)
 mp files ls|get|put|mkdir|touch|rm|mv|chmod|extract|size --user <login> <путь…>   # через helper от имени клиента; touch --force опустошает файл; chmod берёт и setuid/setgid/sticky (2770, 1777); size отсутствующего пути — ошибка
                                      # get и put идут потоком: get — без предела размера, put — до 10 ГБ; файл заменяется, когда пришёл целиком,
-                                     # с прежними правами, ссылка остаётся ссылкой; оборвавшийся get — ошибка и половины файла не оставляет
+                                     # с прежними правами, ссылка остаётся ссылкой; оборвавшийся get — ошибка и половины файла не оставляет;
+                                     # одновременно — четыре передачи на аккаунт (администратору — свои четыре), лишняя ждёт очереди и пишет об этом в stderr;
+                                     # передача, которую минуту не двигают (get … - в less), обрывается
 
 mp firewall status | enable | disable | apply   # status: открытые порты, в т.ч. почты, webmail, phpMyAdmin; выключен — что фильтрует (firewalld)
 mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]   # порт 1-65535 или N-M (N<=M); нужен --port, --source или оба;

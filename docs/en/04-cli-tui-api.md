@@ -278,7 +278,9 @@ mp app list | show | start | stop | restart | logs [-n 100] | rm <name>   # cron
                                      # why, and the exit code is 1. rm and user rm reset systemd's record of a failed unit (reset-failed)
 mp files ls|get|put|mkdir|touch|rm|mv|chmod|extract|size --user <login> <path…>   # through the helper, as the client; touch --force empties a file; chmod takes setuid/setgid/sticky too (2770, 1777); size of a missing path is an error
                                      # get and put stream: get has no size limit, put takes up to 10 GB; a file is replaced once the new one
-                                     # has come whole, with its mode, and a link stays a link; a get that breaks off fails and leaves no half
+                                     # has come whole, with its mode, and a link stays a link; a get that breaks off fails and leaves no half;
+                                     # four transfers per account at a time (an administrator has four of their own), one more waits for its
+                                     # turn and says so on stderr; one nobody moves for a minute (get … - into less) is broken off
 
 mp firewall status | enable | disable | apply   # status: the open ports, mail, webmail and phpMyAdmin ones too; when off, what filters (firewalld)
 mp firewall allow|deny --port 8443 [--proto tcp] [--source CIDR] [--comment …]   # port 1-65535 or N-M (N<=M); --port, --source or both are required;
