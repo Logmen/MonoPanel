@@ -107,7 +107,7 @@ func TestMigrationConsoleTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, stmt := range slices.Concat([]string{`DELETE FROM schema_migrations WHERE version >= 31`}, before0031, before0032, []string{
+	for _, stmt := range slices.Concat([]string{`DELETE FROM schema_migrations WHERE version >= 31`}, before0031, before0032, before0035, []string{
 		`INSERT INTO users(id, login, role, created_at, updated_at) VALUES(7, 'admin', 'admin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO sessions(id, user_id, expires_at, created_at) VALUES('s1', 7, '2099-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO api_tokens(id, user_id, name, hash, scopes, created_at) VALUES(3, 7, 'billing', 'h3', '["billing"]', '2026-01-01T00:00:00Z')`,

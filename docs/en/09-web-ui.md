@@ -60,8 +60,8 @@ measuring is over an hour old ([03 §2](03-web-stack.md#2-file-layout-on-the-ser
 list waits for it a couple of seconds at most, a site never measured shows "measuring…" or a
 dash, never zero, and while a measuring goes on the list refreshes by itself. A site can be
 applied again, suspended — a 503 page is served in its place — and deleted; suspending
-and enabling is for administrators, and deleting with the files asks you to type the
-domain.
+and enabling is for administrators (until it is enabled its owner can neither delete the
+site nor take a name off it), and deleting with the files asks you to type the domain.
 
 The new site form has the domain, the owner (for an administrator), the mode, PHP and the
 preset, and under "More settings" the rest of `mp site add`'s fields: aliases, the docroot

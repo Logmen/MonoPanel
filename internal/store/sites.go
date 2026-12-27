@@ -72,9 +72,16 @@ type Site struct {
 	// account's tmp, SessionStoreValkey — the account's sessions instance.
 	SessionStore string `json:"session_store"`
 	Status       string `json:"status"`
-	LastError    string `json:"last_error,omitempty"`
-	CreatedAt    Time   `json:"created_at"`
-	UpdatedAt    Time   `json:"updated_at"`
+	// Suspended is an administrator's suspension, a fact apart from how the
+	// site's last apply ended: while it stands the status is suspended, or
+	// deleting for a site on its way out, and LastError says what went wrong
+	// with the last job of it, if anything. Only an administrator's
+	// unsuspend takes it off. It is written with the status: SiteSuspended
+	// gives it.
+	Suspended bool   `json:"-"`
+	LastError string `json:"last_error,omitempty"`
+	CreatedAt Time   `json:"created_at"`
+	UpdatedAt Time   `json:"updated_at"`
 	// Login is the owner's login (joined, read-only).
 	Login string `json:"login,omitempty"`
 	// Home is the owner's home directory (joined, read-only): the site's
@@ -114,16 +121,16 @@ type SiteDatabase struct {
 	Missing bool `json:"missing,omitempty"`
 }
 
-const siteCols = `s.id, s.user_id, s.domain, s.aliases, s.mode, s.php_version, s.docroot, s.ip, s.http2, s.http3, s.ssl, s.redirect_https, s.redirect_www, s.static_by_nginx, s.fpm_pm, s.fpm_max_children, s.php_ini, s.allow_exec, s.client_max_body, s.certificate_id, s.status, s.last_error, s.created_at, s.updated_at, u.login, s.backend, s.allow_from, s.preset, s.cms, s.cms_version, s.cms_at, s.cms_database, s.session_store, s.ipv6, s.security_headers, s.rate_limit, s.cert_pinned, s.default_tls, COALESCE(u.home,''), s.files_bytes, s.files_measured_at`
+const siteCols = `s.id, s.user_id, s.domain, s.aliases, s.mode, s.php_version, s.docroot, s.ip, s.http2, s.http3, s.ssl, s.redirect_https, s.redirect_www, s.static_by_nginx, s.fpm_pm, s.fpm_max_children, s.php_ini, s.allow_exec, s.client_max_body, s.certificate_id, s.status, s.last_error, s.created_at, s.updated_at, u.login, s.backend, s.allow_from, s.preset, s.cms, s.cms_version, s.cms_at, s.cms_database, s.session_store, s.ipv6, s.security_headers, s.rate_limit, s.cert_pinned, s.default_tls, COALESCE(u.home,''), s.files_bytes, s.files_measured_at, s.suspended`
 const siteFrom = ` FROM sites s JOIN users u ON u.id = s.user_id`
 
 func scanSite(sc scanner) (*Site, error) {
 	var s Site
 	var aliases, ini, allow, created, updated string
-	var http2, http3, redir, static, exec, headers, pinned, defTLS int
+	var http2, http3, redir, static, exec, headers, pinned, defTLS, suspended int
 	var cert, files sql.NullInt64
 	var measured sql.NullString
-	if err := sc.Scan(&s.ID, &s.UserID, &s.Domain, &aliases, &s.Mode, &s.PHPVersion, &s.Docroot, &s.IP, &http2, &http3, &s.SSL, &redir, &s.RedirectWWW, &static, &s.FPMPM, &s.FPMMaxChildren, &ini, &exec, &s.ClientMaxBody, &cert, &s.Status, &s.LastError, &created, &updated, &s.Login, &s.Backend, &allow, &s.Preset, &s.CMS, &s.CMSVersion, &s.CMSAt, &s.CMSDatabase, &s.SessionStore, &s.IPv6, &headers, &s.RateLimit, &pinned, &defTLS, &s.Home, &files, &measured); err != nil {
+	if err := sc.Scan(&s.ID, &s.UserID, &s.Domain, &aliases, &s.Mode, &s.PHPVersion, &s.Docroot, &s.IP, &http2, &http3, &s.SSL, &redir, &s.RedirectWWW, &static, &s.FPMPM, &s.FPMMaxChildren, &ini, &exec, &s.ClientMaxBody, &cert, &s.Status, &s.LastError, &created, &updated, &s.Login, &s.Backend, &allow, &s.Preset, &s.CMS, &s.CMSVersion, &s.CMSAt, &s.CMSDatabase, &s.SessionStore, &s.IPv6, &headers, &s.RateLimit, &pinned, &defTLS, &s.Home, &files, &measured, &suspended); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -142,6 +149,7 @@ func scanSite(sc scanner) (*Site, error) {
 		s.PHPIni = map[string]string{}
 	}
 	s.HTTP2, s.HTTP3, s.RedirectHTTPS, s.StaticByNginx, s.AllowExec, s.SecurityHeaders, s.CertPinned, s.DefaultTLS = http2 != 0, http3 != 0, redir != 0, static != 0, exec != 0, headers != 0, pinned != 0, defTLS != 0
+	s.Suspended = suspended != 0
 	if cert.Valid {
 		v := cert.Int64
 		s.CertificateID = &v
@@ -184,6 +192,7 @@ func (d *DB) CreateSite(ctx context.Context, s *Site) error {
 	if s.Status == "" {
 		s.Status = SitePending
 	}
+	s.Suspended = s.suspended()
 	if s.AllowFrom == nil {
 		s.AllowFrom = []string{}
 	}
@@ -191,9 +200,9 @@ func (d *DB) CreateSite(ctx context.Context, s *Site) error {
 	ini, _ := json.Marshal(s.PHPIni)
 	allow, _ := json.Marshal(s.AllowFrom)
 	ts := now()
-	err := d.sql.QueryRowContext(ctx, `INSERT INTO sites(user_id, domain, aliases, mode, php_version, docroot, ip, http2, http3, ssl, redirect_https, redirect_www, static_by_nginx, fpm_pm, fpm_max_children, php_ini, allow_exec, client_max_body, certificate_id, backend, allow_from, preset, cms, cms_version, cms_at, cms_database, session_store, ipv6, security_headers, rate_limit, cert_pinned, status, last_error, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
-		s.UserID, s.Domain, string(aliases), s.Mode, s.PHPVersion, s.Docroot, s.IP, boolInt(s.HTTP2), boolInt(s.HTTP3), s.SSL, boolInt(s.RedirectHTTPS), s.RedirectWWW, boolInt(s.StaticByNginx), s.FPMPM, s.FPMMaxChildren, string(ini), boolInt(s.AllowExec), s.ClientMaxBody, nullInt64Ptr(s.CertificateID), s.Backend, string(allow), s.Preset, s.CMS, s.CMSVersion, s.CMSAt, s.CMSDatabase, s.SessionStore, s.IPv6, boolInt(s.SecurityHeaders), s.RateLimit, boolInt(s.CertPinned), s.Status, s.LastError, ts, ts).Scan(&s.ID)
+	err := d.sql.QueryRowContext(ctx, `INSERT INTO sites(user_id, domain, aliases, mode, php_version, docroot, ip, http2, http3, ssl, redirect_https, redirect_www, static_by_nginx, fpm_pm, fpm_max_children, php_ini, allow_exec, client_max_body, certificate_id, backend, allow_from, preset, cms, cms_version, cms_at, cms_database, session_store, ipv6, security_headers, rate_limit, cert_pinned, suspended, status, last_error, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+		s.UserID, s.Domain, string(aliases), s.Mode, s.PHPVersion, s.Docroot, s.IP, boolInt(s.HTTP2), boolInt(s.HTTP3), s.SSL, boolInt(s.RedirectHTTPS), s.RedirectWWW, boolInt(s.StaticByNginx), s.FPMPM, s.FPMMaxChildren, string(ini), boolInt(s.AllowExec), s.ClientMaxBody, nullInt64Ptr(s.CertificateID), s.Backend, string(allow), s.Preset, s.CMS, s.CMSVersion, s.CMSAt, s.CMSDatabase, s.SessionStore, s.IPv6, boolInt(s.SecurityHeaders), s.RateLimit, boolInt(s.CertPinned), boolInt(s.Suspended), s.Status, s.LastError, ts, ts).Scan(&s.ID)
 	if err != nil {
 		if isUnique(err) {
 			return ErrExists
@@ -243,6 +252,12 @@ func (s *Site) Clone() *Site {
 	return &c
 }
 
+// suspended is the mark of a suspension that goes with s's status: that of
+// a site being removed is the one it had.
+func (s *Site) suspended() bool {
+	return s.Status == SiteSuspended || (s.Status == SiteDeleting && s.Suspended)
+}
+
 // siteColumn is one mutable column of a site with its value as stored.
 type siteColumn struct {
 	name  string
@@ -270,7 +285,7 @@ func siteColumns(s *Site) []siteColumn {
 		{"client_max_body", s.ClientMaxBody}, {"certificate_id", nullInt64Ptr(s.CertificateID)}, {"cert_pinned", boolInt(s.CertPinned)}, {"default_tls", boolInt(s.DefaultTLS)}, {"backend", s.Backend},
 		{"allow_from", string(allow)}, {"preset", s.Preset}, {"cms", s.CMS}, {"cms_version", s.CMSVersion}, {"cms_at", s.CMSAt},
 		{"cms_database", s.CMSDatabase}, {"session_store", s.SessionStore}, {"ipv6", s.IPv6},
-		{"security_headers", boolInt(s.SecurityHeaders)}, {"rate_limit", s.RateLimit}, {"status", s.Status}, {"last_error", s.LastError},
+		{"security_headers", boolInt(s.SecurityHeaders)}, {"rate_limit", s.RateLimit}, {"suspended", boolInt(s.suspended())}, {"status", s.Status}, {"last_error", s.LastError},
 	}
 }
 
@@ -326,6 +341,13 @@ func orEmpty(list []string) []string {
 // of itself: it goes in only while the site is still failed — a suspension
 // given meanwhile stays. A status asked for (a suspension, its end) goes in
 // over any other. A site gone meanwhile is ErrNotFound.
+//
+// The aliases of a site that was not suspended when it was read go in only
+// while it still is not (ErrSuspended): a suspended site keeps its names —
+// its account may not serve them from another site —, and the check for that
+// was made on the site as read. So does an address, while default_tls is as
+// it was read (ErrChanged): only an administrator moves the site that has
+// it.
 func (d *DB) UpdateSiteChanges(ctx context.Context, was, s *Site) error {
 	return d.updateSiteChanges(ctx, was, s, false)
 }
@@ -348,9 +370,14 @@ func (d *DB) updateSiteChanges(ctx context.Context, was, s *Site, ownerStays boo
 	var args []any
 	for i, c := range siteColumns(s) {
 		switch {
+		case c.name == "suspended": // with the status, below
 		case c.value == before[i].value:
 		case c.name == "status" && was.Status == SiteError && s.Status == SitePending:
 			set, args = append(set, "status=CASE WHEN status=? THEN ? ELSE status END"), append(args, SiteError, SitePending)
+		case c.name == "status":
+			// A suspension given meanwhile, which the end of another goes
+			// over, takes its mark with it.
+			set, args = append(set, "status=?", "suspended=?"), append(args, c.value, boolInt(s.suspended()))
 		default:
 			set, args = append(set, c.name+"=?"), append(args, c.value)
 		}
@@ -358,6 +385,15 @@ func (d *DB) updateSiteChanges(ctx context.Context, was, s *Site, ownerStays boo
 	set = append(set, "updated_at=?")
 	args = append(args, now(), s.ID, SiteDeleting)
 	where := `id=? AND status<>?`
+	names := !was.Suspended && !slices.Equal(was.Aliases, s.Aliases)
+	if names {
+		where += ` AND suspended=0`
+	}
+	moves := was.IP != s.IP || was.IPv6 != s.IPv6
+	if moves {
+		where += ` AND default_tls=?`
+		args = append(args, boolInt(was.DefaultTLS))
+	}
 	if ownerStays {
 		where += ` AND NOT EXISTS (SELECT 1 FROM users WHERE users.id=sites.user_id AND users.status=?)`
 		args = append(args, UserDeleting)
@@ -369,11 +405,15 @@ func (d *DB) updateSiteChanges(ctx context.Context, was, s *Site, ownerStays boo
 	if n, _ := res.RowsAffected(); n > 0 {
 		return nil
 	}
-	var status string
-	if err := d.sql.QueryRowContext(ctx, `SELECT status FROM sites WHERE id=?`, s.ID).Scan(&status); errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
-	} else if err != nil {
+	cur, err := d.GetSite(ctx, s.ID)
+	switch {
+	case err != nil:
 		return err
+	case cur.Status == SiteDeleting:
+	case names && cur.Suspended:
+		return ErrSuspended
+	case moves && cur.DefaultTLS != was.DefaultTLS:
+		return ErrChanged
 	}
 	return ErrBeingRemoved
 }
@@ -381,16 +421,32 @@ func (d *DB) updateSiteChanges(ctx context.Context, was, s *Site, ownerStays boo
 // MarkSiteDeleting marks a site being removed and changes nothing else of
 // its row: what another request changed meanwhile stays, as the removal
 // finds it. A site marked already is marked again — its removal asked for
-// once more, say after the panel stopped before it queued the first.
+// once more, say after the panel stopped before it queued the first. A
+// suspended site keeps its suspension: should the removal fail, the site is
+// suspended again (SetSiteStatusFrom).
 func (d *DB) MarkSiteDeleting(ctx context.Context, id int64) error {
-	res, err := d.sql.ExecContext(ctx, `UPDATE sites SET status=?, updated_at=? WHERE id=?`, SiteDeleting, now(), id)
+	return d.markSiteDeleting(ctx, id, false)
+}
+
+// MarkSiteDeletingUnlessSuspended is MarkSiteDeleting for a removal the
+// site's own account asks for: a suspended site is an administrator's to
+// remove (ErrSuspended). Its account could make it again right after, live.
+func (d *DB) MarkSiteDeletingUnlessSuspended(ctx context.Context, id int64) error {
+	return d.markSiteDeleting(ctx, id, true)
+}
+
+func (d *DB) markSiteDeleting(ctx context.Context, id int64, unlessSuspended bool) error {
+	res, err := d.sql.ExecContext(ctx, `UPDATE sites SET status=?, updated_at=? WHERE id=? AND (suspended=0 OR NOT ?)`, SiteDeleting, now(), id, boolInt(unlessSuspended))
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
 	}
-	return nil
+	if _, err := d.GetSite(ctx, id); err != nil {
+		return err
+	}
+	return ErrSuspended
 }
 
 // SaveAppliedSite stores what a site.apply decided and nothing else: the
@@ -404,12 +460,12 @@ func (d *DB) MarkSiteDeleting(ctx context.Context, id int64) error {
 // one the apply read at its start: a suspension, its end or a removal asked
 // for meanwhile has its own job queued, which waits for this apply and then
 // reads the site — it must find what was asked for, not what this apply
-// decided from the status before.
+// decided from the status before. No apply lifts a suspension.
 func (d *DB) SaveAppliedSite(ctx context.Context, s *Site, from string, withCert bool, fromCert *int64) error {
 	// SQLite evaluates every expression of SET on the row as it was: both
 	// CASEs see the status before this update.
 	res, err := d.sql.ExecContext(ctx, `UPDATE sites SET ip=CASE WHEN ip='' THEN ? ELSE ip END, certificate_id=CASE WHEN ? AND certificate_id IS ? THEN ? ELSE certificate_id END,
-		status=CASE WHEN status=? THEN ? ELSE status END, last_error=CASE WHEN status=? THEN ? ELSE last_error END, updated_at=? WHERE id=?`,
+		status=CASE WHEN status=? AND suspended=0 THEN ? ELSE status END, last_error=CASE WHEN status=? THEN ? ELSE last_error END, updated_at=? WHERE id=?`,
 		s.IP, boolInt(withCert), nullInt64Ptr(fromCert), nullInt64Ptr(s.CertificateID), from, s.Status, from, s.LastError, now(), s.ID)
 	if err != nil {
 		return err
@@ -420,17 +476,64 @@ func (d *DB) SaveAppliedSite(ctx context.Context, s *Site, from string, withCert
 	return nil
 }
 
-// SetSiteStatus updates status and error only.
+// SetSiteStatus updates status and error only, whatever they were: the
+// suspension follows the status, but for a site being removed, which keeps
+// the one it had.
 func (d *DB) SetSiteStatus(ctx context.Context, id int64, status, lastError string) error {
-	_, err := d.sql.ExecContext(ctx, `UPDATE sites SET status=?, last_error=?, updated_at=? WHERE id=?`, status, lastError, now(), id)
+	_, err := d.sql.ExecContext(ctx, `UPDATE sites SET suspended=CASE ? WHEN ? THEN 1 WHEN ? THEN suspended ELSE 0 END, status=?, last_error=?, updated_at=? WHERE id=?`,
+		status, SiteSuspended, SiteDeleting, status, lastError, now(), id)
 	return err
 }
 
-// SetSiteStatusFrom is SetSiteStatus while the status is still from, the
-// one a job read at its start (SaveAppliedSite says why).
+// SetSiteStatusFrom writes how a job of the site ended, while the status is
+// still from, the one the job read at its start (SaveAppliedSite says why).
+// A suspended site stays suspended, with the error: the failure of an apply
+// of its stub, or of its removal, is no end of the suspension.
 func (d *DB) SetSiteStatusFrom(ctx context.Context, id int64, from, status, lastError string) error {
-	_, err := d.sql.ExecContext(ctx, `UPDATE sites SET status=?, last_error=?, updated_at=? WHERE id=? AND status=?`, status, lastError, now(), id, from)
+	_, err := d.sql.ExecContext(ctx, `UPDATE sites SET status=CASE WHEN suspended<>0 THEN ? ELSE ? END, last_error=?, updated_at=? WHERE id=? AND status=?`,
+		SiteSuspended, status, lastError, now(), id, from)
 	return err
+}
+
+// settleSuspensions brings the mark of a suspension and the status together
+// where a panel from before the mark wrote the status alone: an update that
+// was taken back leaves the schema as it is, and the older panel runs on it
+// for a while. A site it suspended is marked, one it brought back is not, and
+// one whose apply failed under it is suspended still.
+func (d *DB) settleSuspensions(ctx context.Context) error {
+	_, err := d.sql.ExecContext(ctx, `UPDATE sites SET suspended=CASE WHEN status IN (?,?) THEN 0 ELSE 1 END, status=CASE WHEN status=? THEN ? ELSE status END
+		WHERE (status=? AND suspended=0) OR (status IN (?,?,?) AND suspended<>0)`,
+		SiteActive, SitePending, SiteError, SiteSuspended, SiteSuspended, SiteActive, SitePending, SiteError)
+	return err
+}
+
+// ForgottenSuspensions are the sites that are not suspended, by id, though
+// the last word of the administrators on them, by the audit log since the
+// site was made, is a suspension.
+func (d *DB) ForgottenSuspensions(ctx context.Context) (map[int64]bool, error) {
+	// The log is read once: the few entries asked for, in their order.
+	rows, err := d.sql.QueryContext(ctx, `SELECT s.id, a.action FROM audit_log AS a JOIN sites AS s ON s.domain=a.target
+		WHERE a.action IN ('site.suspend','site.unsuspend') AND a.result='ok' AND s.suspended=0 AND s.status IN (?,?,?)
+			AND julianday(a.ts) >= julianday(s.created_at)
+		ORDER BY a.id`, SiteActive, SitePending, SiteError)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		var action string
+		if err := rows.Scan(&id, &action); err != nil {
+			return nil, err
+		}
+		if action == "site.suspend" {
+			out[id] = true
+		} else {
+			delete(out, id)
+		}
+	}
+	return out, rows.Err()
 }
 
 // MoveSiteIP puts a site that listens on from onto to, and changes nothing
@@ -531,6 +634,19 @@ func (d *DB) SetSiteFilesSize(ctx context.Context, site *Site, bytes int64, at t
 		return ErrNotFound
 	}
 	return nil
+}
+
+// YieldDefaultTLS takes default_tls off a site that came to an address with
+// a site for the clients without SNI already: one site per address answers
+// them, and the address keeps the one it was given. It tells whether it did.
+func (d *DB) YieldDefaultTLS(ctx context.Context, id int64) (bool, error) {
+	res, err := d.sql.ExecContext(ctx, `UPDATE sites SET default_tls=0, updated_at=? WHERE id=? AND default_tls<>0
+		AND EXISTS (SELECT 1 FROM sites AS other WHERE other.ip=sites.ip AND other.id<>sites.id AND other.default_tls<>0)`, now(), id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // ClearDefaultTLS takes default_tls off the other sites of an address: one

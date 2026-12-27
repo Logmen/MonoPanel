@@ -368,7 +368,12 @@ func siteCmd() *cobra.Command {
 		action := action
 		short := map[string]string{"apply": T("перегенерировать и применить конфигурацию", "regenerate and apply the configuration"), "suspend": T("приостановить (503-заглушка, пул остановлен)", "suspend a site (503 placeholder page, pool stopped)"), "unsuspend": T("снова включить", "enable a site again"),
 			"fix": T("починить владельца, права, ACL и метки SELinux файлов сайта", "repair the owner, permissions, ACLs and SELinux labels of the site's files")}[action]
-		c.AddCommand(&cobra.Command{Use: action + " <domain>", Short: short, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		long := ""
+		if action == "suspend" {
+			long = T("Вместо сайта nginx отдаёт страницу 503, а его PHP остановлен. Приостанавливает и включает (mp site unsuspend) только администратор: ни неудачное применение конфигурации, ни применение её владельцем приостановку не снимают, а сам владелец до этого не может удалить сайт или убрать у него имя.",
+				"nginx serves a 503 page in place of the site, and its PHP is stopped. Only an administrator suspends a site and enables it (mp site unsuspend): neither a failed apply nor one its owner asks for ends the suspension, and until then the owner cannot delete the site or take a name off it.")
+		}
+		c.AddCommand(&cobra.Command{Use: action + " <domain>", Short: short, Long: long, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			cl, err := newClient()
 			if err != nil {
 				return err

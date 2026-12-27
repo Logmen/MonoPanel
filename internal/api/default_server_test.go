@@ -250,3 +250,69 @@ func TestDefaultTLSGivesClientsWithoutSNIASite(t *testing.T) {
 	f.loginAs("bob", "bob-password")
 	f.call(http.MethodPatch, "/sites/bob.example.com", map[string]any{"default_tls": true}, http.StatusForbidden, nil)
 }
+
+// The site of the clients without SNI is an administrator's choice for its
+// address: the site's account moves it to no other address, IPv4 or IPv6,
+// while the rest of the site stays the account's to change. A move by an
+// administrator takes the choice along, but not over that of the address
+// the site comes to.
+func TestDefaultTLSStaysWithItsAddress(t *testing.T) {
+	f := newSiteFixture(t)
+	f.s.SetHostIPs(func() []string { return []string{"203.0.113.10", "203.0.113.20", "203.0.113.30"} })
+	f.s.SetHostIPv6s(func() []string { return []string{"2001:db8::1", "2001:db8::2"} })
+	f.userWithPassword("bob", "bob-password", 1501)
+	for d, at := range map[string][2]string{"a.example.com": {"bob", "203.0.113.10"}, "b.example.com": {"alex", "203.0.113.20"}} {
+		cert, key := testCert(t, d)
+		f.call(http.MethodPost, "/certificates/import", map[string]any{"certificate": cert, "private_key": key}, http.StatusCreated, nil)
+		f.createSite(map[string]any{"domain": d, "user": at[0], "php_version": "8.4", "ssl": "auto", "ip": at[1], "ipv6": "2001:db8::1"})
+		f.siteJob(http.MethodPatch, "/sites/"+d, map[string]any{"default_tls": true})
+	}
+	flagged := func(domain, ip string) bool {
+		t.Helper()
+		site := mustSite(t, f, domain)
+		if site.IP != ip {
+			t.Fatalf("%s is on %s, not %s", domain, site.IP, ip)
+		}
+		return site.DefaultTLS
+	}
+
+	f.loginAs("bob", "bob-password")
+	for _, body := range []map[string]any{{"ip": "203.0.113.20"}, {"ip": "203.0.113.30"}, {"ipv6": "2001:db8::2"}, {"ip": "203.0.113.30", "ipv6": "none"}} {
+		if d := f.detail(http.MethodPatch, "/sites/a.example.com", body, http.StatusForbidden); !strings.Contains(d, "only an administrator moves it") {
+			t.Errorf("%v: %q", body, d)
+		}
+	}
+	for _, body := range []map[string]any{{"ip": "203.0.113.10", "ipv6": "2001:db8::1"}, {"client_max_body": "128m"}, {"ipv6": "none"}} {
+		f.siteJob(http.MethodPatch, "/sites/a.example.com", body)
+	}
+	if !flagged("a.example.com", "203.0.113.10") {
+		t.Error("the account's other changes took the choice off")
+	}
+	// Without the choice the address is the account's to change.
+	f.login()
+	f.siteJob(http.MethodPatch, "/sites/a.example.com", map[string]any{"default_tls": false})
+	f.loginAs("bob", "bob-password")
+	f.siteJob(http.MethodPatch, "/sites/a.example.com", map[string]any{"ip": "203.0.113.30"})
+	f.siteJob(http.MethodPatch, "/sites/a.example.com", map[string]any{"ip": "203.0.113.10"})
+
+	f.login()
+	f.siteJob(http.MethodPatch, "/sites/a.example.com", map[string]any{"default_tls": true})
+	f.siteJob(http.MethodPatch, "/sites/a.example.com", map[string]any{"ip": "203.0.113.30"})
+	if !flagged("a.example.com", "203.0.113.30") {
+		t.Error("an administrator's move to an address without such a site lost the choice")
+	}
+	f.siteJob(http.MethodPatch, "/sites/a.example.com", map[string]any{"ip": "203.0.113.20"})
+	if flagged("a.example.com", "203.0.113.20") || !flagged("b.example.com", "203.0.113.20") {
+		t.Error("the address an administrator moved the site to has another site for its clients without SNI now")
+	}
+	// The same with a move of every site of an address.
+	f.siteJob(http.MethodPatch, "/sites/a.example.com", map[string]any{"ip": "203.0.113.10", "default_tls": true})
+	f.siteJob(http.MethodPost, "/sites/move-ip", map[string]any{"from": "203.0.113.10", "to": "203.0.113.20"})
+	if flagged("a.example.com", "203.0.113.20") || !flagged("b.example.com", "203.0.113.20") {
+		t.Error("after move-ip")
+	}
+	f.siteJob(http.MethodPost, "/sites/move-ip", map[string]any{"from": "203.0.113.20", "to": "203.0.113.30"})
+	if flagged("a.example.com", "203.0.113.30") || !flagged("b.example.com", "203.0.113.30") {
+		t.Error("move-ip to an address without such a site lost the choice")
+	}
+}

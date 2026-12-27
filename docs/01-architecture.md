@@ -163,7 +163,8 @@ users            id, login, role(admin|user), unix_uid, unix_gid, home, shell(bo
 sites            id, user_id, domain, aliases(json), mode(fpm|apache), php_version, docroot, ip_id,
                  http2, http3, redirect_https, redirect_www(none|to_www|to_root),
                  fpm_pm(ondemand|dynamic|static), fpm_max_children, php_ini(json), disable_functions(json),
-                 allow_exec(bool), static_by_nginx(bool), cert_id, status(active|suspended|disabled)
+                 allow_exec(bool), static_by_nginx(bool), cert_id, status(pending|active|error|suspended|deleting),
+                 suspended(bool)   # приостановка администратора: статус следует за ней, а не наоборот
 certificates     id, user_id, kind(acme|custom|selfsigned), names(json), acme_account_id, dns_provider_id,
                  not_before, not_after, key_type, auto_renew, last_error
                  key_type: ACME-записи до 0.9.16 — ec256|rsa2048 как есть (каждый заказ поднимает ключ
@@ -198,6 +199,7 @@ metrics_*        агрегаты по 10 с / 1 мин / 1 ч: cpu, mem, disk, 
 - Один сайт = один пул FPM = один unix-сокет: `/run/monopanel/php/<domain>.sock`, в режиме apache — `<domain>_<X.Y>.sock` ([03 §5](03-web-stack.md#php-fpm-аккаунта)).
 - `php_version` ссылается на установленную версию; удаление версии блокируется, пока есть сайты на ней.
 - Удаление пользователя каскадно удаляет сайты/БД/cron/сертификаты только с явным `purge` (иначе — `suspend`).
+- Приостановку сайта (`mp site suspend`) снимает только администратор (`mp site unsuspend`): чем бы ни кончилось применение, сайт остаётся приостановленным, ошибка — в `last_error`; странице 503 не нужны ни каталоги сайта, ни его ветка PHP, ни журналы. Владельцу приостановленного сайта отказано (403) в его удалении и в том, чтобы убрать у него имя, — иначе те же имена вернулись бы на новом сайте. Приостановка аккаунта — другое: она закрывает панель, а сайты продолжают работать. `mp doctor` (строка `suspensions`) называет приостановленные сайты, страница которых не применилась, и сайты, приостановленные до 0.9.18, но включённые неудачным применением.
 - Задачи с одинаковым `lock_key` выполняются строго последовательно. Кроме того, обновление стека (`stack.upgrade` — ежедневное и `mp stack upgrade`) и обновление панели (`panel.update`) не выполняются одновременно ни в каком порядке, хотя ключи у них разные (`stack`, `panel:update`): пришедшая второй ждёт в очереди и не падает; остальные задачи идут рядом с ними, как раньше.
 
 ## 6. Конвейер применения конфигурации

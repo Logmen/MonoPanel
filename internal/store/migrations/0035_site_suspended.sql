@@ -1,0 +1,19 @@
+-- A suspension is an administrator's, and only an administrator's word lifts
+-- it. Up to 0.9.17 it was the site's status alone, and an apply writes the
+-- status it ends with: one that failed made a suspended site a failed one,
+-- and the next that went through made it live. suspended is the fact itself,
+-- and the status follows it, however an apply ends (store/sites.go).
+ALTER TABLE sites ADD COLUMN suspended INTEGER NOT NULL DEFAULT 0;
+UPDATE sites SET suspended=1 WHERE status='suspended';
+-- A site that failed after its suspension is suspended again, and so is one
+-- whose removal is under way, should the removal fail: the last word of the
+-- administrators on it, by the audit log since the site was made, is the
+-- suspension. A failed site without one stays failed. One that is live
+-- against that word is left as it is, since it has visitors: mp doctor names
+-- it (the "suspensions" line).
+UPDATE sites SET suspended=1 WHERE status IN ('error','deleting') AND 'site.suspend' = (
+    SELECT a.action FROM audit_log AS a
+    WHERE a.target=sites.domain AND a.action IN ('site.suspend','site.unsuspend') AND a.result='ok'
+        AND julianday(a.ts) >= julianday(sites.created_at)
+    ORDER BY a.id DESC LIMIT 1);
+UPDATE sites SET status='suspended' WHERE suspended=1 AND status='error';

@@ -767,8 +767,9 @@ func (in *defaultInputs) key() string {
 
 // defaultInputs reads them from the sites. A site with default_tls answers
 // the clients without SNI of its addresses while it serves TLS — a
-// certificate, not suspended; the first by id when a move-ip brought two
-// onto one address. The QUIC sockets wait for SELinux to let nginx bind
+// certificate, not suspended; the first by id where two are on one address:
+// sites of two IPv4 addresses that share an IPv6 one, or two an older panel's
+// move brought together. The QUIC sockets wait for SELinux to let nginx bind
 // udp/443 (quicPortReady): one it may not bind has the master refuse the
 // configuration, and every one after it.
 func (s *Server) defaultInputs(ctx context.Context) *defaultInputs {

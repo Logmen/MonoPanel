@@ -172,6 +172,10 @@ func (s *Server) writeSiteChange(ctx context.Context, was, site *store.Site) err
 			}
 		}
 		return huma.Error409Conflict(fmt.Sprintf("site %s is being removed", site.Domain))
+	case errors.Is(err, store.ErrSuspended):
+		return huma.Error409Conflict(fmt.Sprintf("site %s was suspended meanwhile: its aliases did not change", site.Domain))
+	case errors.Is(err, store.ErrChanged):
+		return huma.Error409Conflict(fmt.Sprintf("whether site %s answers the clients without SNI of its address (default_tls) changed meanwhile: nothing changed, ask again", site.Domain))
 	}
 	return err
 }
@@ -571,6 +575,9 @@ func (s *Server) registerSites() {
 			if err := refuseNewSuffix(p, names, site.Aliases); err != nil {
 				return nil, err
 			}
+			if err := namesHeld(p, was, names); err != nil {
+				return nil, err
+			}
 			site.Aliases = names
 		}
 		if b.Mode != "" {
@@ -629,6 +636,11 @@ func (s *Server) registerSites() {
 				}
 				site.IPv6 = v
 			}
+		}
+		// The site of the clients without SNI is an administrator's choice for
+		// the address it was on: its account does not take that to another.
+		if was.DefaultTLS && p.Role != store.RoleAdmin && (site.IP != was.IP || (site.IPv6 != was.IPv6 && site.IPv6 != "")) {
+			return nil, huma.Error403Forbidden(fmt.Sprintf("site %s answers the TLS clients without SNI of its address (default_tls), which an administrator chose: only an administrator moves it to another address", site.Domain))
 		}
 		if b.SecurityHeaders != nil {
 			site.SecurityHeaders = *b.SecurityHeaders
@@ -758,8 +770,14 @@ func (s *Server) registerSites() {
 		if err := s.writeSiteChange(ctx, was, site); err != nil {
 			return nil, err
 		}
-		if site.DefaultTLS && !was.DefaultTLS {
+		switch {
+		case site.DefaultTLS && !was.DefaultTLS:
 			if err := s.db.ClearDefaultTLS(ctx, site.IP, site.ID); err != nil {
+				return nil, err
+			}
+		case site.DefaultTLS && site.IP != was.IP:
+			// The address it comes to keeps the site it was given, if any.
+			if _, err := s.db.YieldDefaultTLS(ctx, site.ID); err != nil {
 				return nil, err
 			}
 		}
@@ -842,12 +860,21 @@ func (s *Server) registerSites() {
 		if err != nil {
 			return nil, err
 		}
+		// A suspended site is an administrator's to remove (heldByAdmin), one
+		// suspended since the read too: the mark says so.
+		mark := s.db.MarkSiteDeleting
+		if p.Role != store.RoleAdmin {
+			if site.Suspended {
+				return nil, heldByAdmin(site)
+			}
+			mark = s.db.MarkSiteDeletingUnlessSuspended
+		}
 		root := s.layoutFor(site, owner).siteRoot
 		// The status alone: a change made since the read stays
 		// (MarkSiteDeleting).
-		if err := s.markRemoval(ctx, "the site", root, func() error {
-			return s.db.MarkSiteDeleting(ctx, site.ID)
-		}); err != nil {
+		if err := s.markRemoval(ctx, "the site", root, func() error { return mark(ctx, site.ID) }); errors.Is(err, store.ErrSuspended) {
+			return nil, heldByAdmin(site)
+		} else if err != nil {
 			return nil, err
 		}
 		job, err := s.jobs.Enqueue(ctx, "site.delete", sitePayload{SiteID: site.ID, Domain: site.Domain, Purge: in.Purge}, jobs.WithLockKey("site:"+site.Domain), jobs.WithRequestedBy(p.Login))
@@ -929,7 +956,8 @@ func (s *Server) leaveIfTaken(ctx context.Context, logf func(string, ...any), si
 
 // siteFail marks the site failed with err — while its status is still the
 // one the job read (site.Status): a suspension or a removal asked for while
-// the job ran is not overwritten (store.SaveAppliedSite).
+// the job ran is not overwritten (store.SaveAppliedSite). A suspended site
+// stays suspended, with the error (site_suspended.go).
 func (s *Server) siteFail(ctx context.Context, site *store.Site, err error) error {
 	// A shutdown is not the site's fault: the job runs again after the restart.
 	if errors.Is(ctx.Err(), context.Canceled) {
@@ -1310,13 +1338,18 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		return s.siteFail(ctx, site, errors.New("owner has no unix account yet"))
 	}
 	proxy := site.Mode == store.ModeProxy
-	if !proxy {
+	// The page of a suspended site needs nothing of the site: not its PHP
+	// branch, not its directories, not its logs. They are the account's to
+	// arrange, or gone meanwhile, and what is wrong with them must not keep
+	// the site on the air; the apply that brings the site back makes them.
+	suspended := site.Status == store.SiteSuspended
+	if !proxy && !suspended {
 		if err := s.checkPHPInstalled(ctx, site.PHPVersion); err != nil {
 			return s.siteFail(ctx, site, err)
 		}
 	}
 	l := s.layoutFor(site, user)
-	if l.php == nil && !proxy {
+	if l.php == nil && !proxy && !suspended {
 		return s.siteFail(ctx, site, errors.New("no PHP layout for this OS"))
 	}
 	web := s.profile.Web()
@@ -1326,7 +1359,6 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		}
 	}
 	login := user.Login
-	suspended := site.Status == store.SiteSuspended
 	// A site in Apache mode runs on its account's own Apache, behind nginx.
 	apacheMode := site.Mode == store.ModeApache && !suspended
 	var apache *apacheInstance
@@ -1353,11 +1385,13 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		}
 	}
 
-	jc.Progress(10, "directories and permissions")
-	if err := s.siteTree(ctx, jc, l, user); err != nil {
-		return s.siteFail(ctx, site, err)
+	if !suspended {
+		jc.Progress(10, "directories and permissions")
+		if err := s.siteTree(ctx, jc, l, user); err != nil {
+			return s.siteFail(ctx, site, err)
+		}
 	}
-	if !proxy {
+	if !proxy && !suspended {
 		welcome, err := s.placeholderPage(site.Domain)
 		if err != nil {
 			return err
@@ -1393,7 +1427,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	}
 
 	jc.Progress(55, "rendering configuration")
-	if !proxy {
+	if !proxy && !suspended {
 		for _, w := range s.invalidIniValues(ctx, site) {
 			jc.Logf("warning: %s", w)
 		}
@@ -1530,6 +1564,10 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	// opens them: nginx -t fails on a missing directory, php-fpm on a slow log
 	// it cannot make, and a tree the agent refuses is not one to apply over.
 	logs, err := s.ensureSiteLogs(ctx, login, siteLogNames(site)...)
+	if err != nil && suspended {
+		jc.Logf("warning: site logs: %v", err)
+		logs, err = &agent.SiteLogsResponse{}, nil
+	}
 	if err != nil {
 		return s.siteFail(ctx, site, fmt.Errorf("site logs: %w", err))
 	}
@@ -1588,6 +1626,9 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 			// An override that writes its proxy_pass another way: nginx -t
 			// says only that it has no target.
 			err = fmt.Errorf("%w (the site's stored backend %q is not one nginx is given; set it again: mp site set %s --backend <backend>)", err, shown(site.Backend), site.Domain)
+		}
+		if suspended {
+			err = s.suspendedStubMissing(ctx, jc.Logf, user, site, poolReload, err)
 		}
 		return s.siteFail(ctx, site, err)
 	}
@@ -1844,7 +1885,7 @@ func bitrixMaxChildren(ramMB int) int {
 type siteConfig struct {
 	site  render.Site
 	nginx string
-	// pool is "" for a proxy site, which has none.
+	// pool is "" for a proxy site and a suspended one, which have none.
 	pool string
 	// timeout is how long a request may run, in seconds: php-fpm's
 	// request_terminate_timeout, which the servers in front wait a little
@@ -1859,9 +1900,9 @@ type siteConfig struct {
 
 // renderSiteConfig renders a site's configuration as its apply writes it:
 // the server block (the stub of a suspended site), and the pool unless the
-// site is a proxy. cert is the certificate the site serves, nil for none;
-// apache the account's Apache of a site in Apache mode that is not
-// suspended. The doctor's drift check renders the same to compare.
+// site is a proxy or suspended. cert is the certificate the site serves,
+// nil for none; apache the account's Apache of a site in Apache mode that is
+// not suspended. The doctor's drift check renders the same to compare.
 func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *siteLayout, user *store.User, cert *store.Certificate, apache *apacheInstance) (*siteConfig, error) {
 	login := user.Login
 	tls := cert != nil
@@ -1897,7 +1938,7 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 	if site.SessionStore == store.SessionStoreValkey {
 		pool.SessionSocket = valkeySocketFor(login, store.ValkeySessions)
 	}
-	if !proxy {
+	if !proxy && site.Status != store.SiteSuspended {
 		var err error
 		if out.pool, err = s.render.Render("php-fpm/pool.conf.tmpl", pool); err != nil {
 			return nil, err

@@ -163,7 +163,8 @@ users            id, login, role(admin|user), unix_uid, unix_gid, home, shell(bo
 sites            id, user_id, domain, aliases(json), mode(fpm|apache), php_version, docroot, ip_id,
                  http2, http3, redirect_https, redirect_www(none|to_www|to_root),
                  fpm_pm(ondemand|dynamic|static), fpm_max_children, php_ini(json), disable_functions(json),
-                 allow_exec(bool), static_by_nginx(bool), cert_id, status(active|suspended|disabled)
+                 allow_exec(bool), static_by_nginx(bool), cert_id, status(pending|active|error|suspended|deleting),
+                 suspended(bool)   # an administrator's suspension: the status follows it, not the other way round
 certificates     id, user_id, kind(acme|custom|selfsigned), names(json), acme_account_id, dns_provider_id,
                  not_before, not_after, key_type, auto_renew, last_error
                  key_type: ACME records from before 0.9.16 keep ec256|rsa2048 (each order moves the
@@ -198,6 +199,7 @@ Invariants:
 - One site = one FPM pool = one unix socket: `/run/monopanel/php/<domain>.sock`, in apache mode `<domain>_<X.Y>.sock` ([03 §5](03-web-stack.md#an-accounts-own-php-fpm)).
 - `php_version` refers to an installed version; removing a version is blocked while there are sites on it.
 - Deleting a user cascades to its sites/databases/cron/certificates only with an explicit `purge` (otherwise it is a `suspend`).
+- Only an administrator ends the suspension of a site (`mp site suspend`, `mp site unsuspend`): however an apply ends, the site stays suspended, with the error in `last_error`; the 503 page needs neither the site's directories nor its PHP branch nor its logs. The owner of a suspended site is refused (403) its removal and a change that takes a name off it: the same names would come back with a new site. The suspension of an account is another thing: it closes the panel, and the sites go on. `mp doctor` (the `suspensions` line) names the suspended sites whose page did not go in, and the sites suspended before 0.9.18 that a failed apply brought back.
 - Jobs with the same `lock_key` run strictly one after another. Besides, the stack upgrade (`stack.upgrade`: the daily one and `mp stack upgrade`) and the panel update (`panel.update`) never run at the same time, in either order, although their keys differ (`stack`, `panel:update`): the one that comes second waits in the queue rather than failing; other jobs run beside them as before.
 
 ## 6. Configuration apply pipeline

@@ -760,6 +760,10 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	if c := s.backendsCheck(actx); c != nil {
 		add(*c)
 	}
+	// The sites an administrator suspended that visitors may still get.
+	if c := s.suspensionsCheck(actx); c != nil {
+		add(*c)
+	}
 	if c := s.apiSocketCheck(actx); c != nil {
 		add(*c)
 	}

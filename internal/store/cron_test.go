@@ -89,7 +89,7 @@ func openAs0913(t *testing.T, stmts ...string) *DB {
 		`DROP TABLE firewall_rules`,
 		`DELETE FROM sqlite_sequence WHERE name = 'firewall_rules'`,
 		`CREATE TABLE firewall_rules (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, proto TEXT NOT NULL DEFAULT 'tcp', port TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', comment TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL)`,
-	}, slices.Concat(before0029, before0031, before0032)...), stmts...) {
+	}, slices.Concat(before0029, before0031, before0032, before0035)...), stmts...) {
 		if _, err := db.SQL().ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}

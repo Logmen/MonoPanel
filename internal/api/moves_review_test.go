@@ -328,8 +328,8 @@ func TestSiteFailKeepsASuspensionMadeWhileTheJobRan(t *testing.T) {
 	}
 	read.Status = store.SiteSuspended
 	_ = f.s.siteFail(f.ctx, read, errors.New("nginx: [emerg] something else"))
-	if site, _ := f.db.GetSite(f.ctx, a.ID); site.Status != store.SiteError {
-		t.Fatalf("a failure over the status the job read: %s", site.Status)
+	if site, _ := f.db.GetSite(f.ctx, a.ID); site.Status != store.SiteSuspended || !strings.Contains(site.LastError, "something else") {
+		t.Fatalf("a failure of the suspension's own apply: %s %q", site.Status, site.LastError)
 	}
 }
 

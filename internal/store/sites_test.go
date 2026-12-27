@@ -167,7 +167,10 @@ func TestSiteStatusOnlyOverWhatTheJobRead(t *testing.T) {
 	if got, _ := db.GetSite(ctx, s.ID); got.Status != SiteSuspended || got.LastError != "" {
 		t.Fatalf("the failure overwrote the suspension: %s %q", got.Status, got.LastError)
 	}
-	if err := db.SetSiteStatusFrom(ctx, s.ID, SiteSuspended, SiteError, "boom"); err != nil {
+	if err := db.SetSiteStatus(ctx, s.ID, SiteActive, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetSiteStatusFrom(ctx, s.ID, SiteActive, SiteError, "boom"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := db.GetSite(ctx, s.ID); got.Status != SiteError || got.LastError != "boom" {
@@ -291,7 +294,7 @@ func TestUpdateSiteChanges(t *testing.T) {
 		t.Errorf("the way back from a failure over a suspension: status %s, http2 %v", got.Status, got.HTTP2)
 	}
 	// A status asked for — the end of the suspension — goes in over one
-	// given meanwhile (an apply of the suspended site that failed).
+	// given meanwhile.
 	read, _ = db.GetSite(ctx, s.ID)
 	was = read.Clone()
 	read.Status = SitePending
@@ -523,5 +526,40 @@ func TestUpdateSiteChangesWritesZeroValues(t *testing.T) {
 		got.Preset != "" || got.CMS != "" || got.CMSVersion != "" || got.CMSAt != "" || got.CMSDatabase != "" || got.SessionStore != "" ||
 		got.Docroot != "" || got.IP != "" || got.LastError != "" || got.Status != SitePending {
 		t.Errorf("not set back: %+v", got)
+	}
+}
+
+// An address goes in only while default_tls is as the request read it: what
+// was checked — an account does not move the site that has it — is no longer
+// so once an administrator gave it to the site.
+func TestAddressOnlyWithTheDefaultTLSRead(t *testing.T) {
+	ctx := context.Background()
+	db := openTest(t)
+	u := &User{Login: "alex"}
+	db.CreateUser(ctx, u)
+	s := &Site{UserID: u.ID, Domain: "example.com", PHPVersion: "8.4", IP: "192.0.2.1", Status: SiteActive}
+	if err := db.CreateSite(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	was, _ := db.GetSite(ctx, s.ID)
+	given := was.Clone()
+	given.DefaultTLS = true
+	if err := db.UpdateSiteChanges(ctx, was, given); err != nil {
+		t.Fatal(err)
+	}
+	for _, move := range []func(*Site){func(s *Site) { s.IP = "192.0.2.2" }, func(s *Site) { s.IPv6 = "2001:db8::1" }} {
+		moved := was.Clone()
+		move(moved)
+		if err := db.UpdateSiteChangesIfOwnerStays(ctx, was, moved); !errors.Is(err, ErrChanged) {
+			t.Fatalf("an address over a default_tls given meanwhile: %v", err)
+		}
+	}
+	other := was.Clone()
+	other.ClientMaxBody = "128m"
+	if err := db.UpdateSiteChangesIfOwnerStays(ctx, was, other); err != nil {
+		t.Fatalf("what is no address: %v", err)
+	}
+	if got, _ := db.GetSite(ctx, s.ID); got.IP != "192.0.2.1" || got.IPv6 != "" || !got.DefaultTLS || got.ClientMaxBody != "128m" {
+		t.Fatalf("site: %+v", got)
 	}
 }

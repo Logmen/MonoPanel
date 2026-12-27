@@ -1134,7 +1134,12 @@ func (s *Server) migrateSite(ctx context.Context, jc *jobs.Context, u *store.Use
 	}
 	site.Aliases = names
 	site.ID, site.UserID, site.Login, site.CertificateID, site.CertPinned = 0, u.ID, u.Login, nil, false
-	site.Status, site.LastError = store.SitePending, ""
+	if site.Status != store.SiteSuspended {
+		site.Status = store.SitePending
+	} else {
+		jc.Logf("%s: suspended on the source, and suspended here as well (mp site unsuspend %s)", site.Domain, site.Domain)
+	}
+	site.LastError = ""
 	// Sessions stay in Valkey only where PHP can reach it: the instance
 	// itself comes later in this job, from the bundle.
 	if site.SessionStore == store.SessionStoreValkey {
