@@ -422,8 +422,8 @@ func oneTimeCode(t *testing.T, secret string, right bool) string {
 }
 
 // Wrong one-time codes close the code step of the account, whatever
-// addresses they come from and wherever its owner signed in: only somebody
-// with the password gets there. A wrong password learns nothing of it.
+// addresses they come from; places its owner signed in from have a count of
+// their own. A wrong password learns nothing of it.
 func TestWrongCodesCloseTheCodeStep(t *testing.T) {
 	f := newSiteFixture(t)
 	secret, alex := f.alexWithTOTP()
@@ -440,22 +440,39 @@ func TestWrongCodesCloseTheCodeStep(t *testing.T) {
 	if l := log.lines(); len(l) != 5 || !strings.HasSuffix(l[4], "login=alex ip=198.51.100.5 reason=totp") {
 		t.Fatalf("lines: %q", l)
 	}
-	for what, c := range map[string]caller{"from elsewhere": {addr: "203.0.113.9"}, "from home": home} {
+	closed := func(what string, c caller) {
+		t.Helper()
 		f.signIn(c, "alex", "alex-password", oneTimeCode(t, secret, true)).wants(t, what, http.StatusTooManyRequests, "too many wrong one-time codes; try again in ")
 		f.signIn(c, "alex", "wrong-password", oneTimeCode(t, secret, true)).wants(t, "a wrong password "+what, http.StatusUnauthorized, "invalid login or password")
 		f.signIn(c, "alex", "alex-password", "").wants(t, "no code "+what, http.StatusUnauthorized, "totp_required")
 	}
+	closed("from elsewhere", caller{addr: "203.0.113.9"})
 	if n, _ := f.denied("auth.totp"); n != 5 {
 		t.Fatalf("%d codes looked at", n)
 	}
+
+	// The owner's codes are looked at at home, and a right one opens nothing
+	// elsewhere.
+	unused := func() {
+		t.Helper()
+		if _, err := f.db.SQL().ExecContext(f.ctx, `UPDATE users SET totp_last_step = 0 WHERE id = ?`, alex.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unused()
+	f.signIn(home, "alex", "alex-password", oneTimeCode(t, secret, true)).wants(t, "the owner at home", http.StatusOK, "")
+	closed("from elsewhere, the owner signed in", caller{addr: "203.0.113.9"})
+	for range 5 {
+		f.signIn(home, "alex", "alex-password", oneTimeCode(t, secret, false)).wants(t, "a wrong code at home", http.StatusUnauthorized, "invalid one-time code")
+	}
+	f.s.limiter.forget(home.addr)
+	closed("from home", home)
 
 	// Once the time is over a right code opens the step for good.
 	if _, err := f.db.SQL().ExecContext(f.ctx, `UPDATE users SET totp_closed_until = ? WHERE id = ?`, time.Now().Unix(), alex.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.SQL().ExecContext(f.ctx, `UPDATE users SET totp_last_step = 0 WHERE id = ?`, alex.ID); err != nil {
-		t.Fatal(err)
-	}
+	unused()
 	elsewhere := caller{addr: "203.0.113.10"}
 	f.signIn(elsewhere, "alex", "alex-password", oneTimeCode(t, secret, true)).wants(t, "a right code", http.StatusOK, "")
 	f.signIn(elsewhere, "alex", "alex-password", oneTimeCode(t, secret, false)).wants(t, "a typo after it", http.StatusUnauthorized, "")

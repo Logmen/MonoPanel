@@ -20,6 +20,8 @@ var before0033 = []string{
 	`DROP TABLE signin_networks`,
 	`ALTER TABLE users DROP COLUMN totp_misses`,
 	`ALTER TABLE users DROP COLUMN totp_closed_until`,
+	`ALTER TABLE users DROP COLUMN totp_known_misses`,
+	`ALTER TABLE users DROP COLUMN totp_known_closed_until`,
 	`ALTER TABLE sessions DROP COLUMN old_cookie`,
 }
 
@@ -34,9 +36,10 @@ func TestTOTPStepCloses(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Unix(1_800_000_000, 0)
+	known := false
 	try := func(want time.Duration) {
 		t.Helper()
-		if got, _, err := db.TryTOTP(ctx, u.ID, at); err != nil || got != want {
+		if got, _, err := db.TryTOTP(ctx, u.ID, known, at); err != nil || got != want {
 			t.Fatalf("closed for %v (%v), want %v", got, err, want)
 		}
 	}
@@ -53,7 +56,7 @@ func TestTOTPStepCloses(t *testing.T) {
 	}
 	try(6 * time.Hour)
 	for name, open := range map[string]func() error{
-		"a right code":     func() error { return db.PassTOTP(ctx, u.ID) },
+		"a right code":     func() error { return db.PassTOTP(ctx, u.ID, false) },
 		"a new password":   func() error { h := "y"; return db.UpdateUserChanges(ctx, u.ID, UserChanges{PasswordHash: &h}) },
 		"mp setup":         func() error { return db.SetUserPassword(ctx, u.ID, "z") },
 		"2FA reset":        func() error { return db.SetTOTP(ctx, u.ID, "", false) },
@@ -73,8 +76,38 @@ func TestTOTPStepCloses(t *testing.T) {
 		t.Fatal(err)
 	}
 	try(time.Minute)
-	if _, _, err := db.TryTOTP(ctx, u.ID+1, at); !errors.Is(err, ErrNotFound) {
+	if _, _, err := db.TryTOTP(ctx, u.ID+1, false, at); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a try for no account: %v", err)
+	}
+
+	// Places the account is known from have a count of their own, which wrong
+	// codes from elsewhere do not close and a right one there opens alone.
+	known = true
+	for range 5 {
+		try(0)
+	}
+	try(time.Minute)
+	if err := db.PassTOTP(ctx, u.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	try(0)
+	known = false
+	try(time.Minute)
+	for name, open := range map[string]func() error{
+		"a right code from a new place": func() error { return db.PassTOTP(ctx, u.ID, false) },
+		"a new password":                func() error { h := "y"; return db.UpdateUserChanges(ctx, u.ID, UserChanges{PasswordHash: &h}) },
+		"mp setup":                      func() error { return db.SetUserPassword(ctx, u.ID, "z") },
+		"2FA reset":                     func() error { return db.SetTOTP(ctx, u.ID, "", false) },
+	} {
+		if err := open(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, known = range []bool{true, false} {
+			for range 5 {
+				try(0)
+			}
+			try(time.Minute)
+		}
 	}
 }
 
@@ -92,7 +125,7 @@ func TestTOTPTriesAtOnce(t *testing.T) {
 	at := time.Now()
 	for range 40 {
 		wg.Go(func() {
-			if wait, _, err := db.TryTOTP(ctx, u.ID, at); err != nil {
+			if wait, _, err := db.TryTOTP(ctx, u.ID, false, at); err != nil {
 				t.Error(err)
 			} else if wait == 0 {
 				passed.Add(1)

@@ -9,9 +9,12 @@ ALTER TABLE sessions ADD COLUMN old_cookie INTEGER NOT NULL DEFAULT 0;
 UPDATE sessions SET id = mp_sha256(id), old_cookie = 1;
 -- Wrong one-time codes of an account, counted here so that neither another
 -- address nor a restart starts them afresh, and until when (Unix time) its
--- code step is closed.
+-- code step is closed. The places the account is known from count apart:
+-- somebody else who has the password must not close the step to its owner.
 ALTER TABLE users ADD COLUMN totp_misses INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN totp_closed_until INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN totp_known_misses INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN totp_known_closed_until INTEGER NOT NULL DEFAULT 0;
 -- A two-factor secret nobody confirmed was given out without the password;
 -- it asks for it from now on. Whoever was in the middle starts again.
 UPDATE users SET totp_secret_enc = '' WHERE totp_enabled = 0 AND totp_secret_enc <> '';

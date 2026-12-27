@@ -243,7 +243,7 @@ func (d *DB) userWritten(ctx context.Context, res sql.Result, id int64) error {
 // one-time codes closed is open again: they came from somebody who had the
 // old password.
 func (d *DB) SetUserPassword(ctx context.Context, id int64, hash string) error {
-	_, err := d.sql.ExecContext(ctx, `UPDATE users SET password_hash=?, totp_misses=0, totp_closed_until=0, updated_at=? WHERE id=?`, hash, now(), id)
+	_, err := d.sql.ExecContext(ctx, `UPDATE users SET password_hash=?, `+codeStepOpen+`, updated_at=? WHERE id=?`, hash, now(), id)
 	return err
 }
 
@@ -326,7 +326,7 @@ func (d *DB) UpdateUserChanges(ctx context.Context, id int64, c UserChanges) err
 	}
 	if c.PasswordHash != nil {
 		// The code step opens again, as SetUserPassword says.
-		set, args = append(set, "password_hash=?", "totp_misses=0", "totp_closed_until=0"), append(args, *c.PasswordHash)
+		set, args = append(set, "password_hash=?", codeStepOpen), append(args, *c.PasswordHash)
 	}
 	set = append(set, "updated_at=?")
 	args = append(args, now(), id, UserDeleting)

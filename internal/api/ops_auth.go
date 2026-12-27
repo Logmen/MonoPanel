@@ -96,7 +96,7 @@ func (s *Server) registerAuth() {
 			if in.Body.Code == "" {
 				return nil, huma.Error401Unauthorized("totp_required")
 			}
-			if err := s.signInCode(ctx, c, u, secretEnc, in.Body.Code); err != nil {
+			if err := s.signInCode(ctx, c, known, u, secretEnc, in.Body.Code); err != nil {
 				return nil, err
 			}
 		}
@@ -152,13 +152,14 @@ func (s *Server) registerAuth() {
 // signInCode checks the one-time code of a sign-in whose password was right.
 // Every try is counted before the code is looked at (TryTOTP), and past a few
 // wrong ones the step closes for a growing time, whatever addresses they come
-// from: it opens to nobody without the password, so nobody else can close it
-// to the owner. The error is the answer.
-func (s *Server) signInCode(ctx context.Context, c signInClient, u *store.User, secretEnc, code string) error {
+// from. Places the account is known from (knows) close apart from the rest:
+// somebody else who has the password is who the code is for, and must not
+// keep the owner out with it. The error is the answer.
+func (s *Server) signInCode(ctx context.Context, c signInClient, known bool, u *store.User, secretEnc, code string) error {
 	info := requestInfo(ctx)
 	var closes time.Duration
 	if !c.root() {
-		wait, next, err := s.db.TryTOTP(ctx, u.ID, time.Now())
+		wait, next, err := s.db.TryTOTP(ctx, u.ID, known, time.Now())
 		if err != nil {
 			return err
 		}
@@ -169,7 +170,7 @@ func (s *Server) signInCode(ctx context.Context, c signInClient, u *store.User, 
 	}
 	err := s.verifyTOTP(ctx, u.ID, secretEnc, code)
 	if err == nil {
-		return s.db.PassTOTP(ctx, u.ID)
+		return s.db.PassTOTP(ctx, u.ID, known)
 	}
 	reason, detail := "totp", "invalid one-time code"
 	if errors.Is(err, errTOTPReused) {
