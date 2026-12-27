@@ -45,6 +45,13 @@ func (s *Server) localGuardApply(ctx context.Context, req *LocalGuardRequest) (*
 		slices.Sort(l)
 		want.Services[name] = slices.Compact(l)
 	}
+	if len(want.Services) > 0 && len(req.Accounts) > 0 {
+		host, err := localguard.ReadHost(s.procRoot())
+		if err != nil {
+			return nil, &Error{Message: "local guard: the server's users do not read", Output: err.Error()}
+		}
+		want.People = host.People(want.Homes, req.Accounts)
+	}
 	if err := want.Check(); err != nil {
 		return nil, &Error{Status: http.StatusBadRequest, Message: "local guard: " + err.Error()}
 	}
@@ -84,7 +91,7 @@ func (s *Server) localGuardApply(ctx context.Context, req *LocalGuardRequest) (*
 
 // sameGuard compares two states; a file may hold null for an empty list.
 func sameGuard(a, b localguard.State) bool {
-	if a.Homes != b.Homes || a.SMTP != b.SMTP || len(a.Services) != len(b.Services) {
+	if a.Homes != b.Homes || a.SMTP != b.SMTP || !slices.Equal(a.People, b.People) || len(a.Services) != len(b.Services) {
 		return false
 	}
 	for name, logins := range a.Services {

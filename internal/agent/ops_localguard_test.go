@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -115,6 +116,58 @@ func TestLocalGuardApply(t *testing.T) {
 	apply(&LocalGuardRequest{})
 	if _, err := os.Stat(s.localGuardFile()); err == nil || loaded() != "" || sd.asked() != "stop "+localguard.Unit+", disable "+localguard.Unit {
 		t.Errorf("the guard stays: %v, %s\n%s", err, sd.asked(), loaded())
+	}
+}
+
+// A local user the panel does not know, though he lives among its accounts,
+// connects as before the guard was there: no list could name him. An account
+// is never taken for one, nor is a user made since the last call.
+func TestLocalGuardLeavesUsersOfOthersAlone(t *testing.T) {
+	ctx := context.Background()
+	s, _, table := guardHost(t)
+	passwd := filepath.Join(s.procRootPath, "etc/passwd")
+	user := func(login string, uid int) {
+		t.Helper()
+		f, err := os.OpenFile(passwd, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close() //nolint:errcheck // a test's file
+		if _, err := fmt.Fprintf(f, "%s:x:%d:%d::%s/%s:/bin/bash\n", login, uid, uid, s.cfg.WWWRoot, login); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply := func(accounts ...string) string {
+		t.Helper()
+		st, err := s.localGuardApply(ctx, &LocalGuardRequest{Services: map[string][]string{"memcached": {"alex"}}, Accounts: accounts})
+		if err != nil || st.Table != localguard.TableLoaded {
+			t.Fatalf("%+v %v", st, err)
+		}
+		b, _ := os.ReadFile(table)
+		return string(b)
+	}
+	user("shop", 1010)
+	if got := apply("admin", "alex", "bob"); !strings.Contains(got, "{ 0-999, 1001, 1010, 61184-65534 }") {
+		t.Errorf("a user made by hand:\n%s", got)
+	}
+	// Made since: refused by the table there is, and by one loaded again from
+	// what the agent keeps, until the panel has said whose user it is.
+	user("carol", 1011)
+	if _, err := localguard.Load(ctx, s.localGuardFile(), s.procRootPath); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(table); !strings.Contains(string(b), "{ 0-999, 1001, 1010, 61184-65534 }") {
+		t.Errorf("a user made since:\n%s", b)
+	}
+	if got := apply("admin", "alex", "bob", "carol"); !strings.Contains(got, "{ 0-999, 1001, 1010, 61184-65534 }") {
+		t.Errorf("an account made since:\n%s", got)
+	}
+	if got := apply("admin", "alex", "bob"); !strings.Contains(got, "{ 0-999, 1001, 1010-1011, 61184-65534 }") {
+		t.Errorf("a user made by hand since:\n%s", got)
+	}
+	// A caller that names no accounts leaves nobody out.
+	if got := apply(); !strings.Contains(got, "{ 0-999, 1001, 61184-65534 }") {
+		t.Errorf("without the accounts:\n%s", got)
 	}
 }
 

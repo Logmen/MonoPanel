@@ -118,6 +118,15 @@ func (s *Server) applyLocalGuard(ctx context.Context, asked bool) (*agent.LocalG
 			return nil, err
 		}
 	}
+	if len(req.Services) > 0 {
+		users, err := s.db.ListUsers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, u := range users {
+			req.Accounts = append(req.Accounts, u.Login)
+		}
+	}
 	c, err := s.readMailConfig(ctx)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err

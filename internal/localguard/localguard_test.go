@@ -23,6 +23,7 @@ alex:x:1001:1001:MonoPanel user:/var/www/alex:/bin/bash
 bob:x:1002:1002:MonoPanel user:/var/www/bob:/usr/sbin/nologin
 bitrix:x:600:600::/var/www/bitrix:/bin/bash
 carol:x:1003:1003::/var/www/../www/carol/:/bin/bash
+shop:x:1005:1005:made by hand:/var/www/shop:/bin/bash
 broken line
 `
 
@@ -76,7 +77,11 @@ func TestRulesetLetsThroughTheListAndTheSystem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs := Ruleset(State{Homes: "/var/www", Services: map[string][]string{Memcached: {"alex", "gone"}, Sphinx: {}}}, h)
+	people := h.People("/var/www", []string{"admin", "alex", "bob", "bitrix", "carol", "gone"})
+	if !slices.Equal(people, []string{"shop"}) {
+		t.Errorf("no accounts of the panel's: %v", people)
+	}
+	rs := Ruleset(State{Homes: "/var/www", People: people, Services: map[string][]string{Memcached: {"alex", "gone"}, Sphinx: {}}}, h)
 	for _, c := range []struct {
 		uid               int
 		who               string
@@ -91,6 +96,7 @@ func TestRulesetLetsThroughTheListAndTheSystem(t *testing.T) {
 		{1002, "an account on no list", false, false},
 		{600, "an account with a system uid", false, false},
 		{1003, "an account whose home is written another way", false, false},
+		{1005, "a user an administrator made among the accounts", true, true},
 		{1004, "an account made a moment ago", false, false},
 		{61184, "a user systemd made up for a service", true, true},
 		{65534, "nobody", true, true},

@@ -783,6 +783,10 @@ type LocalGuardRequest struct {
 	// Services maps memcached and sphinx to the logins of the accounts that
 	// may connect; one that is not named is open to everyone.
 	Services map[string][]string `json:"services,omitempty"`
+	// Accounts are all the logins the panel has: a local user who lives among
+	// the accounts and is not one of these was made by hand, and connects as
+	// before. Without them everybody who lives there is an account.
+	Accounts []string `json:"accounts,omitempty"`
 	// SMTP leaves port 25 of other hosts to root and postfix.
 	SMTP bool `json:"smtp,omitempty"`
 	// Enable enables a unit an administrator disabled: the call comes of

@@ -69,8 +69,13 @@ func Ports(name string) []int { return slices.Clone(services[name].tcp) }
 // State is what the guard is to let through.
 type State struct {
 	// Homes is the directory the hosting accounts' homes lie in: a local
-	// user whose home is below it is an account.
+	// user whose home is below it is an account, but for People.
 	Homes string `json:"homes"`
+	// People are the local users with a home there whom the panel does not
+	// know (Host.People): an administrator made them by hand, and no list
+	// could name them. They are written down one by one, so that an account
+	// made since is not taken for one of them.
+	People []string `json:"people,omitempty"`
 	// Services maps a shared service to the logins of the accounts that may
 	// connect to it. One that is not named is not guarded.
 	Services map[string][]string `json:"services,omitempty"`
@@ -207,22 +212,39 @@ func ReadHost(root string) (Host, error) {
 // uidRange is a run of uids, both ends in it.
 type uidRange struct{ lo, hi int }
 
+// below tells whether a user's home lies in a directory.
+func (u user) below(homes string) bool {
+	return strings.HasPrefix(filepath.Clean(u.home), filepath.Clean(homes)+"/")
+}
+
+// People are the local users with a home among the accounts' that are none of
+// the panel's: accounts are all the logins it has.
+func (h Host) People(homes string, accounts []string) []string {
+	var out []string
+	for _, u := range h.users {
+		if u.below(homes) && !slices.Contains(accounts, u.login) {
+			out = append(out, u.login)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // passing are the uids that may connect to a service with these accounts on
 // its list: root and the system's own users (the service, the panel, a
-// monitoring agent), the users an administrator made for people — whose home
-// is not among the accounts' — and the accounts on the list. Any other uid
-// is refused, one that no line of /etc/passwd explains too: an account made
-// a moment ago, or the subordinate uids an account's own user namespace
-// runs its processes under.
-func (h Host) passing(homes string, logins []string) []uidRange {
-	prefix := filepath.Clean(homes) + "/"
+// monitoring agent), the users an administrator made — whose home is not
+// among the accounts', or who are known to be no accounts (people) — and the
+// accounts on the list. Any other uid is refused, one that no line of
+// /etc/passwd explains too: an account made a moment ago, or the subordinate
+// uids an account's own user namespace runs its processes under.
+func (h Host) passing(homes string, people, logins []string) []uidRange {
 	refused := map[int]bool{}
 	ranges := []uidRange{{0, h.uidMin - 1}}
 	if lo := max(dynamicUIDMin, h.uidMax+1); lo <= nobodyUID {
 		ranges = append(ranges, uidRange{lo, nobodyUID})
 	}
 	for _, u := range h.users {
-		account := strings.HasPrefix(filepath.Clean(u.home), prefix)
+		account := u.below(homes) && !slices.Contains(people, u.login)
 		if account && !slices.Contains(logins, u.login) {
 			if u.uid != 0 {
 				refused[u.uid] = true
@@ -300,7 +322,7 @@ func Ruleset(s State, h Host) string {
 		if !guarded {
 			continue
 		}
-		uids := uidSet(h.passing(s.Homes, logins))
+		uids := uidSet(h.passing(s.Homes, s.People, logins))
 		p := services[name]
 		fmt.Fprintf(&rules, "\t\toifname \"lo\" tcp dport %s meta skuid != %s counter reject with tcp reset comment %q\n", portSet(p.tcp), uids, name)
 		if len(p.udp) > 0 {

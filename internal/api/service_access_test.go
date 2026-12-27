@@ -90,6 +90,20 @@ func TestSharedServicesKeepTheAccountsOfAnUpgrade(t *testing.T) {
 	if a := f.access("sphinx"); a.Installed || a.Address != "127.0.0.1:9306" {
 		t.Errorf("Sphinx is not installed: %+v", a)
 	}
+	// The agent hears of every login of the panel's, on the list or not: a
+	// local user that is none of them is not an account.
+	var last agent.LocalGuardRequest
+	for _, c := range f.agent.Calls() {
+		if isGuardApply(c) {
+			last = agent.LocalGuardRequest{}
+			if err := json.Unmarshal(c.Body, &last); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if !slices.Equal(last.Accounts, []string{"admin", "alex", "bob", "carol"}) {
+		t.Errorf("the panel's logins: %v", last.Accounts)
+	}
 }
 
 // Installed by the panel, the service is for the only account of the server,
