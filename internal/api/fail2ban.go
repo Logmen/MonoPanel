@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,8 +20,11 @@ const (
 	// settingFail2banTrusted is the JSON list of addresses fail2ban never bans.
 	settingFail2banTrusted = "fail2ban.trusted"
 	fail2banJailPath       = "/etc/fail2ban/jail.d/monopanel.local"
-	fail2banFilterDir      = "/etc/fail2ban/filter.d"
-	fail2banService        = "fail2ban.service"
+	// fail2banPortsPath is a .conf, which fail2ban reads before jail.local:
+	// a port an administrator gave a jail there or in zz-local.local stays.
+	fail2banPortsPath = "/etc/fail2ban/jail.d/monopanel.conf"
+	fail2banFilterDir = "/etc/fail2ban/filter.d"
+	fail2banService   = "fail2ban.service"
 )
 
 // fail2banFilters are the filters the panel ships; the ones for mail include
@@ -162,6 +166,14 @@ func (s *Server) applyFail2ban(ctx context.Context, restart bool) error {
 	mail, postfixUID := s.fail2banMail(ctx)
 	own := s.ownAddresses()
 	access, errs := s.fail2banSiteLogs(ctx)
+	// Known or not, the jail is written: a ban for SSH closes every port
+	// while nobody can tell sshd's.
+	sshPorts, sshErr := s.sshPorts(ctx)
+	if sshErr != nil {
+		s.log.Warn("fail2ban: a ban for SSH closes every port", "err", sshErr)
+	}
+	sshPort := sshJailPort(sshPorts)
+	webPorts, webProtocol := s.fail2banWeb(ctx)
 	jail, err := s.render.Render("fail2ban/jail.local.tmpl", render.Fail2ban{
 		BanTime: "1h", FindTime: "10m", MaxRetry: 5, PanelPort: strconv.Itoa(s.panelPort()), Nginx: nginx,
 		IgnoreIPs: s.fail2banTrusted(ctx), OwnAddresses: own, AccessLogs: access, ErrorLogs: errs, Mail: mail, PostfixUID: postfixUID,
@@ -169,7 +181,14 @@ func (s *Server) applyFail2ban(ctx context.Context, restart bool) error {
 	if err != nil {
 		return err
 	}
-	files := []agent.FileSpec{{Path: fail2banJailPath, Content: jail, Mode: 0o600}}
+	ports, err := s.render.Render("fail2ban/ports.conf.tmpl", render.Fail2banPorts{SSHPort: sshPort, WebPorts: webPorts, WebProtocol: webProtocol})
+	if err != nil {
+		return err
+	}
+	files := []agent.FileSpec{
+		{Path: fail2banPortsPath, Content: ports, Mode: 0o600},
+		{Path: fail2banJailPath, Content: jail, Mode: 0o600},
+	}
 	for _, name := range fail2banFilters {
 		filter, _, err := s.render.Source("fail2ban/filter-" + name + ".conf")
 		if err != nil {
@@ -188,8 +207,28 @@ func (s *Server) applyFail2ban(ctx context.Context, restart bool) error {
 		Validate: [][]string{{"/usr/bin/fail2ban-client", "-t"}}, Restart: []string{fail2banService}, Force: restart, Origin: "fail2ban"}
 	if _, err = s.agent.ApplyConfigSet(ctx, req); err == nil {
 		s.fail2banOwn.Store(&own)
+		s.fail2banSSH.Store(&sshPort)
 	}
 	return err
+}
+
+// fail2banWeb are the ports nginx answers on, which a ban of an nginx jail
+// closes, and their protocol: the sites', the webmail's and phpMyAdmin's,
+// over udp as well while a site serves HTTP/3 — a browser that was banned on
+// tcp alone went on over it.
+func (s *Server) fail2banWeb(ctx context.Context) (ports, protocol string) {
+	list, protocol := []int{80, 443}, "tcp"
+	for _, sp := range s.firewallServicePorts(ctx) {
+		switch sp.Service {
+		case "webmail", "phpmyadmin":
+			if !slices.Contains(list, sp.Port) {
+				list = append(list, sp.Port)
+			}
+		case "http3":
+			protocol = "tcp,udp"
+		}
+	}
+	return joinPorts(list, ","), protocol
 }
 
 // followFail2banAddrs writes the jails again once the host's addresses are

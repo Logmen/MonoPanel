@@ -357,6 +357,12 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 		}
 	}
 	s.orderMailCertificate(ctx, jc, c)
+	// Asked for before the mail server was here.
+	if c.BlockDirectSMTP {
+		if _, err := s.applyLocalGuard(ctx, true); err != nil {
+			jc.Logf("warning: every account connects to port 25 of other hosts by itself still: %v", err)
+		}
+	}
 
 	jc.Progress(70, "postfix and dovecot configuration")
 	// Установка перезагружает сервисы даже когда файлы не изменились: пакеты
@@ -404,7 +410,7 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 
 	jc.Progress(90, "firewall ports")
 	if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
-		if _, err := s.applyFirewall(ctx); err != nil {
+		if err := s.applyFirewall(ctx); err != nil {
 			jc.Logf("warning: firewall reload failed: %v", err)
 		} else if list := mailPortList(c); list != "" {
 			jc.Logf("firewall: opened ports %s", list)
@@ -710,7 +716,7 @@ func (s *Server) mailStatus(ctx context.Context) apitypes.MailStatus {
 	_, _, kind, until := s.mailTLS(ctx, c)
 	out := apitypes.MailStatus{
 		Installed: c.Installed, Hostname: c.Hostname, POP3: c.POP3, DKIM: c.DKIM, Port25: c.Port25, Listen: c.listenMode(),
-		MaxSizeMB: c.MaxSizeMB, SendLimit: c.SendLimit, RBL: c.RBL, Webmail: c.Webmail, WebmailPort: c.WebmailPort, TLS: kind, CertName: c.Hostname, CertUntil: until,
+		MaxSizeMB: c.MaxSizeMB, SendLimit: c.SendLimit, BlockDirectSMTP: c.BlockDirectSMTP, RBL: c.RBL, Webmail: c.Webmail, WebmailPort: c.WebmailPort, TLS: kind, CertName: c.Hostname, CertUntil: until,
 		Versions: map[string]string{"postfix": c.PostfixVersion, "dovecot": c.DovecotVersion, "roundcube": c.WebmailVersion},
 	}
 	if !c.Installed {

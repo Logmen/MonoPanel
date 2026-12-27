@@ -16,6 +16,10 @@
   let stack = $state<any[] | null>(null);
   let mem = $state<any>(null);
   let memForm = $state({ memory_mb: 128, max_connections: 1024 });
+  // Who connects to memcached and Sphinx: one each for the whole server,
+  // without passwords.
+  let access = $state<any[]>([]);
+  let accessPick = $state<Record<string, string>>({});
   let job = $state<number | null>(null);
   let error = $state('');
   let ask = $state<Ask | null>(null);
@@ -26,10 +30,36 @@
       const [s, m] = await Promise.all([api('/stack'), api('/stack/memcached')]);
       stack = s as any[]; mem = m; memForm = { memory_mb: mem.memory_mb, max_connections: mem.max_connections };
     } catch (e: any) { error = e.text || String(e); }
+    await loadAccess();
     // Only for the line about the daily upgrade: the page works without it.
     try { auto = await api('/stack/auto-upgrade'); } catch { auto = null; }
   }
   onMount(load);
+  async function loadAccess() {
+    try { access = await Promise.all(['memcached', 'sphinx'].map((name) => api(`/stack/${name}/access`))); }
+    catch (e: any) { access = []; error = e.text || String(e); }
+  }
+  async function changeAccess(a: any, body: { allow?: string[]; deny?: string[] }) {
+    error = '';
+    try {
+      await api(`/stack/${a.service}/access`, { method: 'PUT', json: body });
+      accessPick[a.service] = '';
+      notify(t('stack.accessSaved'));
+    } catch (e) { fail(e); }
+    await loadAccess();
+  }
+  const askAllow = (a: any): Ask => ({
+    title: t('stack.askAllowTitle', { login: accessPick[a.service], name: titleOf(a.service) }),
+    note: a.accounts.length ? t('stack.askAllowNoteShared', { login: accessPick[a.service], others: a.accounts.join(', ') }) : t('stack.askAllowNote', { login: accessPick[a.service] }),
+    action: t('stack.accessAllow'),
+    run: () => changeAccess(a, { allow: [accessPick[a.service]] })
+  });
+  const askDeny = (a: any, login: string): Ask => ({
+    title: t('stack.askDenyTitle', { login, name: titleOf(a.service) }),
+    note: t('stack.askDenyNote', { login }),
+    danger: true, action: t('stack.accessDeny'),
+    run: () => changeAccess(a, { deny: [login] })
+  });
 
   const info: Record<string, { title: string; text: MsgKey }> = {
     nginx: { title: 'nginx', text: 'stack.infoNginx' },
@@ -201,5 +231,28 @@
       <button class="btn btn-primary">{mem.installed ? t('stack.saveAndApply') : t('common.save')}</button>
     </form>
   {/if}
+  {#each access.filter((a) => a.installed) as a (a.service)}
+    <div class="card mt-4 rise">
+      <div class="font-medium">{t('stack.accessTitle', { name: titleOf(a.service) })}</div>
+      <p class="text-xs text-muted mb-3">{t('stack.accessHint', { address: a.address })}{#if a.service === 'memcached'}{' '}{t('stack.accessHintValkey')}{/if}</p>
+      {#if a.table === 'missing'}<p class="text-sm text-danger mb-3">{t('stack.accessMissing')} <code class="font-mono text-xs">systemctl reload-or-restart monopanel-guard</code></p>
+      {:else if a.table === 'outdated'}<p class="text-sm text-warn mb-3">{t('stack.accessOutdated')} <code class="font-mono text-xs">systemctl reload-or-restart monopanel-guard</code></p>
+      {:else if a.table === 'unknown'}<p class="text-sm text-warn mb-3">{t('stack.accessUnknown')} {a.table_error}</p>{/if}
+      <div class="flex flex-wrap items-center gap-2">
+        {#each a.accounts as login (login)}
+          <span class="tag tag-ok">{login} <button type="button" class="ml-1" onclick={() => (ask = askDeny(a, login))} title={t('stack.accessDeny')} aria-label="{t('stack.accessDeny')}: {login}"><Icon name="trash" size={12} /></button></span>
+        {/each}
+        {#if !a.accounts.length}<span class="text-sm text-muted">{t('stack.accessNobody')}</span>{/if}
+      </div>
+      {#if a.others.length}
+        <form class="flex flex-wrap items-end gap-2 mt-3" onsubmit={(e) => { e.preventDefault(); if (accessPick[a.service]) ask = askAllow(a); }}>
+          <div><label class="label" for="acc-{a.service}">{t('stack.accessOthers')}</label>
+            <select id="acc-{a.service}" class="input" required bind:value={accessPick[a.service]}><option value="">—</option>{#each a.others as login (login)}<option value={login}>{login}</option>{/each}</select></div>
+          <button class="btn">{t('stack.accessAllow')}</button>
+        </form>
+      {/if}
+      {#if a.refused}<p class="text-xs text-muted mt-3">{t('stack.accessRefused', { n: a.refused })}</p>{/if}
+    </div>
+  {/each}
 {/if}
 <Confirm bind:ask />

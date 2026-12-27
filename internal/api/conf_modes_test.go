@@ -29,6 +29,7 @@ func TestGeneratedConfigurationIsNotWorldReadable(t *testing.T) {
 	}
 	for p, want := range map[string]uint32{
 		fail2banJailPath:  0o600,
+		fail2banPortsPath: 0o600,
 		nftRulesPath:      0o600,
 		siteLogrotatePath: 0o640,
 		path.Join(osprofile.PHP(f.s.profile, "8.4").PoolDir, "shop.example.com.conf"): 0o640,

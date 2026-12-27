@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -15,7 +16,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"monopanel/internal/buildinfo"
+	"monopanel/internal/config"
+	"monopanel/internal/localguard"
 	"monopanel/internal/mailpolicy"
+	"monopanel/internal/nft"
 	"monopanel/internal/osprofile"
 )
 
@@ -92,6 +96,63 @@ func mailPolicyListener(spec string) (mailpolicy.Listener, error) {
 		postfix = "inet:" + address
 	}
 	return mailpolicy.Listener{Network: network, Address: address, Postfix: postfix}, nil
+}
+
+// localGuardCmd loads the guard of what the accounts share
+// (monopanel-guard.service, as root): the nftables table that decides which
+// local users connect to memcached, to Sphinx and to port 25 of other hosts,
+// from the state the agent keeps (internal/localguard). --remove takes it
+// away.
+func localGuardCmd() *cobra.Command {
+	var remove, exists bool
+	c := &cobra.Command{
+		Use:    "local-guard",
+		Short:  T("защита общих служб: к memcached и Sphinx подключаются только аккаунты из списка, к порту 25 других серверов — по настройке почты (monopanel-guard.service)", "the guard of the shared services: only the accounts on the list connect to memcached and Sphinx, and to port 25 of other hosts as the mail settings say (monopanel-guard.service)"),
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if exists {
+				// The package scripts ask whether the binary that stays
+				// has the guard (postremove.sh).
+				return nil
+			}
+			if remove {
+				return nft.Delete(cmd.Context(), localguard.Table)
+			}
+			// A config.yaml that does not read must not leave the services
+			// open: the agent's directory is where it always is then.
+			dir := config.DefaultAgentStateDir
+			if cfg, err := loadConfig(); err == nil {
+				dir = cfg.AgentStateDir()
+			} else {
+				fmt.Fprintf(os.Stderr, "local guard: config.yaml: %v; the state is read from %s\n", err, dir)
+			}
+			st, err := localguard.Load(cmd.Context(), filepath.Join(dir, localguard.StateFile), "/")
+			if err != nil {
+				return fmt.Errorf("local guard: %w", err)
+			}
+			if st.Empty() {
+				fmt.Println("local guard: nothing to guard")
+				return nil
+			}
+			for _, name := range localguard.Services() {
+				switch logins, ok := st.Services[name]; {
+				case ok && len(logins) == 0:
+					fmt.Printf("local guard: no account connects to %s\n", name)
+				case ok:
+					fmt.Printf("local guard: of the accounts, %s connect to %s\n", strings.Join(logins, ", "), name)
+				}
+			}
+			if st.SMTP {
+				fmt.Println("local guard: only root and postfix connect to port 25 of other hosts")
+			}
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&remove, "remove", false, T("снять защиту", "take the guard away"))
+	c.Flags().BoolVar(&exists, "exists", false, T("ничего не делать: успех значит, что в этом бинарнике есть защита (для скриптов пакета)", "do nothing: success says this binary has the guard (for the package scripts)"))
+	_ = c.Flags().MarkHidden("exists")
+	return c
 }
 
 // mailGuardCmd loads the mail guard of EL (monopanel-mailguard.service, as

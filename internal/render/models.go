@@ -237,6 +237,12 @@ type Firewall struct {
 	Except []string // per-source allows: checked before any deny
 	Deny   []string
 	Allow  []string // port-wide allows next to the always-open ports
+	// Cut are the denies that name a source, a part of Deny: they hold for
+	// the connections that are open already too. Denied4 and Denied6 are
+	// their sources, none inside another, as an interval set takes them.
+	Cut     []string
+	Denied4 []string
+	Denied6 []string
 }
 
 // Fail2ban feeds fail2ban/jail.local.tmpl.
@@ -259,6 +265,17 @@ type Fail2ban struct {
 	// jails read besides the shared ones.
 	AccessLogs []string
 	ErrorLogs  []string
+}
+
+// Fail2banPorts feeds fail2ban/ports.conf.tmpl.
+type Fail2banPorts struct {
+	// SSHPort is what a ban for SSH closes: the ports sshd answers on
+	// ("22,2222"), or every port while they are not known.
+	SSHPort string
+	// WebPorts and WebProtocol are what the nginx jails close: 80, 443, the
+	// webmail's and phpMyAdmin's ports, udp too while a site serves HTTP/3.
+	WebPorts    string
+	WebProtocol string
 }
 
 // Crontab feeds cron/crontab.tmpl.

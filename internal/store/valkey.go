@@ -20,15 +20,18 @@ const SessionStoreValkey = "valkey"
 // nothing on disk and evicts any key, the sessions one saves snapshots and
 // evicts only keys with a TTL.
 type ValkeyInstance struct {
-	ID        int64  `json:"id"`
-	UserID    int64  `json:"user_id"`
-	Login     string `json:"login,omitempty"`
-	Purpose   string `json:"purpose"`
-	MemoryMB  int    `json:"memory_mb"`
-	Status    string `json:"status,omitempty"`
-	LastError string `json:"last_error,omitempty"`
-	CreatedAt Time   `json:"created_at"`
-	UpdatedAt Time   `json:"updated_at"`
+	ID       int64  `json:"id"`
+	UserID   int64  `json:"user_id"`
+	Login    string `json:"login,omitempty"`
+	Purpose  string `json:"purpose"`
+	MemoryMB int    `json:"memory_mb"`
+	// ApprovedMB is the memory an administrator gave the instance past what
+	// an account may set (ApproveValkeyMemory).
+	ApprovedMB int    `json:"approved_mb,omitempty"`
+	Status     string `json:"status,omitempty"`
+	LastError  string `json:"last_error,omitempty"`
+	CreatedAt  Time   `json:"created_at"`
+	UpdatedAt  Time   `json:"updated_at"`
 }
 
 // Name is <login>-<purpose>: the unit, the config and the directories carry it.
@@ -37,13 +40,13 @@ func (v *ValkeyInstance) Name() string { return v.Login + "-" + v.Purpose }
 // Unit is the systemd unit name of the instance.
 func (v *ValkeyInstance) Unit() string { return "monopanel-valkey-" + v.Name() + ".service" }
 
-const valkeyCols = `v.id, v.user_id, u.login, v.purpose, v.memory_mb, v.status, v.last_error, v.created_at, v.updated_at`
-const valkeyFrom = ` FROM valkey_instances v JOIN users u ON u.id = v.user_id`
+const valkeyCols = `v.id, v.user_id, u.login, v.purpose, v.memory_mb, COALESCE(a.memory_mb, 0), v.status, v.last_error, v.created_at, v.updated_at`
+const valkeyFrom = ` FROM valkey_instances v JOIN users u ON u.id = v.user_id LEFT JOIN valkey_memory a ON a.instance_id = v.id`
 
 func scanValkey(sc scanner) (*ValkeyInstance, error) {
 	var v ValkeyInstance
 	var created, updated string
-	if err := sc.Scan(&v.ID, &v.UserID, &v.Login, &v.Purpose, &v.MemoryMB, &v.Status, &v.LastError, &created, &updated); err != nil {
+	if err := sc.Scan(&v.ID, &v.UserID, &v.Login, &v.Purpose, &v.MemoryMB, &v.ApprovedMB, &v.Status, &v.LastError, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -68,6 +71,14 @@ func (d *DB) CreateValkey(ctx context.Context, v *ValkeyInstance) error {
 	v.CreatedAt = Time(parseTime(ts))
 	v.UpdatedAt = v.CreatedAt
 	return nil
+}
+
+// ApproveValkeyMemory records that an administrator gave an instance this
+// much memory knowingly.
+func (d *DB) ApproveValkeyMemory(ctx context.Context, id int64, memoryMB int) error {
+	_, err := d.sql.ExecContext(ctx, `INSERT INTO valkey_memory(instance_id, memory_mb) VALUES(?,?)
+		ON CONFLICT(instance_id) DO UPDATE SET memory_mb = excluded.memory_mb`, id, memoryMB)
+	return err
 }
 
 // UpdateValkey writes the memory limit.

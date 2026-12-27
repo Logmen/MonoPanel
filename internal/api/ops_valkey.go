@@ -43,6 +43,77 @@ const (
 
 var valkeyDefaultMemory = map[string]int{store.ValkeyCache: 128, store.ValkeySessions: 64}
 
+// valkeyMaxMemory is the most an account gives one of its instances: an
+// eighth of the server's memory, and what a new cache gets at least. The two
+// instances of an account come to a quarter then, and to half of the server
+// while both save a snapshot (their units' MemoryMax): MySQL and the other
+// accounts keep the rest. An administrator goes past it knowingly.
+func valkeyMaxMemory(ramMB int) int {
+	return min(max(ramMB/8, valkeyDefaultMemory[store.ValkeyCache]), 8192)
+}
+
+// valkeyBounds are the server's memory and what an account may give an
+// instance of it.
+func (s *Server) valkeyBounds(ctx context.Context) (ramMB, most int, err error) {
+	info, err := s.agent.SystemInfo(ctx)
+	if err != nil {
+		return 0, 0, fmt.Errorf("the server's memory: %w", err)
+	}
+	ramMB = int(info.MemTotalBytes >> 20)
+	return ramMB, valkeyMaxMemory(ramMB), nil
+}
+
+// valkeyMemoryAllowed refuses more memory than the caller may give an
+// instance that has had MB now (0 for a new one): an account stays within
+// valkeyMaxMemory, an administrator goes past it with force. What an
+// instance has already stays, and so does less of it. approve says that an
+// administrator chose the size.
+func (s *Server) valkeyMemoryAllowed(ctx context.Context, p *principal, v *store.ValkeyInstance, had int, force bool) (approve bool, err error) {
+	ramMB, most, err := s.valkeyBounds(ctx)
+	if err != nil {
+		return false, huma.Error502BadGateway(err.Error())
+	}
+	if v.MemoryMB <= most {
+		return false, nil
+	}
+	admin := p.Role == store.RoleAdmin
+	if admin && force {
+		return true, nil
+	}
+	if v.MemoryMB <= had {
+		return false, nil
+	}
+	why := fmt.Sprintf("%d MB for one instance is more than an account takes of this server: at most %d MB, with %d MB of memory in it", v.MemoryMB, most, ramMB)
+	if admin {
+		return false, huma.Error422UnprocessableEntity(why + fmt.Sprintf("; force gives it anyway (mp valkey add %s --user %s --memory %d --force)", v.Purpose, v.Login, v.MemoryMB))
+	}
+	return false, huma.Error422UnprocessableEntity(why + "; an administrator may give more")
+}
+
+// valkeyMemoryCheck names the instances with more memory than an account may
+// set, which it set before there was a limit; those an administrator chose
+// are left out.
+func (s *Server) valkeyMemoryCheck(ctx context.Context) *apitypes.Check {
+	list, err := s.db.ListValkey(ctx, 0)
+	if err != nil || len(list) == 0 {
+		return nil
+	}
+	ramMB, most, err := s.valkeyBounds(ctx)
+	if err != nil {
+		return nil
+	}
+	var over []string
+	for _, v := range list {
+		if v.MemoryMB > most && v.MemoryMB > v.ApprovedMB {
+			over = append(over, fmt.Sprintf("%s %d MB", v.Name(), v.MemoryMB))
+		}
+	}
+	if len(over) == 0 {
+		return nil
+	}
+	return checkPtr("valkey memory", "warn", fmt.Sprintf("Valkey instances with more memory than an account may take of this server (%d MB of its %d MB), set before there was a limit: %s; filled, they leave MySQL and the other sites without memory. mp valkey add <cache|sessions> --user <login> --memory <MB> makes one smaller, and with --force it keeps its size as an administrator's decision", most, ramMB, strings.Join(shortList(over, 10), ", ")))
+}
+
 type valkeyPurposeInput struct {
 	Login   string `path:"login" pattern:"^[a-z_][a-z0-9_-]{0,31}$"`
 	Purpose string `path:"purpose" enum:"cache,sessions"`
@@ -222,6 +293,9 @@ func (s *Server) valkeyList(ctx context.Context, userID int64) (*apitypes.Valkey
 	for _, v := range list {
 		out.Instances = append(out.Instances, s.valkeyStatus(ctx, v))
 	}
+	if _, most, err := s.valkeyBounds(ctx); err == nil {
+		out.MaxMemoryMB = most
+	}
 	return out, nil
 }
 
@@ -397,20 +471,30 @@ func (s *Server) registerValkey() {
 			return nil, huma.Error422UnprocessableEntity("owner must be an active user with a provisioned unix account")
 		}
 		v, err := s.db.GetValkey(ctx, u.ID, in.Purpose)
-		created := errors.Is(err, store.ErrNotFound)
+		created, had := errors.Is(err, store.ErrNotFound), 0
 		switch {
 		case created:
 			v = &store.ValkeyInstance{UserID: u.ID, Login: u.Login, Purpose: in.Purpose, MemoryMB: valkeyDefaultMemory[in.Purpose]}
 		case err != nil:
 			return nil, err
+		default:
+			had = v.MemoryMB
 		}
 		if in.Body.MemoryMB > 0 {
 			v.MemoryMB = in.Body.MemoryMB
+		}
+		approve, err := s.valkeyMemoryAllowed(ctx, p, v, had, in.Body.Force)
+		if err != nil {
+			return nil, err
 		}
 		if created {
 			err = s.db.CreateValkey(ctx, v)
 		} else {
 			err = s.db.UpdateValkey(ctx, v)
+		}
+		if err == nil && approve {
+			err = s.db.ApproveValkeyMemory(ctx, v.ID, v.MemoryMB)
+			v.ApprovedMB = v.MemoryMB
 		}
 		if err != nil {
 			return nil, err

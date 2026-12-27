@@ -12,6 +12,7 @@ import (
 
 	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/config"
+	"monopanel/internal/localguard"
 )
 
 // packageScript is a script of the package, as text.
@@ -82,7 +83,7 @@ func TestPackageScriptsOrderTheSocket(t *testing.T) {
 		}
 	}
 	pre := packageScript(t, "preremove.sh")
-	if !strings.Contains(pre, "systemctl disable --now monopanel-api.socket monopanel-api.service monopanel-agent.service monopanel-mailpolicy.service monopanel-mailpolicy-unix.socket monopanel-mailpolicy-inet.socket monopanel-mailguard.service") {
+	if !strings.Contains(pre, "systemctl disable --now monopanel-api.socket monopanel-api.service monopanel-agent.service monopanel-mailpolicy.service monopanel-mailpolicy-unix.socket monopanel-mailpolicy-inet.socket monopanel-mailguard.service monopanel-guard.service") {
 		t.Error("preremove.sh leaves the socket listening")
 	}
 	// Neither script may fail the transaction it runs in.
@@ -137,6 +138,10 @@ exit 0
 echo "postfix $*" >> "$STUB_LOG"
 exit 0
 `,
+	"nft": `#!/bin/sh
+echo "nft $*" >> "$STUB_LOG"
+exit 0
+`,
 	"dpkg": `#!/bin/sh
 echo "dpkg $*" >> "$STUB_LOG"
 [ "$1" = "--compare-versions" ] && [ "$3" = "lt" ] || exit 2
@@ -147,6 +152,7 @@ exit 1
 echo "monopanel $*" >> "$STUB_LOG"
 case "$1" in
 mail-policy) exit "${MAILPOLICY:-0}" ;;
+local-guard) exit "${LOCALGUARD:-0}" ;;
 api-socket-sync)
 	[ "$2" = "--probe" ] && exit "${PROBE:-0}"
 	[ "${MOVE:-0}" = 1 ] && printf '[Socket]\nListenStream=moved\n' > "$DROPIN"
@@ -169,6 +175,9 @@ const tmpfilesDir = "/etc/tmpfiles.d"
 // upgrade enable units the administrator disabled.
 var removalMark = filepath.Join(config.DefaultAgentStateDir, "package-removed")
 
+// guardState is what the agent keeps for the guard of the shared services.
+var guardState = filepath.Join(config.DefaultAgentStateDir, localguard.StateFile)
+
 // scriptRun runs a package script, its paths pointed into a temporary root
 // and the commands it calls replaced by stubs.
 type scriptRun struct {
@@ -176,7 +185,7 @@ type scriptRun struct {
 	root, bin, log string
 	env            []string
 	// Where the script's paths point.
-	units, packaged, accounts, phpconf, shares, dropin, config, removed, tmpfiles, maincf string
+	units, packaged, accounts, phpconf, shares, dropin, config, removed, tmpfiles, maincf, guarded string
 	// What the last run printed and called.
 	stdout, stderr string
 	calls          []string
@@ -193,7 +202,8 @@ func newScriptRun(t *testing.T) *scriptRun {
 		accounts: filepath.Join(root, "etc/apache2/monopanel/accounts"), shares: filepath.Join(root, "var/www/.shares"),
 		phpconf: filepath.Join(root, "etc/php"),
 		config:  filepath.Join(root, "etc/monopanel/config.yaml"), removed: filepath.Join(root, "var/lib/monopanel-agent/package-removed"),
-		tmpfiles: filepath.Join(root, "etc/tmpfiles.d"), maincf: filepath.Join(root, "etc/postfix/main.cf")}
+		tmpfiles: filepath.Join(root, "etc/tmpfiles.d"), maincf: filepath.Join(root, "etc/postfix/main.cf"),
+		guarded: filepath.Join(root, "var/lib/monopanel-agent/local-guard.json")}
 	r.dropin = filepath.Join(r.units, "monopanel-api.socket.d", "listen.conf")
 	stubDir := filepath.Join(root, "stubs")
 	for _, d := range []string{stubDir, r.units, r.packaged, filepath.Dir(r.dropin), filepath.Dir(r.config), filepath.Dir(r.removed), r.tmpfiles, filepath.Dir(r.maincf)} {
@@ -253,6 +263,7 @@ func (r *scriptRun) preremove() string {
 		"\nshares=/var/www/.shares\n":                  "\nshares=" + r.shares + "\n",
 		"\ntmpfiles=" + tmpfilesDir + "\n":             "\ntmpfiles=" + r.tmpfiles + "\n",
 		"\nmaincf=/etc/postfix/main.cf\n":              "\nmaincf=" + r.maincf + "\n",
+		"\nguarded=" + guardState + "\n":               "\nguarded=" + r.guarded + "\n",
 	} {
 		if !strings.Contains(s, from) {
 			r.t.Fatalf("preremove.sh lacks %q", from)
@@ -270,6 +281,7 @@ func (r *scriptRun) postremove() string {
 	for from, to := range map[string]string{
 		"\nbin=" + packageBinary + "\n":   "\nbin=" + r.bin + "\n",
 		"\nmaincf=/etc/postfix/main.cf\n": "\nmaincf=" + r.maincf + "\n",
+		"\nguarded=" + guardState + "\n":  "\nguarded=" + r.guarded + "\n",
 	} {
 		if !strings.Contains(s, from) {
 			r.t.Fatalf("postremove.sh lacks %q", from)
@@ -726,7 +738,7 @@ func TestPreremoveThresholdAsDpkgOrdersIt(t *testing.T) {
 // none of it hears nothing.
 func TestPreremoveOnARemoval(t *testing.T) {
 	const tmpl = "monopanel-apache@.service"
-	const disable = "systemctl disable --now monopanel-api.socket monopanel-api.service monopanel-agent.service monopanel-mailpolicy.service monopanel-mailpolicy-unix.socket monopanel-mailpolicy-inet.socket monopanel-mailguard.service"
+	const disable = "systemctl disable --now monopanel-api.socket monopanel-api.service monopanel-agent.service monopanel-mailpolicy.service monopanel-mailpolicy-unix.socket monopanel-mailpolicy-inet.socket monopanel-mailguard.service monopanel-guard.service"
 	for _, c := range []struct {
 		what string
 		env  []string
@@ -1023,4 +1035,60 @@ func TestPostremoveTakesThePolicyOutOfMainCf(t *testing.T) {
 			t.Errorf("calls %v", r.calls)
 		}
 	})
+}
+
+// A version that does not know the guard of memcached, Sphinx and port 25
+// replaces this one: the table goes, or accounts made from then on would be
+// refused with nobody to add them. A version that has it keeps it.
+func TestPostremoveTakesTheLocalGuardAway(t *testing.T) {
+	const stop, drop = "systemctl disable --now monopanel-guard.service", "nft delete table inet monopanel_guard"
+	for _, c := range []struct {
+		what string
+		env  []string
+		args []string
+		act  bool
+	}{
+		{"dpkg, an older version", []string{"LOCALGUARD=1"}, []string{"upgrade", "0.9.17"}, true},
+		{"rpm, an older version", []string{"LOCALGUARD=1"}, []string{"1"}, true},
+		{"dpkg, an upgrade", nil, []string{"upgrade", "0.9.19"}, false},
+		{"rpm, an upgrade", nil, []string{"1"}, false},
+		{"dpkg backs out", []string{"LOCALGUARD=1"}, []string{"abort-upgrade", "0.9.17"}, false},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			r := newScriptRun(t)
+			if err := os.WriteFile(r.guarded, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r.run(r.postremove(), c.env, c.args...)
+			if r.called(stop) != c.act || r.called(drop) != c.act {
+				t.Errorf("acted %v: %v", c.act, r.calls)
+			}
+			// A version with the guard that comes back later enables the unit
+			// only where it finds nothing kept.
+			if _, err := os.Stat(r.guarded); os.IsNotExist(err) != c.act {
+				t.Errorf("acted %v, what the agent keeps: %v", c.act, err)
+			}
+		})
+	}
+}
+
+// A removal turns the guard off with the panel. The install after it is to
+// enable it again: the agent does where nothing is kept.
+func TestPreremoveForgetsTheLocalGuard(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		gone bool
+	}{
+		{[]string{"remove"}, true}, {[]string{"0"}, true},
+		{[]string{"upgrade", "0.9.19"}, false}, {[]string{"1"}, false},
+	} {
+		r := newScriptRun(t)
+		if err := os.WriteFile(r.guarded, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r.run(r.preremove(), nil, c.args...)
+		if _, err := os.Stat(r.guarded); os.IsNotExist(err) != c.gone {
+			t.Errorf("preremove %v: what the agent keeps: %v", c.args, err)
+		}
+	}
 }

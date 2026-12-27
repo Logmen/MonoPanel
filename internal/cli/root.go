@@ -150,7 +150,7 @@ update trust (the release signing key, kept out of the panel's reach on purpose)
 	for _, extra := range extraCommands {
 		root.AddCommand(extra())
 	}
-	root.AddCommand(versionCmd(), apiCmd(), agentCmd(), helperCmd(), fsopCmd(), setupCmd(), statusCmd(), userCmd(), jobCmd(), auditCmd(), tokenCmd(), serviceCmd(), stackCmd(), configCmd(), sslCmd(), webCmd(), phpCmd(), siteCmd(), cmsCmd(), dbCmd(), cronCmd(), firewallCmd(), doctorCmd(), selinuxCmd(), logsCmd(), metricsCmd(), backupCmd(), webhookCmd(), filesCmd(), dnsProviderCmd(), appCmd(), valkeyCmd(), updateCmd(), updateRunCmd(), apiSocketSyncCmd(), pruneUnitCopiesCmd(), dbUnsealCmd(), cleanPrivateTmpCmd(), mailCmd(), mailPolicyCmd(), mailGuardCmd(), migrateCmd(), totpCmd(), whoamiCmd(), appExecCmd(), sandboxExecCmd())
+	root.AddCommand(versionCmd(), apiCmd(), agentCmd(), helperCmd(), fsopCmd(), setupCmd(), statusCmd(), userCmd(), jobCmd(), auditCmd(), tokenCmd(), serviceCmd(), stackCmd(), configCmd(), sslCmd(), webCmd(), phpCmd(), siteCmd(), cmsCmd(), dbCmd(), cronCmd(), firewallCmd(), doctorCmd(), selinuxCmd(), logsCmd(), metricsCmd(), backupCmd(), webhookCmd(), filesCmd(), dnsProviderCmd(), appCmd(), valkeyCmd(), updateCmd(), updateRunCmd(), apiSocketSyncCmd(), pruneUnitCopiesCmd(), dbUnsealCmd(), cleanPrivateTmpCmd(), mailCmd(), mailPolicyCmd(), mailGuardCmd(), localGuardCmd(), migrateCmd(), totpCmd(), whoamiCmd(), appExecCmd(), sandboxExecCmd())
 	strictArgs(root)
 	return root
 }
@@ -280,7 +280,9 @@ func newClient() (*client.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return client.NewUnix(sock), nil
+	cl := client.NewUnix(sock)
+	cl.SSHClient = sshClient()
+	return cl, nil
 }
 
 // apiSocket is the panel socket mp talks to without --server.

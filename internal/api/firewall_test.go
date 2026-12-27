@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
@@ -625,8 +626,9 @@ func TestFirewallDenyLetIn(t *testing.T) {
 	// A deny with no port stored by 0.9.13 as udp matches every protocol:
 	// the guard sees it shut the caller out of SSH.
 	f := newSiteFixture(t)
-	if lock := f.s.firewallLockout([]*store.FirewallRule{deny("udp", "", "198.51.100.0/24")}, []int{22}, "198.51.100.4"); lock == nil || lock.Self == nil {
-		t.Fatalf("a portless udp deny covering the caller: %v", lock)
+	caller := []guardedSource{{net: netip.MustParsePrefix("198.51.100.4/32"), kind: guardCaller}}
+	if locks := f.s.firewallLocks([]*store.FirewallRule{deny("udp", "", "198.51.100.0/24")}, []int{22}, caller, "198.51.100.4"); len(locks) != 1 || locks[0].Self == nil {
+		t.Fatalf("a portless udp deny covering the caller: %v", locks)
 	}
 }
 

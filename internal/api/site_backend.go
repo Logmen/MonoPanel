@@ -30,6 +30,9 @@ func checkBackend(backend, home string, admin bool) error {
 	if !admin && !backendAtHome(backend, home) {
 		return fmt.Errorf("the backend's socket %s is outside the account's home %s: an account's site passes requests to a socket of its own there; only an administrator sets another", render.BackendSocket(backend), home)
 	}
+	if shared := sharedBackend(backend); !admin && shared != "" {
+		return fmt.Errorf("%s is the port of %s, which the accounts of a server share and which answers no web requests: a site's backend is a port of the account's own application", backend, shared)
+	}
 	return nil
 }
 
@@ -74,7 +77,7 @@ func (s *Server) backendsCheck(ctx context.Context) *apitypes.Check {
 	if err != nil {
 		return nil
 	}
-	var refused, outside []string
+	var refused, outside, shared []string
 	for _, site := range sites {
 		if site.Mode != store.ModeProxy || site.Status == store.SiteDeleting {
 			continue
@@ -90,6 +93,9 @@ func (s *Server) backendsCheck(ctx context.Context) *apitypes.Check {
 		if !backendAtHome(site.Backend, s.homeOf(u)) {
 			outside = append(outside, fmt.Sprintf("%s of %s → %s", site.Domain, u.Login, render.BackendSocket(site.Backend)))
 		}
+		if name := sharedBackend(site.Backend); name != "" {
+			shared = append(shared, fmt.Sprintf("%s of %s → %s", site.Domain, u.Login, name))
+		}
 	}
 	var parts []string
 	if len(refused) > 0 {
@@ -97,6 +103,9 @@ func (s *Server) backendsCheck(ctx context.Context) *apitypes.Check {
 	}
 	if len(outside) > 0 {
 		parts = append(parts, "the backend is a socket outside the account's home, which only an administrator sets now: "+strings.Join(shortList(outside, 10), ", ")+" — it keeps working; where nobody chose it, give the site a socket in the home (mp site set <domain> --backend http://unix:<home>/…:)")
+	}
+	if len(shared) > 0 {
+		parts = append(parts, "the backend is the port of a service the accounts share, which only an administrator sets now: "+strings.Join(shortList(shared, 10), ", ")+" — nginx connects there whoever the site belongs to; give the site the port of its own application (mp site set <domain> --backend http://127.0.0.1:<port>)")
 	}
 	if len(parts) == 0 {
 		return nil

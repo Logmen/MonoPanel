@@ -35,6 +35,7 @@ var models = map[string]model{
 	"apache/site.conf.tmpl":                modelOf[Site](),
 	"cron/crontab.tmpl":                    modelOf[Crontab](),
 	"fail2ban/jail.local.tmpl":             modelOf[Fail2ban](),
+	"fail2ban/ports.conf.tmpl":             modelOf[Fail2banPorts](),
 	"logrotate/sites.tmpl":                 modelOf[SiteLogrotate](),
 	"mail/dovecot.conf.tmpl":               modelOf[Dovecot](),
 	"mail/dovecot24.conf.tmpl":             modelOf[Dovecot](),

@@ -406,6 +406,9 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	step(s.refreshFail2ban)
 	// The table file the next boot loads, where 0.9.13 left one nft refuses.
 	step(s.refreshFirewallBootFile)
+	// The panel's nftables table, where something emptied nft's rules or
+	// this version renders it differently.
+	step(s.refreshFirewallTable)
 	step(s.refreshSELinuxModule)
 	step(s.refreshSELinuxSSH)
 	step(s.refreshSFTPHomes)
@@ -418,6 +421,9 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// A host whose mail server an older panel set up gets the mail policy:
 	// its unit, its file, main.cf with it before opendkim (mail.apply).
 	step(s.moveMailPolicy)
+	step(s.keepMailGuard)
+	// Which accounts connect to memcached, Sphinx and other hosts' port 25.
+	step(s.keepLocalGuard)
 	// Once on EL: smtpd reads the mail server's self-signed certificate.
 	step(s.refreshSELinuxMailTLS)
 	// /etc/aliases, which Debian's and Ubuntu's postfix did not make for
@@ -448,6 +454,8 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	step(s.followIPv6Addrs)
 	// And the jails, with any address that came since they were written.
 	step(s.followFail2banAddrs)
+	// And, with the firewall, the ports of an sshd that was moved meanwhile.
+	step(s.followSSHPorts)
 	switch {
 	case skipped:
 		s.log.Info("start-up refresh stopped with the API; the steps it did not reach run at the next start")
@@ -473,6 +481,8 @@ func (s *Server) retryMoves(ctx context.Context) {
 	s.moveSiteLogs(ctx)
 	s.refreshApacheInstances(ctx)
 	s.moveMailPolicy(ctx)
+	s.keepMailGuard(ctx)
+	s.keepLocalGuard(ctx)
 	// A write of the mail policy that failed is done again.
 	s.refreshMailPolicy(ctx)
 	// So is a render for the host name's place in mydestination.
@@ -484,8 +494,10 @@ func (s *Server) retryMoves(ctx context.Context) {
 	// And a server block that nginx did not take with the session's cookie
 	// kept from PHP.
 	s.hideSessionOnPorts(ctx)
-	// The jails follow the host's addresses.
+	// The jails follow the host's addresses, and with the firewall the
+	// ports sshd answers on.
 	s.followFail2banAddrs(ctx)
+	s.followSSHPorts(ctx)
 	// A branch whose run of the package manager went on after the start.
 	s.settleKeptFPM(ctx)
 }

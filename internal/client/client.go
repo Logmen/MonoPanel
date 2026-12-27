@@ -29,6 +29,9 @@ type Client struct {
 	base  string
 	http  *http.Client
 	token string
+	// SSHClient, over the local socket, is the address of the SSH session
+	// the client runs in (apitypes.SSHClientHeader), "" for none.
+	SSHClient string
 }
 
 // NewUnix connects through the local API socket.
@@ -136,6 +139,9 @@ func (c *Client) do(ctx context.Context, method, p string, in, out any) error {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
+	if c.SSHClient != "" {
+		req.Header.Set(apitypes.SSHClientHeader, c.SSHClient)
+	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
@@ -544,6 +550,20 @@ func (c *Client) MemcachedSettings(ctx context.Context) (*apitypes.MemcachedSett
 func (c *Client) SetMemcachedSettings(ctx context.Context, req apitypes.MemcachedUpdate) (*apitypes.MemcachedSettings, error) {
 	var out apitypes.MemcachedSettings
 	return &out, c.do(ctx, http.MethodPut, "/stack/memcached", req, &out)
+}
+
+// ServiceAccess tells which accounts connect to a service all of them share
+// (memcached, sphinx).
+func (c *Client) ServiceAccess(ctx context.Context, service string) (*apitypes.ServiceAccess, error) {
+	var out apitypes.ServiceAccess
+	return &out, c.do(ctx, http.MethodGet, "/stack/"+url.PathEscape(service)+"/access", nil, &out)
+}
+
+// ChangeServiceAccess lets accounts connect to a shared service, or stops
+// letting them.
+func (c *Client) ChangeServiceAccess(ctx context.Context, service string, req apitypes.ServiceAccessChange) (*apitypes.ServiceAccess, error) {
+	var out apitypes.ServiceAccess
+	return &out, c.do(ctx, http.MethodPut, "/stack/"+url.PathEscape(service)+"/access", req, &out)
 }
 
 // DBEngineTune re-renders the MySQL configuration and restarts the server.
@@ -1069,10 +1089,11 @@ func (c *Client) Valkey(ctx context.Context, login string) (*apitypes.ValkeyList
 	return &out, c.do(ctx, http.MethodGet, "/users/"+login+"/valkey", nil, &out)
 }
 
-// ValkeyPut creates the cache or sessions instance of a user, or changes its memory.
-func (c *Client) ValkeyPut(ctx context.Context, login, purpose string, memoryMB int) (*apitypes.ValkeyStatus, error) {
+// ValkeyPut creates the cache or sessions instance of a user, or changes its
+// memory; force is an administrator's word for more than an account may set.
+func (c *Client) ValkeyPut(ctx context.Context, login, purpose string, memoryMB int, force bool) (*apitypes.ValkeyStatus, error) {
 	var out apitypes.ValkeyStatus
-	return &out, c.do(ctx, http.MethodPut, "/users/"+login+"/valkey/"+purpose, apitypes.ValkeyRequest{MemoryMB: memoryMB}, &out)
+	return &out, c.do(ctx, http.MethodPut, "/users/"+login+"/valkey/"+purpose, apitypes.ValkeyRequest{MemoryMB: memoryMB, Force: force}, &out)
 }
 
 // ValkeyRestart restarts an instance.

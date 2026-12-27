@@ -112,7 +112,7 @@ func mailCmd() *cobra.Command {
 	}}
 
 	var set apitypes.MailSettingsRequest
-	var pop3, dkim, port25 string
+	var pop3, dkim, port25, blockSMTP string
 	var rbl []string
 	settings := &cobra.Command{Use: "settings", Short: T("показать или изменить настройки сервера", "show or change the server settings"), RunE: func(cmd *cobra.Command, _ []string) error {
 		if err := checkListen(set.Listen); err != nil {
@@ -139,8 +139,8 @@ func mailCmd() *cobra.Command {
 			printMailSettings(st)
 			return nil
 		}
-		for flag, dst := range map[string]**bool{"pop3": &set.POP3, "dkim": &set.DKIM, "port25": &set.Port25} {
-			raw := map[string]string{"pop3": pop3, "dkim": dkim, "port25": port25}[flag]
+		for flag, dst := range map[string]**bool{"pop3": &set.POP3, "dkim": &set.DKIM, "port25": &set.Port25, "block-direct-smtp": &set.BlockDirectSMTP} {
+			raw := map[string]string{"pop3": pop3, "dkim": dkim, "port25": port25, "block-direct-smtp": blockSMTP}[flag]
 			if raw == "" {
 				continue
 			}
@@ -168,6 +168,7 @@ func mailCmd() *cobra.Command {
 	settings.Flags().StringVar(&pop3, "pop3", "", T("true|false — предлагать POP3", "true|false — offer POP3"))
 	settings.Flags().StringVar(&dkim, "dkim", "", T("true|false — подписывать письма", "true|false — sign messages"))
 	settings.Flags().StringVar(&port25, "port25", "", T("true|false — принимать почту на 25 порту", "true|false — accept mail on port 25"))
+	settings.Flags().StringVar(&blockSMTP, "block-direct-smtp", "", T("true|false — к порту 25 других серверов подключаются только root и postfix: программы аккаунтов шлют почту через этот сервер, а не в обход почтовой политики. Сайт, который отдаёт почту внешнему релею на порт 25, перестанет её отправлять (порты 465 и 587 открыты)", "true|false — only root and postfix connect to port 25 of other hosts: the accounts' programs send through this server, not past its mail policy. A site that hands its mail to an outside relay on port 25 stops sending (ports 465 and 587 stay open)"))
 	settings.Flags().StringSliceVar(&rbl, "rbl", nil, T("чёрные списки для входящих (пустое значение очищает)", "blocklists for incoming mail (an empty value clears them)"))
 	settings.Flags().StringVar(&set.Listen, "listen", "", listenHelp())
 	var webmailPort int
@@ -240,10 +241,11 @@ func printMailSettings(st *apitypes.MailStatus) {
 		{"--max-size", fmt.Sprintf(T("%d МБ", "%d MB"), st.MaxSizeMB)},
 		{"--send-limit", sendLimitText(st.SendLimit)},
 		{"--rbl", rbl},
+		{"--block-direct-smtp", strconv.FormatBool(st.BlockDirectSMTP)},
 		{"--webmail-port", webmail},
 	}
 	for _, r := range rows {
-		fmt.Printf("%-15s %s\n", r[0], r[1])
+		fmt.Printf("%-20s %s\n", r[0], r[1])
 	}
 }
 

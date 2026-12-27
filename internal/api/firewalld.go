@@ -104,20 +104,33 @@ func (s *Server) firewallCmd(ctx context.Context, args ...string) error {
 	return nil
 }
 
+// firewalldUnit is firewalld's service.
+const firewalldUnit = "firewalld.service"
+
 // firewalldRunning reports whether firewalld is installed and active.
+// systemd is asked first: firewall-cmd waits for a stopped firewalld for ten
+// seconds before it says so.
 func (s *Server) firewalldRunning(ctx context.Context) bool {
+	if st, err := s.agent.Service(ctx, firewalldUnit, "status"); err == nil && (st.Status.ActiveState == "inactive" || st.Status.ActiveState == "failed") {
+		return false
+	}
 	res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "firewall-cmd", Args: []string{"--state"}})
 	return err == nil && res.ExitCode == 0 && strings.Contains(res.Output, "running")
 }
 
-// firewalldRetire stops and disables firewalld before the panel's nftables
-// table takes over: two rule sets on one host only confuse each other.
+// settingFirewalldRetired says that a firewalld that filtered this host was
+// stopped by the panel for its own table: mp firewall disable gives the host
+// back to that one, and leaves alone a firewalld an administrator stopped.
+const settingFirewalldRetired = "firewall.firewalld_retired"
+
+// firewalldRetire stops and disables firewalld once the panel's nftables
+// table is loaded: two rule sets on one host only confuse each other.
 //
 // The EL fail2ban unit is PartOf=firewalld.service, so stopping firewalld
 // stops fail2ban too — and fail2ban lifts every ban on the way out. It
-// reports whether fail2ban was running then; the caller starts it again once
-// the panel's table is loaded (ozarign.kz, 13.10.2026: fail2ban stayed dead
-// after an unban that enabled the firewall).
+// reports whether fail2ban was running then; the caller starts it again
+// (ozarign.kz, 13.10.2026: fail2ban stayed dead after an unban that enabled
+// the firewall).
 func (s *Server) firewalldRetire(ctx context.Context) (fail2banStopped bool, err error) {
 	if !s.firewalldRunning(ctx) {
 		return false, nil
@@ -125,12 +138,91 @@ func (s *Server) firewalldRetire(ctx context.Context) (fail2banStopped bool, err
 	if st, err := s.agent.Service(ctx, fail2banService, "status"); err == nil && st.Status.ActiveState == "active" {
 		fail2banStopped = true
 	}
+	// Recorded first: a stop whose record is missing would not be undone.
+	if err := s.db.SetSetting(ctx, settingFirewalldRetired, "1"); err != nil {
+		return false, err
+	}
 	for _, action := range []string{"stop", "disable"} {
-		if _, err := s.agent.Service(ctx, "firewalld.service", action); err != nil {
+		if _, err := s.agent.Service(ctx, firewalldUnit, action); err != nil {
 			return fail2banStopped, fmt.Errorf("firewalld %s: %w", action, err)
 		}
 	}
 	return fail2banStopped, nil
+}
+
+// firewalldReturn puts the firewalld the panel stopped back in charge,
+// before the panel's table goes. It runs with SSH, the sites and the panel
+// open in it, or not at all: firewalld knows none of the ports the panel
+// opened in its own table, and one that would shut the administrator out is
+// stopped again. back is false without an error when the panel stopped none.
+func (s *Server) firewalldReturn(ctx context.Context) (back bool, err error) {
+	if v, _ := s.db.GetSetting(ctx, settingFirewalldRetired); v == "" {
+		return false, nil
+	}
+	defer func() {
+		// Once: what becomes of firewalld from here on is the
+		// administrator's.
+		if derr := s.db.DeleteSetting(ctx, settingFirewalldRetired); derr != nil && !errors.Is(derr, store.ErrNotFound) {
+			s.log.Warn("firewall: the record of a stopped firewalld stays", "err", derr)
+		}
+	}()
+	if s.firewalldRunning(ctx) {
+		return true, nil // started by hand meanwhile, with what it lets in
+	}
+	ssh, err := s.sshPorts(ctx)
+	if err != nil {
+		return false, fmt.Errorf("it is not started: %w, and firewalld would shut SSH out", err)
+	}
+	fail2ban := false
+	if st, err := s.agent.Service(ctx, fail2banService, "status"); err == nil && st.Status.ActiveState == "active" {
+		fail2ban = true
+	}
+	if _, err := s.agent.Service(ctx, firewalldUnit, "start"); err != nil {
+		return false, fmt.Errorf("it did not start: %w", err)
+	}
+	var ports []string
+	for _, p := range append(append(ssh, s.panelPorts()...), 80, 443) {
+		if port := fmt.Sprintf("%d/tcp", p); !slices.Contains(ports, port) {
+			ports = append(ports, port)
+		}
+	}
+	running, err := s.firewalldAdd(ctx, ports...)
+	if err == nil && !running {
+		err = errors.New("it does not answer")
+	}
+	if err == nil {
+		_, err = s.agent.Service(ctx, firewalldUnit, "enable")
+	}
+	if err != nil {
+		s.agent.Service(ctx, firewalldUnit, "stop") //nolint:errcheck // the error that counts is the one before
+		if fail2ban {
+			// Its unit on EL stops with firewalld's (firewalldRetire).
+			s.agent.Service(ctx, fail2banService, "start") //nolint:errcheck // best effort: refreshFail2ban starts it as well
+		}
+		return false, fmt.Errorf("it is stopped again, as it would have shut out %s: %w", strings.Join(ports, ", "), err)
+	}
+	return true, nil
+}
+
+// firewalldServices opens in a firewalld that has just taken over from the
+// panel's table what the table opened for the panel's services: the mail
+// server's ports, the webmail's, phpMyAdmin's and udp/443 for HTTP/3. A
+// failure is logged: SSH, the sites and the panel are open already.
+func (s *Server) firewalldServices(ctx context.Context) {
+	logf := func(format string, args ...any) { s.log.Info(fmt.Sprintf(format, args...)) }
+	c := s.loadMailConfig(ctx)
+	_ = s.firewalldOpenMail(ctx, logf, mailOutsidePorts(c))
+	var ports []string
+	if c.WebmailPort > 0 && c.Webmail != "" {
+		ports = append(ports, fmt.Sprintf("%d/tcp", c.WebmailPort))
+	}
+	if p := s.pmaPortOpen(ctx); p > 0 {
+		ports = append(ports, fmt.Sprintf("%d/tcp", p))
+	}
+	if len(ports) > 0 {
+		s.firewalldOpen(ctx, logf, ports...)
+	}
+	s.firewallHTTP3(ctx, logf)
 }
 
 // firewalldStatus is what a running firewalld filters with — its default
@@ -326,8 +418,14 @@ func (s *Server) firewalldCloseMail(ctx context.Context, logf func(string, ...an
 	if len(own) == 0 || !s.firewalldRunning(ctx) {
 		return nil
 	}
+	ssh, err := s.sshPorts(ctx)
+	if err != nil {
+		// One of them may be the port sshd is on.
+		logf("warning: firewalld: the mail ports %s stay open: %v", strings.Join(own, " "), err)
+		return err
+	}
 	keep := map[string]bool{}
-	for _, p := range append(s.sshPorts(ctx), s.panelPorts()...) {
+	for _, p := range append(ssh, s.panelPorts()...) {
 		keep[fmt.Sprintf("%d/tcp", p)] = true
 	}
 	var remove, closed, kept []string
@@ -349,7 +447,6 @@ func (s *Server) firewalldCloseMail(ctx context.Context, logf func(string, ...an
 		}
 		logf("firewalld: closed %s, mail listens on localhost only", strings.Join(closed, " "))
 	}
-	var err error
 	if len(kept) > 0 {
 		err = s.db.SetSetting(ctx, settingMailFirewalld, strings.Join(kept, " "))
 	} else {

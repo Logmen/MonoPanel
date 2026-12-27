@@ -49,6 +49,9 @@ func panelUnits() []panelUnit {
 		{mailPolicyUnixName, mailPolicyUnixSocketUnit, false},
 		{mailPolicyInetName, mailPolicyInetSocketUnit, false},
 		{mailGuardUnitName, mailGuardUnit, true},
+		{localGuardUnitName, localGuardUnit, true},
+		// No unit but a drop-in of the distribution's nftables.service.
+		{nftablesDropInName, nftablesDropIn, false},
 	}
 	// Templates too: an account's own php-fpm, one for each PHP branch.
 	return append(units, accountFPMUnits()...)
@@ -198,6 +201,37 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_KILL CAP_CH
 [Install]
 WantedBy=multi-user.target
 `
+	// mailGuardUnit090 is monopanel-mailguard.service of 0.9.0 to 0.9.17,
+	// mp setup's and the package's.
+	mailGuardUnit090 = `[Unit]
+Description=MonoPanel mail guard (EL: only root and postfix connect to the local milter ports)
+# opendkim (127.0.0.1:8891) and the mail policy (127.0.0.1:8890) listen on
+# loopback ports, which every local process can reach: an account that
+# spoke the milter protocol to opendkim itself would have any domain of the
+# SigningTable signed. An nftables table of its own resets the connection of
+# anyone but root and postfix to either port, from before the network and
+# the accounts' processes start. The panel enables and starts it with the
+# mail server on EL.
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target opendkim.service postfix.service monopanel-mailpolicy-inet.socket shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=%s mail-guard
+# The table replaces itself in one transaction: a reload leaves no moment
+# without it, as a stop and a start would.
+ExecReload=%s mail-guard
+ExecStop=%s mail-guard --remove
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+`
 )
 
 // unitHistory is, unit by unit, every text a release of the panel wrote into
@@ -225,7 +259,11 @@ func unitHistory() map[string][][]string {
 		mailPolicyUnitName: {{mailPolicyUnit}},
 		mailPolicyUnixName: {{mailPolicyUnixSocketUnit}},
 		mailPolicyInetName: {{mailPolicyInetSocketUnit}},
-		mailGuardUnitName:  {{mailGuardUnit}},
+		// The guard of 0.9.0 to 0.9.17 did not come back with
+		// nftables.service.
+		mailGuardUnitName:  {{mailGuardUnit090}, {mailGuardUnit}},
+		localGuardUnitName: {{localGuardUnit}},
+		nftablesDropInName: {{nftablesDropIn}},
 	}
 	for _, u := range accountFPMUnits() {
 		history[u.name] = [][]string{{u.text}}

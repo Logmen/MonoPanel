@@ -433,6 +433,24 @@ func (c *Client) MailPolicyProbe(ctx context.Context) (*MailPolicyProbeResponse,
 	return &resp, c.call(ctx, "/v1/mailpolicy/probe", struct{}{}, &resp)
 }
 
+// SSHPorts asks which TCP ports sshd answers on.
+func (c *Client) SSHPorts(ctx context.Context) (*SSHPortsResponse, error) {
+	var resp SSHPortsResponse
+	return &resp, c.call(ctx, "/v1/ssh/ports", struct{}{}, &resp)
+}
+
+// LocalGuardApply sets which accounts connect to the services they share.
+func (c *Client) LocalGuardApply(ctx context.Context, req *LocalGuardRequest) (*LocalGuardStatus, error) {
+	var resp LocalGuardStatus
+	return &resp, c.call(ctx, "/v1/guard/apply", req, &resp)
+}
+
+// LocalGuardStatus asks what the guard lets through and whether it is loaded.
+func (c *Client) LocalGuardStatus(ctx context.Context) (*LocalGuardStatus, error) {
+	var resp LocalGuardStatus
+	return &resp, c.call(ctx, "/v1/guard/status", struct{}{}, &resp)
+}
+
 // PhpMyAdmin writes the panel's phpMyAdmin files and tickets, and sweeps
 // them (PhpMyAdminRequest).
 func (c *Client) PhpMyAdmin(ctx context.Context, req *PhpMyAdminRequest) (*PhpMyAdminResponse, error) {

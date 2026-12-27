@@ -751,6 +751,64 @@ type MailPolicyProbeResponse struct {
 	// with the policy; ConfigError says what is amiss otherwise.
 	Configured  bool   `json:"configured"`
 	ConfigError string `json:"config_error,omitempty"`
+	// Guard, on EL, is whether the guard's table is loaded
+	// (monopanel-mailguard.service), "loaded" or "missing": the unit stays
+	// active when something else empties nft's rules. Empty: not known, for
+	// GuardError's reason, or no guard on this OS family.
+	Guard      string `json:"guard,omitempty"`
+	GuardError string `json:"guard_error,omitempty"`
+}
+
+// Whether the table of one of the panel's guards is in the kernel.
+const (
+	GuardLoaded  = "loaded"
+	GuardMissing = "missing"
+)
+
+// SSHPortsResponse answers /v1/ssh/ports: the TCP ports sshd answers on, by
+// its configuration and by what listens.
+type SSHPortsResponse struct {
+	// Ports is empty on a host without sshd, and with one that listens on
+	// the loopback alone.
+	Ports []int `json:"ports"`
+	// Error says why nothing could be found out: Ports is no answer then.
+	Error string `json:"error,omitempty"`
+	// ConfigError is what sshd says of a configuration it does not take.
+	// The running sshd stays on its ports; it would not start again.
+	ConfigError string `json:"config_error,omitempty"`
+}
+
+// LocalGuardRequest is /v1/guard/apply: who may connect to the services the
+// accounts share (internal/localguard). With nothing in it the guard goes.
+type LocalGuardRequest struct {
+	// Services maps memcached and sphinx to the logins of the accounts that
+	// may connect; one that is not named is open to everyone.
+	Services map[string][]string `json:"services,omitempty"`
+	// Accounts are all the logins the panel has: a local user who lives among
+	// the accounts and is not one of these was made by hand, and connects as
+	// before. Without them everybody who lives there is an account.
+	Accounts []string `json:"accounts,omitempty"`
+	// SMTP leaves port 25 of other hosts to root and postfix.
+	SMTP bool `json:"smtp,omitempty"`
+	// Enable enables a unit an administrator disabled: the call comes of
+	// somebody's request, not of the panel's own look after the guard.
+	Enable bool `json:"enable,omitempty"`
+}
+
+// LocalGuardStatus answers /v1/guard/apply and /v1/guard/status.
+type LocalGuardStatus struct {
+	Services map[string][]string `json:"services,omitempty"`
+	SMTP     bool                `json:"smtp,omitempty"`
+	// Table is loaded, missing or outdated (localguard.TableLoaded…): made
+	// for other accounts than there are now. Empty: nothing is guarded, or
+	// it is not known, for Error's reason.
+	Table string `json:"table,omitempty"`
+	Error string `json:"error,omitempty"`
+	// Enabled: the unit loads the table at boot.
+	Enabled bool `json:"enabled,omitempty"`
+	// Refused counts the packets turned away since the table was loaded, by
+	// service (smtp for port 25).
+	Refused map[string]int64 `json:"refused,omitempty"`
 }
 
 // PhpMyAdminRequest is /v1/phpmyadmin: the panel's phpMyAdmin

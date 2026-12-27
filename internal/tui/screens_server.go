@@ -178,7 +178,7 @@ func openStack(m *model, a *area) screen {
 		if err != nil {
 			return nil, err
 		}
-		res := &result{info: []string{styleMuted.Render(T("PHP ставится в разделе PHP · m — memcached, p — реальный IP за прокси, a — ежедневное обновление", "PHP is installed in the PHP area · m — memcached, p — the real IP behind proxies, a — the daily upgrade"))}}
+		res := &result{info: []string{styleMuted.Render(T("PHP ставится в разделе PHP · m — memcached, x — sphinx, p — реальный IP за прокси, a — ежедневное обновление", "PHP is installed in the PHP area · m — memcached, x — sphinx, p — the real IP behind proxies, a — the daily upgrade"))}}
 		for _, c := range list {
 			state, ver := T("не установлен", "not installed"), "—"
 			tn := toneMuted
@@ -255,7 +255,7 @@ func openStack(m *model, a *area) screen {
 		{path: "stack upgrade", key: "U", label: T("Обновить nginx, PHP и Apache", "Upgrade nginx, PHP and Apache")},
 		{path: "stack list", quick: true},
 	}
-	s.links = []link{{key: "m", label: "memcached", open: memcachedScreen}, {key: "p", label: "real-ip", open: realIPScreen}, {key: "a", label: "auto-upgrade", open: autoUpgradeScreen}, allLink(a)}
+	s.links = []link{{key: "m", label: "memcached", open: memcachedScreen}, {key: "x", label: "sphinx", open: sphinxScreen}, {key: "p", label: "real-ip", open: realIPScreen}, {key: "a", label: "auto-upgrade", open: autoUpgradeScreen}, allLink(a)}
 	return s
 }
 
@@ -270,14 +270,70 @@ func memcachedScreen(m *model) screen {
 		if st.Installed {
 			state = T("установлен, 127.0.0.1:11211", "installed, 127.0.0.1:11211")
 		}
-		return &result{info: []string{fmt.Sprintf(T("memcached: %s · память %d МБ · соединений %d", "memcached: %s · memory %d MB · connections %d"), state, st.MemoryMB, st.MaxConnections)},
+		info := []string{fmt.Sprintf(T("memcached: %s · память %d МБ · соединений %d", "memcached: %s · memory %d MB · connections %d"), state, st.MemoryMB, st.MaxConnections)}
+		info = append(info, serviceAccessLines(ctx, cl, "memcached")...)
+		return &result{info: info,
 			// name and installed: installing it again says it runs again.
 			vals: map[string]string{"memory-mb": strconv.Itoa(st.MemoryMB), "max-conn": strconv.Itoa(st.MaxConnections), "name": "memcached", "installed": tf(st.Installed)}}, nil
 	}
 	h.entries = []entry{
-		{act: &act{path: "stack memcached", label: T("Изменить и применить", "Change and apply"), prefill: same("memory-mb", "max-conn"), change: true}, key: "s"},
+		{act: &act{path: "stack memcached", label: T("Изменить и применить", "Change and apply"), prefill: same("memory-mb", "max-conn"), only: []string{"memory-mb", "max-conn"}, change: true}, key: "s"},
+		{act: accessAct("memcached"), key: "a", when: isInstalled},
 		{act: &act{path: "stack install", label: T("Установить memcached", "Install memcached"), args: []string{"=memcached"}}},
-		{act: &act{path: "stack memcached", label: T("Показать (mp stack memcached)", "Show (mp stack memcached)"), quick: true, hide: []string{"memory-mb", "max-conn"}}},
+		{act: &act{path: "stack memcached", label: T("Показать (mp stack memcached)", "Show (mp stack memcached)"), quick: true, hide: []string{"memory-mb", "max-conn", "allow", "deny"}}},
+	}
+	return h
+}
+
+func isInstalled(v map[string]string) bool { return v["installed"] == "true" }
+
+// accessAct changes who connects to a service the accounts share.
+func accessAct(service string) *act {
+	return &act{path: "stack " + service, label: T("Кто подключается: добавить или убрать аккаунты", "Who connects: add or remove accounts"), only: []string{"allow", "deny"}, note: func(map[string]string) string {
+		return T("Пароля у службы нет: каждый аккаунт из списка читает и меняет всё, что держат в ней остальные. У того, кого убрали, открытые соединения оборвутся, а сайты, которые пользуются службой, начнут получать отказ.", "The service has no password: every account on the list reads and changes everything the others keep in it. One taken off loses its open connections, and its sites that use the service are refused.")
+	}}
+}
+
+// serviceAccessLines tell who connects to a shared service; nothing when it
+// is not installed, or cannot be asked: the screen has more to show.
+func serviceAccessLines(ctx context.Context, cl *client.Client, service string) []string {
+	a, err := cl.ServiceAccess(ctx, service)
+	if err != nil || !a.Installed {
+		return nil
+	}
+	out := []string{fmt.Sprintf(T("Подключаются: %s", "Accounts that connect: %s"), dash(strings.Join(a.Accounts, ", ")))}
+	if len(a.Others) > 0 {
+		out = append(out, fmt.Sprintf(T("Не подключаются: %s", "Refused: %s"), strings.Join(a.Others, ", ")))
+	}
+	switch a.Table {
+	case apitypes.AccessTableMissing:
+		out = append(out, toneErr.render(T("Таблица, которая отказывает остальным, не загружена — подключаются все: systemctl reload-or-restart monopanel-guard", "The table that refuses the others is not loaded, and everybody connects: systemctl reload-or-restart monopanel-guard")))
+	case apitypes.AccessTableOutdated:
+		out = append(out, toneWarn.render(T("Таблица собрана для других аккаунтов, чем есть сейчас: systemctl reload-or-restart monopanel-guard", "The table was made for other accounts than there are now: systemctl reload-or-restart monopanel-guard")))
+	case apitypes.AccessTableUnknown:
+		out = append(out, toneWarn.render(T("Не удалось узнать, загружена ли таблица, которая отказывает остальным: ", "Cannot tell whether the table that refuses the others is loaded: ")+a.TableError))
+	}
+	return out
+}
+
+func sphinxScreen(*model) screen {
+	h := &hubScreen{screenBase: screenBase{title: "sphinx"}}
+	h.fetch = func(ctx context.Context, cl *client.Client) (*result, error) {
+		a, err := cl.ServiceAccess(ctx, "sphinx")
+		if err != nil {
+			return nil, err
+		}
+		state := T("не установлен", "not installed")
+		if a.Installed {
+			state = fmt.Sprintf(T("установлен, %s", "installed, %s"), a.Address)
+		}
+		return &result{info: append([]string{"Sphinx: " + state}, serviceAccessLines(ctx, cl, "sphinx")...),
+			vals: map[string]string{"name": "sphinx", "installed": tf(a.Installed)}}, nil
+	}
+	h.entries = []entry{
+		{act: accessAct("sphinx"), key: "a", when: isInstalled},
+		{act: &act{path: "stack install", label: T("Установить Sphinx", "Install Sphinx"), args: []string{"=sphinx"}}},
+		{act: &act{path: "stack sphinx", label: T("Показать (mp stack sphinx)", "Show (mp stack sphinx)"), quick: true, hide: []string{"allow", "deny"}}},
 	}
 	return h
 }
@@ -635,16 +691,37 @@ func openFirewall(m *model, a *area) screen {
 		var info []string
 		if st.Enabled {
 			state := styleKey.Render(T("включён", "enabled"))
-			if !st.Active {
+			missing := st.Table == apitypes.FirewallTableMissing || st.Table == "" && !st.Active
+			if missing {
 				state += styleErr.Render(T(" (таблица не загружена!)", " (table not loaded!)"))
 			}
 			info = append(info, fmt.Sprintf(T("nftables: %s · policy drop · всегда открыты: ssh %s, 80, 443, панель %d · правил: %d", "nftables: %s · policy drop · always open: ssh %s, 80, 443, panel %d · rules: %d"), state, strings.Join(ports, ","), st.PanelPort, len(st.Rules)))
 			if also := servicePorts(st.ServicePorts); also != "" {
 				info = append(info, T("Открыты и для служб: ", "Also open for services: ")+also)
 			}
+			switch {
+			case missing:
+				info = append(info, styleErr.Render(T("Таблицы панели в nft нет: сервер сейчас не фильтруется. «Применить» вернёт её.", "The panel's table is not in nft: the host is not filtered now. Apply puts it back.")))
+			case st.Table == apitypes.FirewallTableChanged:
+				info = append(info, styleWarn.Render(T("Правила таблицы изменены вручную (nft); «Применить» вернёт правила панели.", "The table's rules were changed by hand (nft); Apply brings the panel's back.")))
+			case st.Table == apitypes.FirewallTableOutdated:
+				info = append(info, styleWarn.Render(T("Загружена таблица с прежними правилами или портами; «Применить» обновит её.", "The table that is loaded has earlier rules or ports; Apply updates it.")))
+			case st.Table == apitypes.FirewallTableUnknown:
+				info = append(info, styleWarn.Render(T("nft не ответил: цела ли таблица, сказать нельзя.", "nft did not answer: whether the table is as it should be cannot be told.")))
+			}
 		} else {
 			// The panel's table is not loaded: no policy or ports of its to show.
 			info = append(info, fmt.Sprintf(T("nftables (таблица панели): %s · правил: %d", "nftables (the panel's table): %s · rules: %d"), styleWarn.Render(T("выключен", "disabled")), len(st.Rules)))
+			if st.Firewalld == nil {
+				info = append(info, styleWarn.Render(T("firewalld не запущен: панель не знает ничего, что фильтровало бы этот сервер.", "firewalld does not run: the panel knows of nothing that filters this host.")))
+			}
+		}
+		if st.SSHPortsError != "" {
+			note := T("без него таблица не загрузится", "the table is not loaded without it")
+			if len(st.SSHPorts) > 0 {
+				note = T("открыт последний известный", "the last known one stays open")
+			}
+			info = append(info, styleWarn.Render(fmt.Sprintf(T("порт SSH сейчас узнать нельзя (%s): %s", "the port of SSH cannot be told now (%s): %s"), st.SSHPortsError, note)))
 		}
 		if fd := st.Firewalld; fd != nil {
 			zone := fd.Zone
@@ -669,7 +746,14 @@ func openFirewall(m *model, a *area) screen {
 			if len(r.Sources) > 0 {
 				only = strings.Join(r.Sources, ", ")
 			}
-			info = append(info, styleWarn.Render(fmt.Sprintf(T("порт %d закрыт для всех, кроме: %s", "port %d is closed to everyone except: %s"), r.Port, only)))
+			line := T("порт %d закрыт для всех, кроме: %s", "port %d is closed to everyone except: %s")
+			switch r.Family {
+			case "ipv4":
+				line = T("порт %d закрыт для всех адресов IPv4, кроме: %s", "port %d is closed to every IPv4 address except: %s")
+			case "ipv6":
+				line = T("порт %d закрыт для всех адресов IPv6, кроме: %s", "port %d is closed to every IPv6 address except: %s")
+			}
+			info = append(info, styleWarn.Render(fmt.Sprintf(line, r.Port, only)))
 		}
 		if f := st.Fail2ban; f != nil {
 			if f.Installed {
@@ -694,7 +778,7 @@ func openFirewall(m *model, a *area) screen {
 		{act: &act{path: "firewall enable", quick: true}, key: "e", when: func(v map[string]string) bool { return !on(v) }},
 		{act: &act{path: "firewall apply"}, key: "p", when: on},
 		{act: &act{path: "firewall disable", note: func(map[string]string) string {
-			return T("Таблица nftables будет удалена: сервер останется без фильтрации.", "The nftables table is removed: the server is left without filtering.")
+			return T("Таблица nftables будет удалена. firewalld, который остановила панель, запустится снова; если его не было, сервер останется без фильтрации.", "The nftables table is removed. A firewalld the panel had stopped starts again; without one the server is left unfiltered.")
 		}}, key: "x", when: on},
 		{label: T("Правила", "Rules"), key: "l", open: firewallRulesScreen},
 		{label: T("Забаненные адреса (fail2ban)", "Banned addresses (fail2ban)"), key: "b", open: bansScreen},

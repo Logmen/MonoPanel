@@ -2011,6 +2011,55 @@ func TestFirewallStatusLines(t *testing.T) {
 	}
 }
 
+// The table is looked at apart from its unit: what is amiss with it is said
+// with the command that puts it right, and so is a host nothing filters, a
+// port of SSH that cannot be told, a port closed to one family of addresses,
+// and what a disable could not do.
+func TestFirewallStatusOfTheTable(t *testing.T) {
+	status := func(more map[string]any) map[string]fakeResp {
+		body := map[string]any{"enabled": true, "active": true, "table": "loaded", "panel_port": 8443, "ssh_ports": []any{22}, "rules": []any{}, "trusted": []any{}}
+		for k, v := range more {
+			body[k] = v
+		}
+		return map[string]fakeResp{"GET /firewall": {body: body}, "POST /firewall/disable": {body: body}}
+	}
+	for _, c := range []struct {
+		name string
+		more map[string]any
+		want []string
+		not  string
+	}{
+		{"as it should be", nil, []string{"firewall: enabled · policy drop"}, "mp firewall apply"},
+		{"missing under an active unit", map[string]any{"table": "missing"}, []string{"(table not loaded!)", "the host is not filtered now; mp firewall apply puts it back"}, ""},
+		{"an API that knows no states", map[string]any{"table": "", "active": false}, []string{"(table not loaded!)"}, ""},
+		{"changed", map[string]any{"table": "changed"}, []string{"changed by hand (nft); mp firewall apply"}, "not loaded"},
+		{"outdated", map[string]any{"table": "outdated"}, []string{"earlier rules or ports; mp firewall apply"}, "not loaded"},
+		{"nft silent", map[string]any{"table": "unknown"}, []string{"nft did not answer"}, "not loaded"},
+		{"off, and no firewalld", map[string]any{"enabled": false, "active": false, "table": "off"}, []string{"the panel knows of nothing that filters this host (mp firewall enable)"}, "always open"},
+		{"sshd's port not told", map[string]any{"ssh_ports_error": "sshd -T: exit code 255"}, []string{"(sshd -T: exit code 255): the last known one stays open"}, ""},
+		{"never told", map[string]any{"ssh_ports": []any{}, "ssh_ports_error": "sshd -T: exit code 255"}, []string{"the table is not loaded without it"}, ""},
+		{"one family", map[string]any{"restricted": []any{map[string]any{"port": 8443, "family": "ipv6", "sources": []any{"2001:db8::5"}}}}, []string{"port 8443 is closed to every IPv6 address except: 2001:db8::5"}, "everyone"},
+	} {
+		newFakeAPI(t, status(c.more))
+		out, err := mp(t, "", "firewall", "status")
+		if err != nil {
+			t.Fatal(c.name, err)
+		}
+		for _, want := range c.want {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s: no %q in\n%s", c.name, want, out)
+			}
+		}
+		if c.not != "" && strings.Contains(out, c.not) {
+			t.Errorf("%s: %q in\n%s", c.name, c.not, out)
+		}
+	}
+	newFakeAPI(t, status(map[string]any{"enabled": false, "active": false, "table": "off", "warning": "firewalld did not start"}))
+	if out, err := mp(t, "", "firewall", "disable"); err != nil || !strings.Contains(out, "warning: firewalld did not start") {
+		t.Fatalf("disable: %v\n%s", err, out)
+	}
+}
+
 // A secret given on stdin is not printed back; a generated one is, once.
 // An id that begins with "-" gets a hint at "--" instead of only "unknown flag".
 func TestWebhookSecretAndDashIDs(t *testing.T) {

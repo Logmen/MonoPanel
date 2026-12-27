@@ -197,7 +197,7 @@ func (s *Server) dbDoctorChecks(ctx context.Context) []apitypes.Check {
 		return nil
 	}
 	var out []apitypes.Check
-	for _, c := range []*apitypes.Check{s.dbRecordsCheck(ctx), s.dbListenCheck(ctx), s.dbConfigPendingCheck(ctx, inst)} {
+	for _, c := range []*apitypes.Check{s.dbRecordsCheck(ctx), s.dbListenCheck(ctx), s.dbConnectionsCheck(ctx), s.dbConfigPendingCheck(ctx, inst)} {
 		if c != nil {
 			out = append(out, *c)
 		}
@@ -329,6 +329,10 @@ func (s *Server) dbConfigPending(ctx context.Context, inst *store.DBInstance) (c
 	}
 	svc, err := s.agent.Service(ctx, inst.Service, "status")
 	if err != nil || svc.Status.ActiveState != "active" || svc.Status.ActiveSince.IsZero() || !mod.After(svc.Status.ActiveSince) {
+		return conf, time.Time{}, time.Time{}
+	}
+	// The running server was given all of that file's changes.
+	if live, _ := s.db.GetSetting(ctx, settingDBConfigLive); live == mod.UTC().Format(time.RFC3339) {
 		return conf, time.Time{}, time.Time{}
 	}
 	return conf, mod, svc.Status.ActiveSince

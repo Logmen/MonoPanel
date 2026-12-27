@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/user"
 	"path"
@@ -26,6 +27,7 @@ import (
 
 	"monopanel/internal/acme"
 	"monopanel/internal/agent"
+	"monopanel/internal/apitypes"
 	"monopanel/internal/auth"
 	"monopanel/internal/buildinfo"
 	"monopanel/internal/config"
@@ -229,6 +231,9 @@ type Server struct {
 	// left and shut SSH. A leaf: nothing else is taken under it. A load
 	// takes seconds (packages, the agent's nft -c and nft -f).
 	firewallMu sync.Mutex
+	// guardMu lets one change of who connects to the shared services reach
+	// the agent at a time (applyLocalGuard).
+	guardMu sync.Mutex
 	// mailSizes keeps the measurings of the Maildirs for the lists of
 	// mailboxes (refreshMailboxSizes).
 	mailSizes mailboxSizes
@@ -322,6 +327,9 @@ type Server struct {
 	// has a user or a group of the name (loginTaken); nil asks the host. The
 	// demo answers itself.
 	unixAccount func(name string) (u *user.User, taken bool)
+	// fail2banSSH is the port of the [sshd] jail as it was last written
+	// (followSSHPorts).
+	fail2banSSH atomic.Pointer[string]
 	// lookup resolves a name in public DNS; tests answer themselves.
 	lookup func(ctx context.Context, name string) ([]string, error)
 	// acmeProbe, acmeIssue and acmeRegister are the ACME client's HTTP-01
@@ -632,6 +640,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 		s.registerSSLCA()
 		s.registerTLSPolicy()
 		s.registerTools()
+		s.registerServiceAccess()
 		s.registerUserDelete()
 		s.registerSiteNginx()
 		s.registerPresets()
@@ -698,14 +707,29 @@ func (s *Server) Handler() http.Handler { return s.router }
 func (s *Server) API() huma.API { return s.api }
 
 type reqInfo struct {
-	IP     string
-	UA     string
-	Host   string
-	Origin string
-	TLS    bool
+	IP string
+	// SSHClient is the address of the SSH session a local client says it
+	// runs in, "" from anywhere but the local socket.
+	SSHClient string
+	UA        string
+	Host      string
+	Origin    string
+	TLS       bool
 
 	mu    sync.Mutex
 	after []func()
+}
+
+// localCaller is the caller's address over the local socket.
+const localCaller = "local"
+
+// address is the address the caller comes from: over the local socket that
+// of the SSH session mp runs in, where it told.
+func (i *reqInfo) address() string {
+	if i.IP == localCaller && i.SSHClient != "" {
+		return i.SSHClient
+	}
+	return i.IP
 }
 
 type reqInfoKey struct{}
@@ -714,9 +738,17 @@ func requestInfoMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil || ip == "" {
-			ip = "local"
+			ip = localCaller
 		}
 		info := &reqInfo{IP: ip, UA: r.UserAgent(), Host: r.Host, Origin: r.Header.Get("Origin"), TLS: r.TLS != nil}
+		if ip == localCaller {
+			// It is the client's own word, and it can only have the
+			// firewall refuse more (guardedSources): a session's address
+			// that a deny would shut out.
+			if a, err := netip.ParseAddr(r.Header.Get(apitypes.SSHClientHeader)); err == nil && !a.Unmap().IsLoopback() {
+				info.SSHClient = a.Unmap().WithZone("").String()
+			}
+		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), reqInfoKey{}, info)))
 		info.mu.Lock()
 		after := info.after

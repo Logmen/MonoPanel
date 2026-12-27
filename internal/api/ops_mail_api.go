@@ -212,6 +212,7 @@ func (s *Server) registerMail() {
 			}
 		}
 		renamed, since := false, time.Now()
+		guard := false
 		// A change of the mail ports' set before the start-up refresh got
 		// to the adoption of an earlier version's openings in firewalld
 		// has it decided first, by the mail as it is before the change
@@ -235,6 +236,12 @@ func (s *Server) registerMail() {
 			if b.SendLimit != nil {
 				cur.SendLimit = *b.SendLimit
 			}
+			if b.BlockDirectSMTP != nil {
+				// The web page sends it with every change of its form: off as
+				// it was, it asks nothing of the guard.
+				guard = cur.BlockDirectSMTP || *b.BlockDirectSMTP
+				cur.BlockDirectSMTP = *b.BlockDirectSMTP
+			}
 			if b.POP3 != nil {
 				cur.POP3 = *b.POP3
 			}
@@ -253,6 +260,12 @@ func (s *Server) registerMail() {
 		})
 		if err != nil {
 			return nil, err
+		}
+		// A guard that does not load is told of at the end: the mail server
+		// gets the other settings all the same.
+		var guardErr error
+		if c.Installed && guard {
+			_, guardErr = s.applyLocalGuard(context.WithoutCancel(ctx), true)
 		}
 		if c.Installed {
 			// Saved: the render and what follows run to their end whatever
@@ -273,6 +286,7 @@ func (s *Server) registerMail() {
 			if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
 				s.applyFirewall(ctx) //nolint:errcheck // порты — не повод отказать в сохранении настроек
 			}
+			s.refreshFail2ban(ctx)
 			// A switch of listen, this one or one that did not finish.
 			if c.ListenPending {
 				if err := s.mailListenMoved(ctx, c, s.mailLogf); err != nil {
@@ -286,6 +300,9 @@ func (s *Server) registerMail() {
 			}
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.settings", Target: c.Hostname, IP: requestInfo(ctx).IP})
+		if guardErr != nil {
+			return nil, huma.Error502BadGateway("the setting is kept, but the table that decides who connects to port 25 of other hosts did not follow it (the panel tries again within the hour): " + guardErr.Error())
+		}
 		return &mailStatusOutput{Body: s.mailStatus(ctx)}, nil
 	})
 
@@ -1248,7 +1265,7 @@ func (s *Server) mailListenMoved(ctx context.Context, c mailConfig, logf func(st
 // daemons and firewalld.
 func (s *Server) mailListenCatchUp(ctx context.Context, c mailConfig, logf func(string, ...any)) error {
 	if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
-		if _, err := s.applyFirewall(ctx); err != nil {
+		if err := s.applyFirewall(ctx); err != nil {
 			logf("warning: firewall reload failed: %v", err)
 		}
 	}

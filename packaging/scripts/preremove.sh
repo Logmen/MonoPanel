@@ -15,8 +15,9 @@
 # (confcheck.ApacheInstanceConf) and of their own php-fpm (below the
 # distribution's /etc/php/<branch>/fpm, osprofile.OfAccount), the mount points of the shell guests'
 # shared folders (below the default www_root), the boot-time files of the
-# run directory (mp setup's monopanel.conf, setup.tmpfilesConf) and postfix's
-# main.cf, which names the mail policy.
+# run directory (mp setup's monopanel.conf, setup.tmpfilesConf), postfix's
+# main.cf, which names the mail policy, and what the agent keeps for the
+# guard of the shared services (monopanel-guard.service).
 units=/etc/systemd/system
 packaged=/usr/lib/systemd/system
 bin=/usr/bin/monopanel
@@ -26,6 +27,7 @@ phpconf=/etc/php
 shares=/var/www/.shares
 tmpfiles=/etc/tmpfiles.d
 maincf=/etc/postfix/main.cf
+guarded=/var/lib/monopanel-agent/local-guard.json
 
 # older=1: the version that replaces this one is older than 0.9.0. dpkg runs
 # this before it unpacks that version and names it, "upgrade <version>"
@@ -65,7 +67,11 @@ remove | purge | 0)
 		sed -i -E 's#\{ (unix:[^ ,]*/monopanel-mailpolicy|inet:127\.0\.0\.1:8890), default_action=tempfail \}(, )?##' "$maincf" || true
 		postfix reload >/dev/null 2>&1 || true
 	fi
-	systemctl disable --now monopanel-api.socket monopanel-api.service monopanel-agent.service monopanel-mailpolicy.service monopanel-mailpolicy-unix.socket monopanel-mailpolicy-inet.socket monopanel-mailguard.service >/dev/null 2>&1 || true
+	systemctl disable --now monopanel-api.socket monopanel-api.service monopanel-agent.service monopanel-mailpolicy.service monopanel-mailpolicy-unix.socket monopanel-mailpolicy-inet.socket monopanel-mailguard.service monopanel-guard.service >/dev/null 2>&1 || true
+	# Without its file the agent of the next install makes the guard anew,
+	# from the panel's lists, and enables its unit; with it, it would take the
+	# unit for one an administrator disabled, and leave the services open.
+	rm -f "$guarded" 2>/dev/null || true
 	# The removal turned the panel off, not the administrator. dpkg gives a
 	# package installed again over what the removal left the removed version,
 	# as it gives an upgrade the replaced one, and an upgrade enables nothing:

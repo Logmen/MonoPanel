@@ -504,6 +504,10 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 		validators = append(validators, validator{"config nft", nftCheckArgv})
 		add(s.firewallRulesCheck(actx))
 	}
+	add(s.firewallTableCheck(actx))
+	if c := s.sshPortsCheck(actx); c != nil {
+		add(*c)
+	}
 	units = append(units, mailUnits(s.loadMailConfig(actx))...)
 	// What the panel installed beside the stack and sites depend on —
 	// memcached, Sphinx, the accounts' Valkey instances — goes through the
@@ -767,6 +771,13 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 		add(*c)
 	}
 	if c := s.backendsCheck(actx); c != nil {
+		add(*c)
+	}
+	// Who connects to what the accounts share, and to other hosts' port 25.
+	for _, c := range s.localGuardChecks(actx) {
+		add(c)
+	}
+	if c := s.valkeyMemoryCheck(actx); c != nil {
 		add(*c)
 	}
 	if c := s.apiSocketCheck(actx); c != nil {

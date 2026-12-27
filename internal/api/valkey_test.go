@@ -14,6 +14,9 @@ import (
 
 func (f *siteFixture) installValkey(t *testing.T) {
 	t.Helper()
+	if f.agent.MemTotalBytes == 0 {
+		f.agent.MemTotalBytes = 4 << 30
+	}
 	if job := f.stackJob(t, http.MethodPost, "/stack/install", map[string]any{"component": "valkey"}); job.Status != store.JobDone {
 		t.Fatalf("install valkey: %s %s", job.Status, job.Error)
 	}
@@ -349,6 +352,18 @@ func TestMigrationBringsValkeyInstances(t *testing.T) {
 		t.Fatalf("the instance must run as the new login:\n%s", unit)
 	}
 
+	// A smaller server gives the instance what an account may take of it.
+	small := newSiteFixture(t)
+	small.agent.MemTotalBytes = 1 << 30
+	small.installValkey(t)
+	redisOn(small)
+	if _, list := migrate(small); len(list) != 2 || list[0].MemoryMB != 128 || list[1].MemoryMB != 64 {
+		t.Errorf("on a server with 1 GB: %+v", list)
+	}
+	if log := small.lastJobLog("migrate.run"); !strings.Contains(log, "valkey cache: 256 MB on the source, 128 MB here") || !strings.Contains(log, "--memory 256 --force") {
+		t.Errorf("the job's log:\n%s", log)
+	}
+
 	noRedis := newSiteFixture(t)
 	noRedis.installValkey(t)
 	if site, list := migrate(noRedis); site.SessionStore != "" || len(list) != 2 {
@@ -375,5 +390,75 @@ func TestMigrationBringsValkeyInstances(t *testing.T) {
 	noValkey := newSiteFixture(t)
 	if site, list := migrate(noValkey); site.SessionStore != "" || len(list) != 0 {
 		t.Fatalf("without Valkey: sessions=%q instances=%d", site.SessionStore, len(list))
+	}
+}
+
+// An instance is part of the server's memory: an account takes an eighth of
+// it at most, an administrator goes past that knowingly, and what an account
+// set before there was a limit stays, named by the doctor.
+func TestValkeyMemoryIsAShareOfTheServer(t *testing.T) {
+	f := newSiteFixture(t)
+	f.installValkey(t) // 4 GB: 512 MB an instance
+	f.userWithPassword("bob", "bob-password-1", 1504)
+	put := func(login, purpose string, body map[string]any, want int, says string) {
+		t.Helper()
+		status, out := f.do(http.MethodPut, "/users/"+login+"/valkey/"+purpose, body)
+		if status != want || !strings.Contains(string(out), says) {
+			t.Fatalf("%s %s %v: %d %s, want %d %q", login, purpose, body, status, out, want, says)
+		}
+	}
+	f.loginAs("bob", "bob-password-1")
+	for _, force := range []bool{false, true} {
+		put("bob", "cache", map[string]any{"memory_mb": 513, "force": force}, http.StatusUnprocessableEntity, "at most 512 MB, with 4096 MB of memory in it; an administrator may give more")
+	}
+	put("bob", "cache", map[string]any{"memory_mb": 512}, http.StatusCreated, `"memory_mb":512`)
+	var list apitypes.ValkeyList
+	f.call(http.MethodGet, "/users/bob/valkey", nil, http.StatusOK, &list)
+	if list.MaxMemoryMB != 512 || len(list.Instances) != 1 {
+		t.Errorf("the list does not say what an account may give: %+v", list)
+	}
+	if c := doctorLine(f, "valkey memory"); c != nil {
+		t.Errorf("nothing is over the limit: %+v", c)
+	}
+
+	f.login()
+	put("bob", "cache", map[string]any{"memory_mb": 2048}, http.StatusUnprocessableEntity, "mp valkey add cache --user bob --memory 2048 --force")
+	put("bob", "cache", map[string]any{"memory_mb": 2048, "force": true}, http.StatusOK, `"memory_mb":2048`)
+	if c := doctorLine(f, "valkey memory"); c != nil {
+		t.Errorf("an administrator chose it: %+v", c)
+	}
+	// The account keeps what it was given, lowers it, and does not raise it.
+	f.loginAs("bob", "bob-password-1")
+	put("bob", "cache", map[string]any{}, http.StatusOK, `"memory_mb":2048`)
+	put("bob", "cache", map[string]any{"memory_mb": 4096}, http.StatusUnprocessableEntity, "at most 512 MB")
+	put("bob", "cache", map[string]any{"memory_mb": 1024}, http.StatusOK, `"memory_mb":1024`)
+
+	// Set before there was a limit.
+	f.login()
+	bob, err := f.db.GetUserByLogin(f.ctx, "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.CreateValkey(f.ctx, &store.ValkeyInstance{UserID: bob.ID, Login: "bob", Purpose: store.ValkeySessions, MemoryMB: 8192}); err != nil {
+		t.Fatal(err)
+	}
+	c := doctorLine(f, "valkey memory")
+	if c == nil || c.Status != "warn" || !strings.Contains(c.Detail, "bob-sessions 8192 MB") || strings.Contains(c.Detail, "bob-cache") {
+		t.Errorf("doctor: %+v", c)
+	}
+	f.loginAs("bob", "bob-password-1")
+	put("bob", "sessions", map[string]any{}, http.StatusOK, `"memory_mb":8192`)
+	f.login()
+	put("bob", "sessions", map[string]any{"force": true}, http.StatusOK, `"approved_mb":8192`)
+	if c := doctorLine(f, "valkey memory"); c != nil {
+		t.Errorf("an administrator kept it: %+v", c)
+	}
+}
+
+func TestValkeyMaxMemory(t *testing.T) {
+	for ram, want := range map[int]int{0: 128, 512: 128, 1024: 128, 2642: 330, 8192: 1024, 128 << 10: 8192} {
+		if got := valkeyMaxMemory(ram); got != want {
+			t.Errorf("%d MB of memory: %d, want %d", ram, got, want)
+		}
 	}
 }

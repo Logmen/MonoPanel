@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"monopanel/internal/mailpolicy"
+	"monopanel/internal/nft"
 )
 
 // The probe asks where postfix reaches the policy on this OS family — the
@@ -24,6 +25,40 @@ func TestMailPolicyProbe(t *testing.T) {
 		}
 		if rel == debian13 && (res.OK || res.Error == "") {
 			t.Errorf("%s: no policy runs on this machine, yet: %+v", rel, res)
+		}
+	}
+}
+
+// fakeNft has the agent run a script for nft: it lists the tables named and
+// knows no other.
+func fakeNft(t *testing.T, script string) {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "nft")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := nft.Command
+	nft.Command = func() string { return bin }
+	t.Cleanup(func() { nft.Command = old })
+}
+
+// On EL the probe looks at the guard's table itself: its unit is a oneshot
+// that stays active whatever empties nft's rules afterwards. Debian has no
+// guard, and nft is not asked.
+func TestMailPolicyProbeLooksAtTheGuard(t *testing.T) {
+	for name, c := range map[string]struct{ rel, script, guard, problem string }{
+		"loaded":                {alma9, `[ "$*" = "list table inet monopanel_mailguard" ] && echo "table inet monopanel_mailguard {}"`, GuardLoaded, ""},
+		"flushed":               {alma9, `echo "Error: No such file or directory" >&2; exit 1`, GuardMissing, ""},
+		"nft fails":             {alma9, `echo "Error: Could not process rule: Operation not permitted" >&2; exit 1`, "", "Operation not permitted"},
+		"Debian needs no guard": {debian13, `exit 1`, "", ""},
+	} {
+		fakeNft(t, c.script)
+		res, err := policyServer(t, c.rel).mailPolicyProbe(context.Background(), &struct{}{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Guard != c.guard || !strings.Contains(res.GuardError, c.problem) || (c.problem == "") != (res.GuardError == "") {
+			t.Errorf("%s: %q %q", name, res.Guard, res.GuardError)
 		}
 	}
 }

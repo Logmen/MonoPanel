@@ -31,7 +31,7 @@ func (s *Server) firewallHTTP3(ctx context.Context, logf func(string, ...any)) {
 		if want == s.nftHasHTTP3(ctx) {
 			return
 		}
-		if _, err := s.applyFirewall(ctx); err != nil {
+		if err := s.applyFirewall(ctx); err != nil {
 			logf("warning: firewall: udp/443 for HTTP/3: %v", err)
 		} else if want {
 			logf("firewall: udp/443 opened for HTTP/3")

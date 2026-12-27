@@ -461,11 +461,21 @@ func (s *Server) panelMoveGuard(ctx context.Context, to int) error {
 	if err != nil {
 		return err
 	}
-	if lock := s.firewallLockout(rules, []int{to}, requestInfo(ctx).IP); lock != nil {
-		lock.Port = fmt.Sprintf("the panel's new port %d", to)
-		return lock
-	}
 	from := s.panelPort()
+	who, caller := s.guardedSources(ctx), requestInfo(ctx).address()
+	had := map[string]bool{}
+	for _, l := range s.firewallLocks(rules, []int{from}, who, caller) {
+		had[l.whom()] = true
+	}
+	for _, l := range s.firewallLocks(rules, []int{to}, who, caller) {
+		// A trusted or an own address that the current port is closed to as
+		// well is no difference between the two.
+		if l.Self != nil && (l.Who.kind == guardTrusted || l.Who.kind == guardOwn) && had[l.whom()] {
+			continue
+		}
+		l.Port = fmt.Sprintf("the panel's new port %d", to)
+		return l
+	}
 	kept := firewallRestricted(rules, []int{from})
 	if len(kept) == 0 || len(firewallRestricted(rules, []int{to})) > 0 {
 		return nil
@@ -490,8 +500,7 @@ func (s *Server) openPanelPort(ctx context.Context, port int) error {
 	actx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if v, _ := s.db.GetSetting(actx, settingFirewall); v == "yes" {
-		_, err := s.applyFirewall(actx, port)
-		return err
+		return s.applyFirewall(actx, port)
 	}
 	_, err := s.firewalldAdd(actx, strconv.Itoa(port)+"/tcp")
 	return err

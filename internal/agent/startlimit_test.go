@@ -32,6 +32,8 @@ type fakeSystemd struct {
 	afterJob func(action, unit string)
 	// mainPID is each unit's main process (MainPID), 0 when none.
 	mainPID map[string]uint32
+	// disabled are the units that do not start at boot; the others do.
+	disabled map[string]bool
 }
 
 // withFakeSystemd has the agent talk to a fake systemd for one test.
@@ -87,9 +89,23 @@ func (f *fakeSystemd) ReloadOrRestart(_ context.Context, unit string) error {
 func (f *fakeSystemd) ReloadOrTryRestart(_ context.Context, unit string) error {
 	return f.job("try-reload-or-restart", unit)
 }
-func (f *fakeSystemd) Enable(_ context.Context, unit string) error  { return f.job("enable", unit) }
-func (f *fakeSystemd) Disable(_ context.Context, unit string) error { return f.job("disable", unit) }
-func (f *fakeSystemd) DaemonReload(context.Context) error           { return nil }
+func (f *fakeSystemd) Enable(_ context.Context, unit string) error {
+	f.setDisabled(unit, false)
+	return f.job("enable", unit)
+}
+func (f *fakeSystemd) Disable(_ context.Context, unit string) error {
+	f.setDisabled(unit, true)
+	return f.job("disable", unit)
+}
+func (f *fakeSystemd) setDisabled(unit string, disabled bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.disabled == nil {
+		f.disabled = map[string]bool{}
+	}
+	f.disabled[unit] = disabled
+}
+func (f *fakeSystemd) DaemonReload(context.Context) error { return nil }
 func (f *fakeSystemd) MainPID(ctx context.Context, unit string) (uint32, error) {
 	// A call over D-Bus whose context ended fails, as go-systemd's does.
 	if err := ctx.Err(); err != nil {
@@ -108,6 +124,9 @@ func (f *fakeSystemd) Status(_ context.Context, unit string) (systemd.Status, er
 	st := systemd.Status{Unit: unit, LoadState: "loaded", ActiveState: "active", SubState: "running", UnitFileState: "enabled"}
 	if r := f.result[unit]; r != "" && r != "success" {
 		st.ActiveState, st.SubState = "failed", "failed"
+	}
+	if f.disabled[unit] {
+		st.UnitFileState = "disabled"
 	}
 	return st, nil
 }

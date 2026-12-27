@@ -22,7 +22,11 @@
   // administrators: an ordinary account gets told who does it instead of a link.
   const admin = $derived(auth.me?.role === 'admin');
   const owners = $derived(withUnix(accounts));
-  let list = $state<{ engine?: string; instances: any[] } | null>(null);
+  let list = $state<{ engine?: string; max_memory_mb?: number; instances: any[] } | null>(null);
+  // The most memory an account gives an instance of this server; what one has
+  // already stays, and an administrator goes past it after a confirmation.
+  const most = $derived(list?.max_memory_mb || 8192);
+  const limitFor = (v: any): number => (admin ? 8192 : Math.max(most, v?.instance.memory_mb ?? 0));
   let mem = $state<Record<Purpose, number>>({ ...defaults });
   let form = $state<{ owner: string; purpose: Purpose; memory: number }>({ owner: '', purpose: 'cache', memory: defaults.cache });
   let busy = $state('');
@@ -51,11 +55,20 @@
     untrack(() => { const v = instances?.find((x) => x.instance.login === owner && x.instance.purpose === purpose); form.memory = v ? v.instance.memory_mb : defaults[purpose]; });
   });
 
-  async function put(owner: string, purpose: Purpose, memory: number) {
+  function save(owner: string, purpose: Purpose, memory: number) {
+    if (!admin || memory <= most) return void put(owner, purpose, memory);
+    ask = {
+      title: t('users.askVkMemoryTitle', { name: `${owner}-${purpose}`, mb: memory }),
+      note: t('users.askVkMemoryNote', { most }),
+      action: t('common.save'),
+      run: () => put(owner, purpose, memory, true)
+    };
+  }
+  async function put(owner: string, purpose: Purpose, memory: number, force = false) {
     const had = !!list?.instances.some((v) => v.instance.login === owner && v.instance.purpose === purpose);
     busy = owner + '-' + purpose; error = '';
     try {
-      await api(`/users/${owner}/valkey/${purpose}`, { method: 'PUT', json: { memory_mb: memory } });
+      await api(`/users/${owner}/valkey/${purpose}`, { method: 'PUT', json: { memory_mb: memory, force } });
       notify(t(had ? 'users.vkSaved' : 'users.vkStarted', { name: all ? `${owner}: ${title(purpose)}` : title(purpose) }));
       await reload();
     } catch (e) { fail(e); } finally { busy = ''; }
@@ -96,7 +109,7 @@
     {#each purposes as purpose}
       {@const v = of(purpose)}
       {@const st = v ? stateOf(v) : ''}
-      <form class="rounded-lg border border-line p-3 flex flex-col gap-2" onsubmit={(e) => { e.preventDefault(); put(login, purpose, mem[purpose]); }}>
+      <form class="rounded-lg border border-line p-3 flex flex-col gap-2" onsubmit={(e) => { e.preventDefault(); save(login, purpose, mem[purpose]); }}>
         <div class="flex items-start justify-between gap-2">
           <div><div class="font-medium">{title(purpose)}</div><div class="text-xs text-muted">{purpose === 'cache' ? t('users.vkCacheHint') : t('users.vkSessionsHint')}</div></div>
           {#if v}<span class="tag {st === 'active' ? 'tag-ok' : st === 'failed' ? 'tag-err' : 'tag-muted'}">{#if st === 'active'}<span class="dot dot-live"></span>{/if}{st}{v.service?.sub_state ? '/' + v.service.sub_state : ''}</span>{:else}<span class="tag tag-muted">{t('users.vkNone')}</span>{/if}
@@ -104,7 +117,7 @@
         {#if v}<div class="text-xs font-mono break-all">{v.socket}</div>{/if}
         {#if v?.instance.last_error}<div class="text-xs text-danger break-words">{v.instance.last_error}</div>{/if}
         <div class="flex items-end gap-2 mt-auto">
-          <div class="flex-1"><label class="label" for="{uid}-{purpose}">{t('users.vkMemory')}</label><input id="{uid}-{purpose}" class="input" type="number" min="16" max="8192" required bind:value={mem[purpose]} /></div>
+          <div class="flex-1"><label class="label" for="{uid}-{purpose}">{t('users.vkMemory')}</label><input id="{uid}-{purpose}" class="input" type="number" min="16" max={limitFor(v)} required bind:value={mem[purpose]} /></div>
           <button class="btn btn-primary" disabled={busy === login + '-' + purpose}>{v ? t('common.save') : t('common.create')}</button>
           {#if v}
             <button type="button" class="btn" disabled={busy === login + '-' + purpose} onclick={() => restart(login, purpose)} title={t('users.restart')}><Icon name="refresh" size={13} /></button>
@@ -115,12 +128,12 @@
       </form>
     {/each}
   </div>
-  <p class="text-xs text-muted mt-3">{t('users.vkIsolation', { login, engine: list.engine === 'valkey' ? 'Valkey' : 'Redis' })}</p>
+  <p class="text-xs text-muted mt-3">{t(admin ? 'users.vkMostAdmin' : 'users.vkMost', { most })} {t('users.vkIsolation', { login, engine: list.engine === 'valkey' ? 'Valkey' : 'Redis' })}</p>
 {:else}
   {#if !list.engine}
     <p class="text-sm text-muted mb-3">{t('users.vkNotInstalled')} <a href="/stack" class="text-accent-ink hover:underline">{t('users.vkToStack')}</a></p>
   {:else if owners.length}
-    <form class="grid sm:grid-cols-2 md:grid-cols-4 gap-2 items-end mb-3" onsubmit={(e) => { e.preventDefault(); put(form.owner, form.purpose, form.memory); }}>
+    <form class="grid sm:grid-cols-2 md:grid-cols-4 gap-2 items-end mb-3" onsubmit={(e) => { e.preventDefault(); save(form.owner, form.purpose, form.memory); }}>
       <div><label class="label" for="{uid}-o">{t('users.owner')}</label><select id="{uid}-o" class="input" bind:value={form.owner} required>{#each owners as a}<option value={a.login}>{a.login}</option>{/each}</select></div>
       <div><label class="label" for="{uid}-p">{t('users.vkInstance')}</label><select id="{uid}-p" class="input" bind:value={form.purpose}>{#each purposes as p}<option value={p}>{title(p)}</option>{/each}</select></div>
       <div><label class="label" for="{uid}-m">{t('users.vkMemory')}</label><input id="{uid}-m" class="input" type="number" min="16" max="8192" required bind:value={form.memory} /></div>
@@ -148,7 +161,7 @@
       {#if !list.instances.length}<Empty text={t('users.vkNoneAll')} cols={6} />{/if}
     </tbody>
   </table>
-  {#if list.engine}<p class="text-xs text-muted mt-2">{t('users.vkAllNote', { engine: list.engine === 'valkey' ? 'Valkey' : 'Redis' })}</p>{/if}
+  {#if list.engine}<p class="text-xs text-muted mt-2">{t('users.vkMostAdmin', { most })} {t('users.vkAllNote', { engine: list.engine === 'valkey' ? 'Valkey' : 'Redis' })}</p>{/if}
 {/if}
 
 <Confirm bind:ask />

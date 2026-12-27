@@ -183,6 +183,36 @@ type MemcachedUpdate struct {
 	MaxConnections int `json:"max_connections" minimum:"64" maximum:"65536" doc:"Simultaneous connections (-c)"`
 }
 
+// What became of the table that holds the accounts to the lists of the
+// shared services (ServiceAccess.Table).
+const (
+	AccessTableLoaded   = "loaded"
+	AccessTableMissing  = "missing"
+	AccessTableOutdated = "outdated"
+	AccessTableUnknown  = "unknown"
+)
+
+// ServiceAccess tells which accounts connect to a service all of them share.
+type ServiceAccess struct {
+	Service   string `json:"service" enum:"memcached,sphinx"`
+	Installed bool   `json:"installed"`
+	Address   string `json:"address" doc:"Where sites find it, e.g. 127.0.0.1:11211"`
+	// Accounts share everything in the service: it has no passwords.
+	Accounts []string `json:"accounts" doc:"Accounts that may connect; each of them reads and changes everything in it"`
+	Others   []string `json:"others" doc:"The other hosting accounts: their connections are refused"`
+	// Table tells whether the server holds the accounts to the list.
+	Table      string `json:"table,omitempty" enum:"loaded,missing,outdated,unknown" doc:"The nftables table that refuses the others: loaded; missing — everybody connects; outdated — made for other accounts than there are now; unknown — nft did not answer (table_error)"`
+	TableError string `json:"table_error,omitempty"`
+	Refused    int64  `json:"refused,omitempty" doc:"Connections of accounts not on the list refused since the table was loaded"`
+}
+
+// ServiceAccessChange puts accounts on the list of a shared service and
+// takes others off it.
+type ServiceAccessChange struct {
+	Allow []string `json:"allow,omitempty" maxItems:"1000" doc:"Logins of accounts that may connect from now on"`
+	Deny  []string `json:"deny,omitempty" maxItems:"1000" doc:"Logins of accounts that may no longer: their open connections are reset"`
+}
+
 // JobRef points at an asynchronous job.
 type JobRef struct {
 	JobID int64 `json:"job_id"`
@@ -377,7 +407,7 @@ type SiteRequest struct {
 	Aliases         []string          `json:"aliases,omitempty"`
 	WWW             bool              `json:"www,omitempty" doc:"Add www.<domain> alias"`
 	Mode            string            `json:"mode,omitempty" enum:"fpm,apache,proxy"`
-	Backend         string            `json:"backend,omitempty" doc:"proxy mode: http://127.0.0.1:PORT or http://unix:/path.sock: — a socket in the account's home; only an administrator names one elsewhere"`
+	Backend         string            `json:"backend,omitempty" doc:"proxy mode: http://127.0.0.1:PORT or http://unix:/path.sock: — a socket in the account's home; only an administrator names one elsewhere, or the port of a service the accounts share (memcached, Sphinx)"`
 	PHPVersion      string            `json:"php_version,omitempty"`
 	Docroot         string            `json:"docroot,omitempty" doc:"Subdirectory of the site root, e.g. public"`
 	IP              string            `json:"ip,omitempty"`
@@ -507,6 +537,11 @@ type CronUpdateRequest struct {
 	Enabled  *bool   `json:"enabled,omitempty"`
 }
 
+// SSHClientHeader carries, over the local socket, the address of the SSH
+// session mp runs in: the API sees no address there, and the firewall's guard
+// against a lockout has to know which one the administrator would lose.
+const SSHClientHeader = "X-MonoPanel-SSH-Client"
+
 // FirewallRuleRequest adds an allow/deny rule.
 type FirewallRuleRequest struct {
 	Kind    string `json:"kind" enum:"allow,deny"`
@@ -537,14 +572,29 @@ type Fail2banStatus struct {
 	Trusted   []string     `json:"trusted" doc:"Addresses and networks fail2ban never bans (ignoreip), besides loopback; the same list as the top-level trusted"`
 }
 
+// The states of the panel's nftables table (FirewallStatus.Table).
+const (
+	FirewallTableOff      = "off"
+	FirewallTableLoaded   = "loaded"
+	FirewallTableMissing  = "missing"
+	FirewallTableChanged  = "changed"
+	FirewallTableOutdated = "outdated"
+	FirewallTableUnknown  = "unknown"
+)
+
 // FirewallStatus is the firewall page.
 type FirewallStatus struct {
-	Enabled    bool                  `json:"enabled"`
-	Active     bool                  `json:"active" doc:"nftables table currently loaded"`
-	PanelPort  int                   `json:"panel_port"`
-	SSHPorts   []int                 `json:"ssh_ports"`
-	Rules      []*store.FirewallRule `json:"rules"`
-	Restricted []RestrictedPort      `json:"restricted,omitempty" doc:"always-open and service ports a source-less deny closes to everyone but the listed sources"`
+	Enabled bool `json:"enabled"`
+	Active  bool `json:"active" doc:"nftables table currently loaded"`
+	// Table says more than Active: monopanel-firewall.service stays active
+	// also when something else emptied nft's rules after it.
+	Table     string `json:"table" enum:"off,loaded,missing,changed,outdated,unknown" doc:"The panel's nftables table: off (the firewall is off), loaded (as the panel wrote it), missing (the firewall is on, but its table is gone: nft flush ruleset ran, or nftables.service was stopped; the host is not filtered), changed (its rules were changed by hand), outdated (made by other rules, ports or an older version than now), unknown (nft did not say). POST /firewall/apply loads the current one"`
+	PanelPort int    `json:"panel_port"`
+	SSHPorts  []int  `json:"ssh_ports" doc:"The ports sshd answers on, by its configuration and by what listens; the last known ones while the host does not tell (ssh_ports_error)"`
+	// SSHPortsError is there while the host does not tell sshd's ports.
+	SSHPortsError string                `json:"ssh_ports_error,omitempty" doc:"Why the ports sshd answers on cannot be told now; the last known ones stay open and guarded, and with none known the table is not loaded"`
+	Rules         []*store.FirewallRule `json:"rules"`
+	Restricted    []RestrictedPort      `json:"restricted,omitempty" doc:"always-open and service ports a source-less deny closes to everyone but the listed sources"`
 	// ServicePorts are open besides SSH, 80, 443 and the panel's port; the
 	// table opens them while their component is there.
 	ServicePorts []ServicePort `json:"service_ports" doc:"Ports the panel's table opens besides SSH, 80, 443 and the panel, while what needs them is installed: mail, webmail, phpmyadmin, http3 (udp/443 while a site serves HTTP/3)"`
@@ -560,7 +610,10 @@ type FirewallStatus struct {
 	Fail2ban *Fail2banStatus `json:"fail2ban,omitempty"`
 	// Firewalld is there while firewalld runs: with the panel's table off it
 	// is what filters the host.
-	Firewalld *FirewalldStatus `json:"firewalld,omitempty" doc:"firewalld while it runs (read-only): it filters the host while the panel's table is off; mp firewall enable stops it"`
+	Firewalld *FirewalldStatus `json:"firewalld,omitempty" doc:"firewalld while it runs (read-only): it filters the host while the panel's table is off; mp firewall enable stops it, and mp firewall disable starts one the panel stopped"`
+	// Warning is there in the answer of an action that went through but for
+	// a part of it.
+	Warning string `json:"warning,omitempty" doc:"What an action could not do although it went through: disable, when the firewalld the panel had stopped did not take over again"`
 }
 
 // ServicePort is a port the panel opens for one of its components.
@@ -593,10 +646,12 @@ type FirewalldStatus struct {
 
 // RestrictedPort is an always-open port (SSH, 80, 443, the panel, a service
 // port) that a deny without a source has closed; only the listed sources
-// still get in.
+// still get in. So do denies of every address of a family, alone or
+// together: Family names it while the other one is open.
 type RestrictedPort struct {
 	Port    int      `json:"port"`
 	Sources []string `json:"sources"`
+	Family  string   `json:"family,omitempty" enum:"ipv4,ipv6" doc:"Set when the port is closed over one of the two only"`
 }
 
 // Metrics is a time series of host metrics.
@@ -890,7 +945,8 @@ type AppStatus struct {
 // ValkeyRequest creates the cache or sessions instance of an account, or
 // changes its memory.
 type ValkeyRequest struct {
-	MemoryMB int `json:"memory_mb,omitempty" minimum:"16" maximum:"8192" doc:"Memory limit in MB; 128 for the cache and 64 for sessions when omitted on create"`
+	MemoryMB int  `json:"memory_mb,omitempty" minimum:"16" maximum:"8192" doc:"Memory limit in MB; 128 for the cache and 64 for sessions when omitted on create"`
+	Force    bool `json:"force,omitempty" doc:"An administrator's word for more than an account gives an instance on this server (max_memory_mb of the list); an account is refused with it too"`
 }
 
 // ValkeyStatus is an instance with its live state and the socket to connect to.
@@ -904,6 +960,8 @@ type ValkeyStatus struct {
 type ValkeyList struct {
 	Engine    string          `json:"engine,omitempty" doc:"valkey, or redis where the repositories have no Valkey; empty until mp stack install valkey"`
 	Instances []*ValkeyStatus `json:"instances"`
+	// MaxMemoryMB bounds what an account sets, not what an instance has.
+	MaxMemoryMB int `json:"max_memory_mb,omitempty" doc:"The most memory an account gives one of its instances on this server: an eighth of the server's, at least 128 MB; an administrator gives more with force"`
 }
 
 // ImportCertificateRequest installs an existing certificate. Let's Encrypt
@@ -1114,26 +1172,29 @@ type PHPExtensionRequest struct {
 
 // MailStatus is the mail page payload.
 type MailStatus struct {
-	Installed   bool              `json:"installed"`
-	Hostname    string            `json:"hostname,omitempty"`
-	Domains     int               `json:"domains"`
-	Mailboxes   int               `json:"mailboxes"`
-	Aliases     int               `json:"aliases"`
-	TLS         string            `json:"tls,omitempty" doc:"acme | selfsigned | none"`
-	CertName    string            `json:"cert_name,omitempty"`
-	CertUntil   *time.Time        `json:"cert_until,omitempty"`
-	POP3        bool              `json:"pop3"`
-	DKIM        bool              `json:"dkim"`
-	Port25      bool              `json:"port25"`
-	Listen      string            `json:"listen" enum:"public,local" doc:"Where postfix and dovecot listen: public — every address; local — 127.0.0.1 and ::1 only (the sites send through sendmail and 127.0.0.1:25, no port is opened in the firewall)"`
-	MaxSizeMB   int               `json:"max_size_mb"`
-	SendLimit   int               `json:"send_limit" doc:"Recipients the mail of one account may have within an hour, over all its mailboxes and sites; 0 — no limit"`
-	RBL         []string          `json:"rbl,omitempty"`
-	Webmail     string            `json:"webmail,omitempty"`
-	WebmailURL  string            `json:"webmail_url,omitempty"`
-	WebmailPort int               `json:"webmail_port,omitempty"`
-	Versions    map[string]string `json:"versions,omitempty"`
-	Services    []systemd.Status  `json:"services,omitempty"`
+	Installed bool       `json:"installed"`
+	Hostname  string     `json:"hostname,omitempty"`
+	Domains   int        `json:"domains"`
+	Mailboxes int        `json:"mailboxes"`
+	Aliases   int        `json:"aliases"`
+	TLS       string     `json:"tls,omitempty" doc:"acme | selfsigned | none"`
+	CertName  string     `json:"cert_name,omitempty"`
+	CertUntil *time.Time `json:"cert_until,omitempty"`
+	POP3      bool       `json:"pop3"`
+	DKIM      bool       `json:"dkim"`
+	Port25    bool       `json:"port25"`
+	Listen    string     `json:"listen" enum:"public,local" doc:"Where postfix and dovecot listen: public — every address; local — 127.0.0.1 and ::1 only (the sites send through sendmail and 127.0.0.1:25, no port is opened in the firewall)"`
+	MaxSizeMB int        `json:"max_size_mb"`
+	SendLimit int        `json:"send_limit" doc:"Recipients the mail of one account may have within an hour, over all its mailboxes and sites; 0 — no limit"`
+	// BlockDirectSMTP: the accounts' programs reach other hosts' port 25
+	// only through this mail server.
+	BlockDirectSMTP bool              `json:"block_direct_smtp" doc:"Only root and postfix connect to port 25 of other hosts; the accounts' mail goes through this server's postfix, where the mail policy looks at it"`
+	RBL             []string          `json:"rbl,omitempty"`
+	Webmail         string            `json:"webmail,omitempty"`
+	WebmailURL      string            `json:"webmail_url,omitempty"`
+	WebmailPort     int               `json:"webmail_port,omitempty"`
+	Versions        map[string]string `json:"versions,omitempty"`
+	Services        []systemd.Status  `json:"services,omitempty"`
 	// Ports lists the listeners the panel expects and whether they answer.
 	Ports []MailPort `json:"ports,omitempty"`
 	// Warnings are things an administrator has to fix by hand.
@@ -1152,13 +1213,14 @@ type MailPort struct {
 
 // MailSettingsRequest changes the server-wide mail settings.
 type MailSettingsRequest struct {
-	Hostname  string    `json:"hostname,omitempty" doc:"Mail server hostname (MX, HELO, certificate name)"`
-	MaxSizeMB int       `json:"max_size_mb,omitempty" minimum:"1" maximum:"512"`
-	SendLimit *int      `json:"send_limit,omitempty" minimum:"0" maximum:"1000000" doc:"Recipients the mail of one account may have within an hour, over all its mailboxes and sites; past it mail is answered 451 and waits. 0 — no limit"`
-	POP3      *bool     `json:"pop3,omitempty"`
-	DKIM      *bool     `json:"dkim,omitempty"`
-	Port25    *bool     `json:"port25,omitempty" doc:"Accept mail on port 25"`
-	RBL       *[]string `json:"rbl,omitempty" maxItems:"8" doc:"Blocklists for incoming mail, e.g. zen.spamhaus.org"`
+	Hostname        string    `json:"hostname,omitempty" doc:"Mail server hostname (MX, HELO, certificate name)"`
+	MaxSizeMB       int       `json:"max_size_mb,omitempty" minimum:"1" maximum:"512"`
+	SendLimit       *int      `json:"send_limit,omitempty" minimum:"0" maximum:"1000000" doc:"Recipients the mail of one account may have within an hour, over all its mailboxes and sites; past it mail is answered 451 and waits. 0 — no limit"`
+	POP3            *bool     `json:"pop3,omitempty"`
+	DKIM            *bool     `json:"dkim,omitempty"`
+	Port25          *bool     `json:"port25,omitempty" doc:"Accept mail on port 25"`
+	BlockDirectSMTP *bool     `json:"block_direct_smtp,omitempty" doc:"Let only root and postfix connect to port 25 of other hosts. An account's program could otherwise send past the mail policy, from this server's address and any domain that names it in SPF. A site that speaks to an outside relay on port 25 stops sending; ports 465 and 587 stay open"`
+	RBL             *[]string `json:"rbl,omitempty" maxItems:"8" doc:"Blocklists for incoming mail, e.g. zen.spamhaus.org"`
 	// WebmailPort публикует вебпочту на порту почтового хоста; 0 выключает.
 	WebmailPort *int `json:"webmail_port,omitempty" minimum:"0" maximum:"65535"`
 	// Listen: localhost only suits a host whose domains are all send-only;

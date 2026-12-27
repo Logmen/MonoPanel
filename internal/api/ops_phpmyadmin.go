@@ -433,10 +433,11 @@ func (s *Server) jobPMAInstall(ctx context.Context, jc *jobs.Context) error {
 		return err
 	}
 	if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
-		if _, err := s.applyFirewall(ctx); err != nil {
+		if err := s.applyFirewall(ctx); err != nil {
 			jc.Logf("warning: firewall reload failed: %v", err)
 		}
 	}
+	s.refreshFail2ban(ctx) // the nginx jails close its port too
 	if pr, err := s.agent.PhpMyAdmin(ctx, &agent.PhpMyAdminRequest{Action: "prune", Version: version}); err != nil {
 		jc.Logf("warning: earlier releases stay: %v", err)
 	} else if len(pr.Removed) > 0 {
@@ -644,12 +645,13 @@ func (s *Server) jobPMARemove(ctx context.Context, jc *jobs.Context) error {
 		}
 	}
 	if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" && st.Port > 0 {
-		if _, err := s.applyFirewall(ctx); err != nil {
+		if err := s.applyFirewall(ctx); err != nil {
 			jc.Logf("warning: firewall reload failed: %v", err)
 		} else {
 			jc.Logf("firewall: port %d closed", st.Port)
 		}
 	}
+	s.refreshFail2ban(ctx)
 	jc.Progress(100, "phpMyAdmin removed")
 	return nil
 }

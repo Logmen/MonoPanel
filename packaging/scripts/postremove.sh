@@ -20,12 +20,24 @@
 
 bin=/usr/bin/monopanel
 maincf=/etc/postfix/main.cf
+guarded=/var/lib/monopanel-agent/local-guard.json
 policy='unix:[^ ,]*/monopanel-mailpolicy|inet:127\.0\.0\.1:8890'
 
 case "${1:-}" in
 remove | purge | upgrade | [0-9]*) ;;
 *) exit 0 ;;
 esac
+# A version older than 0.9.18 knows nothing of the guard of memcached, Sphinx
+# and port 25: its table would stay as it is, with accounts made from now on
+# refused and nobody to add them. It goes, and those are as open as that
+# version leaves them; with it goes what the agent keeps for it, so that a
+# later version with the guard makes it anew and enables the unit again.
+# After a removal preremove.sh has done the same.
+if ! "$bin" local-guard --exists >/dev/null 2>&1; then
+	systemctl disable --now monopanel-guard.service >/dev/null 2>&1 || true
+	nft delete table inet monopanel_guard >/dev/null 2>&1 || true
+	rm -f "$guarded" 2>/dev/null || true
+fi
 # The binary that stays: one that knows the policy keeps it (an older one
 # knows no such command and fails, as does a binary that is gone).
 "$bin" mail-policy --exists >/dev/null 2>&1 && exit 0
