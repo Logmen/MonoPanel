@@ -2,9 +2,11 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
+	"monopanel/internal/agent"
 	"monopanel/internal/auth"
 )
 
@@ -24,10 +26,6 @@ func appFixture(t *testing.T) *siteFixture {
 	if err := f.db.SetUserPassword(f.ctx, u.ID, h); err != nil {
 		t.Fatal(err)
 	}
-	f.agent.Stat["/usr/bin/python3"] = false
-	f.agent.Stat["/var/www/alex/data"] = true
-	f.agent.Stat["/var/www/alex/data/app\nExecStartPre=+/bin/sh -c id"] = true
-	f.agent.Stat["/var/www/alex/data/.env"] = false
 	f.loginAs("alex", "alex-password-1")
 	return f
 }
@@ -141,8 +139,6 @@ func TestAppUnitCarriesEveryField(t *testing.T) {
 // that could name another one (it used to carry an ignored "user").
 func TestAppOwnerIsThePathAccount(t *testing.T) {
 	f := newSiteFixture(t)
-	f.agent.Stat["/usr/bin/python3"] = false
-	f.agent.Stat["/var/www/alex/data"] = true
 	schema := f.s.API().OpenAPI().Components.Schemas.Map()["AppRequest"]
 	if schema == nil || schema.Properties["name"] == nil || schema.Properties["user"] != nil {
 		t.Fatalf("AppRequest in the OpenAPI document: %+v", schema)
@@ -167,12 +163,47 @@ func TestAppOwnerIsThePathAccount(t *testing.T) {
 func TestAppUnitNamesDoNotCollide(t *testing.T) {
 	f := appFixture(t)
 	f.userWithPassword("alex-b", "made-up-password", 2002)
-	f.agent.Stat["/var/www/alex-b/data"] = true
 	f.loginAs("alex-b", "made-up-password")
 	f.call(http.MethodPost, "/users/alex-b/apps", map[string]any{"name": "c", "command": "/usr/bin/python3 -m http.server"}, http.StatusCreated, nil)
 	f.loginAs("alex", "alex-password-1")
 	status, body := f.do(http.MethodPost, "/users/alex/apps", map[string]any{"name": "b-c", "command": "/usr/bin/python3 -m http.server"})
 	if status != http.StatusConflict || !strings.Contains(string(body), "belongs to the app alex-b/c") {
 		t.Fatalf("a second app on the same unit: %d %s", status, body)
+	}
+}
+
+// What an app names is looked at by the account, never by root: root sees
+// into other homes and its own directories, and its answer would tell an
+// account what is there. What the account's own look says is passed on, and
+// the unit stays as it was.
+func TestAppPathsAreLookedAtAsTheAccount(t *testing.T) {
+	f := appFixture(t)
+	refusal := "command: /srv/closed/run: no such program, or the account cannot reach it"
+	f.agent.RunAsHook = func(req agent.RunAsUserRequest) *agent.RunAsUserResponse {
+		if req.Args[0] == "app-paths" && req.Args[1] == "/srv/closed/run" {
+			return &agent.RunAsUserResponse{ExitCode: 1, Stderr: "Error: " + refusal}
+		}
+		return nil
+	}
+	f.call(http.MethodPost, "/users/alex/apps", map[string]any{"name": "bot", "command": "/usr/bin/python3 -m http.server", "workdir": "/var/www/alex/data/app/", "env_file": "/var/www/alex/data/.env"}, http.StatusCreated, nil)
+	asked := f.agent.RunAs()
+	if want := []string{"app-paths", "/usr/bin/python3", "/var/www/alex/data/app", "/var/www/alex/data/.env"}; len(asked) != 1 || asked[0].Login != "alex" || !slices.Equal(asked[0].Args, want) {
+		t.Errorf("asked as the account: %+v", asked)
+	}
+	before, _ := f.agent.File(appUnitPath)
+	var problem struct{ Detail string }
+	f.call(http.MethodPost, "/users/alex/apps", map[string]any{"name": "other", "command": "/srv/closed/run"}, http.StatusUnprocessableEntity, &problem)
+	if problem.Detail != refusal {
+		t.Errorf("a new app: %q", problem.Detail)
+	}
+	problem.Detail = ""
+	f.call(http.MethodPatch, "/users/alex/apps/bot", map[string]any{"command": "/srv/closed/run --now"}, http.StatusUnprocessableEntity, &problem)
+	if after, _ := f.agent.File(appUnitPath); problem.Detail != refusal || after != before {
+		t.Errorf("an edit: %q\n%s", problem.Detail, after)
+	}
+	for _, c := range f.agent.Calls() {
+		if c.Path == "/v1/stat" && (strings.Contains(string(c.Body), "/srv/closed") || strings.Contains(string(c.Body), "python3")) {
+			t.Errorf("root was asked: %s", c.Body)
+		}
 	}
 }

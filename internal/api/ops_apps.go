@@ -100,6 +100,8 @@ func unitValue(field, v string) error {
 }
 
 // validateApp checks paths (inside the home), the executable and env pairs.
+// What it says of a path that is not there and of one the account may not
+// reach is the same.
 func (s *Server) validateApp(ctx context.Context, u *store.User, a *store.App) error {
 	home := s.homeOf(u)
 	if !appNameRe.MatchString(a.Name) {
@@ -161,25 +163,14 @@ func (s *Server) validateApp(ctx context.Context, u *store.User, a *store.App) e
 	default:
 		return errors.New("restart must be always, on-failure or no")
 	}
-	paths := []string{exe, a.WorkDir}
+	// The account looks for itself, as it will run the command: root sees
+	// what is in other homes and in root's own directories.
+	paths := []string{"app-paths", exe, a.WorkDir}
 	if a.EnvFile != "" {
 		paths = append(paths, a.EnvFile)
 	}
-	st, err := s.agent.Stat(ctx, paths...)
-	if err != nil {
-		return err
-	}
-	for _, e := range st.Entries {
-		switch {
-		case !e.Exists:
-			return fmt.Errorf("%s does not exist", e.Path)
-		case e.Path == a.WorkDir && !e.IsDir:
-			return fmt.Errorf("workdir %s is not a directory", e.Path)
-		case e.Path != a.WorkDir && e.IsDir:
-			return fmt.Errorf("%s is a directory", e.Path)
-		}
-	}
-	return nil
+	_, err := s.fsop(ctx, u, nil, paths...)
+	return err
 }
 
 // applyApp writes the unit, reloads systemd and (re)starts or stops the app.
