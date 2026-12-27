@@ -294,9 +294,9 @@ const (
 	firewallUnitName  = "monopanel-firewall.service"
 	firewallExecStart = "/usr/sbin/nft -f /etc/nftables.d/monopanel.nft"
 	firewallExecStop  = "-/usr/sbin/nft delete table inet monopanel"
-	// nftUnitName is the distribution's nftables.service: it empties the
-	// whole ruleset, the panel's table with it, so the panel's unit
-	// restarts and reloads with it.
+	// nftUnitName is the distribution's nftables.service: a reload of it
+	// empties the whole ruleset, the panel's table with it, so the panel's
+	// unit reloads with it.
 	nftUnitName       = "nftables.service"
 	nginxDropInName   = ".d/monopanel.conf"
 	nginxExecStartPre = "-/usr/bin/rm -f /run/nginx.pid"
@@ -840,7 +840,7 @@ func checkSphinxUnit(entries []unitEntry, h *UnitHost) error {
 
 func checkFirewallUnit(entries []unitEntry) error {
 	v, err := collectUnit(entries, withInstall(map[string][]string{
-		"Unit":    {"Description", "After", "Wants", "Before", "PartOf", "ReloadPropagatedFrom"},
+		"Unit":    {"Description", "After", "Wants", "Before", "ReloadPropagatedFrom"},
 		"Service": {"Type", "RemainAfterExit", "ExecStart", "ExecReload", "ExecStop"},
 	}))
 	if err != nil {
@@ -858,7 +858,6 @@ func checkFirewallUnit(entries []unitEntry) error {
 		v.match("Unit.After", unitListRe),
 		v.match("Unit.Wants", unitTargetsRe),
 		v.match("Unit.Before", unitListRe),
-		v.is("Unit.PartOf", nftUnitName),
 		v.is("Unit.ReloadPropagatedFrom", nftUnitName),
 		v.is("Install.WantedBy", "multi-user.target"),
 	)

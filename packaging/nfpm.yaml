@@ -64,6 +64,8 @@ contents:
     dst: /usr/lib/systemd/system/monopanel-mailguard.service
   - src: ./packaging/systemd/monopanel-guard.service
     dst: /usr/lib/systemd/system/monopanel-guard.service
+  - src: ./packaging/systemd/nftables.service.d/monopanel.conf
+    dst: /usr/lib/systemd/system/nftables.service.d/monopanel.conf
   - src: ./packaging/sysusers.d/monopanel.conf
     dst: /usr/lib/sysusers.d/monopanel.conf
   - src: ./packaging/tmpfiles.d/monopanel.conf

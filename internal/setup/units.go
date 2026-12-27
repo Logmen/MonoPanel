@@ -50,6 +50,8 @@ func panelUnits() []panelUnit {
 		{mailPolicyInetName, mailPolicyInetSocketUnit, false},
 		{mailGuardUnitName, mailGuardUnit, true},
 		{localGuardUnitName, localGuardUnit, true},
+		// No unit but a drop-in of the distribution's nftables.service.
+		{nftablesDropInName, nftablesDropIn, false},
 	}
 	// Templates too: an account's own php-fpm, one for each PHP branch.
 	return append(units, accountFPMUnits()...)
@@ -261,6 +263,7 @@ func unitHistory() map[string][][]string {
 		// nftables.service.
 		mailGuardUnitName:  {{mailGuardUnit090}, {mailGuardUnit}},
 		localGuardUnitName: {{localGuardUnit}},
+		nftablesDropInName: {{nftablesDropIn}},
 	}
 	for _, u := range accountFPMUnits() {
 		history[u.name] = [][]string{{u.text}}

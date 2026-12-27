@@ -31,16 +31,16 @@ const (
 
 var portRe = regexp.MustCompile(`^[0-9]{1,5}(-[0-9]{1,5})?$`)
 
-// firewallUnit loads the table at boot. It goes with the distribution's
-// nftables.service, whose stop, restart and reload empty the whole ruleset,
-// this table included: the unit then loads it again, or stops too instead of
-// staying "active" without it.
+// firewallUnit loads the table at boot, after the distribution's
+// nftables.service, whose start and reload empty the whole ruleset, this
+// table included: the unit then loads it again, on a reload by itself, after
+// a start because the package has nftables.service ask for it
+// (nftables.service.d/monopanel.conf, which says why there is no PartOf=).
 const firewallUnit = `[Unit]
 Description=MonoPanel firewall (nftables table inet monopanel)
 After=network-pre.target nftables.service
 Wants=network-pre.target
 Before=network.target
-PartOf=nftables.service
 ReloadPropagatedFrom=nftables.service
 
 [Service]

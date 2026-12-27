@@ -243,6 +243,7 @@ func TestUnitsAreThePackages(t *testing.T) {
 		mailPolicyInetName:          mailPolicyInetSocketUnit,
 		mailGuardUnitName:           unitText(mailGuardUnit, "/usr/bin/monopanel"),
 		localGuardUnitName:          unitText(localGuardUnit, "/usr/bin/monopanel"),
+		nftablesDropInName:          nftablesDropIn,
 	}
 	fpm := accountFPMUnits()
 	for _, u := range fpm {
@@ -267,7 +268,7 @@ func TestUnitsAreThePackages(t *testing.T) {
 	if !strings.Contains(string(nfpm), "src: ./packaging/systemd/monopanel-apache@.service\n    dst: /usr/lib/systemd/system/monopanel-apache@.service\n") {
 		t.Error("the package does not ship monopanel-apache@.service")
 	}
-	shipped := []string{mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName, localGuardUnitName}
+	shipped := []string{mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName, localGuardUnitName, nftablesDropInName}
 	for _, u := range fpm {
 		shipped = append(shipped, u.name)
 	}
@@ -301,16 +302,30 @@ func TestUnitsAreThePackages(t *testing.T) {
 		// EL's guard loads its table before the network and the accounts'
 		// processes, and before opendkim and postfix (review r1 F1).
 		mailGuardUnit: {"\nType=oneshot\n", "\nRemainAfterExit=yes\n", "\nExecStart=%s mail-guard\n", "\nExecReload=%s mail-guard\n", "\nExecStop=%s mail-guard --remove\n", "\nDefaultDependencies=no\n", "\nBefore=network-pre.target opendkim.service postfix.service monopanel-mailpolicy-inet.socket shutdown.target\n",
-			"\nAfter=local-fs.target nftables.service\n", "\nPartOf=nftables.service\n", "\nReloadPropagatedFrom=nftables.service\n"},
+			"\nAfter=local-fs.target nftables.service\n", "\nReloadPropagatedFrom=nftables.service\n"},
 		// So does the guard of the services the accounts share, and cron,
 		// which waits for no network, starts after it.
 		localGuardUnit: {"\nType=oneshot\n", "\nRemainAfterExit=yes\n", "\nExecStart=%s local-guard\n", "\nExecReload=%s local-guard\n", "\nExecStop=%s local-guard --remove\n", "\nDefaultDependencies=no\n", "\nBefore=network-pre.target memcached.service sphinxsearch.service monopanel-sphinx.service cron.service crond.service shutdown.target\n",
-			"\nAfter=local-fs.target nftables.service\n", "\nPartOf=nftables.service\n", "\nReloadPropagatedFrom=nftables.service\n"},
+			"\nAfter=local-fs.target nftables.service\n", "\nReloadPropagatedFrom=nftables.service\n"},
 	} {
 		for _, line := range lines {
 			if !strings.Contains(unit, line) {
 				t.Errorf("unit lacks %q:\n%s", line, unit)
 			}
+		}
+	}
+	// nftables.service empties every table when it starts: the units that
+	// load one of the panel's are asked to load it again after it, without
+	// waiting for them (they come after it, so it would wait for itself),
+	// and only those that are active. None is PartOf= it: with firewalld,
+	// whose unit conflicts with it on EL, the boot would leave firewalld out,
+	// and a stop of it, running or not, would take the guards' tables away.
+	if !strings.Contains(nftablesDropIn, "\n[Service]\nExecStartPost=-/usr/bin/systemctl --no-block try-reload-or-restart monopanel-firewall.service "+localGuardUnitName+" "+mailGuardUnitName+"\n") {
+		t.Errorf("nftables.service does not have the panel's tables loaded again:\n%s", nftablesDropIn)
+	}
+	for _, unit := range []string{mailGuardUnit, localGuardUnit} {
+		if strings.Contains(unit, "\nPartOf=") || strings.Contains(unit, "\nBindsTo=") {
+			t.Errorf("a guard stops with another unit:\n%s", unit)
 		}
 	}
 	if !strings.HasSuffix(mailpolicy.SocketPath, "/monopanel-mailpolicy") || !strings.Contains(mailPolicyUnixSocketUnit, "\nListenStream="+mailpolicy.SocketPath+"\n") || !strings.Contains(mailPolicyInetSocketUnit, "\nListenStream="+mailpolicy.TCPAddress+"\n") {
@@ -369,7 +384,7 @@ func TestInstallUnitsWritesTheSocket(t *testing.T) {
 	}
 
 	res := install(false)
-	if res.SocketErr != nil || !slices.Equal(res.Wrote, append([]string{agentService, apiSocket, apacheUnitName, mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName, localGuardUnitName}, fpmTemplates()...)) || !res.Moved || reloads != 2 {
+	if res.SocketErr != nil || !slices.Equal(res.Wrote, append([]string{agentService, apiSocket, apacheUnitName, mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName, localGuardUnitName, nftablesDropInName}, fpmTemplates()...)) || !res.Moved || reloads != 2 {
 		t.Fatalf("first: %+v, %d reloads", res, reloads)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, agentService)); string(b) != unitText(agentUnit, "/usr/bin/monopanel") {
@@ -381,6 +396,9 @@ func TestInstallUnitsWritesTheSocket(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, apiService)); string(b) != mine {
 		t.Fatalf("the administrator's unit was replaced:\n%s", b)
 	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "nftables.service.d", "monopanel.conf")); string(b) != nftablesDropIn {
+		t.Fatalf("the drop-in of nftables.service:\n%s", b)
+	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "monopanel-api.socket.d", "listen.conf")); !strings.HasSuffix(string(b), "\nListenStream=\nListenStream=203.0.113.5:9443\n") {
 		t.Fatalf("the drop-in:\n%s", b)
 	}
@@ -391,7 +409,7 @@ func TestInstallUnitsWritesTheSocket(t *testing.T) {
 	if res := install(false); res.SocketErr != nil || len(res.Wrote) != 0 || res.Moved || reloads != 2 {
 		t.Fatalf("again: %+v, %d reloads", res, reloads)
 	}
-	if res := install(true); res.SocketErr != nil || !slices.Equal(res.Wrote, append([]string{agentService, apiSocket, apiService, apacheUnitName, mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName, localGuardUnitName}, fpmTemplates()...)) {
+	if res := install(true); res.SocketErr != nil || !slices.Equal(res.Wrote, append([]string{agentService, apiSocket, apiService, apacheUnitName, mailPolicyUnitName, mailPolicyUnixName, mailPolicyInetName, mailGuardUnitName, localGuardUnitName, nftablesDropInName}, fpmTemplates()...)) {
 		t.Fatalf("--install-units: %+v", res)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, apiService)); string(b) != fmt.Sprintf(apiUnit, "/usr/bin/monopanel") {
@@ -416,6 +434,9 @@ func packageUnits(t *testing.T) string {
 	for _, u := range panelUnits() {
 		b, err := os.ReadFile(filepath.Join("..", "..", "packaging", "systemd", u.name))
 		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, u.name)), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(dir, u.name), b, 0o644); err != nil {
@@ -525,6 +546,8 @@ func TestPruneUnitCopies(t *testing.T) {
 			apiService:     unitText(apiUnit, bin),
 			apiSocket:      apiSocketUnit,
 			apacheUnitName: apacheUnit,
+			// The drop-in lies in a directory of its own.
+			nftablesDropInName: nftablesDropIn,
 			// An instance enabled through the template's copy, relative and
 			// absolute, and a link to something else.
 			"multi-user.target.wants/monopanel-apache@alex.service": "->../" + apacheUnitName,
@@ -533,7 +556,7 @@ func TestPruneUnitCopies(t *testing.T) {
 			"multi-user.target.wants/nginx.service":                 "->/usr/lib/systemd/system/nginx.service",
 		})
 		res, err := pruneUnitCopies(dir, packaged, bin)
-		if err != nil || len(res.Removed) != 4 || len(res.Shadowing) != 0 {
+		if err != nil || len(res.Removed) != 5 || len(res.Shadowing) != 0 {
 			t.Fatalf("%+v %v", res, err)
 		}
 		for link, want := range map[string]string{
@@ -650,10 +673,12 @@ func TestUnitHistoryKeepsEveryRelease(t *testing.T) {
 		mailPolicyUnixSocketUnit: "37b3be281a4f9f069f0e7e9ae441558898c581526321d604e00fa27dd7182b2a",
 		mailPolicyInetSocketUnit: "fe9ca75d9cc69bad18492f844fef1994eeac83baf1ab792edc34b5ee1fd1741e",
 		mailGuardUnit090:         "31fe4555b30a7c8fce0d69e8cd9eb6dc0224949dd9dca56d8f51625e0a95b583",
-		// EL's guard since it goes with nftables.service.
-		mailGuardUnit: "456d0f637f4b1b5318a2b3335c0ea2c7ad421bd13e88e5c173c8ecf85431b93f",
+		// EL's guard since it loads its table again with nftables.service.
+		mailGuardUnit: "68423596ec6fa7d4b25d77a5236abf9ea27a8d9d9ed8cb587d26fbbe86cdbc7b",
 		// 0.9.18's guard of memcached, Sphinx and port 25.
-		localGuardUnit: "38d3ae84ef1d78cfaa71be5fec9771bbab0de3d861e2dc623cdb28ee9b800d53",
+		localGuardUnit: "f1b105c486aa4f5c311be2e77252753e3ea3678b0f3c8b13a44ffde826368395",
+		// 0.9.18's drop-in of nftables.service.
+		nftablesDropIn: "243ec59dbec6167ebbbae9a8c88e2a2adbc5aa1445d2732a82308d7fe08974f8",
 		// The accounts' own php-fpm, one template a PHP branch.
 		accountFPMUnitText: "66dbebdd5e5deba09bd56f2be862da062550c6c7ee7a63f330caadce270b2d86",
 	} {

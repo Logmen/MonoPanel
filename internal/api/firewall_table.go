@@ -20,8 +20,8 @@ import (
 
 // settingFirewallLoaded records the table the panel loaded last
 // (firewallRecord). monopanel-firewall.service says "active" from the load
-// on, whatever becomes of the table: a restart of nftables.service or nft
-// flush ruleset takes it away, and a rule put in by hand changes it. So the
+// on, whatever becomes of the table: nft flush ruleset or a stop of
+// nftables.service takes it away, and a rule put in by hand changes it. So the
 // status and the doctor compare what the kernel holds with this record.
 const settingFirewallLoaded = "firewall.loaded"
 
@@ -133,7 +133,7 @@ func (s *Server) firewallTableState(ctx context.Context) (state string, active b
 
 // refreshFirewallTable loads the panel's table at the start of the API when
 // it is gone or was made by other rules, ports or another version than now:
-// a host whose table a restart of nftables.service took away is filtered
+// a host whose table a stop of nftables.service took away is filtered
 // again, and an update brings what its table has new. A table changed by
 // hand stays, for the doctor to name; and beside a running firewalld nothing
 // is loaded, as a load stops it — that is the administrator's call.
@@ -179,7 +179,7 @@ func (s *Server) firewallTableCheck(ctx context.Context) apitypes.Check {
 		if firewalld {
 			return check(name, "warn", "the panel's firewall is on, but its table (inet monopanel) is not loaded, and firewalld filters the host instead; mp firewall apply loads the table and stops firewalld, mp firewall disable leaves the host to firewalld")
 		}
-		return check(name, "fail", nftUnit+" is active, but its table (inet monopanel) is not loaded: something emptied nft's rules after it (a restart of nftables.service, nft flush ruleset), and the host is not filtered; mp firewall apply loads it again")
+		return check(name, "fail", nftUnit+" is active, but its table (inet monopanel) is not loaded: something emptied nft's rules after it (nft flush ruleset, a stop of nftables.service), and the host is not filtered; mp firewall apply loads it again")
 	case apitypes.FirewallTableChanged:
 		return check(name, "warn", "the loaded table (inet monopanel) is not the one the panel loaded: its rules were changed by hand; mp firewall apply puts the panel's back, rules of your own belong in mp firewall allow and deny")
 	case apitypes.FirewallTableOutdated:

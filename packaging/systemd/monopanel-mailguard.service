@@ -7,11 +7,11 @@ Description=MonoPanel mail guard (EL: only root and postfix connect to the local
 # anyone but root and postfix to either port, from before the network and
 # the accounts' processes start. The panel enables and starts it with the
 # mail server on EL.
-# nftables.service empties every table when it starts, stops, restarts or
-# reloads: the guard comes after it, and goes and comes with it.
+# nftables.service empties every table when it starts or reloads: the guard
+# comes after it, and loads its table again with it
+# (nftables.service.d/monopanel.conf, which says why it is not PartOf= it).
 DefaultDependencies=no
 After=local-fs.target nftables.service
-PartOf=nftables.service
 ReloadPropagatedFrom=nftables.service
 Before=network-pre.target opendkim.service postfix.service monopanel-mailpolicy-inet.socket shutdown.target
 Wants=network-pre.target

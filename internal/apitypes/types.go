@@ -586,7 +586,7 @@ type FirewallStatus struct {
 	Active  bool `json:"active" doc:"nftables table currently loaded"`
 	// Table says more than Active: monopanel-firewall.service stays active
 	// also when something else emptied nft's rules after it.
-	Table     string `json:"table" enum:"off,loaded,missing,changed,outdated,unknown" doc:"The panel's nftables table: off (the firewall is off), loaded (as the panel wrote it), missing (the firewall is on, but its table is gone: nftables.service was restarted, or nft flush ruleset ran; the host is not filtered), changed (its rules were changed by hand), outdated (made by other rules, ports or an older version than now), unknown (nft did not say). POST /firewall/apply loads the current one"`
+	Table     string `json:"table" enum:"off,loaded,missing,changed,outdated,unknown" doc:"The panel's nftables table: off (the firewall is off), loaded (as the panel wrote it), missing (the firewall is on, but its table is gone: nft flush ruleset ran, or nftables.service was stopped; the host is not filtered), changed (its rules were changed by hand), outdated (made by other rules, ports or an older version than now), unknown (nft did not say). POST /firewall/apply loads the current one"`
 	PanelPort int    `json:"panel_port"`
 	SSHPorts  []int  `json:"ssh_ports" doc:"The ports sshd answers on, by its configuration and by what listens; the last known ones while the host does not tell (ssh_ports_error)"`
 	// SSHPortsError is there while the host does not tell sshd's ports.

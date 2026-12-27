@@ -132,8 +132,13 @@ func TestFirewallTableAtTheStart(t *testing.T) {
 		t.Fatalf("a table of an earlier version: %d loads, %s", n, f.tableState())
 	}
 	unit, ok := f.agent.LastCall("/v1/units/apply")
-	if !ok || !strings.Contains(string(unit.Body), "PartOf=nftables.service") {
-		t.Fatalf("the unit does not go with nftables.service: %s", unit.Body)
+	if !ok || !strings.Contains(string(unit.Body), "After=network-pre.target nftables.service") || !strings.Contains(string(unit.Body), "ReloadPropagatedFrom=nftables.service") {
+		t.Fatalf("the unit does not load its table again with nftables.service: %s", unit.Body)
+	}
+	// With firewalld and nftables.service both enabled on EL, a unit that is
+	// part of the latter keeps the former from starting at boot.
+	if strings.Contains(string(unit.Body), "PartOf=") {
+		t.Fatalf("the unit stops with nftables.service: %s", unit.Body)
 	}
 	if n := loads(start); n != 0 {
 		t.Fatalf("loaded again as it was: %d", n)

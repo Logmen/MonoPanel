@@ -326,11 +326,11 @@ Description=MonoPanel mail guard (EL: only root and postfix connect to the local
 # anyone but root and postfix to either port, from before the network and
 # the accounts' processes start. The panel enables and starts it with the
 # mail server on EL.
-# nftables.service empties every table when it starts, stops, restarts or
-# reloads: the guard comes after it, and goes and comes with it.
+# nftables.service empties every table when it starts or reloads: the guard
+# comes after it, and loads its table again with it
+# (nftables.service.d/monopanel.conf, which says why it is not PartOf= it).
 DefaultDependencies=no
 After=local-fs.target nftables.service
-PartOf=nftables.service
 ReloadPropagatedFrom=nftables.service
 Before=network-pre.target opendkim.service postfix.service monopanel-mailpolicy-inet.socket shutdown.target
 Wants=network-pre.target
@@ -360,11 +360,11 @@ Description=MonoPanel local guard (which accounts connect to memcached, Sphinx a
 # the mail settings say so, those of anyone but root and postfix to port 25
 # of other hosts, from before the network and the accounts' processes start.
 # The panel enables and starts it when there is something to guard.
-# nftables.service empties every table when it starts, stops, restarts or
-# reloads: the guard comes after it, and goes and comes with it.
+# nftables.service empties every table when it starts or reloads: the guard
+# comes after it, and loads its table again with it
+# (nftables.service.d/monopanel.conf, which says why it is not PartOf= it).
 DefaultDependencies=no
 After=local-fs.target nftables.service
-PartOf=nftables.service
 ReloadPropagatedFrom=nftables.service
 Before=network-pre.target memcached.service sphinxsearch.service monopanel-sphinx.service cron.service crond.service shutdown.target
 Wants=network-pre.target
@@ -385,6 +385,20 @@ PrivateTmp=yes
 WantedBy=multi-user.target
 `
 
+// nftablesDropIn has nftables.service load the panel's tables again after
+// its start, which empties them.
+const nftablesDropIn = `# Of MonoPanel. nftables.service empties the whole ruleset when it starts,
+# the panel's tables with it: the panel's units that are active load theirs
+# again right after it. A reload takes them along by itself
+# (ReloadPropagatedFrom= in the units). They are not PartOf= it: firewalld's
+# unit on EL conflicts with nftables.service, and with both enabled systemd
+# then leaves firewalld out of the boot; and stopping an nftables.service
+# that does not even run would take the panel's tables away. Nor does a stop
+# load anything: who empties the rules to get back in is not shut out again.
+[Service]
+ExecStartPost=-/usr/bin/systemctl --no-block try-reload-or-restart monopanel-firewall.service monopanel-guard.service monopanel-mailguard.service
+`
+
 // The panel's units (panelUnits).
 const (
 	agentService       = "monopanel-agent.service"
@@ -396,6 +410,7 @@ const (
 	mailPolicyInetName = mailpolicy.SocketUnitInet
 	mailGuardUnitName  = mailpolicy.GuardUnit
 	localGuardUnitName = localguard.Unit
+	nftablesDropInName = "nftables.service.d/monopanel.conf"
 )
 
 // resetPassword gives an account a new password and ends its sessions, as an
@@ -789,6 +804,10 @@ func writeUnits(dir, packaged, binary string, force bool) ([]string, error) {
 		path := filepath.Join(dir, u.name)
 		if _, err := os.Stat(path); !force && !errors.Is(err, os.ErrNotExist) {
 			continue
+		}
+		// The drop-in has a directory of its own.
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return wrote, err
 		}
 		if err := os.WriteFile(path, []byte(unitText(u.text, binary)), 0o644); err != nil {
 			return wrote, err
