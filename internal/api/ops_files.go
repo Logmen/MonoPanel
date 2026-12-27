@@ -155,23 +155,8 @@ func (s *Server) registerFiles() {
 		default:
 			return nil, huma.Error422UnprocessableEntity("unknown op")
 		}
-		// An archive may carry SELinux labels from another host. Only
-		// inside the account's home: dest is the caller's, and "../.."
-		// would have root relabel the whole file system.
-		relabelDest := func() {
-			home := path.Clean(s.homeOf(u))
-			if dest := path.Join(home, in.Body.Dest); dest == home || strings.HasPrefix(dest, home+"/") {
-				s.relabel(ctx, nil, dest, true)
-			}
-		}
 		out, err := s.fsop(ctx, u, nil, args...)
 		if err != nil {
-			// A write that failed halfway left what it had extracted (fsop
-			// says how much): that gets its labels too. A refused archive
-			// wrote nothing.
-			if in.Body.Op == "extract" && strings.Contains(err.Error(), "before the error") {
-				relabelDest()
-			}
 			return nil, err
 		}
 		res := apitypes.FileOpResult{OK: true}
@@ -183,15 +168,15 @@ func (s *Server) registerFiles() {
 			}
 			res.Value = &n
 		case "extract":
+			// Nothing here for SELinux: the account's process made the files,
+			// labelled after their directory, and it takes no labels from an
+			// archive.
 			var x apitypes.FileExtract
 			if err := json.Unmarshal(out, &x); err != nil {
 				return nil, huma.Error502BadGateway("extract: unexpected output of the file helper: " + err.Error())
 			}
 			n := int64(x.Files)
 			res.Value, res.Extract = &n, &x
-		}
-		if in.Body.Op == "extract" {
-			relabelDest()
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: principalFrom(ctx).Login, Action: "files." + in.Body.Op, Target: u.Login + ":" + in.Body.Path, IP: requestInfo(ctx).IP})
 		return &filesOpOutput{Body: res}, nil

@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -326,13 +325,8 @@ func (s *Server) relabelTrees(ctx context.Context, paths []string, out io.Writer
 	if s.profile.MAC() != "selinux" {
 		return
 	}
-	bin, err := resolveTool("restorecon")
-	if err != nil {
-		return
-	}
-	res, err := exec.CommandContext(ctx, bin, append([]string{"-RF", "-i"}, paths...)...).CombinedOutput()
-	if err != nil {
-		fmt.Fprintf(out, "in place: restorecon: %v %s\n", err, strings.TrimSpace(string(res)))
+	if err := s.relabel(&labelRun{ctx: ctx, recursive: true, force: true, missingOK: true}, paths...); err != nil {
+		fmt.Fprintf(out, "in place: SELinux labels: %v\n", err)
 	}
 }
 

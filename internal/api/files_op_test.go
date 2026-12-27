@@ -54,3 +54,30 @@ func TestFilesOpSizeAndExtractResults(t *testing.T) {
 		t.Errorf("mkdir has no value: %d %s", status, body)
 	}
 }
+
+// What an archive leaves behind on SELinux is labelled as the account's
+// process made it, after its directory: root goes nowhere on the word of the
+// destination, which may lead through the account's own links. Neither after
+// an extract nor after one that stopped half-way.
+func TestExtractHasRootRelabelNothing(t *testing.T) {
+	withOSRelease(t, "ID=almalinux\nVERSION_ID=9.6\nID_LIKE=\"rhel centos fedora\"\n")
+	f := newSiteFixture(t)
+	f.agent.RunAsHook = func(req agent.RunAsUserRequest) *agent.RunAsUserResponse {
+		switch strings.Join(req.Args, " ") {
+		case "extract data/a.tar data/www/x":
+			return &agent.RunAsUserResponse{StdoutBase64: base64.StdEncoding.EncodeToString([]byte(`{"files":0,"dirs":0,"skipped_links":0,"skipped_other":0}`))}
+		case "extract data/half.tar data/www/x":
+			return &agent.RunAsUserResponse{ExitCode: 1, Stderr: "Error: unexpected EOF (2 files were extracted before the error)"}
+		}
+		return nil
+	}
+	before := len(f.agent.Tools())
+	for archive, want := range map[string]int{"data/a.tar": http.StatusOK, "data/half.tar": http.StatusUnprocessableEntity} {
+		if status, body := f.raw(http.MethodPost, "/files/op", map[string]any{"user": "alex", "op": "extract", "path": archive, "dest": "data/www/x"}); status != want {
+			t.Errorf("extract %s: %d %s", archive, status, body)
+		}
+	}
+	if tools := f.agent.Tools()[before:]; len(tools) != 0 {
+		t.Errorf("root was asked for %+v", tools)
+	}
+}

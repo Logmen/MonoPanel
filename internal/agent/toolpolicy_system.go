@@ -447,16 +447,26 @@ func (s *Server) planSemodule(c *toolCall) (*toolPlan, error) {
 }
 
 // planRestorecon: labels back to what the policy says, for the trees the
-// panel manages (internal/api/selinux.go, ops_mail_install.go).
+// panel manages (internal/api/selinux.go, ops_mail_install.go). The agent
+// does it itself: accounts own most of these trees, and restorecon goes by
+// their names (selinux.go).
 func (s *Server) planRestorecon(c *toolCall) (*toolPlan, error) {
 	if err := onlyTool(c); err != nil {
 		return nil, err
 	}
 	a := c.args
+	run := labelRun{}
 	i := 0
 	for ; i < len(a) && strings.HasPrefix(a[i], "-"); i++ {
 		switch a[i] {
-		case "-R", "-F", "-i", "-RF", "-FR":
+		case "-R":
+			run.recursive = true
+		case "-F":
+			run.force = true
+		case "-RF", "-FR":
+			run.recursive, run.force = true, true
+		case "-i":
+			run.missingOK = true
 		default:
 			return nil, notAllowed("restorecon "+a[i], "the panel uses only -R, -F and -i")
 		}
@@ -481,7 +491,15 @@ func (s *Server) planRestorecon(c *toolCall) (*toolPlan, error) {
 			return nil, notAllowed("restorecon of "+p, "the panel relabels only its own trees")
 		}
 	}
-	return &toolPlan{args: a}, nil
+	return &toolPlan{native: func(ctx context.Context, _ io.Reader, out io.Writer) int {
+		run := run
+		run.ctx = ctx
+		if err := s.relabel(&run, a[i:]...); err != nil {
+			fmt.Fprintln(out, err)
+			return 1
+		}
+		return 0
+	}}, nil
 }
 
 var (
