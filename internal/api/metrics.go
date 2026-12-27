@@ -764,6 +764,10 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	if c := s.suspensionsCheck(actx); c != nil {
 		add(*c)
 	}
+	// The sites an install of a CMS did not finish in.
+	if c := s.cmsCheck(actx); c != nil {
+		add(*c)
+	}
 	if c := s.apiSocketCheck(actx); c != nil {
 		add(*c)
 	}

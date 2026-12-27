@@ -195,6 +195,9 @@ func siteInfo(s *store.Site) []string {
 		}
 		out = append(out, cms)
 	}
+	if in := s.CMSInstall; in.Closed() {
+		out = append(out, fmt.Sprintf(T("Установка CMS не закончена (%s): посетители получают 403", "The install of a CMS has not finished (%s): visitors get a 403"), dash(in.CMS)))
+	}
 	return append(out, siteSizeInfo(s)...)
 }
 

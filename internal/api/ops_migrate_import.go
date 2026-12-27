@@ -1140,6 +1140,9 @@ func (s *Server) migrateSite(ctx context.Context, jc *jobs.Context, u *store.Use
 		jc.Logf("%s: suspended on the source, and suspended here as well (mp site unsuspend %s)", site.Domain, site.Domain)
 	}
 	site.LastError = ""
+	if in := site.CMSInstall; in != nil {
+		jc.Logf("%s: an install of %s has not finished on the source: the site is closed to visitors here as well (mp cms install %s <cms> --force starts it again; or remove its files, then mp site apply %s)", site.Domain, cmsName(in.CMS), site.Domain, site.Domain)
+	}
 	// Sessions stay in Valkey only where PHP can reach it: the instance
 	// itself comes later in this job, from the bundle.
 	if site.SessionStore == store.SessionStoreValkey {

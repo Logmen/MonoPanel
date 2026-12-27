@@ -1406,12 +1406,18 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 			return s.siteFail(ctx, site, err)
 		}
 	}
+	if !proxy && !suspended && site.CMSInstall != nil {
+		s.cmsSettle(ctx, jc, site, user, l)
+	}
 	if !proxy && !suspended {
 		welcome, err := s.placeholderPage(site.Domain)
 		if err != nil {
 			return err
 		}
-		if res, err := s.agent.EnsureFile(ctx, &agent.EnsureFileRequest{Path: path.Join(l.docroot, placeholderName), Content: welcome, Mode: 0o644, Owner: login, OnlyIfDirEmpty: true}); err != nil {
+		// Not beside the files of a CMS on their way in: it would come first.
+		if site.CMSInstall.Closed() {
+			jc.Logf("placeholder page: none while a CMS is being installed")
+		} else if res, err := s.agent.EnsureFile(ctx, &agent.EnsureFileRequest{Path: path.Join(l.docroot, placeholderName), Content: welcome, Mode: 0o644, Owner: login, OnlyIfDirEmpty: true}); err != nil {
 			return s.siteFail(ctx, site, err)
 		} else if res.Written {
 			jc.Logf("placeholder page: %s/%s", l.docroot, placeholderName)
@@ -1840,6 +1846,10 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		jc.Progress(100, fmt.Sprintf("%s://%s/ is live (%s %s)", scheme, site.Domain, modeLabel(site.Mode), site.Backend))
 		return nil
 	}
+	if in := site.CMSInstall; in.Closed() {
+		jc.Progress(100, fmt.Sprintf("%s: configuration applied; closed to visitors, as an install of %s has not finished", site.Domain, cmsName(in.CMS)))
+		return nil
+	}
 	jc.Progress(100, fmt.Sprintf("%s://%s/ is live (PHP %s, %s)", scheme, site.Domain, site.PHPVersion, modeLabel(site.Mode)))
 	return nil
 }
@@ -2000,6 +2010,9 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 		out.nginx = guardedBlock(out.nginx, l.home, site.Backend, folders)
 	} else {
 		out.nginx = guardedRender(out.nginx, l.home, folders)
+	}
+	if !proxy && site.Status != store.SiteSuspended {
+		out.nginx = render.Closed(out.nginx, site.CMSInstall.Closed(), s.cmsVisitors(ctx, site))
 	}
 	out.site = rs
 	return out, nil

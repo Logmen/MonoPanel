@@ -22,3 +22,9 @@ UPDATE sites SET status='suspended' WHERE suspended=1 AND status='error';
 -- from the site's root (a JSON list): the guest's files are there still, and
 -- PHP in them stays denied (store/shares.go).
 ALTER TABLE user_shares ADD COLUMN former TEXT NOT NULL DEFAULT '[]';
+-- An install of a CMS puts the CMS's files into the docroot before its
+-- installer has run, and whoever opens the site in between can finish the
+-- installer as the CMS's administrator. cms_install names such an install
+-- until it has finished, or has gone without a trace (a JSON object, '' for
+-- none), and the site is closed to visitors meanwhile (store/sites.go).
+ALTER TABLE sites ADD COLUMN cms_install TEXT NOT NULL DEFAULT '';

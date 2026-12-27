@@ -675,8 +675,8 @@ func TestRefusedCMSInstallKeepsThePreset(t *testing.T) {
 	if job.Status != store.JobFailed || !strings.Contains(job.Error, "not empty") || !strings.Contains(job.Log, "the site keeps its preset: WordPress") {
 		t.Fatalf("install: %s %s\n%s", job.Status, job.Error, job.Log)
 	}
-	// The preset's apply is a step of the install: its progress stays in
-	// 2-10 %, never back from 100 %, and it does not call the site live.
+	// The docroot comes first: the refused install does not apply the site,
+	// and it does not call it live.
 	last := 0
 	for done := false; !done; {
 		select {
@@ -684,7 +684,7 @@ func TestRefusedCMSInstallKeepsThePreset(t *testing.T) {
 			if e.JobID != res.JobID || e.Type != "progress" {
 				continue
 			}
-			if e.Progress < last || e.Progress > 10 || strings.Contains(e.Message, "is live") {
+			if e.Progress < last || e.Progress > 2 || strings.Contains(e.Message, "is live") {
 				t.Fatalf("progress of the install: %d %q after %d", e.Progress, e.Message, last)
 			}
 			last = e.Progress
@@ -692,7 +692,7 @@ func TestRefusedCMSInstallKeepsThePreset(t *testing.T) {
 			done = true
 		}
 	}
-	if last != 10 {
+	if last != 2 {
 		t.Fatalf("the install's progress ends at %d", last)
 	}
 	if got, _ := f.db.GetSite(f.ctx, site.ID); got.Preset != "wordpress" {

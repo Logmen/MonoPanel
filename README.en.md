@@ -139,7 +139,8 @@ Under each heading are that area's `mp` commands.
 
 - Installs WordPress, Joomla, OpenCart and 1C-Bitrix into an existing site: the distribution comes from the vendor's site, is unpacked into the docroot and handed to the client, gets its own database, and the site gets the matching preset.
 - The installer is the CMS's own: wp-cli, the Joomla and OpenCart CLI installers, the Bitrix web wizard, which the panel walks through itself. For Bitrix — the trial Start, Standard, Small business or Business edition, the marketplace's clean install or the demo site.
-- A download of the distribution that breaks off is picked up where it stopped when the server serves byte ranges (HTTP Range); what was unpacked before a failure is handed to the client.
+- A download of the distribution that breaks off is picked up where it stopped when the server serves byte ranges (HTTP Range).
+- Until the CMS is installed the site is closed to visitors (403): its installer is not left to whoever opens the site first. An install that fails removes its files, its database and its preset, and can be started again.
 - The administrator credentials are shown once. In the web UI — the CMS tab on the site page.
 
 ### Databases

@@ -214,18 +214,20 @@ func (s *Server) refreshWebmailGuards(ctx context.Context) {
 	}
 }
 
-// guardedFor is guardedRender for a block that serves the root of l's site.
+// guardedFor is guardedRender for a block that serves the root of l's site,
+// closed to visitors while the site is (render.Closed).
 func (s *Server) guardedFor(ctx context.Context, block string, l *siteLayout) (string, error) {
 	folders, err := s.siteSharedFolders(ctx, l)
 	if err != nil {
 		return "", err
 	}
-	return guardedRender(block, l.home, folders), nil
+	return render.Closed(guardedRender(block, l.home, folders), l.site.CMSInstall.Closed(), nil), nil
 }
 
 // webmailShares has the webmail's server block on its port follow the shared
 // folders of the site it lives in, whose root it serves: PHP in them runs on
-// that port no more than on the site's own.
+// that port no more than on the site's own. So it does the site while a CMS
+// is being installed there.
 func (s *Server) webmailShares(ctx context.Context, logf func(string, ...any), l *siteLayout) {
 	if s.loadMailConfig(ctx).Webmail != l.site.Domain {
 		return

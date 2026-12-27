@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 )
 
@@ -561,5 +562,62 @@ func TestAddressOnlyWithTheDefaultTLSRead(t *testing.T) {
 	}
 	if got, _ := db.GetSite(ctx, s.ID); got.IP != "192.0.2.1" || got.IPv6 != "" || !got.DefaultTLS || got.ClientMaxBody != "128m" {
 		t.Fatalf("site: %+v", got)
+	}
+}
+
+// The unfinished install of a CMS is kept as it was given, a copy of the
+// site has its own, and one that cannot be read keeps the site closed.
+func TestSiteCMSInstall(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	u := &User{Login: "alex"}
+	if err := db.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	in := CMSInstall{JobID: 7, CMS: "wordpress", Docroot: "data/www/a.example.com"}
+	site := &Site{UserID: u.ID, Domain: "a.example.com", PHPVersion: "8.4", Status: SitePending, CMSInstall: &in}
+	if err := db.CreateSite(ctx, site); err != nil {
+		t.Fatal(err)
+	}
+	read := func() *Site {
+		t.Helper()
+		got, err := db.GetSite(ctx, site.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	got := read()
+	if got.CMSInstall == nil || *got.CMSInstall != in || !got.CMSInstall.Closed() {
+		t.Fatalf("as given: %+v", got.CMSInstall)
+	}
+	was := got.Clone()
+	got.CMSInstall.Database, got.CMSInstall.Installed = "alex_wordpress", true
+	if *was.CMSInstall != in {
+		t.Fatalf("a change of the site changes its copy: %+v", was.CMSInstall)
+	}
+	if err := db.UpdateSiteChanges(ctx, was, got); err != nil {
+		t.Fatal(err)
+	}
+	if got = read(); got.CMSInstall == nil || got.CMSInstall.Database != "alex_wordpress" || got.CMSInstall.Closed() {
+		t.Fatalf("as changed: %+v", got.CMSInstall)
+	}
+	was = got.Clone()
+	got.CMSInstall = nil
+	if err := db.UpdateSiteChanges(ctx, was, got); err != nil {
+		t.Fatal(err)
+	}
+	if got = read(); got.CMSInstall != nil || got.CMSInstall.Closed() {
+		t.Fatalf("once it is over: %+v", got.CMSInstall)
+	}
+	if _, err := db.SQL().ExecContext(ctx, `UPDATE sites SET cms_install='{' WHERE id=?`, site.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got = read(); !got.CMSInstall.Closed() {
+		t.Fatal("an install that cannot be read opens the site")
 	}
 }

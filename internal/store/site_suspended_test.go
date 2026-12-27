@@ -13,6 +13,7 @@ import (
 var before0035 = []string{
 	`ALTER TABLE sites DROP COLUMN suspended`,
 	`ALTER TABLE user_shares DROP COLUMN former`,
+	`ALTER TABLE sites DROP COLUMN cms_install`,
 }
 
 // suspendedMark is the column as stored: scanSite does not tell a mark the
@@ -85,6 +86,9 @@ func TestMigrationSiteSuspended(t *testing.T) {
 		}
 		if mark := suspendedMark(t, db, int64(i+1)); got.Status != c.want || mark != c.mark || got.LastError != "boom" {
 			t.Errorf("%s (%s): %s, mark %d, %q; want %s, mark %d, its error kept", c.domain, c.status, got.Status, mark, got.LastError, c.want, c.mark)
+		}
+		if got.CMSInstall != nil {
+			t.Errorf("%s: an unfinished install of a CMS out of nowhere: %+v", c.domain, got.CMSInstall)
 		}
 	}
 	// An older panel, back after an update that was taken back, still adds

@@ -68,6 +68,9 @@ type Site struct {
 	// CMSDatabase is the database that install made: a forced reinstall
 	// empties only this one.
 	CMSDatabase string `json:"cms_database,omitempty"`
+	// CMSInstall is the install of a CMS that has not finished, nil for
+	// none. The site is closed to visitors meanwhile (CMSInstall.Closed).
+	CMSInstall *CMSInstall `json:"cms_install,omitempty" doc:"The install of a CMS that has not finished (read-only): the site answers its visitors with 403 until it has, or until the files it left are gone"`
 	// SessionStore is where PHP keeps the site's sessions: "" — files in the
 	// account's tmp, SessionStoreValkey — the account's sessions instance.
 	SessionStore string `json:"session_store"`
@@ -113,6 +116,35 @@ type Site struct {
 	LogsBytes *int64 `json:"logs_bytes,omitempty" doc:"What the site's logs take in the panel's log directory, rotated ones included (read-only; GET /sites/{domain} only)"`
 }
 
+// CMSInstall is an install of a CMS whose files may be in a site's docroot
+// without its installer having finished: one under way, one a restart of the
+// panel broke off, or one that failed and whose files did not go.
+type CMSInstall struct {
+	// JobID is the site.cms job, 0 for an install that came with a migration.
+	JobID int64  `json:"job_id,omitempty"`
+	CMS   string `json:"cms"`
+	// Docroot is where the files are, from the account's home.
+	Docroot string `json:"docroot"`
+	// Database is the database the install made; one the site had before is
+	// not named.
+	Database string `json:"database,omitempty"`
+	// Installed says that the CMS is there and recorded on the site, which
+	// has only to be opened yet.
+	Installed bool `json:"installed,omitempty" doc:"The CMS is installed, and the site is being opened to visitors"`
+}
+
+// Closed tells whether the site is closed to visitors for the install.
+func (c *CMSInstall) Closed() bool { return c != nil && !c.Installed }
+
+// column is the install as the column cms_install holds it.
+func (c *CMSInstall) column() string {
+	if c == nil {
+		return ""
+	}
+	b, _ := json.Marshal(c)
+	return string(b)
+}
+
 // SiteDatabase is a database linked with a site, as the site shows it.
 type SiteDatabase struct {
 	Name      string `json:"name"`
@@ -121,16 +153,16 @@ type SiteDatabase struct {
 	Missing bool `json:"missing,omitempty"`
 }
 
-const siteCols = `s.id, s.user_id, s.domain, s.aliases, s.mode, s.php_version, s.docroot, s.ip, s.http2, s.http3, s.ssl, s.redirect_https, s.redirect_www, s.static_by_nginx, s.fpm_pm, s.fpm_max_children, s.php_ini, s.allow_exec, s.client_max_body, s.certificate_id, s.status, s.last_error, s.created_at, s.updated_at, u.login, s.backend, s.allow_from, s.preset, s.cms, s.cms_version, s.cms_at, s.cms_database, s.session_store, s.ipv6, s.security_headers, s.rate_limit, s.cert_pinned, s.default_tls, COALESCE(u.home,''), s.files_bytes, s.files_measured_at, s.suspended`
+const siteCols = `s.id, s.user_id, s.domain, s.aliases, s.mode, s.php_version, s.docroot, s.ip, s.http2, s.http3, s.ssl, s.redirect_https, s.redirect_www, s.static_by_nginx, s.fpm_pm, s.fpm_max_children, s.php_ini, s.allow_exec, s.client_max_body, s.certificate_id, s.status, s.last_error, s.created_at, s.updated_at, u.login, s.backend, s.allow_from, s.preset, s.cms, s.cms_version, s.cms_at, s.cms_database, s.session_store, s.ipv6, s.security_headers, s.rate_limit, s.cert_pinned, s.default_tls, COALESCE(u.home,''), s.files_bytes, s.files_measured_at, s.suspended, s.cms_install`
 const siteFrom = ` FROM sites s JOIN users u ON u.id = s.user_id`
 
 func scanSite(sc scanner) (*Site, error) {
 	var s Site
-	var aliases, ini, allow, created, updated string
+	var aliases, ini, allow, created, updated, install string
 	var http2, http3, redir, static, exec, headers, pinned, defTLS, suspended int
 	var cert, files sql.NullInt64
 	var measured sql.NullString
-	if err := sc.Scan(&s.ID, &s.UserID, &s.Domain, &aliases, &s.Mode, &s.PHPVersion, &s.Docroot, &s.IP, &http2, &http3, &s.SSL, &redir, &s.RedirectWWW, &static, &s.FPMPM, &s.FPMMaxChildren, &ini, &exec, &s.ClientMaxBody, &cert, &s.Status, &s.LastError, &created, &updated, &s.Login, &s.Backend, &allow, &s.Preset, &s.CMS, &s.CMSVersion, &s.CMSAt, &s.CMSDatabase, &s.SessionStore, &s.IPv6, &headers, &s.RateLimit, &pinned, &defTLS, &s.Home, &files, &measured, &suspended); err != nil {
+	if err := sc.Scan(&s.ID, &s.UserID, &s.Domain, &aliases, &s.Mode, &s.PHPVersion, &s.Docroot, &s.IP, &http2, &http3, &s.SSL, &redir, &s.RedirectWWW, &static, &s.FPMPM, &s.FPMMaxChildren, &ini, &exec, &s.ClientMaxBody, &cert, &s.Status, &s.LastError, &created, &updated, &s.Login, &s.Backend, &allow, &s.Preset, &s.CMS, &s.CMSVersion, &s.CMSAt, &s.CMSDatabase, &s.SessionStore, &s.IPv6, &headers, &s.RateLimit, &pinned, &defTLS, &s.Home, &files, &measured, &suspended, &install); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -150,6 +182,12 @@ func scanSite(sc scanner) (*Site, error) {
 	}
 	s.HTTP2, s.HTTP3, s.RedirectHTTPS, s.StaticByNginx, s.AllowExec, s.SecurityHeaders, s.CertPinned, s.DefaultTLS = http2 != 0, http3 != 0, redir != 0, static != 0, exec != 0, headers != 0, pinned != 0, defTLS != 0
 	s.Suspended = suspended != 0
+	if install != "" {
+		// One that cannot be read is an install all the same: the site stays
+		// closed.
+		s.CMSInstall = &CMSInstall{}
+		_ = json.Unmarshal([]byte(install), s.CMSInstall)
+	}
 	if cert.Valid {
 		v := cert.Int64
 		s.CertificateID = &v
@@ -200,9 +238,9 @@ func (d *DB) CreateSite(ctx context.Context, s *Site) error {
 	ini, _ := json.Marshal(s.PHPIni)
 	allow, _ := json.Marshal(s.AllowFrom)
 	ts := now()
-	err := d.sql.QueryRowContext(ctx, `INSERT INTO sites(user_id, domain, aliases, mode, php_version, docroot, ip, http2, http3, ssl, redirect_https, redirect_www, static_by_nginx, fpm_pm, fpm_max_children, php_ini, allow_exec, client_max_body, certificate_id, backend, allow_from, preset, cms, cms_version, cms_at, cms_database, session_store, ipv6, security_headers, rate_limit, cert_pinned, suspended, status, last_error, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
-		s.UserID, s.Domain, string(aliases), s.Mode, s.PHPVersion, s.Docroot, s.IP, boolInt(s.HTTP2), boolInt(s.HTTP3), s.SSL, boolInt(s.RedirectHTTPS), s.RedirectWWW, boolInt(s.StaticByNginx), s.FPMPM, s.FPMMaxChildren, string(ini), boolInt(s.AllowExec), s.ClientMaxBody, nullInt64Ptr(s.CertificateID), s.Backend, string(allow), s.Preset, s.CMS, s.CMSVersion, s.CMSAt, s.CMSDatabase, s.SessionStore, s.IPv6, boolInt(s.SecurityHeaders), s.RateLimit, boolInt(s.CertPinned), boolInt(s.Suspended), s.Status, s.LastError, ts, ts).Scan(&s.ID)
+	err := d.sql.QueryRowContext(ctx, `INSERT INTO sites(user_id, domain, aliases, mode, php_version, docroot, ip, http2, http3, ssl, redirect_https, redirect_www, static_by_nginx, fpm_pm, fpm_max_children, php_ini, allow_exec, client_max_body, certificate_id, backend, allow_from, preset, cms, cms_version, cms_at, cms_database, cms_install, session_store, ipv6, security_headers, rate_limit, cert_pinned, suspended, status, last_error, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+		s.UserID, s.Domain, string(aliases), s.Mode, s.PHPVersion, s.Docroot, s.IP, boolInt(s.HTTP2), boolInt(s.HTTP3), s.SSL, boolInt(s.RedirectHTTPS), s.RedirectWWW, boolInt(s.StaticByNginx), s.FPMPM, s.FPMMaxChildren, string(ini), boolInt(s.AllowExec), s.ClientMaxBody, nullInt64Ptr(s.CertificateID), s.Backend, string(allow), s.Preset, s.CMS, s.CMSVersion, s.CMSAt, s.CMSDatabase, s.CMSInstall.column(), s.SessionStore, s.IPv6, boolInt(s.SecurityHeaders), s.RateLimit, boolInt(s.CertPinned), boolInt(s.Suspended), s.Status, s.LastError, ts, ts).Scan(&s.ID)
 	if err != nil {
 		if isUnique(err) {
 			return ErrExists
@@ -225,6 +263,10 @@ func (s *Site) Clone() *Site {
 	if s.CertificateID != nil {
 		id := *s.CertificateID
 		c.CertificateID = &id
+	}
+	if s.CMSInstall != nil {
+		in := *s.CMSInstall
+		c.CMSInstall = &in
 	}
 	if s.FilesBytes != nil {
 		n := *s.FilesBytes
@@ -284,7 +326,7 @@ func siteColumns(s *Site) []siteColumn {
 		{"fpm_max_children", s.FPMMaxChildren}, {"php_ini", string(ini)}, {"allow_exec", boolInt(s.AllowExec)},
 		{"client_max_body", s.ClientMaxBody}, {"certificate_id", nullInt64Ptr(s.CertificateID)}, {"cert_pinned", boolInt(s.CertPinned)}, {"default_tls", boolInt(s.DefaultTLS)}, {"backend", s.Backend},
 		{"allow_from", string(allow)}, {"preset", s.Preset}, {"cms", s.CMS}, {"cms_version", s.CMSVersion}, {"cms_at", s.CMSAt},
-		{"cms_database", s.CMSDatabase}, {"session_store", s.SessionStore}, {"ipv6", s.IPv6},
+		{"cms_database", s.CMSDatabase}, {"cms_install", s.CMSInstall.column()}, {"session_store", s.SessionStore}, {"ipv6", s.IPv6},
 		{"security_headers", boolInt(s.SecurityHeaders)}, {"rate_limit", s.RateLimit}, {"suspended", boolInt(s.suspended())}, {"status", s.Status}, {"last_error", s.LastError},
 	}
 }
