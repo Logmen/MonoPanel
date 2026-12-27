@@ -15,6 +15,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"monopanel/internal/acme"
 	"monopanel/internal/agent"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/auth"
@@ -106,6 +107,11 @@ type mailDNSOutput struct {
 
 type webmailInput struct {
 	Body apitypes.WebmailRequest
+}
+
+type webmailOutput struct {
+	Status int
+	Body   apitypes.WebmailJob
 }
 
 // ownerFor resolves who a new object belongs to: an administrator names the
@@ -202,8 +208,13 @@ func (s *Server) registerMail() {
 			}
 		}
 		if b.WebmailPort != nil {
-			if port := *b.WebmailPort; port != 0 && (port < 1024 || port == s.panelPort() || port == 80 || port == 443) {
-				return nil, huma.Error422UnprocessableEntity("choose a free port above 1024 for the webmail, e.g. 2096")
+			// The port it has already is not asked about again: the settings
+			// can be saved as a whole while the doctor names a port two
+			// services share.
+			if cur := s.loadMailConfig(ctx); *b.WebmailPort != 0 && *b.WebmailPort != cur.WebmailPort {
+				if err := s.webmailPortError(ctx, cur, *b.WebmailPort); err != nil {
+					return nil, huma.Error422UnprocessableEntity(err.Error())
+				}
 			}
 		}
 		rbl := []string{}
@@ -215,6 +226,13 @@ func (s *Server) registerMail() {
 					}
 					rbl = append(rbl, r)
 				}
+			}
+		}
+		cookies, recooked := []string{}, false
+		if b.WebmailCookies != nil {
+			var err error
+			if cookies, err = webmailCookieNames(*b.WebmailCookies); err != nil {
+				return nil, huma.Error422UnprocessableEntity(err.Error())
 			}
 		}
 		renamed, since := false, time.Now()
@@ -263,6 +281,10 @@ func (s *Server) registerMail() {
 			if b.RBL != nil {
 				cur.RBL = rbl
 			}
+			if b.WebmailCookies != nil {
+				recooked = !slices.Equal(cur.WebmailCookies, cookies)
+				cur.WebmailCookies = cookies
+			}
 		})
 		if err != nil {
 			return nil, err
@@ -295,6 +317,13 @@ func (s *Server) registerMail() {
 			if c.ListenPending {
 				if err := s.mailListenMoved(ctx, c, s.mailLogf); err != nil {
 					return nil, huma.Error502BadGateway(err.Error())
+				}
+			}
+			// The block on the webmail's port has them already; its site's
+			// follows.
+			if recooked && c.Webmail != "" {
+				if err := s.applyWebmailSite(ctx, c.Webmail, p.Login); err != nil {
+					return nil, huma.Error502BadGateway("the cookies the webmail gets are saved, but its site was not queued to follow them: " + err.Error() + "; mp site apply " + c.Webmail + " does it")
 				}
 			}
 			if renamed && c.Webmail != "" {
@@ -864,25 +893,51 @@ func (s *Server) registerMail() {
 	})
 
 	huma.Register(s.api, huma.Operation{
-		OperationID: "mail-webmail", Method: http.MethodPost, Path: "/mail/webmail", Summary: "Install Roundcube as a panel site (async)", Tags: []string{"mail"}, Security: secured, Metadata: adminOnly, DefaultStatus: http.StatusAccepted,
-	}, func(ctx context.Context, in *webmailInput) (*jobRefOutput, error) {
+		OperationID: "mail-webmail", Method: http.MethodPost, Path: "/mail/webmail", Summary: "Install, update or move the webmail, Roundcube in a panel site (async)", Tags: []string{"mail"}, Security: secured, Metadata: adminOnly, DefaultStatus: http.StatusAccepted,
+		Description: "Without user a new webmail goes into an account the panel makes for it alone: whatever else an account runs can read the configuration of a webmail in it. The domain of the webmail that is there reinstalls and updates it in place; own_account moves it into an account of its own. The answer says what shares the account, if anything does.",
+	}, func(ctx context.Context, in *webmailInput) (*webmailOutput, error) {
 		p := principalFrom(ctx)
-		if c := s.loadMailConfig(ctx); !c.Installed {
+		c := s.loadMailConfig(ctx)
+		if !c.Installed {
 			return nil, huma.Error422UnprocessableEntity("install the mail server first")
 		}
-		owner, err := s.ownerFor(ctx, in.Body.User)
+		if in.Body.User != "" {
+			if _, err := s.ownerFor(ctx, in.Body.User); err != nil {
+				return nil, err
+			}
+		}
+		payload := webmailPayload{Domain: acme.NormalizeName(in.Body.Domain), User: in.Body.User, Own: in.Body.OwnAccount, PHPVersion: in.Body.PHPVersion, Port: in.Body.Port}
+		plan, err := s.planWebmail(ctx, c, payload)
+		if err != nil {
+			return nil, huma.Error422UnprocessableEntity(err.Error())
+		}
+		if plan.site == nil {
+			// The site the job makes is a site like any other, under a name
+			// nobody else has. Whether the account named can have it, the job
+			// says when it runs: one on its way out cannot.
+			if _, err := s.validateNames(ctx, payload.Domain, nil, 0, 0); err != nil {
+				return nil, huma.Error422UnprocessableEntity(err.Error())
+			}
+		}
+		if payload.Port != 0 && payload.Port != c.WebmailPort {
+			if err := s.webmailPortError(ctx, c, payload.Port); err != nil {
+				return nil, huma.Error422UnprocessableEntity(err.Error())
+			}
+		}
+		out := &webmailOutput{Status: http.StatusAccepted, Body: apitypes.WebmailJob{Own: plan.own}}
+		if plan.owner != nil {
+			out.Body.User = plan.owner.Login
+			if out.Body.Shared, err = s.webmailNeighbours(ctx, plan.owner, payload.Domain); err != nil {
+				return nil, err
+			}
+		}
+		job, err := s.jobs.Enqueue(ctx, "mail.webmail", payload, jobs.WithLockKey("mail"), jobs.WithRequestedBy(p.Login))
 		if err != nil {
 			return nil, err
 		}
-		if in.Body.Port != 0 && (in.Body.Port < 1024 || in.Body.Port == s.panelPort() || in.Body.Port == 80 || in.Body.Port == 443) {
-			return nil, huma.Error422UnprocessableEntity("choose a free port above 1024 for the webmail, e.g. 2096")
-		}
-		job, err := s.jobs.Enqueue(ctx, "mail.webmail", webmailPayload{Domain: strings.ToLower(in.Body.Domain), User: owner.Login, PHPVersion: in.Body.PHPVersion, Port: in.Body.Port}, jobs.WithLockKey("mail"), jobs.WithRequestedBy(p.Login))
-		if err != nil {
-			return nil, err
-		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.webmail", Target: in.Body.Domain, IP: requestInfo(ctx).IP})
-		return &jobRefOutput{Status: http.StatusAccepted, Body: apitypes.JobRef{JobID: job.ID}}, nil
+		out.Body.JobID = job.ID
+		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.webmail", Target: payload.Domain, IP: requestInfo(ctx).IP})
+		return out, nil
 	})
 }
 
@@ -1103,9 +1158,10 @@ const badMailboxName = "name must be one line, without control characters"
 
 // mailStatusFor is GET /mail as the caller may see it. An ordinary account
 // learns nothing about the other tenants of the server: the counts are of its
-// own domains, mailboxes and aliases, and of the warnings only the one about
-// its own mail stays — certificates, ports and the encryption key are the
-// administrator's to fix, and say how the whole server is set up.
+// own domains, mailboxes and aliases, whose the webmail is stays unsaid, and
+// of the warnings only the one about its own mail stays — certificates, ports
+// and the encryption key are the administrator's to fix, and say how the
+// whole server is set up.
 func (s *Server) mailStatusFor(ctx context.Context) apitypes.MailStatus {
 	st := s.mailStatus(ctx)
 	p := principalFrom(ctx)
@@ -1113,6 +1169,7 @@ func (s *Server) mailStatusFor(ctx context.Context) apitypes.MailStatus {
 		return st
 	}
 	st.Domains, st.Mailboxes, st.Aliases, st.Warnings = 0, 0, 0, nil
+	st.WebmailUser, st.WebmailOwn, st.WebmailShared = "", false, nil
 	if p.UserID == 0 {
 		return st // no account, nothing of its own
 	}

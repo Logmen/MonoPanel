@@ -1,0 +1,195 @@
+package render
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+)
+
+var testCookies = CookieFilter{Var: "monopanel_webmail_cookie", Names: []string{"roundcube_sessid", "roundcube_sessauth"}}
+
+// nginxValue is what nginx puts into a map variable of conf for a Cookie
+// header: the value of the first regex that matches, or the default, with the
+// named captures and the variables of other maps filled in. Of two maps of
+// one variable the last counts, as in nginx.
+func nginxValue(t *testing.T, conf, name, cookie string) string {
+	t.Helper()
+	if name == "http_cookie" {
+		return cookie
+	}
+	start := strings.LastIndex(conf, "map $http_cookie $"+name+" {\n")
+	if start < 0 {
+		t.Fatalf("no map of $%s in:\n%s", name, conf)
+	}
+	body, _, ok := strings.Cut(conf[start:], "\n}\n")
+	if !ok {
+		t.Fatalf("the map of $%s does not end:\n%s", name, conf)
+	}
+	entry := regexp.MustCompile(`^    (default|"~(?:[^"]*)") (?:"([^"]*)"|(\$\w+));$`)
+	value, found, captures := "", false, map[string]string{}
+	for _, line := range strings.Split(body, "\n")[1:] {
+		m := entry.FindStringSubmatch(line)
+		if m == nil {
+			t.Fatalf("not an entry of a map: %q", line)
+		}
+		if m[1] == "default" {
+			if !found {
+				value = m[2] + m[3]
+			}
+			continue
+		}
+		if found {
+			continue
+		}
+		re := regexp.MustCompile(strings.TrimSuffix(strings.TrimPrefix(m[1], `"~`), `"`))
+		hit := re.FindStringSubmatch(cookie)
+		if hit == nil {
+			continue
+		}
+		value, found = m[2]+m[3], true
+		for i, n := range re.SubexpNames() {
+			if n != "" {
+				captures[n] = hit[i]
+			}
+		}
+	}
+	return regexp.MustCompile(`\$\w+`).ReplaceAllStringFunc(value, func(v string) string {
+		if c, ok := captures[v[1:]]; ok {
+			return c
+		}
+		return nginxValue(t, conf, v[1:], cookie)
+	})
+}
+
+// Of all the cookies a browser sends to the webmail's host name its PHP gets
+// the ones the filter names: not the panel's, phpMyAdmin's or those of a site
+// of the same name, whatever they are called.
+func TestWebmailPHPGetsItsOwnCookiesAlone(t *testing.T) {
+	conf, err := New("").Render("mail/webmail.conf.tmpl", exampleWebmail())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every location that runs PHP hands on the filtered header; nginx then
+	// leaves the client's own out.
+	passes := strings.Count(conf, "fastcgi_pass ")
+	want := "        fastcgi_pass unix:/run/monopanel/php/example.com.sock;\n        fastcgi_param HTTP_COOKIE $monopanel_webmail_cookie if_not_empty;\n"
+	if passes == 0 || strings.Count(conf, want) != passes {
+		t.Fatalf("%d fastcgi_pass, but %d times %q:\n%s", passes, strings.Count(conf, want), want, conf)
+	}
+	for in, out := range map[string]string{
+		"": "",
+		"roundcube_sessid=abc; roundcube_sessauth=-def": "roundcube_sessid=abc; roundcube_sessauth=-def; ",
+		"roundcube_sessauth=-def;roundcube_sessid=abc":  "roundcube_sessid=abc; roundcube_sessauth=-def; ",
+		"roundcube_sessid=abc":                          "roundcube_sessid=abc; ",
+		"roundcube_sessid=":                             "roundcube_sessid=; ",
+		// The other services of the host name, and what they may be called.
+		"mp_session=SECRET":                               "",
+		"__Host-mp_session=SECRET":                        "",
+		"MonoPanelSignon=SECRET":                          "",
+		"phpMyAdmin_https=SECRET; pmaAuth-1_https=SECRET": "",
+		"wordpress_logged_in_1=SECRET":                    "",
+		"mp_session=SECRET; roundcube_sessid=abc; MonoPanelSignon=SECRET; roundcube_sessauth=-def; phpMyAdmin=SECRET": "roundcube_sessid=abc; roundcube_sessauth=-def; ",
+		// A name inside of another, or in a value, is not the cookie.
+		"xroundcube_sessid=SECRET; roundcube_sessidx=SECRET; a=roundcube_sessid=SECRET": "",
+		// Sent twice, both go on: Roundcube tells its visitor about them.
+		"roundcube_sessid=1; mp_session=SECRET; roundcube_sessid=2; x=SECRET": "roundcube_sessid=1; roundcube_sessid=2; ",
+	} {
+		if got := nginxValue(t, conf, "monopanel_webmail_cookie", in); got != out {
+			t.Errorf("Cookie %q: PHP gets %q, want %q", in, got, out)
+		}
+	}
+}
+
+// A plugin's cookie passes once the filter names it, and a name nginx's
+// configuration could not hold makes no map.
+func TestCookieFilterNames(t *testing.T) {
+	f := CookieFilter{Var: "v", Names: []string{"roundcube_sessid", "bad;name", "_pt"}}
+	maps := f.Maps()
+	if got := nginxValue(t, maps, "v", "_pt=1; mp_session=SECRET; roundcube_sessid=2"); got != "roundcube_sessid=2; _pt=1; " {
+		t.Errorf("PHP gets %q", got)
+	}
+	if strings.Contains(maps, "bad") {
+		t.Errorf("a name that is none:\n%s", maps)
+	}
+	for name, ok := range map[string]bool{"_pt": true, "roundcube-sessid2": true, "": false, "a b": false, "a;b": false, `a"b`: false, "a=b": false, "a.b": false, "$a": false, "a\n": false, strings.Repeat("a", 65): false} {
+		if CookieNameOK(name) != ok {
+			t.Errorf("CookieNameOK(%q) = %v", name, !ok)
+		}
+	}
+}
+
+// webmailBlock0917 is the webmail's block as 0.9.17 wrote it, cut down to
+// what the filter changes.
+const webmailBlock0917 = `# Generated by MonoPanel — webmail on its own port.
+map $http_cookie $monopanel_webmail_cookie {
+    default $http_cookie;
+    "~(?:^|;\s*)mp_session=.*;\s*mp_session=" "";
+    "~^(?<monopanel_wm_ck_a>.*?)(?:^|;\s*)mp_session=[^;]*(?<monopanel_wm_ck_b>.*)$" "$monopanel_wm_ck_a$monopanel_wm_ck_b";
+}
+
+server {
+    location ~ ^/[^/]+\.php(?:/|$) {
+        if (!-f $document_root$fastcgi_script_name) { return 404; }
+        fastcgi_pass unix:/run/monopanel/php/example.com.sock;
+        include monopanel/snippets/fastcgi.conf;
+        fastcgi_param HTTP_COOKIE $monopanel_webmail_cookie if_not_empty;
+    }
+}
+`
+
+// Apply brings the filter into a block that has none or an older one, leaves
+// one that has it as it is, and touches nothing else.
+func TestCookieFilterApply(t *testing.T) {
+	conf, err := New("").Render("mail/webmail.conf.tmpl", exampleWebmail())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := testCookies.Apply(conf, ""); got != conf {
+		t.Errorf("the block of this version changes:\n%s", got)
+	}
+	const pass = "        fastcgi_pass unix:/run/monopanel/php/example.com.sock;\n"
+	const param = "        fastcgi_param HTTP_COOKIE $monopanel_webmail_cookie if_not_empty;\n"
+	older := testCookies.Apply(webmailBlock0917, "")
+	if want := "# Generated by MonoPanel — webmail on its own port.\n" + testCookies.Maps() + `
+server {
+    location ~ ^/[^/]+\.php(?:/|$) {
+        if (!-f $document_root$fastcgi_script_name) { return 404; }
+` + pass + param + `        include monopanel/snippets/fastcgi.conf;
+    }
+}
+`; older != want {
+		t.Errorf("the block of an older version:\n%s\nwant:\n%s", older, want)
+	}
+	// Older still: no word of cookies in it. Every location that passes a
+	// request to PHP gets the header, one written on a single line too.
+	none := "# the site's\nserver {\n    location ~ \\.php$ {\n" + pass + "    }\n    location /a { include monopanel/snippets/fastcgi.conf; fastcgi_pass \"unix:/run/a.sock\"; }\n    # fastcgi_pass unix:/run/b.sock;\n}\n"
+	got := testCookies.Apply(none, "")
+	if want := "# the site's\n" + testCookies.Maps() + "server {\n    location ~ \\.php$ {\n" + pass + param + "    }\n    location /a { include monopanel/snippets/fastcgi.conf; fastcgi_pass \"unix:/run/a.sock\";\n    fastcgi_param HTTP_COOKIE $monopanel_webmail_cookie if_not_empty; }\n    # fastcgi_pass unix:/run/b.sock;\n}\n"; got != want {
+		t.Errorf("a block without a filter:\n%s\nwant:\n%s", got, want)
+	}
+	// An account's Apache gets it in a header, next to the account's secret.
+	apache := "server {\n    location / {\n        proxy_set_header Host $host;\n        include monopanel/apache/alex.conf;\n        proxy_pass http://127.100.3.233:81;\n    }\n    location /app/ {\n        proxy_pass http://127.0.0.1:3000;\n    }\n}\n"
+	got = testCookies.Apply(apache, "monopanel/apache/alex.conf")
+	if want := testCookies.Maps() + strings.Replace(apache, "alex.conf;\n", "alex.conf;\n        proxy_set_header Cookie $monopanel_webmail_cookie;\n", 1); got != want {
+		t.Errorf("a block in Apache mode:\n%s\nwant:\n%s", got, want)
+	}
+	for name, block := range map[string]string{"older": webmailBlock0917, "none": none, "apache": apache} {
+		once := testCookies.Apply(block, "monopanel/apache/alex.conf")
+		if twice := testCookies.Apply(once, "monopanel/apache/alex.conf"); twice != once {
+			t.Errorf("%s: a second time changes the block:\n%s\nfrom:\n%s", name, twice, once)
+		}
+		if v := nginxValue(t, once, "monopanel_webmail_cookie", "mp_session=SECRET; roundcube_sessid=1"); v != "roundcube_sessid=1; " {
+			t.Errorf("%s: PHP gets %q", name, v)
+		}
+	}
+	// Another list of names replaces the one before.
+	more := CookieFilter{Var: testCookies.Var, Names: append([]string{"_pt"}, testCookies.Names...)}
+	if got := testCookies.Apply(more.Apply(older, ""), ""); got != older {
+		t.Errorf("the former names stay:\n%s", got)
+	}
+	// The stub of a suspended site passes nothing to PHP.
+	stub := "server {\n    location / { return 503; }\n}\n"
+	if got := testCookies.Apply(stub, ""); got != stub {
+		t.Errorf("a block that runs no PHP:\n%s", got)
+	}
+}

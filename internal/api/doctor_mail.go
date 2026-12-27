@@ -26,11 +26,11 @@ func mailUnits(c mailConfig) []string {
 	return units
 }
 
-// mailDoctorChecks are the doctor's "mail", "mail aliases", "mail to root"
-// and "webmail" lines while the mail server is installed. Before them the doctor said
-// nothing of the mail server but its policy: a postfix that no longer
-// listened on 587, a self-signed certificate or a webmail whose port did not
-// answer showed in mp mail status alone.
+// mailDoctorChecks are the doctor's "mail", "mail aliases", "mail to root",
+// "mail sockets" and "webmail" lines while the mail server is installed.
+// Before them the doctor said nothing of the mail server but its policy: a
+// postfix that no longer listened on 587, a self-signed certificate or a
+// webmail whose port did not answer showed in mp mail status alone.
 func (s *Server) mailDoctorChecks(ctx context.Context) []apitypes.Check {
 	c := s.loadMailConfig(ctx)
 	if !c.Installed {
@@ -48,8 +48,14 @@ func (s *Server) mailDoctorChecks(ctx context.Context) []apitypes.Check {
 	if r := s.mailRootCheck(ctx, c); r != nil {
 		out = append(out, *r)
 	}
+	if o := s.mailSocketsCheck(c); o != nil {
+		out = append(out, *o)
+	}
 	if c.Webmail != "" {
 		out = append(out, s.webmailCheck(ctx, c, probes))
+		if a := s.webmailAccountCheck(ctx, c); a != nil {
+			out = append(out, *a)
+		}
 	}
 	return out
 }
@@ -142,14 +148,52 @@ func (s *Server) webmailCheck(ctx context.Context, c mailConfig, probes map[int]
 			return check(name, "fail", fmt.Sprintf("%s does not answer (site %s); mp mail apply writes its server block again", where, site.Domain))
 		}
 	}
-	if c.WebmailVersion != roundcubeVersion {
-		owner := "<owner>"
-		if u, err := s.db.GetUserByID(ctx, site.UserID); err == nil {
-			owner = u.Login
+	if c.WebmailPort > 0 {
+		if err := s.webmailPortError(ctx, c, c.WebmailPort); err != nil {
+			return check(name, "warn", fmt.Sprintf("%s: %v (mp mail settings --webmail-port)", where, err))
 		}
-		return check(name, "warn", fmt.Sprintf("Roundcube %s at %s, this panel ships %s; mp mail webmail %s --user %s updates it", c.WebmailVersion, where, roundcubeVersion, site.Domain, owner))
+	}
+	if c.WebmailVersion != roundcubeVersion {
+		return check(name, "warn", fmt.Sprintf("Roundcube %s at %s, this panel ships %s; mp mail webmail %s updates it", c.WebmailVersion, where, roundcubeVersion, site.Domain))
 	}
 	return check(name, "ok", fmt.Sprintf("Roundcube %s at %s", roundcubeVersion, where))
+}
+
+// webmailAccountCheck is the doctor's "webmail account" line, nil while the
+// webmail has its account to itself: what else runs there reads the
+// webmail's configuration. A move out of there that stopped half way comes
+// first: the webmail does not open until it is over.
+func (s *Server) webmailAccountCheck(ctx context.Context, c mailConfig) *apitypes.Check {
+	const name = "webmail account"
+	site, err := s.db.GetSiteByDomain(ctx, c.Webmail)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil // the webmail's own line says so
+	}
+	failed := func(err error) *apitypes.Check {
+		out := check(name, "fail", err.Error())
+		return &out
+	}
+	if err != nil {
+		return failed(err)
+	}
+	if plan, err := s.unfinishedWebmailMove(ctx, c); err != nil {
+		return failed(err)
+	} else if plan != nil && plan.moves() {
+		return failed(fmt.Errorf("the webmail %s is half way out of the account %s into %s, one of its own, and does not work until it is there: unless a job is at it now, mp mail webmail %s --own-account goes on from where it stopped", site.Domain, plan.from.Login, plan.owner.Login, site.Domain))
+	}
+	owner, err := s.db.GetUserByID(ctx, site.UserID)
+	if err != nil {
+		return failed(err)
+	}
+	n, err := s.webmailNeighbours(ctx, owner, site.Domain)
+	if err != nil {
+		return failed(err)
+	}
+	if n == nil {
+		return nil
+	}
+	out := check(name, "warn", s.webmailSharedText(ctx, site.Domain, owner, n))
+	return &out
 }
 
 // sendmailBin is where the pools of the sites point PHP's sendmail_path

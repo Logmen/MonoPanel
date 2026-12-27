@@ -1215,6 +1215,23 @@ type MailStatus struct {
 	Ports []MailPort `json:"ports,omitempty"`
 	// Warnings are things an administrator has to fix by hand.
 	Warnings []string `json:"warnings,omitempty"`
+	// WebmailCookies are the cookies the webmail's PHP gets besides
+	// Roundcube's own.
+	WebmailCookies []string `json:"webmail_cookies,omitempty"`
+	// WebmailUser is the account the webmail runs in, WebmailOwn whether the
+	// panel made it for the webmail, WebmailShared what else runs there and
+	// so reads the webmail's configuration. All three are the
+	// administrator's to know.
+	WebmailUser   string             `json:"webmail_user,omitempty" doc:"The account the webmail runs in (administrators only)"`
+	WebmailOwn    bool               `json:"webmail_own,omitempty" doc:"The panel made that account for the webmail alone (administrators only)"`
+	WebmailShared *WebmailNeighbours `json:"webmail_shared,omitempty" doc:"What else that account has: it can read the webmail's configuration; absent when the webmail has the account to itself (administrators only)"`
+}
+
+// WebmailNeighbours is what the webmail's account has besides the webmail.
+type WebmailNeighbours struct {
+	Sites []string `json:"sites,omitempty"`
+	Apps  []string `json:"apps,omitempty"`
+	Shell bool     `json:"shell,omitempty"`
 }
 
 // MailPort is one mail listener. Managed says whether the panel's settings
@@ -1244,6 +1261,9 @@ type MailSettingsRequest struct {
 	Listen string `json:"listen,omitempty" enum:"public,local" doc:"Where postfix and dovecot listen: public — every address; local — 127.0.0.1 and ::1 only, for a host whose domains are all send-only (refused while a domain receives mail here or a mailbox or alias exists)"`
 	// SharedName: such a hostname is refused otherwise.
 	SharedName bool `json:"shared_name,omitempty" doc:"Take hostname although an ordinary account has that very name, as a site, an alias or a mail domain"`
+	// WebmailCookies: a browser sends the webmail the cookies of everything
+	// on its host name; its PHP gets Roundcube's own and these.
+	WebmailCookies *[]string `json:"webmail_cookies,omitempty" maxItems:"16" doc:"Cookies the webmail's PHP gets besides Roundcube's own, for plugins added by hand; an empty list clears them"`
 }
 
 // MailInstallRequest installs the mail stack.
@@ -1351,11 +1371,22 @@ type MailDNSRecord struct {
 // WebmailRequest installs Roundcube as a site of the panel.
 type WebmailRequest struct {
 	Domain     string `json:"domain" doc:"Domain of the webmail site, e.g. webmail.example.com"`
-	User       string `json:"user,omitempty" doc:"Site owner (required for administrators; an ordinary account may name only itself)"`
+	User       string `json:"user,omitempty" doc:"Account a new webmail goes into; left out, the panel makes one for the webmail alone. A webmail that is there stays in its account"`
+	OwnAccount bool   `json:"own_account,omitempty" doc:"Move the webmail of that domain out of the account it runs in into one of its own, with its contacts and settings; not together with user"`
 	PHPVersion string `json:"php_version,omitempty"`
 	// Port публикует вебпочту ещё и на порту почтового хоста — тогда для неё
 	// не нужны ни своя запись в DNS, ни свой сертификат.
 	Port int `json:"port,omitempty" minimum:"0" maximum:"65535"`
+}
+
+// WebmailJob is the job that installs the webmail, and whose it will be.
+type WebmailJob struct {
+	JobID int64 `json:"job_id"`
+	// User is the account the webmail goes into; "" while the job is yet to
+	// make one for it. Own: the panel made it, or will, for the webmail.
+	User   string             `json:"user,omitempty" doc:"The account the webmail goes into; absent when the job makes one for it"`
+	Own    bool               `json:"own,omitempty" doc:"That account is the webmail's own: the panel makes it for the webmail alone"`
+	Shared *WebmailNeighbours `json:"shared,omitempty" doc:"What else that account has: it can read the webmail's configuration"`
 }
 
 // MigrationBundle is what one panel hands to another: the declarative state

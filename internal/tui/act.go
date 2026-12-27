@@ -298,7 +298,9 @@ func confirmFor(f *form) *confirmSpec {
 	case "mail webmail":
 		// Only a run over an installed webmail asks, as the web UI's
 		// "Reinstall / update" does; the first install is just a form.
-		if w := f.vals["webmail"]; w != "" {
+		if w := f.vals["webmail"]; w != "" && set("own-account") {
+			return about(fmt.Sprintf(T("Вебпочта %s переедет из аккаунта %s в отдельный, который панель создаст для неё одной: адрес, контакты и настройки останутся, войти всем нужно будет заново. Плагины, добавленные вручную, не переносятся — журнал задачи назовёт их.", "The webmail %s moves out of the account %s into one the panel makes for it alone: the address, the contacts and the settings stay, and everybody signs in once more. Plugins added by hand do not come along: the job's log names them."), w, f.vals["webmail-user"]))
+		} else if w != "" {
 			return about(fmt.Sprintf(T("Вебпочта уже установлена (%s): команда установит Roundcube заново на указанный сайт — переустановка, обновление или перенос.", "Webmail is already installed (%s): this installs Roundcube again on the given site — a reinstall, an update or a move."), w))
 		}
 		return nil

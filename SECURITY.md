@@ -164,10 +164,11 @@ it gets fixed.
   the port, so the panel's session cookie (__Host-mp_session; mp_session on
   sessions from before it was renamed) also reaches
   https://<panel>:<phpMyAdmin port>/ — and the webmail's port when the mail server's
-  name is the panel's; nginx hands the PHP behind both ports the Cookie header
-  without it (other cookies pass, and a request carrying it twice gets no cookie at
-  all), so neither phpMyAdmin's pool nor the account's pool the webmail runs in sees
-  panel sessions. An account reading phpMyAdmin's configuration, sessions or
+  name is the panel's; nginx hands phpMyAdmin's PHP the Cookie header without it
+  (other cookies pass, and a request carrying it twice gets no cookie at all) and the
+  webmail's PHP the cookies of Roundcube alone, on its port and at its site's address,
+  so neither phpMyAdmin's pool nor the account's pool the webmail runs in sees panel
+  sessions. An account reading phpMyAdmin's configuration, sessions or
   tickets, a temporary account with grants beyond its database or outliving its
   expiry, its database or its removal, the pool reaching another account's files, or
   the panel's session cookie reaching PHP on phpMyAdmin's or the webmail's port is

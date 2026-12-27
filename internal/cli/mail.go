@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 	"monopanel/internal/apitypes"
 	"monopanel/internal/client"
 	"monopanel/internal/store"
+	"monopanel/internal/tui"
 )
 
 func mailCmd() *cobra.Command {
@@ -67,6 +69,14 @@ func mailCmd() *cobra.Command {
 			fmt.Printf(T("Вебпочта: %s (Roundcube %s)\n", "Webmail:  %s (Roundcube %s)\n"), st.WebmailURL, st.Versions["roundcube"])
 			if st.WebmailPort > 0 {
 				fmt.Printf(T("          сайт %s, порт %d — на имени и сертификате почтового сервера\n", "          site %s, port %d — on the mail server's name and certificate\n"), st.Webmail, st.WebmailPort)
+			}
+			switch {
+			case st.WebmailShared != nil:
+				fmt.Println("!", tui.WebmailShared(st.Webmail, st.WebmailUser, st.WebmailOwn, st.WebmailShared))
+			case st.WebmailOwn:
+				fmt.Printf(T("          аккаунт %s, созданный для неё одной\n", "          account %s, made for it alone\n"), st.WebmailUser)
+			case st.WebmailUser != "":
+				fmt.Printf(T("          аккаунт %s\n", "          account %s\n"), st.WebmailUser)
 			}
 		}
 		for _, w := range st.Warnings {
@@ -177,6 +187,8 @@ func mailCmd() *cobra.Command {
 	settings.Flags().IntVar(&webmailPort, "webmail-port", 0, T("порт для вебпочты на имени почтового сервера (0 — выключить)", "webmail port on the mail server's hostname (0 turns it off)"))
 	var sendLimit int
 	settings.Flags().IntVar(&sendLimit, "send-limit", 0, T("сколько получателей в час может быть у писем одного аккаунта — со всех его ящиков и сайтов вместе (0 — без ограничения)", "recipients per hour the mail of one account may have, over all its mailboxes and sites (0 — no limit)"))
+	var webmailCookies []string
+	settings.Flags().StringSliceVar(&webmailCookies, "webmail-cookies", nil, T("какие cookie вебпочта получает кроме двух своих — для плагинов, добавленных вручную (пустое значение очищает)", "cookies the webmail gets besides its own two, for plugins added by hand (an empty value clears them)"))
 	settingsRunE := settings.RunE
 	settings.RunE = func(cmd *cobra.Command, args []string) error {
 		if cmd.Flags().Changed("webmail-port") {
@@ -184,6 +196,9 @@ func mailCmd() *cobra.Command {
 		}
 		if cmd.Flags().Changed("send-limit") {
 			set.SendLimit = &sendLimit
+		}
+		if cmd.Flags().Changed("webmail-cookies") {
+			set.WebmailCookies = &webmailCookies
 		}
 		return settingsRunE(cmd, args)
 	}
@@ -236,6 +251,10 @@ func printMailSettings(st *apitypes.MailStatus) {
 	if st.WebmailPort > 0 {
 		webmail = strconv.Itoa(st.WebmailPort)
 	}
+	cookies := strings.Join(st.WebmailCookies, ", ")
+	if cookies == "" {
+		cookies = T("только Roundcube", "Roundcube's only")
+	}
 	listen := listenText(st.Listen)
 	if st.Listen == "local" {
 		listen += T(" — порты почты на 127.0.0.1 и ::1, в файрволе не открыты", " — mail ports on 127.0.0.1 and ::1, not opened in the firewall")
@@ -251,6 +270,7 @@ func printMailSettings(st *apitypes.MailStatus) {
 		{"--rbl", rbl},
 		{"--block-direct-smtp", strconv.FormatBool(st.BlockDirectSMTP)},
 		{"--webmail-port", webmail},
+		{"--webmail-cookies", cookies},
 	}
 	for _, r := range rows {
 		fmt.Printf("%-20s %s\n", r[0], r[1])
@@ -714,7 +734,29 @@ func mailAliasCmd() *cobra.Command {
 
 func webmailCmd() *cobra.Command {
 	var req apitypes.WebmailRequest
-	c := &cobra.Command{Use: "webmail <domain>", Short: T("поставить Roundcube отдельным сайтом панели", "install Roundcube as a separate panel site"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	c := &cobra.Command{Use: "webmail <domain>", Short: T("поставить Roundcube отдельным сайтом панели, переустановить или перенести его", "install Roundcube as a separate panel site, reinstall it or move it"), Args: cobra.ExactArgs(1), Long: T(
+		`Ставит Roundcube сайтом панели в аккаунт, который создаёт для него одного:
+без shell и без пароля. Конфигурацию вебпочты — ключ её сессий и базу с
+контактами всех — может прочитать всё, что ещё есть в её аккаунте; --user
+называет другой аккаунт, и панель скажет, что в нём ещё есть.
+
+С доменом установленной вебпочты — переустановка и обновление на месте:
+база, контакты и настройки остаются, аккаунт, порт и версию PHP называть не
+нужно. --own-account переносит её в отдельный аккаунт: адрес, контакты и
+настройки остаются, войти всем нужно будет заново. Если перенос прервался,
+та же команда продолжает его.`,
+		`Installs Roundcube as a panel site in an account the panel makes for it
+alone, without a shell and without a password. Whatever else is in its
+account can read the webmail's configuration, that is the key of its sessions
+and the database with everybody's contacts; --user names another account, and
+the panel says what else that one has.
+
+With the domain of the webmail that is there it reinstalls and updates it in
+place: the database, the contacts and the settings stay, and the account, the
+port and the PHP version need no naming. --own-account moves it into an
+account of its own: the address, the contacts and the settings stay, and
+everybody signs in once more. The same command goes on with a move that was
+interrupted.`), RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient()
 		if err != nil {
 			return err
@@ -724,9 +766,16 @@ func webmailCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if g.json && g.noWait {
+			return printJSON(res)
+		}
+		if !g.json && res.Shared != nil {
+			fmt.Fprintln(os.Stderr, "!", tui.WebmailShared(args[0], res.User, res.Own, res.Shared))
+		}
 		return followJob(cmd, cl, res.JobID)
 	}}
-	c.Flags().StringVar(&req.User, "user", "", T("владелец сайта (обязателен для администратора; обычная учётная запись может указать только себя)", "site owner (required for an administrator; an ordinary account may name only itself)"))
+	c.Flags().StringVar(&req.User, "user", "", T("аккаунт для новой вебпочты (по умолчанию панель создаёт отдельный)", "account for a new webmail (by default the panel makes one for it alone)"))
+	c.Flags().BoolVar(&req.OwnAccount, "own-account", false, T("перенести установленную вебпочту этого домена в отдельный аккаунт, с контактами и настройками", "move the installed webmail of this domain into an account of its own, with its contacts and settings"))
 	c.Flags().StringVar(&req.PHPVersion, "php", "", T("версия PHP (по умолчанию самая новая установленная)", "PHP version (defaults to the newest installed)"))
 	c.Flags().IntVar(&req.Port, "port", 0, T("открыть вебпочту ещё и на этом порту почтового хоста (например 2096) — без своей записи в DNS", "also serve webmail on this port of the mail host (e.g. 2096) — no DNS record of its own"))
 	return c

@@ -1665,7 +1665,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	// The server block before, which goes back when nginx does not take this
 	// one on the reload (siteBlockNotTaken).
 	prev, prevErr := s.siteBlock(ctx, l.nginxConf)
-	prev = guardedBlock(prev, l.home, site.Backend, conf.folders, conf.closed.below(l.docroot)...)
+	prev = s.guardedSiteBlock(ctx, l, prev, conf.folders, conf.closed.below(l.docroot)...)
 	// A branch whose master runs without process_control_timeout yet —
 	// the move of the logs right after an upgrade applies every site this
 	// way — waits for the requests that run before its reload, which marks
@@ -2067,6 +2067,7 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 	if !proxy && site.Status != store.SiteSuspended {
 		out.nginx = render.Closed(out.nginx, site.CMSInstall.Closed(), s.cmsVisitors(ctx, site))
 	}
+	out.nginx = s.withWebmailCookies(ctx, site, login, out.nginx)
 	out.site = rs
 	return out, nil
 }
@@ -2374,6 +2375,10 @@ func (s *Server) jobSiteDelete(ctx context.Context, jc *jobs.Context) error {
 	return nil
 }
 
+// errSiteMovedAway: the site to be removed with its account belongs to
+// another one by now.
+var errSiteMovedAway = errors.New("the site belongs to another account now")
+
 // siteTree is what the removal of a site does with the site's tree, its
 // files (removeSiteConfig).
 type siteTree int
@@ -2405,6 +2410,12 @@ func purgeTree(purge bool) siteTree {
 // (applySiteLocked).
 func (s *Server) removeSiteConfig(ctx context.Context, jc *jobs.Context, site *store.Site, user *store.User, tree siteTree) error {
 	defer s.lockSite(site.ID)()
+	// The webmail leaves an account under the same lock (moveWebmail): the
+	// removal of the account it had, which listed its sites before, leaves
+	// it where it is now.
+	if cur, err := s.db.GetSite(ctx, site.ID); err == nil && cur.UserID != user.ID {
+		return errSiteMovedAway
+	}
 	if err := s.removeSiteShares(ctx, jc, site.ID); err != nil {
 		return err
 	}

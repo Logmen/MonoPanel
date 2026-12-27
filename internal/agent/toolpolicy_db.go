@@ -23,9 +23,10 @@ var mysqlForced = []string{"--binary-mode", "--local-infile=0"}
 
 // planMySQL: SQL as root over the socket (internal/api/ops_db.go mysqlExec,
 // mysqlExecWithPassword), a client's password check (ops_mail_webmail.go
-// mysqlSignsIn), a statement for SphinxQL on 127.0.0.1:9306 (ops_tools.go
-// sphinxQL) and a migration's dump loaded as the database's account
-// (ops_migrate_import.go loadDump, /v1/stream/in). --defaults-file,
+// mysqlSignsIn), Roundcube's schema loaded as an account of its database
+// (loadRoundcubeSchema there), a statement for SphinxQL on 127.0.0.1:9306
+// (ops_tools.go sphinxQL) and a migration's dump loaded as the database's
+// account (ops_migrate_import.go loadDump, /v1/stream/in). --defaults-file,
 // --plugin-dir and --default-auth (a library loaded as root), --pager,
 // --tee, --init-command, other hosts and the like are not among them.
 func (s *Server) planMySQL(c *toolCall) (*toolPlan, error) {

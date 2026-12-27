@@ -53,7 +53,7 @@
   let boxForm = $state({ address: '', password: '', name: '', quota_mb: 1024 });
   let aliasForm = $state({ address: '', destinations: '' });
   let webmailForm = $state({ domain: '', user: '', php_version: '', port: 2096 });
-  let settings = $state({ hostname: '', max_size_mb: 50, send_limit: 0, pop3: true, dkim: true, port25: true, block_direct_smtp: false, rbl: '', webmail_port: 0, local: false });
+  let settings = $state({ hostname: '', max_size_mb: 50, send_limit: 0, pop3: true, dkim: true, port25: true, block_direct_smtp: false, rbl: '', webmail_port: 0, webmail_cookies: '', local: false });
   let showSettings = $state(false);
 
   const fail = (e: unknown) => { error = e instanceof ApiError ? e.text : String(e); notify(error, 'err'); };
@@ -96,7 +96,7 @@
         admin ? api('/users') : Promise.resolve([])
       ]);
       st = status;
-      settings = { hostname: st.hostname ?? '', max_size_mb: st.max_size_mb || 50, send_limit: st.send_limit ?? 0, pop3: !!st.pop3, dkim: !!st.dkim, port25: !!st.port25, block_direct_smtp: !!st.block_direct_smtp, rbl: (st.rbl ?? []).join(', '), webmail_port: st.webmail_port ?? 0, local: st.listen === 'local' };
+      settings = { hostname: st.hostname ?? '', max_size_mb: st.max_size_mb || 50, send_limit: st.send_limit ?? 0, pop3: !!st.pop3, dkim: !!st.dkim, port25: !!st.port25, block_direct_smtp: !!st.block_direct_smtp, rbl: (st.rbl ?? []).join(', '), webmail_port: st.webmail_port ?? 0, webmail_cookies: (st.webmail_cookies ?? []).join(', '), local: st.listen === 'local' };
       // Форма установки берёт то, что сервер уже помнит (POP3 по умолчанию
       // включён), — но один раз, чтобы перезагрузка не стёрла введённое.
       if (!st.installed && !installFilled) { install = { hostname: st.hostname ?? '', pop3: st.pop3 ?? true, local: st.listen === 'local' }; installFilled = true; }
@@ -146,7 +146,8 @@
     error = '';
     try {
       const body: any = { hostname: settings.hostname, max_size_mb: Number(settings.max_size_mb), send_limit: Number(settings.send_limit) || 0, pop3: settings.pop3, dkim: settings.dkim, port25: settings.port25, block_direct_smtp: settings.block_direct_smtp,
-        webmail_port: Number(settings.webmail_port) || 0, rbl: addressList(settings.rbl), listen: settings.local ? 'local' : 'public', ...(shared ? { shared_name: true } : {}) };
+        webmail_port: Number(settings.webmail_port) || 0, rbl: addressList(settings.rbl), listen: settings.local ? 'local' : 'public',
+        webmail_cookies: addressList(settings.webmail_cookies), ...(shared ? { shared_name: true } : {}) };
       st = await api('/mail/settings', { method: 'PUT', json: body });
       notify(t('mail.settingsSaved')); showSettings = false; await load();
     } catch (e) { nameRefused(e, String(settings.hostname).trim(), shared, () => putSettings(true)); }
@@ -313,24 +314,36 @@
   async function installWebmail(e: Event) {
     e.preventDefault(); error = '';
     try {
-      const body: any = { domain: webmailForm.domain.trim(), user: webmailForm.user, port: Number(webmailForm.port) || 0 };
+      // Без аккаунта панель создаёт для вебпочты отдельный.
+      const body: any = { domain: webmailForm.domain.trim(), port: Number(webmailForm.port) || 0 };
+      if (webmailForm.user) body.user = webmailForm.user;
       if (webmailForm.php_version) body.php_version = webmailForm.php_version;
       const r: any = await api('/mail/webmail', { method: 'POST', json: body }); job = r.job_id;
     } catch (e) { fail(e); }
   }
   // mp mail webmail <домен> поверх установленной вебпочты — тот же POST:
   // задача оставляет базу, её пароль, ключ DES и добавленные плагины, а
-  // старую схему обновляет. Владельца API требует от администратора явно —
-  // берём его у сайта вебпочты; порт и версию PHP не шлём, они остаются.
-  async function reinstallWebmail() {
+  // старую схему обновляет. Аккаунт, порт и версию PHP не шлём, они остаются;
+  // own_account переносит вебпочту в отдельный аккаунт вместе с базой.
+  async function reinstallWebmail(own = false) {
     error = '';
     try {
-      const site: any = await api(`/sites/${st.webmail}`);
-      const r: any = await api('/mail/webmail', { method: 'POST', json: { domain: st.webmail, user: site.login } });
+      const r: any = await api('/mail/webmail', { method: 'POST', json: own ? { domain: st.webmail, own_account: true } : { domain: st.webmail } });
       job = r.job_id;
     } catch (e) { fail(e); }
   }
-  const askReinstallWebmail = (): Ask => ({ title: t('mail.askWebmailTitle', { domain: st.webmail }), note: t('mail.askWebmailNote'), action: t('mail.askWebmailAction'), run: reinstallWebmail });
+  const askReinstallWebmail = (): Ask => ({ title: t('mail.askWebmailTitle', { domain: st.webmail }), note: t('mail.askWebmailNote'), action: t('mail.askWebmailAction'), run: () => reinstallWebmail() });
+  const askMoveWebmail = (): Ask => ({ title: t('mail.askMoveTitle', { login: st.webmail_user }), note: t('mail.askMoveNote', { login: st.webmail_user }), action: t('mail.askMoveAction'), run: () => reinstallWebmail(true) });
+  // Что ещё есть в аккаунте вебпочты: всё это может прочитать её конфигурацию.
+  const webmailShared = () => {
+    const s = st.webmail_shared;
+    const what = [
+      s.sites?.length ? t('mail.webmailSharedSites', { names: s.sites.join(', ') }) : '',
+      s.apps?.length ? t('mail.webmailSharedApps', { names: s.apps.join(', ') }) : '',
+      s.shell ? 'shell' : ''
+    ].filter(Boolean).join('; ');
+    return t(st.webmail_own ? 'mail.webmailSharedOwn' : 'mail.webmailShared', { login: st.webmail_user, what });
+  };
   const mark = (s: string) => ({ ok: 'text-ok', missing: 'text-danger', mismatch: 'text-warn', unknown: 'text-muted' })[s] ?? 'text-muted';
   const markKey: Record<string, MsgKey> = { ok: 'mail.dnsOk', missing: 'mail.dnsMissing', mismatch: 'mail.dnsMismatch', unknown: 'mail.dnsUnknown' };
   const markText = (s: string) => (markKey[s] ? t(markKey[s]) : s);
@@ -377,6 +390,8 @@
         <p class="text-xs text-muted mt-1">{t('mail.webmailPortHint')}</p></div>
       <div><label class="label" for="sl">{t('mail.sendLimit')}</label><input id="sl" class="input" type="number" min="0" max="1000000" bind:value={settings.send_limit} />
         <p class="text-xs text-muted mt-1">{t('mail.sendLimitHint')}</p></div>
+      <div><label class="label" for="sc">{t('mail.webmailCookies')}</label><input id="sc" class="input font-mono" bind:value={settings.webmail_cookies} />
+        <p class="text-xs text-muted mt-1">{t('mail.webmailCookiesHint')}</p></div>
       <label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={settings.pop3} /> POP3 (110/995)</label>
       <label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={settings.dkim} /> {t('mail.signDkim')}</label>
       <label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={settings.port25} /> {t('mail.port25')}</label>
@@ -413,12 +428,17 @@
       <div class="text-xs text-muted mb-2">{t('mail.webmail')}</div>
       {#if st.webmail}
         <a class="text-sm text-accent-ink hover:underline inline-flex items-center gap-1 break-all" href={st.webmail_url} target="_blank">{st.webmail_url.replace('https://', '').replace(/\/$/, '')} <Icon name="external" size={12} /></a>
-        <div class="text-xs text-muted mt-1">Roundcube {st.versions?.roundcube}{#if st.webmail_port}{' · '}{t('mail.webmailSite', { site: st.webmail })}{/if}</div>
-        {#if admin}<button class="btn btn-sm mt-2" onclick={() => (ask = askReinstallWebmail())} title={t('mail.webmailReinstallTitle')}><Icon name="refresh" size={13} /> {t('mail.webmailReinstall')}</button>{/if}
+        <div class="text-xs text-muted mt-1">Roundcube {st.versions?.roundcube}{#if st.webmail_port}{' · '}{t('mail.webmailSite', { site: st.webmail })}{/if}{#if st.webmail_user}{' · '}{t('mail.webmailUser', { login: st.webmail_user })}{/if}</div>
+        {#if st.webmail_shared}<p class="text-xs text-warn mt-1">{webmailShared()}</p>{/if}
+        {#if admin}<div class="flex flex-wrap gap-2 mt-2">
+          <button class="btn btn-sm" onclick={() => (ask = askReinstallWebmail())} title={t('mail.webmailReinstallTitle')}><Icon name="refresh" size={13} /> {t('mail.webmailReinstall')}</button>
+          {#if st.webmail_shared && !st.webmail_own}<button class="btn btn-sm" onclick={() => (ask = askMoveWebmail())} title={t('mail.webmailMoveTitle')}><Icon name="user" size={13} /> {t('mail.webmailMove')}</button>{/if}
+        </div>{/if}
       {:else if admin}
         <form class="space-y-2" onsubmit={installWebmail}>
           <input class="input font-mono text-sm" bind:value={webmailForm.domain} placeholder="webmail.example.com" aria-label={t('mail.webmailDomain')} required />
-          <select class="input text-sm" bind:value={webmailForm.user} aria-label={t('mail.owner')} required><option value="">{t('mail.ownerPlaceholder')}</option>{#each users as u}<option value={u.login}>{u.login}</option>{/each}</select>
+          <select class="input text-sm" bind:value={webmailForm.user} aria-label={t('mail.owner')}><option value="">{t('mail.webmailOwnAccount')}</option>{#each users as u}<option value={u.login}>{u.login}</option>{/each}</select>
+          {#if webmailForm.user}<p class="text-xs text-warn">{t('mail.webmailAccountNote')}</p>{/if}
           <select class="input text-sm" bind:value={webmailForm.php_version} title={t('mail.webmailPhpTitle')} aria-label={t('mail.webmailPhpTitle')}><option value="">{t('mail.phpNewest')}{newestPHP ? ` (${newestPHP})` : ''}</option>{#each php ?? [] as v}<option value={v.version}>PHP {v.version}</option>{/each}</select>
           <div class="flex flex-wrap gap-2 items-center">
             <label class="flex items-center gap-1.5 text-xs text-muted" title={t('mail.webmailPortTitle')}>{t('mail.webmailPortShort')} <input class="input text-sm w-24" type="number" min="0" max="65535" bind:value={webmailForm.port} /></label>

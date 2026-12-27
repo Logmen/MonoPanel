@@ -91,6 +91,9 @@ type mailConfig struct {
 	Webmail         string `json:"webmail,omitempty"`
 	WebmailPort     int    `json:"webmail_port,omitempty"`
 	WebmailVersion  string `json:"webmail_version,omitempty"`
+	// WebmailCookies are the cookies the webmail's PHP gets besides
+	// Roundcube's own (webmail_cookies.go).
+	WebmailCookies []string `json:"webmail_cookies,omitempty"`
 	// WebmailServer is the server the webmail's config.inc.php names, as
 	// the webmail job wrote it: the mail server's name (its certificate
 	// checked) or localhost (webmailFollowsCertificate).
@@ -859,6 +862,8 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 		return err
 	}
 	doveTemplate := dovecotTemplate(c)
+	doveSum, _ := s.dovecotTemplateSum(c)
+	force = force || s.dovecotOwesReload(ctx, doveSum)
 	var apply *agent.ApplyConfigSetResponse
 	var written []string // across both tries: opendkim's restart below looks at the first one too
 	for {
@@ -943,6 +948,10 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	}
 	// And who may read the lookup tables (closeMailTables).
 	if err := s.db.SetSetting(ctx, settingMailTables, mailTables); err != nil {
+		logf("warning: %v", err)
+	}
+	// And the template dovecot's sockets are as (closeMailSockets).
+	if err := s.db.SetSetting(ctx, settingMailSockets, doveSum); err != nil {
 		logf("warning: %v", err)
 	}
 	// opendkim re-reads its tables on a reload but keeps the socket it started
@@ -1047,7 +1056,8 @@ func (s *Server) applyWebmailPort(ctx context.Context, logf func(string, ...any)
 		s.webmailMoved(ctx)
 		return nil
 	}
-	c.Webmail = s.loadMailConfig(ctx).Webmail
+	cur := s.loadMailConfig(ctx)
+	c.Webmail, c.WebmailCookies = cur.Webmail, cur.WebmailCookies
 	if c.Webmail == "" {
 		return drop()
 	}
@@ -1111,9 +1121,11 @@ func (s *Server) applyWebmailPort(ctx context.Context, logf func(string, ...any)
 			ip = ips[0]
 		}
 	}
+	cookies := webmailCookieFilter(c, webmailPortCookies)
 	body, err := s.render.Render("mail/webmail.conf.tmpl", render.Webmail{
 		IP: ip, Port: c.WebmailPort, ServerName: c.Hostname, CertPath: certPath, KeyPath: keyPath,
 		Home: path.Clean(l.home), Docroot: l.docroot, LogDir: s.siteLogDir(owner.Login), Socket: s.poolNow(l), ClientMaxBodySize: site.ClientMaxBody,
+		Cookies: cookies,
 	})
 	if err != nil {
 		return err
@@ -1122,6 +1134,8 @@ func (s *Server) applyWebmailPort(ctx context.Context, logf func(string, ...any)
 	if body, err = s.guardedFor(ctx, body, l); err != nil {
 		return err
 	}
+	// The settings being applied name the cookies, not the stored ones.
+	body = cookies.Apply(body, "")
 	// Next to the logs of the site it lives in, made before nginx opens them.
 	logs, err := s.ensureSiteLogs(ctx, owner.Login, webmailLogNames...)
 	if err != nil {

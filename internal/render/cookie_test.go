@@ -59,8 +59,8 @@ func applyMap(def string, keys []*regexp.Regexp, vals []string, cookie string) s
 }
 
 // The panel's session cookie reaches every port of the panel's host:
-// phpMyAdmin's and the webmail's server blocks hand PHP the Cookie header
-// without it, in every location that runs PHP.
+// phpMyAdmin's server block hands PHP the Cookie header without it, in every
+// location that runs PHP (the webmail's names what it hands on: cookies_test.go).
 func TestPortBlocksKeepThePanelCookieFromPHP(t *testing.T) {
 	r := New("")
 	pma, err := r.Render("phpmyadmin/nginx.conf.tmpl", PhpMyAdmin{Port: 2083, ServerName: "panel.example.com", CertPath: "/c.pem", KeyPath: "/k.pem",
@@ -68,14 +68,8 @@ func TestPortBlocksKeepThePanelCookieFromPHP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wm, err := r.Render("mail/webmail.conf.tmpl", Webmail{IP: "127.0.0.1", Port: 2096, ServerName: "panel.example.com", CertPath: "/c.pem", KeyPath: "/k.pem",
-		Docroot: "/var/www/alex/data/www/example.com", LogDir: "/var/log/monopanel/sites/alex", Socket: "/run/monopanel/php/example.com.sock", ClientMaxBodySize: "64m"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, c := range []struct{ name, conf, variable string }{
 		{"phpmyadmin", pma, "$monopanel_pma_cookie"},
-		{"webmail", wm, "$monopanel_webmail_cookie"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			// Every PHP location sets HTTP_COOKIE after the snippet (nginx

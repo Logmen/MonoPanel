@@ -727,10 +727,18 @@ func (s *Server) mailStatus(ctx context.Context) apitypes.MailStatus {
 	if !c.Installed {
 		out.TLS = ""
 	}
+	out.WebmailCookies = c.WebmailCookies
 	if c.Webmail != "" {
 		out.WebmailURL = "https://" + c.Webmail + "/"
 		if c.WebmailPort > 0 {
 			out.WebmailURL = fmt.Sprintf("https://%s:%d/", c.Hostname, c.WebmailPort)
+		}
+		if site, err := s.db.GetSiteByDomain(ctx, c.Webmail); err == nil {
+			out.WebmailUser = site.Login
+			if owner, err := s.db.GetUserByID(ctx, site.UserID); err == nil {
+				out.WebmailOwn = s.isWebmailOwn(ctx, owner)
+				out.WebmailShared, _ = s.webmailNeighbours(ctx, owner, site.Domain)
+			}
 		}
 	}
 	if domains, err := s.db.ListMailDomains(ctx, 0); err == nil {

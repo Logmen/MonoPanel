@@ -1338,9 +1338,10 @@ func (c *Client) DeleteMailAlias(ctx context.Context, address string) error {
 	return c.do(ctx, http.MethodDelete, "/mail/aliases/"+address, nil, nil)
 }
 
-// InstallWebmail installs Roundcube as a site.
-func (c *Client) InstallWebmail(ctx context.Context, req apitypes.WebmailRequest) (*apitypes.JobRef, error) {
-	var out apitypes.JobRef
+// InstallWebmail installs Roundcube as a site, or reinstalls or moves it.
+// The answer names the account it goes into and what else that one has.
+func (c *Client) InstallWebmail(ctx context.Context, req apitypes.WebmailRequest) (*apitypes.WebmailJob, error) {
+	var out apitypes.WebmailJob
 	return &out, c.do(ctx, http.MethodPost, "/mail/webmail", req, &out)
 }
 

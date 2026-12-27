@@ -135,7 +135,13 @@ func (s *Server) unguarded(ctx context.Context, site *store.Site) (bool, error) 
 		return false, err
 	}
 	cur, err := s.siteBlock(ctx, l.nginxConf)
-	return err == nil && guardedBlock(cur, l.home, site.Backend, folders, closed.below(l.docroot)...) != cur, err
+	return err == nil && s.guardedSiteBlock(ctx, l, cur, folders, closed.below(l.docroot)...) != cur, err
+}
+
+// guardedSiteBlock is guardedBlock for the block of a site, with the cookies
+// its PHP gets where the site is the webmail's (withWebmailCookies).
+func (s *Server) guardedSiteBlock(ctx context.Context, l *siteLayout, block string, folders []string, closed ...string) string {
+	return s.withWebmailCookies(ctx, l.site, l.user.Login, guardedBlock(block, l.home, l.site.Backend, folders, closed...))
 }
 
 // guardSiteBlock writes the guards of this version into the server block of
@@ -169,7 +175,7 @@ func (s *Server) guardSiteBlock(ctx context.Context, id int64, reloads *siteRelo
 	if err != nil {
 		return false, err
 	}
-	block := guardedBlock(cur, l.home, site.Backend, folders, closed.below(l.docroot)...)
+	block := s.guardedSiteBlock(ctx, l, cur, folders, closed.below(l.docroot)...)
 	if block == cur {
 		return false, nil
 	}
@@ -204,6 +210,13 @@ func (s *Server) refreshWebmailGuards(ctx context.Context) {
 	if err != nil {
 		if strings.Contains(cur, rootOnlySymlinks) {
 			s.log.Warn("webmail: its server block is an older version's, and its site is not known; mp mail apply writes it again", "file", conf, "err", err)
+			return
+		}
+		// The cookies need nothing of the site.
+		if block := s.webmailPortCookies(ctx, cur); block != cur {
+			if err := s.rewriteWebmailBlock(ctx, cur, block); err != nil {
+				s.log.Warn("webmail: its server block is not this version's; mp mail apply writes it again, and so does the next start", "err", err)
+			}
 		}
 		return
 	}
@@ -220,18 +233,25 @@ func (s *Server) refreshWebmailGuards(ctx context.Context) {
 		return
 	}
 	if block != cur {
-		s.log.Info("webmail: the lines of its server block that guard the other accounts are this version's now (symlinks, shared folders)", "file", conf)
+		s.log.Info("webmail: the lines of its server block that guard the other accounts and the panel are this version's now (symlinks, shared folders, cookies)", "file", conf)
 	}
 }
 
-// guardedFor is guardedRender for a block that serves the root of l's site,
-// closed to visitors while the site is (render.Closed).
+// webmailPortCookies is the block on the webmail's port with the cookies its
+// PHP gets.
+func (s *Server) webmailPortCookies(ctx context.Context, block string) string {
+	return webmailCookieFilter(s.loadMailConfig(ctx), webmailPortCookies).Apply(block, "")
+}
+
+// guardedFor is guardedRender for the block on the webmail's port, which
+// serves the root of l's site: closed to visitors while the site is
+// (render.Closed), and with the webmail's own cookies alone.
 func (s *Server) guardedFor(ctx context.Context, block string, l *siteLayout) (string, error) {
 	folders, err := s.siteSharedFolders(ctx, l)
 	if err != nil {
 		return "", err
 	}
-	return render.Closed(guardedRender(block, l.home, folders), l.site.CMSInstall.Closed(), nil), nil
+	return s.webmailPortCookies(ctx, render.Closed(guardedRender(block, l.home, folders), l.site.CMSInstall.Closed(), nil)), nil
 }
 
 // webmailShares has the webmail's server block on its port follow the shared

@@ -2,15 +2,24 @@
 # The name and certificate are the mail server's, so no separate DNS record is
 # needed: https://example.com:2096/
 
-# Browsers send a host's cookies to every port of it: when the mail name is
-# the panel's, the panel's session cookie (mp_session) would reach
-# Roundcube's PHP, which runs in a site account's pool. PHP gets the Cookie
-# header without it. Two of them (one a decoy the page set with a longer
-# path, sent first) leave PHP no cookie at all.
+# A browser sends a host's cookies to every port of it: the panel's and
+# phpMyAdmin's where the mail name is the panel's, those of a site of the same
+# name. PHP here runs in a hosting account's pool: of all of them it gets
+# Roundcube's two, and what a plugin added by hand needs
+# (mp mail settings --webmail-cookies).
+# PHP gets these cookies alone; the others a browser sends to this name are not its own.
+map $http_cookie $monopanel_webmail_cookie_1 {
+    default "";
+    "~(?:^|;\s*)(?<mp_cookie_a>roundcube_sessid=[^;]*).*;\s*(?<mp_cookie_b>roundcube_sessid=[^;]*)" "$mp_cookie_a; $mp_cookie_b; ";
+    "~(?:^|;\s*)(?<mp_cookie_a>roundcube_sessid=[^;]*)" "$mp_cookie_a; ";
+}
+map $http_cookie $monopanel_webmail_cookie_2 {
+    default "";
+    "~(?:^|;\s*)(?<mp_cookie_a>roundcube_sessauth=[^;]*).*;\s*(?<mp_cookie_b>roundcube_sessauth=[^;]*)" "$mp_cookie_a; $mp_cookie_b; ";
+    "~(?:^|;\s*)(?<mp_cookie_a>roundcube_sessauth=[^;]*)" "$mp_cookie_a; ";
+}
 map $http_cookie $monopanel_webmail_cookie {
-    default $http_cookie;
-    "~(?:^|;\s*)mp_session=.*;\s*mp_session=" "";
-    "~^(?<monopanel_wm_ck_a>.*?)(?:^|;\s*)mp_session=[^;]*(?<monopanel_wm_ck_b>.*)$" "$monopanel_wm_ck_a$monopanel_wm_ck_b";
+    default "$monopanel_webmail_cookie_1$monopanel_webmail_cookie_2";
 }
 
 server {
@@ -40,14 +49,14 @@ server {
     location ~ ^/[^/]+\.php(?:/|$) {
         if (!-f $document_root$fastcgi_script_name) { return 404; }
         fastcgi_pass unix:/run/monopanel/php/example.com.sock;
-        include monopanel/snippets/fastcgi.conf;
         fastcgi_param HTTP_COOKIE $monopanel_webmail_cookie if_not_empty;
+        include monopanel/snippets/fastcgi.conf;
     }
 
     location ~ \.php$ {
         try_files $uri =404;
         fastcgi_pass unix:/run/monopanel/php/example.com.sock;
-        include monopanel/snippets/fastcgi.conf;
         fastcgi_param HTTP_COOKIE $monopanel_webmail_cookie if_not_empty;
+        include monopanel/snippets/fastcgi.conf;
     }
 }

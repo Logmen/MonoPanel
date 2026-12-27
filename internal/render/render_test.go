@@ -60,6 +60,15 @@ func exampleDovecot() Dovecot {
 	}
 }
 
+func exampleWebmail() Webmail {
+	return Webmail{
+		IP: "127.0.0.1", Port: 2096, ServerName: "example.com",
+		CertPath: "/var/lib/monopanel/certs/example.com/fullchain.pem", KeyPath: "/var/lib/monopanel/certs/example.com/privkey.pem",
+		Home: "/var/www/alex", Docroot: "/var/www/alex/data/www/example.com", LogDir: "/var/log/monopanel/sites/alex",
+		Socket: "/run/monopanel/php/example.com.sock", ClientMaxBodySize: "64m", Cookies: testCookies,
+	}
+}
+
 func TestGolden(t *testing.T) {
 	r := New("")
 	cases := []struct {
@@ -119,7 +128,7 @@ func TestGolden(t *testing.T) {
 		{"php-ini.conf", "php/monopanel.ini.tmpl", PHPIni{Version: "8.4", Timezone: "Asia/Almaty", OpcacheMemory: 128, Global: []KV{{Key: "max_input_vars", Value: "10000"}, {Key: "memory_limit", Value: "512M"}}}, []string{"opcache.memory_consumption = 128", "date.timezone = Asia/Almaty", "\nmax_input_vars = 10000\nmemory_limit = 512M\n", "\nopcache.enable = 1\n", "\nopcache.validate_permission = 1\nopcache.validate_root = 1\n"}},
 		// A PHP whose OPcache cannot check who may read a script.
 		{"php-ini-no-opcache.conf", "php/monopanel.ini.tmpl", PHPIni{Version: "5.6", Timezone: "UTC", OpcacheMemory: 128, NoOpcache: true}, []string{"\nopcache.enable = 0\nopcache.enable_cli = 0\n"}},
-		{"nginx-site-webmail-port.conf", "mail/webmail.conf.tmpl", Webmail{IP: "127.0.0.1", Port: 2096, ServerName: "example.com", CertPath: "/var/lib/monopanel/certs/example.com/fullchain.pem", KeyPath: "/var/lib/monopanel/certs/example.com/privkey.pem", Home: "/var/www/alex", Docroot: "/var/www/alex/data/www/example.com", LogDir: "/var/log/monopanel/sites/alex", Socket: "/run/monopanel/php/example.com.sock", ClientMaxBodySize: "64m"}, []string{"listen 127.0.0.1:2096 ssl;", "location ~ ^/[^/]+\\.php(?:/|$) {", "if (!-f $document_root$fastcgi_script_name) { return 404; }", "access_log /var/log/monopanel/sites/alex/webmail.access.log main;", "disable_symlinks if_not_owner from=/var/www/alex;"}},
+		{"nginx-site-webmail-port.conf", "mail/webmail.conf.tmpl", exampleWebmail(), []string{"listen 127.0.0.1:2096 ssl;", "location ~ ^/[^/]+\\.php(?:/|$) {", "if (!-f $document_root$fastcgi_script_name) { return 404; }", "access_log /var/log/monopanel/sites/alex/webmail.access.log main;", "disable_symlinks if_not_owner from=/var/www/alex;"}},
 		{"nginx-site-suspended.conf", "nginx/site-suspended.conf.tmpl", exampleSite("fpm"), []string{"return 503", "listen 203.0.113.10:443 ssl;", "The site is temporarily unavailable", "Сайт временно недоступен"}},
 		{"site-index.html", "site/index.html.tmpl", Welcome{Domain: "example.com"}, []string{"<html lang=\"en\">", "A website is coming soon", "Скоро здесь будет сайт", "example.com", "prefers-reduced-motion"}},
 		{"nginx-site-allow.conf", "nginx/site.conf.tmpl", func() Site {

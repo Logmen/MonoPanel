@@ -188,10 +188,11 @@ func TestToolPolicyAcceptsThePanelsCallsDebian(t *testing.T) {
 	sftpURL := []string{"RESTIC_REPOSITORY=sftp://backup@backup.example.com:2222//srv/restic", "RESTIC_PASSWORD=secret"}
 	sftpAlias := []string{"RESTIC_REPOSITORY=sftp:backup_box:/srv/restic", "RESTIC_PASSWORD=secret"}
 	mustAccept(t, s, []policyCase{
-		// ops_db.go mysqlExec, mysqlExecWithPassword; ops_mail_webmail.go mysqlSignsIn
+		// ops_db.go mysqlExec, mysqlExecWithPassword; ops_mail_webmail.go mysqlSignsIn, loadRoundcubeSchema
 		{"mysqlExec", tc(modeTool, "mysql", "--protocol=socket", "--batch", "--skip-column-names")},
 		{"mysqlExecWithPassword", withEnv(tc(modeTool, "mysql", "--protocol=socket", "--batch", "--skip-column-names", "--user=root", "--connect-expired-password"), "MYSQL_PWD=temp:pw")},
 		{"mysqlSignsIn", withEnv(tc(modeTool, "mysql", "--protocol=socket", "--batch", "--skip-column-names", "--user=alex_roundcube"), "MYSQL_PWD=pw")},
+		{"loadRoundcubeSchema", tc(modeTool, "mysql", "--protocol=socket", "--batch", "--skip-column-names", "--user=mpimp_0a1b2c3d")},
 		// ops_tools.go sphinxQL
 		{"sphinxQL", tc(modeTool, "mysql", "--protocol=tcp", "-h127.0.0.1", "-P9306", "--batch", "--skip-column-names", "-e", "SHOW TABLES")},
 		// ops_migrate_import.go loadDump
@@ -229,7 +230,7 @@ func TestToolPolicyAcceptsThePanelsCallsDebian(t *testing.T) {
 		{"cms tar.gz", tc(modeStreamIn, "tar", "-xzf", "-", "-C", site, "--no-same-owner", "--warning=no-timestamp", "--strip-components=1")},
 		{"cms zip", tc(modeStreamIn, "tar", "-xf", "-", "-C", site, "--no-same-owner", "--warning=no-timestamp", "--strip-components=1", "upload")},
 		{"cms bitrix", tc(modeStreamIn, "tar", "-xzf", "-", "-C", site, "--no-same-owner", "--warning=no-timestamp")},
-		{"webmail", tc(modeTool, "tar", "-xzf", archive, "-C", site, "--strip-components=1", "--no-same-owner")},
+		{"webmail", tc(modeTool, "tar", "-xzf", archive, "-C", site, "--strip-components=1", "--no-same-owner", "roundcubemail-1.7.7/index.php", "roundcubemail-1.7.7/public_html/.htaccess", "roundcubemail-1.7.7/program")},
 		// ops_cron.go, ops_users_delete.go
 		{"crontab install", tc(modeTool, "crontab", "-u", "alex", "-")},
 		{"crontab remove", tc(modeTool, "crontab", "-r", "-u", "bob")},
