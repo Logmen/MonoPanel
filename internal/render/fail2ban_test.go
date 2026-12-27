@@ -2,6 +2,7 @@ package render
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -111,6 +112,38 @@ func TestDovecotFilterReadsTheAddress(t *testing.T) {
 		}
 		if got != c.want {
 			t.Errorf("counts for %q, want %q:\n%s", got, c.want, c.line)
+		}
+	}
+}
+
+// A jail that reads the journal takes lines by who wrote them, not by a name
+// any process can have: each of its matches names root, postfix's user or a
+// unit that runs nothing of an account's. sshd's unit is not one, as a
+// session may stay in it.
+func TestJailsReadTheJournalByWhoWroteIt(t *testing.T) {
+	out, err := New("").Render("fail2ban/jail.local.tmpl", Fail2ban{BanTime: "1h", FindTime: "10m", MaxRetry: 5, PanelPort: "8443", Nginx: true, Mail: true, PostfixUID: 111})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sure := []string{"_UID=0", "_UID=111", "_SYSTEMD_UNIT=monopanel-api.service", "_SYSTEMD_UNIT=dovecot.service"}
+	seen := map[string]bool{}
+	for _, section := range strings.Split(out, "\n[")[1:] {
+		name, body, _ := strings.Cut(section, "]\n")
+		_, match, ok := strings.Cut(body, "\njournalmatch = ")
+		if !ok {
+			continue
+		}
+		match, _, _ = strings.Cut(match, "\n")
+		seen[name] = true
+		for _, one := range strings.Split(match, " + ") {
+			if !slices.ContainsFunc(strings.Fields(one), func(f string) bool { return slices.Contains(sure, f) }) {
+				t.Errorf("[%s] takes the lines of anybody: %s", name, one)
+			}
+		}
+	}
+	for _, name := range []string{"sshd", "monopanel", "monopanel-dovecot", "monopanel-postfix"} {
+		if !seen[name] {
+			t.Errorf("[%s] leaves the match to its filter", name)
 		}
 	}
 }

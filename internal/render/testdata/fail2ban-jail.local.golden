@@ -16,6 +16,10 @@ ignoreip = 127.0.0.1/8 ::1 198.51.100.7 203.0.113.0/24
 [sshd]
 enabled = true
 mode = aggressive
+# sshd's own lines alone: written by root, in the unit of sshd or by a program
+# of its name (one started for each connection, or on a port of its own). The
+# distribution's filter takes any process that bears the name, whoever runs it.
+journalmatch = _UID=0 _SYSTEMD_UNIT=ssh.service _SYSTEMD_UNIT=sshd.service + _UID=0 _COMM=sshd _COMM=sshd-session
 
 [monopanel]
 enabled = true
@@ -27,8 +31,8 @@ maxretry = 5
 # Wrong passwords to what nginx closes with a name and a password. The jail
 # reads one log: the shared access log has the refused sign-ins of every site
 # as well (snippets/deny-dotfiles.conf). No error log is read: what a visitor
-# and the code of a site send stands there as it came, and a line of somebody's
-# own would have any address banned.
+# and the code of a site send stands there as it came, line breaks included, and
+# a line does not tell whose address it has.
 [nginx-http-auth]
 enabled = true
 backend = auto
