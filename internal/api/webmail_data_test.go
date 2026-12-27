@@ -382,7 +382,7 @@ func TestWebmailMoveWashesWhatIsHTML(t *testing.T) {
 	second := f.callAt(first+1, php)
 	served := f.callAt(from, func(c agenttest.Call) bool {
 		req, ok := applyOf(c)
-		return ok && slices.ContainsFunc(req.Files, func(s agent.FileSpec) bool { return strings.Contains(s.Content, "\nuser  = webmail\n") })
+		return ok && slices.ContainsFunc(req.Files, func(s agent.FileSpec) bool { return strings.Contains(s.Content, "\nuser  = \"webmail\"\n") })
 	})
 	if first < 0 || rename < first || clean < rename || second < clean || served < second {
 		t.Errorf("PHP %d, the tables %d, the clean-up %d, PHP %d, the site %d", first, rename, clean, second, served)

@@ -922,7 +922,7 @@ func movedWebmail(t *testing.T, f *siteFixture, my *accountsMySQL, was roundcube
 	if block, _ := f.agent.File(f.s.webmailConfPath()); !strings.Contains(block, root) || strings.Contains(block, "/www/alex/") || strings.Contains(block, "sites/alex/") {
 		t.Errorf("the block on the port:\n%s", block)
 	}
-	if pool, _ := f.agent.File("/etc/php/8.4/fpm/pool.d/webmail.example.com.conf"); !strings.Contains(pool, "\nuser  = webmail\n") {
+	if pool, _ := f.agent.File("/etc/php/8.4/fpm/pool.d/webmail.example.com.conf"); !strings.Contains(pool, "\nuser  = \"webmail\"\n") {
 		t.Errorf("the pool:\n%s", pool)
 	}
 	if cert, err := f.db.GetCertificateByName(f.ctx, "webmail.example.com"); err != nil || cert.UserID == nil || *cert.UserID != own.ID {
@@ -1402,6 +1402,7 @@ func TestWebmailRunsAsItsAccountBeforeTheOldOneGoes(t *testing.T) {
 		conf, _ := f.agent.File(pool)
 		_, conf, _ = strings.Cut(conf, "\nuser  = ")
 		login, _, _ := strings.Cut(conf, "\n")
+		login = strings.Trim(login, `"`)
 		block, _ := f.agent.File(siteBlockPath(domain))
 		port, _ := f.agent.File(f.s.webmailConfPath())
 		return fmt.Sprintf("%s %t %t", login, strings.Contains(block, "/var/www/alex/"), strings.Contains(port, "/var/www/alex/"))
@@ -1532,7 +1533,7 @@ func TestWebmailMoveLeavesTheAccountsApache(t *testing.T) {
 	came := f.callAt(from, func(c agenttest.Call) bool {
 		req, ok := applyOf(c)
 		return ok && slices.ContainsFunc(req.Files, func(s agent.FileSpec) bool {
-			return strings.HasSuffix(s.Path, "/webmail.example.com.conf") && strings.Contains(s.Content, "\nuser  = webmail\n")
+			return strings.HasSuffix(s.Path, "/webmail.example.com.conf") && strings.Contains(s.Content, "\nuser  = \"webmail\"\n")
 		})
 	})
 	if gone < 0 || came < 0 || came < gone {
