@@ -171,9 +171,9 @@ func TestOverridesOfOlderPoolsAreQuiet(t *testing.T) {
 	f := newSiteFixture(t)
 	older := regexp.MustCompile(`(?m)^php_admin_flag\[fastcgi\.logging\].*\n`).ReplaceAllString(builtin(t, f.s.render, "php-fpm/pool.conf.tmpl"), "")
 	pool := phpLayout(f.s, "8.4").PoolDir + "/shop.example.com.conf"
-	for name, body := range map[string]string{"older": older, "loud": older + "php_admin_flag[fastcgi.logging] = on\n"} {
-		f.override("php-fpm/pool.conf.tmpl", "; mine\n"+body)
-		if name == "older" {
+	for _, c := range []struct{ name, body string }{{"older", older}, {"loud", older + "php_admin_flag[fastcgi.logging] = on\n"}} {
+		f.override("php-fpm/pool.conf.tmpl", "; mine\n"+c.body)
+		if c.name == "older" {
 			f.createSite(map[string]any{"domain": "shop.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
 		} else {
 			f.siteAction("shop.example.com", "apply")
@@ -181,7 +181,7 @@ func TestOverridesOfOlderPoolsAreQuiet(t *testing.T) {
 		conf, _ := f.agent.File(pool)
 		head, rest, ok := strings.Cut(conf, "[shop.example.com]\n")
 		if !ok || !strings.Contains(head, "; mine\n") || !strings.HasPrefix(rest, ";; ") || strings.Index(rest, line+" = off\n") != strings.Index(rest, line) || !strings.Contains(rest, line) {
-			t.Errorf("%s:\n%s", name, conf)
+			t.Errorf("%s:\n%s", c.name, conf)
 		}
 	}
 	quiet, _ := f.agent.File(pool)
