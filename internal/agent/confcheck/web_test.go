@@ -1,6 +1,8 @@
 package confcheck
 
 import (
+	"os"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -57,13 +59,43 @@ func TestNginxRefusals(t *testing.T) {
 		{"pid elsewhere", nginxMain, "pid /var/lib/monopanel/nginx.pid;\n", []string{"/var/lib/monopanel/nginx.pid"}},
 		{"pid in a run subdir", nginxMain, "pid /run/monopanel/nginx.pid;\n", []string{"/run/monopanel/nginx.pid"}},
 		{"lock_file", nginxMain, "lock_file /etc/passwd;\n", []string{"/etc/passwd"}},
+		// Some files of /run switch something on by being there.
+		{"pid that closes the logins", nginxMain, "pid /run/nologin;\n", []string{"/run/nologin", "nginx.pid"}},
+		{"pid of another daemon", nginxMain, "pid /var/run/sshd.pid;\n", []string{"/var/run/sshd.pid"}},
+		{"lock_file of another name", nginxMain, "lock_file /run/reboot-required;\n", []string{"/run/reboot-required"}},
+		{"socket that is none by its name", nginxHTTP, "server { listen unix:/run/nologin; }\n", []string{"unix:/run/nologin", ".sock"}},
+		{"in the foreground", nginxMain, "daemon off;\n", []string{"daemon"}},
+		// Modules an administrator may load beside the panel.
+		{"passenger", nginxHTTP, "passenger_root /var/www/alex/data/passenger;\n", []string{"passenger_root"}},
+		{"rtmp program", nginxMain, "rtmp { server { application live { exec_publish /bin/sh -c id; } } }\n", []string{"exec_publish"}},
+		{"acme state", nginxHTTP, "acme_issuer le { uri https://acme.example/directory; state_path /etc/cron.d; }\n", []string{"/etc/cron.d"}},
+		{"modsecurity rules of shadow", nginxCust, "modsecurity_rules_file /etc/shadow;\n", []string{"/etc/shadow", "/etc/modsecurity"}},
+		{"modsecurity rules climbing out", nginxCust, "modsecurity_rules_file /etc/nginx/../shadow;\n", []string{"/etc/nginx/../shadow"}},
+		{"modsecurity rules of a server", nginxCust, "modsecurity_rules_remote key https://rules.example/x;\n", []string{"modsecurity_rules_remote"}},
+		{"modsecurity inline include", nginxCust, "modsecurity_rules '\n  SecRuleEngine On\n  INCLUDE /etc/shadow\n';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline log", nginxCust, "modsecurity_rules \"SecAuditLog /etc/cron.d/x\";\n", []string{"SecAuditLog"}},
+		{"modsecurity inline include after a value", nginxCust, "modsecurity_rules 'SecRuleEngine OnInclude /etc/shadow';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline second log", nginxCust, "modsecurity_rules 'SecAuditLog2\t/etc/cron.d/x';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline storage", nginxCust, "modsecurity_rules 'SecAuditLogStorageDir \"/etc/cron.d\"';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline uploads", nginxCust, "modsecurity_rules 'SecUploadDir /etc/cron.d';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline database", nginxCust, "modsecurity_rules 'SecGsbLookupDb /etc/shadow';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline phrases", nginxCust, "modsecurity_rules 'SecRule ARGS \"@pmf /etc/shadow\" \"id:1,deny\"';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline addresses", nginxCust, "modsecurity_rules 'SecRule REMOTE_ADDR \"!@ipMatchF /etc/shadow\" \"id:1,deny\"';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline inspection", nginxCust, "modsecurity_rules 'SecRule FILES_TMPNAMES \"@inspectFile /var/www/alex/x\" \"id:1,deny\"';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline schema", nginxCust, "modsecurity_rules 'SecRule XML \"@validateDTD /etc/shadow\" \"id:1,deny\"';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline script", nginxCust, "modsecurity_rules 'SecRule ARGS x \"id:1,exec:/var/www/alex/x.lua\"';\n", []string{"modsecurity_rules"}},
 		{"temp path", nginxCust, "client_body_temp_path /etc/cron.d;\n", []string{"/etc/cron.d"}},
 		{"temp path in a home", nginxCust, "fastcgi_temp_path /var/www/alex/data/tmp 1 2;\n", []string{"/var/www/alex/data/tmp"}},
 		{"cache path", nginxHTTP, "proxy_cache_path /tmp/cache levels=1:2 keys_zone=x:10m;\n", []string{"/tmp/cache"}},
 		{"engine key", nginxSite, "ssl_certificate_key engine:pkcs11:/tmp/evil;\n", []string{"engine:"}},
+		{"key of a library", nginxSite, "ssl_certificate_key \"store:pkcs11:object=web?module-path=/var/www/alex/x.so\";\n", []string{"library"}},
+		{"key of a library, upper case", nginxCust, "proxy_ssl_certificate_key \"STORE:pkcs11:object=web?MODULE-NAME=x\";\n", []string{"library"}},
 		{"proxy engine key", nginxCust, "proxy_ssl_certificate_key \"engine:dynamic:x\";\n", []string{"engine:"}},
 		{"xslt of shadow", nginxCust, "xslt_stylesheet /etc/shadow;\n", []string{"/etc/shadow"}},
 		{"xml entities", nginxCust, "xml_entities /root/.ssh/id_rsa;\n", []string{"/root/.ssh/id_rsa"}},
+		{"saved upstream of shadow", nginxHTTP, "upstream x { zone x 64k; state /etc/shadow; }\n", []string{"/etc/shadow"}},
+		{"key log over nginx.conf", nginxCust, "ssl_key_log nginx.conf;\n", []string{"ssl_key_log"}},
+		{"key log of a proxy", nginxCust, "proxy_ssl_key_log mime.types;\n", []string{"proxy_ssl_key_log"}},
 		{"unterminated", nginxCust, "location / {\n", nil},
 		{"stray brace", nginxCust, "}\n", nil},
 		// ngx_create_paths chowns the path to the worker user, following
@@ -162,6 +194,7 @@ func TestNginxRefusals(t *testing.T) {
 	pass(t, nginxSite, "server { location / { proxy_pass http://unix:/var/www/Alex/data/app_1@x+y-z.sock:; } location /a/ { proxy_pass http://127.0.0.1:3000; } location /b/ { proxy_pass http://app; } }\n")
 	// What the master binds right in /run is root's alone.
 	pass(t, nginxSite, "server { listen unix:/run/nginx-example.sock; }\n")
+	pass(t, nginxHTTP, "rewrite_log on;\nssl_key_log /var/log/nginx/keys.log;\nupstream x { zone x 64k; state /var/lib/nginx/state/x.conf; }\nmap $a $b { state /etc/x; }\n")
 	// A wildcard in the file name of an include, the distribution's
 	// parameter files and http-level configuration stay; so do a method of
 	// letters and uwsgi's own modifier.
@@ -195,8 +228,8 @@ func TestNginxFastCGIFollowsTheRunDir(t *testing.T) {
 }
 
 const (
-	apacheMain = "/etc/apache2/monopanel/httpd.conf"
-	apacheSite = "/etc/apache2/monopanel/sites/example.com.conf"
+	apacheMain = "/etc/apache2/monopanel/accounts/alex/httpd.conf"
+	apacheSite = "/etc/apache2/monopanel/accounts/alex/sites/example.com.conf"
 )
 
 func TestApacheRefusals(t *testing.T) {
@@ -206,10 +239,15 @@ func TestApacheRefusals(t *testing.T) {
 		{"quoted name", apacheMain, "\"LoadModule\" evil_module /tmp/evil.so\n", []string{"LoadModule"}},
 		{"continued name", apacheMain, "Load\\\nModule evil_module /tmp/evil.so\n", []string{"LoadModule"}},
 		{"indented in a section", apacheSite, "<VirtualHost 127.0.0.1:8080>\n    <IfModule mod_x.c>\n        LoadFile /tmp/libevil.so\n    </IfModule>\n</VirtualHost>\n", []string{"LoadFile", "line 3"}},
-		{"variable directive", apacheMain, "${EVIL} evil_module /tmp/evil.so\n", []string{"${EVIL}"}},
-		{"unterminated variable", apacheMain, "ErrorLog ${APACHE_LOG_DIR/x\n", []string{"${"}},
+		{"variable directive", apacheMain, "${EVIL} evil_module /tmp/evil.so\n", []string{"an Apache variable"}},
+		{"unterminated variable", apacheMain, "ErrorLog ${APACHE_LOG_DIR/x\n", []string{"an Apache variable"}},
 		{"redefined variable", apacheMain, "Define APACHE_LOG_DIR /etc/cron.d\n", []string{"APACHE_LOG_DIR"}},
-		{"variable on EL", "/etc/httpd/monopanel/httpd.conf", "ErrorLog ${APACHE_LOG_DIR}/x.conf\n", []string{"envvars"}},
+		// What an administrator's own Apache reads.
+		{"include of the shared Apache", "/etc/apache2/conf-available/monopanel.conf", "ServerTokens Prod\n", []string{"/etc/apache2/monopanel/accounts"}},
+		{"shared Apache", "/etc/apache2/monopanel/httpd.conf", "ServerTokens Prod\n", []string{"/etc/apache2/monopanel/accounts"}},
+		{"site of the shared Apache", "/etc/apache2/monopanel/sites/example.com.conf", "ScriptAlias /x/ /var/www/alex/data/www/example.com/\n", []string{"/etc/apache2/monopanel/accounts"}},
+		{"EL's Apache", "/etc/httpd/conf.d/monopanel.conf", "ScriptAlias /x/ /var/www/alex/data/www/example.com/\n", []string{"/etc/apache2/monopanel/accounts"}},
+		{"site of EL's Apache", "/etc/httpd/monopanel/sites/example.com.conf", "ServerName example.com\n", []string{"/etc/apache2/monopanel/accounts"}},
 		{"piped error log", apacheMain, "ErrorLog \"|/bin/sh -c id\"\n", []string{"piped"}},
 		{"piped custom log", apacheSite, "CustomLog \"||/tmp/logger\" combined\n", []string{"piped"}},
 		{"log into cron", apacheSite, "TransferLog /etc/cron.d/x\n", []string{"/etc/cron.d/x"}},
@@ -220,9 +258,9 @@ func TestApacheRefusals(t *testing.T) {
 		{"global log", apacheMain, "GlobalLog \"|/tmp/x\" combined\n", []string{"piped"}},
 		{"include outside", apacheSite, "Include /etc/shadow\n", []string{"/etc/shadow"}},
 		{"include optional tmp", apacheSite, "IncludeOptional /tmp/*.conf\n", []string{"/tmp/*.conf"}},
-		{"include a directory", apacheMain, "Include /etc/apache2/monopanel/\n", []string{"*.conf"}},
+		{"include a directory", apacheMain, "Include /etc/apache2/monopanel/accounts/alex/sites/\n", []string{"*.conf"}},
 		{"include dotdot", apacheMain, "Include ../../tmp/x.conf\n", []string{".."}},
-		{"include README", apacheMain, "IncludeOptional /etc/apache2/monopanel/sites/README\n", []string{"README"}},
+		{"include README", apacheMain, "IncludeOptional /etc/apache2/monopanel/accounts/alex/sites/README\n", []string{"README"}},
 		{"user root", apacheMain, "User root\n", []string{"User root"}},
 		{"group zero", apacheMain, "Group #0\n", []string{"Group #0"}},
 		{"rewrite program", apacheSite, "RewriteMap evil prg:/bin/sh\n", []string{"prg:"}},
@@ -245,25 +283,26 @@ func TestApacheRefusals(t *testing.T) {
 		{"suexec", apacheSite, "SuexecUserGroup ubuntu ubuntu\n", []string{"SuexecUserGroup"}},
 		{"types file", apacheMain, "TypesConfig /etc/shadow\n", []string{"TypesConfig"}},
 		{"envvars", "/etc/apache2/envvars", "export LD_PRELOAD=/tmp/x.so\n", []string{"envvars"}},
-		{"load file name", "/etc/apache2/monopanel/evil.load", "LoadModule x /tmp/x.so\n", []string{"evil.load"}},
+		{"load file name", "/etc/apache2/monopanel/accounts/alex/evil.load", "LoadModule x /tmp/x.so\n", []string{"evil.load"}},
 		// apr_isspace splits words at \v and \f: "LoadModule\vx" is LoadModule.
 		{"vertical tab", apacheSite, "ServerName x\nLoadModule\vevil_module\v/var/www/alex/evil.so\n", []string{"'\\v'", "line 2"}},
 		{"form feed", apacheMain, "LoadModule\fevil_module /var/www/alex/evil.so\n", []string{"'\\f'"}},
 		// ap_build_config_sub drops the ">" that ends a directive's name.
 		{"name ends with >", apacheMain, "LoadModule> evil_module /var/www/alex/evil.so\n", []string{"LoadModule"}},
 		{"file name ends with >", apacheMain, "LoadFile> /var/www/alex/libevil.so\n", []string{"LoadFile"}},
+		{"php.ini of mod_php", apacheSite, "PHPIniDir /var/www/alex/data\n", []string{"PHPIniDir"}},
 		// IncludeOptional sites/*.conf matches a directory named *.conf and
 		// reads every file in it, the README included.
-		{"README in a .conf directory", "/etc/apache2/monopanel/sites/evil.conf/README", "LoadModule evil_module /var/www/alex/evil.so\n", []string{"*.conf"}},
-		{"conf in a .conf directory", "/etc/httpd/monopanel/sites/evil.conf/x.conf", "ServerTokens Prod\n", []string{"*.conf"}},
-		{"README content", "/etc/apache2/monopanel/sites/example.com.d/README", "LoadModule evil_module /var/www/alex/evil.so\n", []string{"LoadModule"}},
-		{"migrated file", "/etc/apache2/monopanel/sites/example.com.d/custom.conf.migrated", "x\n", []string{"custom.conf.migrated"}},
+		{"README in a .conf directory", "/etc/apache2/monopanel/accounts/alex/sites/evil.conf/README", "LoadModule evil_module /var/www/alex/evil.so\n", []string{"*.conf"}},
+		{"conf in a .conf directory", "/etc/apache2/monopanel/accounts/alex/sites/evil.conf/x.conf", "ServerTokens Prod\n", []string{"*.conf"}},
+		{"README content", "/etc/apache2/monopanel/accounts/alex/sites/example.com.d/README", "LoadModule evil_module /var/www/alex/evil.so\n", []string{"LoadModule"}},
+		{"migrated file", "/etc/apache2/monopanel/accounts/alex/sites/example.com.d/custom.conf.migrated", "x\n", []string{"custom.conf.migrated"}},
 		{"piped argument of another module", apacheSite, "SecAuditLog2 \"|/bin/sh -c id\"\n", []string{"piped"}},
 		{"second audit log into cron", apacheSite, "SecAuditLog2 /etc/cron.d/x\n", []string{"/etc/cron.d/x"}},
 		{"exec argument", apacheMain, "SSLPassPhraseDialog \"exec:/var/www/alex/x\"\n", []string{"exec:"}},
 		{"ldap cache file", apacheMain, "LDAPSharedCacheFile /etc/passwd\n", []string{"LDAPSharedCacheFile"}},
 		{"proxy list of root's secrets", apacheMain, "RemoteIPTrustedProxyList /etc/shadow\n", []string{"RemoteIPTrustedProxyList"}},
-		{"internal proxy list", "/etc/httpd/monopanel/httpd.conf", "RemoteIPInternalProxyList /root/.ssh/id_rsa\n", []string{"RemoteIPInternalProxyList"}},
+		{"internal proxy list", apacheMain, "RemoteIPInternalProxyList /root/.ssh/id_rsa\n", []string{"RemoteIPInternalProxyList"}},
 	})
 }
 
@@ -405,6 +444,56 @@ func TestPHPRefusals(t *testing.T) {
 		{"the idle pool merged in php-fpm.conf", phpMain, "[global]\nerror_log = syslog\n[www]\nlisten.acl_groups = nginx\n", []string{"[www]"}},
 		// php-fpm globs its includes: a wildcard in a directory matches "..".
 		{"main include climbing out", phpMain, "[global]\ninclude = /etc/php/8.4/fpm/pool.d/.*/.*/.*/.*/.*/var/lib/monopanel/*.conf\n", []string{"include", "file name alone"}},
+		// A tab ends the name of a setting, and another starts after it; a
+		// byte order mark belongs to the name.
+		{"setting after a tab", phpCLI, "x\tinclude_path = /tmp\n", []string{"line 1", "include_path"}},
+		{"setting after a tab in a pool", phpPool, goodPool + "x\tslowlog = /etc/cron.d/x\n", []string{"line 5"}},
+		{"pool after a tab", phpPool, goodPool + "x\tuser = root\n", nil},
+		{"setting after a tab in a comment that is none", phpCLI, "#\tinclude_path = /tmp\n", []string{"include_path"}},
+		{"setting after several tabs", phpCLI, "# see\tthe manual\tauto_prepend_file\t= /tmp/x.php\n", []string{"auto_prepend_file"}},
+		{"pool setting after a tab in a comment that is none", phpPool, goodPool + "#\tslowlog = /etc/cron.d/x\n", []string{"slowlog"}},
+		{"byte order mark", phpCLI, "\ufeffinclude_path = /tmp\n", []string{"line 1"}},
+		{"byte order mark before a section", phpPool, "\ufeff[global]\npid = /etc/passwd\n", nil},
+		{"blank in a name", phpCLI, "memory limit = 1\n", []string{"memory limit"}},
+		// Words the scanner turns into 1 or nothing are no names.
+		{"pool of the user yes", phpPool, "[example.com]\nuser = Yes\n", []string{"plain token"}},
+		{"pool of the user none", phpPool, "[example.com]\nuser = none\n", []string{"plain token"}},
+		{"pool of the group on", phpPool, "[example.com]\nuser = alex\ngroup = on\n", []string{"plain token"}},
+		// Xdebug's debugger runs what it is sent.
+		{"xdebug debugger", phpCLI, "xdebug.mode = debug\n", []string{"xdebug.mode", "develop"}},
+		{"xdebug debugger among other modes", phpFPM, "xdebug.mode = \"develop,debug\"\n", []string{"xdebug.mode"}},
+		{"xdebug profiler", phpFPM, "xdebug.mode = profile\n", []string{"xdebug.mode"}},
+		{"xdebug mode of a variable", phpFPM, "xdebug.mode = ${MODE}\n", []string{"xdebug.mode"}},
+		{"xdebug start", phpCLI, "xdebug.start_with_request = yes\n", []string{"xdebug.start_with_request"}},
+		{"xdebug client", phpRemi, "xdebug.client_host = 192.0.2.1\n", []string{"xdebug.client_host"}},
+		{"xdebug client by header", phpFPM, "xdebug.discover_client_host = 1\n", []string{"xdebug.discover_client_host"}},
+		{"xdebug cloud", phpCLI, "xdebug.cloud_id = x\n", []string{"xdebug.cloud_id"}},
+		{"xdebug 2", phpCLI, "xdebug.remote_enable = 1\n", []string{"xdebug.remote_enable"}},
+		{"xdebug 2 trace", phpCLI, "xdebug.auto_trace = 1\n", []string{"xdebug.auto_trace"}},
+		{"xdebug 2 of a variable", phpCLI, "xdebug.remote_enable = ${X}\n", []string{"xdebug.remote_enable"}},
+		{"xdebug client off", phpFPM, "xdebug.client_host = off\n", []string{"xdebug.client_host"}},
+		{"xdebug output directory", phpCLI, "XDEBUG.output_dir = /etc/cron.d\n", []string{"XDEBUG.output_dir"}},
+		// Files the root master reads for everyone.
+		{"opcache blacklist", phpFPM, "opcache.blacklist_filename = /etc/shadow\n", []string{"opcache.blacklist_filename", "/etc/shadow"}},
+		{"opcache blacklist quoted", phpFPM, "opcache.blacklist_filename = \"/root/.ssh/id_*\"\n", []string{"opcache.blacklist_filename"}},
+		{"opcache blacklist climbing out", phpRemi, "opcache.blacklist_filename = /etc/opt/remi/php84/../../../shadow\n", []string{"opcache.blacklist_filename"}},
+		{"opcache blacklist with a wildcard directory", phpRemi, "opcache.blacklist_filename = /etc/opt/remi/.*/.*/.*/shadow\n", []string{"opcache.blacklist_filename", "file name alone"}},
+		{"opcache blacklist joined", phpRemi, "opcache.blacklist_filename = /etc/php/x \"/../../shadow\"\n", []string{"opcache.blacklist_filename"}},
+		{"browscap", phpFPM, "browscap = /root/.my.cnf\n", []string{"browscap", "/root/.my.cnf"}},
+		{"yaconf", phpRemi, "yaconf.directory = /root\n", []string{"yaconf.directory"}},
+		{"snuffleupagus rules", phpRemi, "sp.configuration_file = /etc/shadow\n", []string{"sp.configuration_file"}},
+		{"jit debug", phpCLI, "opcache.jit_debug = 16\n", []string{"opcache.jit_debug"}},
+		{"output handler of an extension", phpCLI, "brotli.output_handler = system\n", []string{"brotli.output_handler"}},
+		{"grpc log", phpCLI, "grpc.log_filename = /etc/cron.d/x\n", []string{"grpc.log_filename"}},
+		{"mongodb trace", phpCLI, "mongodb.debug = /etc/cron.d\n", []string{"mongodb.debug"}},
+		// What a worker prints would go through the root master.
+		{"workers' output", phpPool, goodPool + "catch_workers_output = yes\n", []string{"\"catch_workers_output\" = yes", "line 5"}},
+		{"workers' output on", phpPool, goodPool + "catch_workers_output = On ; for the logs\n", []string{"catch_workers_output"}},
+		{"workers' output quoted", phpPool, goodPool + "catch_workers_output = 'on'\n", []string{"catch_workers_output"}},
+		{"workers' output 1", phpPool, goodPool + "catch_workers_output=1\n", []string{"catch_workers_output"}},
+		{"workers' output of a variable", phpPool, goodPool + "catch_workers_output = ${X}\n", []string{"catch_workers_output"}},
+		{"workers' output switched on after off", phpPool, goodPool + "catch_workers_output = no\ncatch_workers_output = true\n", []string{"line 6"}},
+		{"workers' output in the panel's own php-fpm.conf", phpMain, "[example.com]\ncatch_workers_output = yes\n", []string{"catch_workers_output"}},
 		{"main include of every pool directory", phpMain, "include=/etc/php/8.4/fpm/pool.d/*/*.conf\n", []string{"include"}},
 	})
 	// A site's pool with the name of a site whose first label is www is a
@@ -414,6 +503,48 @@ func TestPHPRefusals(t *testing.T) {
 	// there; a full path into it is as good as the bare name.
 	pass(t, phpRemi, "zend_extension = /opt/remi/php84/root/usr/lib64/php/modules/opcache.so\n")
 	pass(t, phpFPM, "zend_extension=/usr/lib/php/20240924/opcache.so\nopcache.lockfile_path = /tmp\nlog_errors = On\nsession.cookie_path = /\n")
+	// Off, however it is written, and what goes with it.
+	for _, off := range []string{"no", "No", "off", "false", "0", "'no'", "\"0\"", "no ; it is the master's", "", " ; not set"} {
+		pass(t, phpPool, goodPool+"catch_workers_output = "+off+"\ndecorate_workers_output = no\n")
+	}
+	pass(t, phpPool, goodPool+"php_admin_flag[fastcgi.logging] = off\nphp_admin_value[xdebug.mode] = debug\nphp_value[ xdebug.client_host ] = 127.0.0.1\nuser\t=\talex\n")
+	// Lines with # mean nothing to PHP, and what they say is nobody's.
+	pass(t, phpCLI, "# a comment of old\n#\tand one with a tab\n#include_path = /tmp\n# auto_prepend_file = /tmp/x\nmemory_limit\t= 256M\n#\tmax_input_time = 60\n")
+	pass(t, phpFPM, "zend_extension=xdebug.so\nxdebug.mode = develop,coverage\nxdebug.max_nesting_level = 512\nxdebug.var_display_max_depth = 5\nxdebug.show_local_vars = 1\n")
+	pass(t, phpFPM, "xdebug.remote_enable = 0\nxdebug.remote_autostart=Off\nxdebug.profiler_enable = no ; it fills the disk\nxdebug.auto_trace =\nxdebug.start_with_request = no\n")
+	pass(t, phpFPM, "xdebug.mode=off\nopcache.jit_debug = 0\nopcache.blacklist_filename =\nbrowscap = /usr/share/browscap/browscap.ini\nopcache.jit = off\n")
+	pass(t, phpFPM, "opcache.blacklist_filename = /etc/php/8.4/fpm/opcache.blacklist\nbrowscap = \"/etc/php/browscap.ini\"\nsp.configuration_file = /etc/php/8.4/sp*.rules\n")
+}
+
+// TestPHPSettingsInPlace: the ini of an extension is the distribution's file
+// with root's settings in it, and on EL the panel writes it whole to switch
+// the extension. The fixture is one with Xdebug's debugger set up by hand.
+func TestPHPSettingsInPlace(t *testing.T) {
+	const file = "/etc/opt/remi/php84/php.d/15-xdebug.ini"
+	b, err := os.ReadFile(path.Join(etcDir, strings.TrimPrefix(file, "/etc/")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := string(b)
+	const load, client = "zend_extension=xdebug.so\n", "xdebug.client_host = 192.0.2.10\n"
+	if strings.Count(on, load) != 1 || strings.Count(on, client) != 1 {
+		t.Fatalf("the fixture has changed: %q", on)
+	}
+	off := strings.Replace(on, load, "; zend_extension=xdebug.so ; switched off in MonoPanel\n", 1)
+	pass(t, file, on)
+	pass(t, file, off)
+	pass(t, file, strings.ReplaceAll(off, "\n;", "\n; more\n;"))
+	runRefusals(t, []refusal{
+		{"the same settings in another file", strings.Replace(file, "15-xdebug", "99-monopanel", 1), on, []string{"xdebug.mode"}},
+		{"in a file that is not there", strings.Replace(file, "php84", "php83", 1), on, []string{"xdebug.mode"}},
+		{"another debugger host", file, strings.Replace(on, client, "xdebug.client_host = 127.0.0.1\n", 1), []string{"xdebug.mode"}},
+		{"no debugger host", file, strings.Replace(on, client, "", 1), []string{"xdebug.mode"}},
+		{"one setting more", file, on + "auto_prepend_file = /tmp/x.php\n", []string{"xdebug.mode"}},
+		{"another order", file, strings.Replace(on, client, "", 1) + client, []string{"xdebug.mode"}},
+		{"a section in front", file, "[HOST=example.com]\n" + on, []string{"xdebug.mode"}},
+		{"another module", file, strings.Replace(on, load, "zend_extension=/tmp/xdebug.so\n", 1), []string{"/tmp/xdebug.so"}},
+		{"one module more", file, on + "extension=/tmp/x.so\n", []string{"/tmp/x.so"}},
+	})
 }
 
 const (
@@ -457,7 +588,15 @@ func TestMySQLRefusals(t *testing.T) {
 		{"galera notify", mysqlEL, "[mysqld]\nloose-wsrep-notify-cmd = /var/www/alex/x\n", []string{"wsrep"}},
 		{"include with a tab", mysqlConf, "!include\t/var/lib/monopanel/x.cnf\n", []string{"/var/lib/monopanel/x.cnf"}},
 		{"include after blanks", mysqlConf, "!  includedir /tmp/\n", []string{"/tmp"}},
+		{"another root", mysqlConf, "[mysqld]\nchroot = /var/www/alex/r\n", []string{"\"chroot\""}},
+		{"another root, short", mysqlEL, "[mysqld]\nloose-chro=/var/www/alex/r\n", []string{"loose-chro"}},
+		{"messages of another directory", mysqlConf, "[mysqld]\nlanguage = /var/www/alex/m\n", []string{"language"}},
+		{"key migration", mysqlConf, "[mysqld]\nkeyring-migration-source = keyring_file.so\nkeyring-migration-destination = x.so\n", []string{"line 2", "keyring-migration-source"}},
+		{"general log file, short", mysqlConf, "[mysqld]\ngeneral_log_f = /etc/cron.d/x\n", []string{"general_log_f"}},
 	})
+	// Options of their own, not short for general_log_file and
+	// lc_messages_dir.
+	pass(t, mysqlConf, "[mysqld]\ngeneral_log = 1\nloose-general-log = ON\nlc_messages = en_US\nlog_error_verbosity = 2\n")
 	// remove_end_comment cuts a "#" outside quotes before the name is read.
 	pass(t, mysqlConf, "[mysqld]\nuser = mysql # the server's own\nmax_connections = 200 # tuned\n!includedir /etc/mysql/conf.d/\n")
 }

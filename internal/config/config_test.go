@@ -53,6 +53,13 @@ func TestSaveRoundTrip(t *testing.T) {
 	if n := len(back.WritePrefixes()); n != len(DefaultAllowedWritePrefixes)+1 {
 		t.Fatalf("extras not appended: %d", n)
 	}
+	back.Agent.MailFilterUsers = []string{"debian-spamd"}
+	if err := back.Save(p); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := Load(p); err != nil || len(again.Agent.MailFilterUsers) != 1 || again.Agent.MailFilterUsers[0] != "debian-spamd" {
+		t.Fatalf("mail filter users: %v %v", again.Agent.MailFilterUsers, err)
+	}
 }
 
 // The configuration history is root's, in the agent's own directory, not

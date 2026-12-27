@@ -33,9 +33,9 @@ import (
 // virtual host includes its own custom directives and nothing else, they
 // include nothing, and neither may set the directives above. The directory
 // is a hosting account's: an Apache whose children run as root, as a system
-// account or as the API's own user is never written. Everything else is
-// checked as in the rest of /etc/apache2, and the logs go to the account's
-// own directory of the site log tree.
+// account or as the API's own user is never written. Everything else takes
+// the rules of apache.go, and the logs go to the account's own directory of
+// the site log tree.
 
 const (
 	// ApacheInstanceRoot holds the accounts' Apache configurations.
@@ -107,8 +107,7 @@ func ApacheInstanceAddr(uid int) (string, error) {
 
 // ApacheSharedCheck is apache2ctl -t, the check of the distribution's
 // apache2.service: the shared configuration of /etc/apache2 with Debian's
-// envvars, root's files and those the panel wrote there, checked as the
-// rest of /etc/apache2 is. While the move of an upgrade from 0.8.19 has not
+// envvars, root's files and those the panel of 0.8.19 left there. While the move of an upgrade from 0.8.19 has not
 // finished, that Apache still serves the sites that did not move, and mp
 // stack upgrade checks it before Apache's packages restart it.
 func ApacheSharedCheck() []string { return []string{apacheCtl, "-t"} }
@@ -191,15 +190,11 @@ type apacheInst struct {
 
 var apacheSiteNameRe = regexp.MustCompile(`^[a-z0-9_][a-z0-9_.-]{0,252}$`)
 
-// apacheInstance tells whether p lies in the directory of an account's
-// Apache and, if so, whose and what it is; a file there that the account's
-// Apache would not read, or that of an account that is no hosting
-// account, is refused.
+// apacheInstance tells whose Apache a file below ApacheInstanceRoot belongs
+// to and what it is; one that the account's Apache would not read, or that of
+// an account that is no hosting account, is refused.
 func (c *checker) apacheInstance(p string) (*apacheInst, error) {
-	rel, ok := strings.CutPrefix(p, ApacheInstanceRoot+"/")
-	if !ok {
-		return nil, nil
-	}
+	rel := strings.TrimPrefix(p, ApacheInstanceRoot+"/")
 	parts := strings.Split(rel, "/")
 	inst := &apacheInst{path: p, login: parts[0]}
 	shape := func() error {
@@ -250,7 +245,7 @@ func (c *checker) apacheInstance(p string) (*apacheInst, error) {
 
 // apacheInstanceLine checks the directives of an account's Apache that
 // decide what its root parent and its children are; handled is false for
-// the others, which take the checks of the rest of /etc/apache2.
+// the others, which take the other checks of apacheLine.
 func (c *checker) apacheInstanceLine(inst *apacheInst, name, lname string, args []string) (handled bool, err error) {
 	what := fmt.Sprintf("Apache %s %s", name, strings.Join(args, " "))
 	main := inst.kind == instMain

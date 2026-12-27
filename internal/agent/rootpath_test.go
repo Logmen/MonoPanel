@@ -316,6 +316,34 @@ func TestRootWritesNeedTrustedDirectories(t *testing.T) {
 	}
 }
 
+// In the directories the panel shares with the distribution and the
+// administrator, a removal takes the panel's own files alone, and the whole
+// request is refused before anything of it is removed.
+func TestRemovePathsLeavesTheHostsFiles(t *testing.T) {
+	ctx := context.Background()
+	allowed := t.TempDir()
+	_, cl := testServer(t, allowed)
+	own := filepath.Join(allowed, "own.conf")
+	if err := os.WriteFile(own, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		"/etc/apt/sources.list.d/debian.sources", "/etc/apt/sources.list.d", "/etc/apt/preferences.d/x", "/etc/yum.repos.d/rocky.repo",
+		"/usr/share/keyrings/debian-archive-keyring.gpg", "/etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9", "/etc/ssh/sshd_config.d/10-hardening.conf", "/etc/logrotate.d/rsyslog",
+	} {
+		_, err := cl.RemovePaths(ctx, &RemovePathsRequest{Paths: []string{own, p}, Recursive: true})
+		if agentStatus(err) != http.StatusForbidden || !strings.Contains(err.Error(), "removing "+p+" is not allowed") {
+			t.Errorf("%s: %v, want it refused", p, err)
+		}
+	}
+	if _, err := os.Stat(own); err != nil {
+		t.Fatalf("a refused request removed the file before it: %v", err)
+	}
+	if res, err := cl.RemovePaths(ctx, &RemovePathsRequest{Paths: []string{own, "/etc/apt/sources.list.d/sury-php.list"}}); err != nil || len(res.Removed) == 0 || res.Removed[0] != own {
+		t.Fatalf("the panel's own: %+v %v", res, err)
+	}
+}
+
 // Removals reach the entry through its directory: a symlink is removed
 // itself, never followed, and a directory on the way swapped for one stops
 // the call.

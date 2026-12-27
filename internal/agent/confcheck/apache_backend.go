@@ -304,7 +304,7 @@ func apacheWalk(lines []apLine, fn func(l apLine, name string, open []string) er
 	var open []string
 	for _, l := range lines {
 		rest := l.text
-		name := strings.ToLower(apWord(&rest))
+		name := strings.ToLower(apName(&rest))
 		if strings.HasPrefix(name, "</") {
 			if len(open) > 0 {
 				open = open[:len(open)-1]
@@ -312,7 +312,7 @@ func apacheWalk(lines []apLine, fn func(l apLine, name string, open []string) er
 			continue
 		}
 		if strings.HasPrefix(name, "<") {
-			section := strings.TrimSuffix(strings.TrimPrefix(name, "<"), ">")
+			section := strings.TrimPrefix(name, "<")
 			if err := fn(l, "<"+section, open); err != nil {
 				return err
 			}
@@ -340,7 +340,7 @@ func apacheMainBackend(inst *apacheInst, lines []apLine) error {
 			return nil
 		}
 		rest := l.text
-		apWord(&rest)
+		apName(&rest)
 		if args := apWords(rest); len(args) != 1 || args[0] != want {
 			return nil
 		}
@@ -422,7 +422,7 @@ func apacheRewriteGuard(inst *apacheInst, lines []apLine) error {
 	var open []string
 	for _, l := range lines {
 		rest := l.text
-		name := strings.ToLower(apWord(&rest))
+		name := strings.ToLower(apName(&rest))
 		if strings.HasPrefix(name, "</") {
 			if len(open) == 0 {
 				continue
@@ -438,7 +438,7 @@ func apacheRewriteGuard(inst *apacheInst, lines []apLine) error {
 			continue
 		}
 		if strings.HasPrefix(name, "<") {
-			section := strings.TrimSuffix(strings.TrimPrefix(name, "<"), ">")
+			section := strings.TrimPrefix(name, "<")
 			if section == "virtualhost" {
 				vhosts = append(vhosts, false)
 			}
@@ -477,20 +477,4 @@ func apacheRewriteGuard(inst *apacheInst, lines []apLine) error {
 		return notAllowed("a <VirtualHost> of the Apache of "+inst.login+" without RewriteEngine On", "a virtual host without a rewrite directive of its own does not inherit the rewrite rule of backend.conf that refuses what nginx did not send: RewriteEngine On goes right into the <VirtualHost>")
 	}
 	return nil
-}
-
-// apacheIncludeReaches tells whether an Include pattern can match a file in
-// dir or below it: Apache expands wildcards in every component of the path.
-func apacheIncludeReaches(pattern, dir string) bool {
-	pp := strings.Split(strings.Trim(pattern, "/"), "/")
-	dp := strings.Split(strings.Trim(dir, "/"), "/")
-	if len(pp) <= len(dp) {
-		return false
-	}
-	for i, d := range dp {
-		if ok, err := path.Match(pp[i], d); err != nil || !ok {
-			return err != nil
-		}
-	}
-	return true
 }

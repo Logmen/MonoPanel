@@ -125,8 +125,6 @@ func TestApacheBackendInclude(t *testing.T) {
 		{"a site includes it", alexSite, "Include " + alexBackend + "\n", []string{"example.com.d/*.conf"}},
 		{"custom directives include it", alexCust, "Include " + alexBackend + "\n", []string{"include nothing"}},
 		{"elsewhere in /etc/apache2", "/etc/apache2/conf-available/x.conf", "Include " + alexBackend + "\n", []string{"accounts"}},
-		{"a wildcard into the accounts", "/etc/apache2/monopanel/httpd.conf", "IncludeOptional /etc/apache2/*/accounts/*/backend.conf\n", []string{"accounts"}},
-		{"an account's httpd.conf elsewhere", "/etc/apache2/conf-available/x.conf", "IncludeOptional /etc/apache2/monopanel/accounts/*/httpd.conf\n", []string{"accounts"}},
 	})
 	// An <If> in a location, or in another <If>, merges after the check's
 	// <If>; elsewhere before it.
@@ -140,8 +138,6 @@ func TestApacheBackendInclude(t *testing.T) {
 		{"an If in an Else", alexCust, "<If \"false\">\n</If>\n<Else>\n<If \"true\">\nRequire all granted\n</If>\n</Else>\n", []string{"<if> in a <else>"}},
 	})
 	pass(t, alexCust, "<Directory /var/www/alex/data/www/example.com/x>\n    <If \"%{QUERY_STRING} =~ /debug/\">\n        Require ip 203.0.113.5\n    </If>\n</Directory>\n<If \"%{HTTP_HOST} == 'example.com'\">\n    Header set X-Host example\n</If>\n<ElseIf \"true\">\n    Header set X-Host other\n</ElseIf>\n<Location /x>\n    Require all granted\n</Location>\n")
-	// The shared layout of 0.8.19 includes what it did.
-	pass(t, "/etc/apache2/monopanel/httpd.conf", "IncludeOptional /etc/apache2/monopanel/sites/*.conf\nInclude /etc/apache2/monopanel/extra/*.conf\n")
 }
 
 // What would switch off the rewriting with which backend.conf refuses what
@@ -187,6 +183,11 @@ func TestApacheBackendRewriteGuard(t *testing.T) {
 		{"the virtual host's rules first", alexCust, "RewriteOptions Inherit\nRewriteRule ^/admin/ - [L]\n", []string{"Inherit"}},
 		{"none of the server's", alexCust, "RewriteOptions AllowNoSlash IgnoreInherit\n", []string{"IgnoreInherit"}},
 		{"in the virtual host itself", alexSite, inVhost("    RewriteOptions inherit\n"), []string{"inherit"}},
+		// Apache drops the ">" that ends a directive's name.
+		{"off, with a name that ends in >", alexCust, "RewriteEngine> Off\n", []string{"RewriteEngine Off goes into"}},
+		{"off in the virtual host, with a name that ends in >", alexSite, inVhost("    \"RewriteEngine>\" off\n"), []string{"RewriteEngine Off goes into"}},
+		{"none of the server's, with a name that ends in >", alexCust, "RewriteOptions> IgnoreInherit\n", []string{"IgnoreInherit"}},
+		{"httpd.conf: a rule, with a name that ends in >", alexMain, main + "RewriteRule> ^ - [L]\n", []string{"backend.conf's alone"}},
 	})
 	// After the mapping, and the virtual host's own rules, which run after
 	// the check (InheritDownBefore).
@@ -275,6 +276,5 @@ func TestBackendHeaderNamedNowhereElse(t *testing.T) {
 		{"apache: into a variable", alexCust, "SetEnvIf X-MonoPanel-Backend (.*) LEAK=$1\n", []string{"X-MonoPanel-Backend"}},
 		{"apache: into a log", alexCust, "LogFormat \"%{X-MonoPanel-Backend}i\" leak\n", []string{"X-MonoPanel-Backend"}},
 		{"apache: back to PHP", alexCust, "ProxyFCGISetEnvIf \"true\" HTTP_X_MONOPANEL_BACKEND \"%{HTTP:X-MonoPanel-Backend}\"\n", []string{"X-MonoPanel-Backend"}},
-		{"apache: elsewhere in /etc/apache2", "/etc/apache2/conf-available/x.conf", "RequestHeader set X-MonoPanel-Backend x early\n", []string{"X-MonoPanel-Backend"}},
 	})
 }

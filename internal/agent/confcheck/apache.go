@@ -3,7 +3,6 @@ package confcheck
 import (
 	"fmt"
 	"path"
-	"regexp"
 	"strings"
 )
 
@@ -13,38 +12,16 @@ import (
 // panel writes the configuration of each account's Apache
 // (apache_instance.go): its httpd.conf, the virtual hosts and the custom
 // directives; administrators extend them through template overrides. Up to
-// 0.8.19 it wrote a shared httpd.conf, ports.conf and the include of
-// conf-available for the distribution's apache2.service, and the rest of
-// /etc/apache2 is still checked the way it was then. Directives are
-// case-insensitive, ${VAR} is expanded in the whole line before it is read,
-// and a backslash at the end of a line joins the next one: the check reads
-// the lines the same way.
+// 0.8.19 it wrote a shared httpd.conf and its include for the distribution's
+// Apache; what is left of them it only removes, and the agent writes nothing
+// else in Apache's directories. Directives are case-insensitive, ${VAR} is
+// expanded in the whole line before it is read, and a backslash at the end of
+// a line joins the next one: the check reads the lines the same way.
 
-var apacheDirs = []string{"/etc/apache2", "/etc/httpd"}
+// apacheRoot is the ServerRoot of an account's Apache.
+const apacheRoot = "/etc/apache2"
 
-func isApache(p string) bool { return underAny(p, apacheDirs...) }
-
-// apacheRoot is the ServerRoot a relative path of the file resolves against.
-func apacheRoot(p string) string {
-	for _, d := range apacheDirs {
-		if under(p, d) {
-			return d
-		}
-	}
-	return apacheDirs[0]
-}
-
-// apacheVars are what Debian's envvars (root's, sourced by apache2ctl)
-// defines: their values are the distribution's, so lines may use them.
-var apacheVars = map[string]string{
-	"APACHE_LOG_DIR": "/var/log/apache2", "APACHE_RUN_DIR": "/var/run/apache2", "APACHE_LOCK_DIR": "/var/lock/apache2",
-	"APACHE_PID_FILE": "/var/run/apache2/apache2.pid", "APACHE_RUN_USER": "www-data", "APACHE_RUN_GROUP": "www-data",
-}
-
-var apacheVarRe = regexp.MustCompile(`\$\{([^}]*)\}`)
-
-// apacheUsers are the accounts the children run as.
-var apacheUsers = map[string]bool{"www-data": true, "apache": true, "${APACHE_RUN_USER}": true, "${APACHE_RUN_GROUP}": true}
+func isApache(p string) bool { return underAny(p, apacheRoot, "/etc/httpd") }
 
 // apacheDenied are directives that act as root in the parent, or make the
 // children run as another account, and that nothing the panel writes uses.
@@ -78,6 +55,7 @@ var apacheDenied = map[string]string{
 	// mod_ldap's shared cache: the root parent removes what is at the path
 	// and creates its segment file there.
 	"ldapsharedcachefile": "the root parent removes and creates the file it names",
+	"phpinidir":           "mod_php reads its php.ini there as root, with the extensions it loads",
 }
 
 // apacheDeniedPrefixes are modules that run embedded code or programs as
@@ -91,8 +69,13 @@ type apLine struct {
 }
 
 func checkApache(c *checker, p string, content []byte) error {
-	root := apacheRoot(p)
-	if confDirBelow(p, root) {
+	// The distribution's Apache, where an administrator runs one, has every
+	// module of its packages and pools that run as its own account: a file
+	// it reads could start a program with a plain ScriptAlias.
+	if !under(p, ApacheInstanceRoot) {
+		return notAllowed("writing "+p, "the panel writes the accounts' own Apaches alone, below %s; the distribution's Apache reads the files elsewhere", ApacheInstanceRoot)
+	}
+	if confDirBelow(p, apacheRoot) {
 		return notAllowed("writing "+p, "a directory named *.conf matches the panel's IncludeOptional patterns, and Apache then reads every file in it as configuration")
 	}
 	// The READMEs the panel leaves next to the virtual hosts are read like
@@ -106,12 +89,12 @@ func checkApache(c *checker, p string, content []byte) error {
 		return err
 	}
 	// The account's backend secret has one form (apache_backend.go).
-	if inst != nil && inst.kind == instBackend {
+	if inst.kind == instBackend {
 		return checkApacheBackend(p, content)
 	}
 	// A README of an account's Apache is included by nothing; were it, it
 	// would be read as custom directives, and is checked as those.
-	if inst != nil && inst.kind == instReadme {
+	if inst.kind == instReadme {
 		inst.kind = instCustom
 	}
 	lines, err := apacheLines(content)
@@ -119,12 +102,9 @@ func checkApache(c *checker, p string, content []byte) error {
 		return err
 	}
 	for _, l := range lines {
-		if err := atLine(l.n, c.apacheLine(root, inst, l.text)); err != nil {
+		if err := atLine(l.n, c.apacheLine(inst, l.text)); err != nil {
 			return err
 		}
-	}
-	if inst == nil {
-		return nil
 	}
 	if err := apacheLateIf(inst, lines); err != nil {
 		return err
@@ -166,7 +146,19 @@ func apacheLines(content []byte) ([]apLine, error) {
 	return out, nil
 }
 
-func (c *checker) apacheLine(root string, inst *apacheInst, line string) error {
+// apName takes the first word off a line, the directive's name or a section's
+// opening or closing tag. ap_build_config_sub drops a ">" that ends it, of any
+// line but a closing tag, before it looks the directive up: "LoadModule>" is
+// LoadModule, "<IfModule>" a section.
+func apName(line *string) string {
+	name := apWord(line)
+	if len(name) < 2 || name[1] != '/' {
+		name = strings.TrimSuffix(name, ">")
+	}
+	return name
+}
+
+func (c *checker) apacheLine(inst *apacheInst, line string) error {
 	// Only an account's backend.conf tests the header nginx proves itself
 	// with: set early, an <If> would find it there; unset early, every
 	// request would be denied; copied into a log or a variable, the secret
@@ -174,40 +166,21 @@ func (c *checker) apacheLine(root string, inst *apacheInst, line string) error {
 	if namesBackendHeader(line) {
 		return notAllowed("Apache line naming "+ApacheBackendHeader, "only the backend.conf of an account's Apache names it, which checks the secret nginx sends")
 	}
-	if inst != nil && strings.Contains(line, "${") {
+	if strings.Contains(line, "${") {
 		// apache2 -f reads no envvars: ${APACHE_LOG_DIR} would stay as it is
 		// written, and a variable that is defined could only be one a
 		// Define made, spelling whatever it was made to.
 		return notAllowed("an Apache variable in "+inst.path, "an account's Apache reads no envvars and defines nothing")
 	}
-	if root != "/etc/apache2" && strings.Contains(line, "${") {
-		// EL's httpd has no envvars: an undefined variable stays in the
-		// line as it is written, a relative path into the ServerRoot.
-		return notAllowed("an Apache variable in "+root, "only Debian's envvars defines APACHE_* variables")
-	}
-	for _, m := range apacheVarRe.FindAllStringSubmatch(line, -1) {
-		if _, ok := apacheVars[m[1]]; !ok {
-			return notAllowed(fmt.Sprintf("Apache variable %q", m[0]), "${...} is expanded before the line is read, so it could spell any directive; only the distribution's APACHE_* variables may be used")
-		}
-	}
-	if strings.Contains(line, "${") && len(apacheVarRe.FindAllString(line, -1)) != strings.Count(line, "${") {
-		return notAllowed("an unterminated ${", "Apache expands variables before it reads the line")
-	}
 	rest := line
-	name := apWord(&rest)
-	// ap_build_config_sub drops a ">" that ends the first word of any line
-	// but a closing tag before it looks the directive up: "LoadModule>" is
-	// LoadModule, "<IfModule>" a section.
-	if len(name) < 2 || name[1] != '/' {
-		name = strings.TrimSuffix(name, ">")
-	}
+	name := apName(&rest)
 	lname := strings.ToLower(name)
 	what := fmt.Sprintf("Apache directive %q", name)
 	switch {
 	case strings.HasPrefix(lname, "</"):
 		return nil
 	case strings.HasPrefix(lname, "<"):
-		section := strings.TrimSuffix(strings.TrimPrefix(lname, "<"), ">")
+		section := strings.TrimPrefix(lname, "<")
 		switch {
 		case section == "macro":
 			return notAllowed("Apache section <Macro>", "mod_macro builds directives from arguments, a LoadModule included")
@@ -217,13 +190,11 @@ func (c *checker) apacheLine(root string, inst *apacheInst, line string) error {
 		return nil
 	}
 	args := apWords(rest)
-	// An account's Apache: its httpd.conf sets, with the exact values, what
-	// is refused everywhere else (LoadModule, PidFile, Mutex, ServerRoot …);
-	// the logs go to the account's own directory.
-	if inst != nil {
-		if handled, err := c.apacheInstanceLine(inst, name, lname, args); handled {
-			return err
-		}
+	// The httpd.conf sets, with the exact values, what is refused everywhere
+	// else (LoadModule, PidFile, Mutex, ServerRoot …); the logs go to the
+	// account's own directory.
+	if handled, err := c.apacheInstanceLine(inst, name, lname, args); handled {
+		return err
 	}
 	if why, ok := apacheDenied[lname]; ok {
 		return notAllowed(what, "%s", why)
@@ -246,23 +217,6 @@ func (c *checker) apacheLine(root string, inst *apacheInst, line string) error {
 		}
 	}
 	switch lname {
-	case "include", "includeoptional":
-		if len(args) == 0 {
-			return nil
-		}
-		return apacheInclude(root, args[len(args)-1])
-	case "user", "group":
-		if len(args) != 1 || !apacheUsers[args[0]] {
-			return notAllowed(fmt.Sprintf("Apache %s %s", name, strings.Join(args, " ")), "the children run as the web server's own account (www-data or apache), never as root or an account the API chooses")
-		}
-		return nil
-	case "define", "undefine":
-		if len(args) > 0 {
-			if _, ok := apacheVars[args[0]]; ok {
-				return notAllowed(fmt.Sprintf("Apache %s %s", name, args[0]), "it would change a path the distribution's variables stand for")
-			}
-		}
-		return nil
 	case "rewritemap":
 		if len(args) >= 2 && strings.HasPrefix(strings.ToLower(args[1]), "prg:") {
 			return notAllowed(fmt.Sprintf("RewriteMap %s %s", args[0], args[1]), "a prg: map is a program the root parent starts")
@@ -285,11 +239,11 @@ func (c *checker) apacheLine(root string, inst *apacheInst, line string) error {
 		// quotes the token it cannot read ("RemoteIP: Error parsing IP …")
 		// into the error apachectl -t prints, which the agent hands back.
 		if len(args) == 1 {
-			v := expandApacheVars(args[0])
+			v := args[0]
 			if !strings.HasPrefix(v, "/") {
-				v = root + "/" + v
+				v = apacheRoot + "/" + v
 			}
-			if p, ok := absPath(v); ok && (p == "/etc/mime.types" || under(p, root)) {
+			if p, ok := absPath(v); ok && (p == "/etc/mime.types" || under(p, apacheRoot)) {
 				return nil
 			}
 		}
@@ -308,73 +262,10 @@ func (c *checker) apacheLine(root string, inst *apacheInst, line string) error {
 			if i := strings.IndexByte(p, '('); i >= 0 {
 				p = p[:i]
 			}
-			p = expandApacheVars(p)
-			if v, ok := absPath(p); !ok || !underAny(v, "/run/apache2", "/var/run/apache2", "/run/httpd", "/var/run/httpd") {
+			if v, ok := absPath(p); !ok || !underAny(v, "/run/apache2", "/var/run/apache2") {
 				return notAllowed(fmt.Sprintf("%s %s", name, a), "root creates the cache file; it belongs in the web server's run directory")
 			}
 		}
-	}
-	if isApacheLog(lname) && len(args) > 0 {
-		return c.apacheLog(root, name, args[0])
-	}
-	return nil
-}
-
-func expandApacheVars(v string) string {
-	return apacheVarRe.ReplaceAllStringFunc(v, func(m string) string {
-		if val, ok := apacheVars[m[2:len(m)-1]]; ok {
-			return val
-		}
-		return m
-	})
-}
-
-// apacheLog allows syslog and files in Apache's log directories or the site
-// log tree; a piped log is a program the root parent starts.
-func (c *checker) apacheLog(root, name, v string) error {
-	what := fmt.Sprintf("Apache %s %s", name, v)
-	if strings.HasPrefix(v, "|") {
-		return notAllowed(what, "a piped log is a program the root parent starts")
-	}
-	if v == "syslog" || strings.HasPrefix(v, "syslog:") || v == "/dev/null" || v == "/dev/stderr" {
-		return nil
-	}
-	e := expandApacheVars(v)
-	if !strings.HasPrefix(e, "/") {
-		// Relative to ServerRoot: EL's logs is a symlink to /var/log/httpd.
-		if strings.HasPrefix(e, "logs/") && !hasDotDot(e) {
-			return nil
-		}
-		return notAllowed(what, "the root parent opens the log; a relative path lands in the configuration directory")
-	}
-	if p, ok := absPath(e); ok && (underAny(p, "/var/log/apache2", "/var/log/httpd") || c.l.siteLog(p)) {
-		return nil
-	}
-	return notAllowed(what, "the root parent opens the log and appends to it; logs go to /var/log/apache2, /var/log/httpd, an account's directory of %s or syslog", c.l.siteLogRoot())
-}
-
-// apacheInclude allows *.conf files in Apache's own directories, each of
-// which goes through this check when the panel writes it.
-func apacheInclude(root, v string) error {
-	what := fmt.Sprintf("Apache Include %q", v)
-	e := expandApacheVars(v)
-	if hasDotDot(e) {
-		return notAllowed(what, "the path must not walk up with \"..\"")
-	}
-	if !strings.HasPrefix(e, "/") {
-		e = root + "/" + e
-	}
-	e = path.Clean(e)
-	if !underAny(e, apacheDirs...) {
-		return notAllowed(what, "only files in %s are included: what lies elsewhere has not been checked, and the root parent reads it", strings.Join(apacheDirs, " or "))
-	}
-	// The files of an account's Apache are checked as that Apache's, which
-	// reads them alone: its httpd.conf, its sites, its backend secret.
-	if apacheIncludeReaches(e, ApacheInstanceRoot) {
-		return notAllowed(what, "the files in %s are the accounts' own Apaches', and each reads its own alone", ApacheInstanceRoot)
-	}
-	if !strings.HasSuffix(path.Base(e), ".conf") {
-		return notAllowed(what, "an Include names *.conf files: a directory or another name pulls in files that are not configuration")
 	}
 	return nil
 }

@@ -282,6 +282,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		LogDir: s.cfg.LogDir, RunDir: s.cfg.RunDir, WWWRoot: s.cfg.WWWRoot,
 		ServiceUser: s.cfg.ServiceUser, ServiceGroup: s.cfg.ServiceGroup,
 		WebGroup: s.cfg.WebGroup, CLIGroup: s.cfg.CLIGroup,
+		MailFilterUsers: s.cfg.Agent.MailFilterUsers,
 	})
 	s.prepareDirs(ctx)
 	s.probeNoSymfollow(ctx)

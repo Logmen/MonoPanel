@@ -170,6 +170,25 @@ fastcgi_temp_path /var/cache/nginx/fastcgi_temp 1 2;
 ssl_certificate_key /var/lib/monopanel/certs/example.com/privkey.pem;
 `
 	pass(t, "/etc/nginx/monopanel/sites/example.com.d/custom.conf", custom)
+	pass(t, "/etc/nginx/nginx.conf", "user nginx;\ndaemon on;\npid /var/run/nginx.pid;\nlock_file /run/nginx.lock;\nevents { }\nhttp {\n    server { listen unix:/run/nginx-status.sock; }\n    include /etc/nginx/modules-enabled/*.conf;\n}\n")
+	// Modules an administrator loads from a file of his own.
+	pass(t, "/etc/nginx/monopanel/sites/example.com.d/custom.conf", `modsecurity on;
+modsecurity_rules_file /etc/nginx/modsec/main.conf;
+modsecurity_rules_file /usr/share/modsecurity-crs/owasp-crs.load;
+modsecurity_rules '
+  SecRuleEngine DetectionOnly
+  SecRuleRemoveById 920350
+  SecRule REQUEST_URI "@beginsWith /admin" "id:10,phase:1,deny"
+  SecRule REQUEST_FILENAME|FILES_NAMES|ARGS:profile "@endsWith .php" "id:11,phase:2,deny,msg:\'Inclusion of a remote file\'"
+  SecRequestBodyNoFilesLimit 131072
+  SecAuditLogParts ABIJDEFHZ
+  SecRule REMOTE_ADDR "@ipMatch 203.0.113.0/24" "id:12,phase:1,pass,nolog"
+';
+modsecurity_rules_file /etc/modsecurity.d/crs.conf;
+ssl_certificate_key store:file:/etc/ssl/private/example.com.key;
+proxy_ssl_certificate_key "store:pkcs11:token=web%20keys;object=example?pin-source=file:/etc/pin";
+`)
+	pass(t, "/etc/nginx/monopanel/http.d/acme.conf", "acme_issuer le { uri https://acme.example/directory; state_path /var/cache/nginx/acme-le; }\nacme_issuer b { uri https://acme.example/b; state_path off; }\n")
 	// Data blocks hold data, not directives.
 	pass(t, "/etc/nginx/monopanel/http.d/20-maps.conf", "map $remote_addr $user { default 0; 10.0.0.1 user; }\ngeo $env { default prod; 10.0.0.0/8 env; }\ntypes { application/x-pid pid; }\n")
 }
@@ -220,14 +239,6 @@ ExpiresActive On
 ExpiresByType image/webp "access plus 1 year"
 ProxyPass /api/ http://127.0.0.1:3000/
 `)
-	// The rest of /etc/apache2 is checked as it was: the shared layout of
-	// 0.8.19 (sites not moved yet, an administrator's override).
-	add("shared site", "/etc/apache2/monopanel/sites/example.com.conf", renderT(t, "apache/site.conf.tmpl", site("apache", func(s *render.Site) { s.IncludeDir = "/etc/apache2/monopanel/sites/example.com.d" })))
-	add("shared site relative include", "/etc/apache2/monopanel/sites/example.com.conf", renderT(t, "apache/site.conf.tmpl", site("apache", nil)))
-	add("site EL", "/etc/httpd/monopanel/sites/example.com.conf", renderT(t, "apache/site.conf.tmpl", site("apache", func(s *render.Site) { s.IncludeDir = "/etc/httpd/monopanel/sites/example.com.d" })))
-	add("conf-available", "/etc/apache2/conf-available/monopanel.conf", "IncludeOptional /etc/apache2/monopanel/httpd.conf\n")
-	add("conf.d EL", "/etc/httpd/conf.d/monopanel.conf", "IncludeOptional /etc/httpd/monopanel/httpd.conf\n")
-	add("override", "/etc/apache2/monopanel/httpd.conf", "Header always set X-Frame-Options SAMEORIGIN\nRewriteEngine On\nRewriteMap lower int:tolower\nErrorLog ${APACHE_LOG_DIR}/monopanel-error.log\nCustomLog \"logs/access_log\" combined\nUser ${APACHE_RUN_USER}\n<IfModule mod_deflate.c>\n    AddOutputFilterByType DEFLATE text/html\n</IfModule>\nInclude /etc/apache2/monopanel/extra/*.conf\nErrorLog syslog:local7\n")
 	runAcceptances(t, cases)
 }
 

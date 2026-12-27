@@ -16,7 +16,9 @@ import (
 // whose mail lives in /var/mail/monopanel. The check keeps it that way:
 // first_valid_uid and last_valid_uid pin every mail process to the mail
 // user, whatever a userdb answers, and nothing may run another program or
-// write a file as root.
+// write a file as root. What the mail processes read, write or run once they
+// are the mail user (sendmail_path, the sieve and index directories) is not
+// bound: it gives nothing the mail user does not have.
 
 const (
 	dovecotDir   = "/etc/dovecot"
@@ -153,7 +155,9 @@ func dcClassify(n int, line string) (dcLine, error) {
 		if end < 0 {
 			return l, unreadable(n, "unterminated section name")
 		}
-		name, rest = rest[1:1+end], strings.TrimLeft(rest[2+end:], " \t")
+		// The name ends at the first quote, escaped or not, and loses its
+		// backslashes then: "dove\adm" is doveadm.
+		name, rest = dcUnescape(rest[1:1+end]), strings.TrimLeft(rest[2+end:], " \t")
 	} else {
 		k := strings.IndexAny(rest, " \t")
 		if k < 0 {
@@ -168,24 +172,28 @@ func dcClassify(n int, line string) (dcLine, error) {
 	return l, nil
 }
 
-// dcUnquote is the quote removal of config_parse_line: str_unescape drops
-// the backslash before any character.
+// dcUnquote is the quote removal of config_parse_line.
 func dcUnquote(v string) string {
 	if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
-		s := v[1 : len(v)-1]
-		var b strings.Builder
-		for i := 0; i < len(s); i++ {
-			if s[i] == '\\' {
-				i++
-				if i >= len(s) {
-					break
-				}
-			}
-			b.WriteByte(s[i])
-		}
-		return b.String()
+		return dcUnescape(v[1 : len(v)-1])
 	}
 	return v
+}
+
+// dcUnescape is dovecot's str_unescape: it drops the backslash before any
+// character.
+func dcUnescape(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' {
+			i++
+			if i >= len(s) {
+				break
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 // dcFilterPrefixes are dovecot 2.4's setting prefixes of its filters:
@@ -206,16 +214,33 @@ func dcKeyContext(key, parent string) (ctx, name string) {
 
 // dovecotDenied run a program, load code, or move the master's own files.
 var dovecotDenied = map[string]string{
-	"executable":         "the master runs it, as the service's user (root by default for some)",
-	"import_environment": "the variables reach every process the root master starts (LD_PRELOAD)",
-	"mail_plugin_dir":    "plugins load from the directory it names",
-	"base_dir":           "the root master makes its sockets and files there",
-	"state_dir":          "the root master writes its state there",
-	"dsync_remote_cmd":   "doveadm runs the command",
-	"doveadm_password":   "it opens doveadm's server, root's, to whoever knows it",
-	"doveadm_api_key":    "it opens doveadm's HTTP API, root's, to whoever knows it",
-	"ssl_crypto_device":  "it loads an OpenSSL engine",
+	"executable":                   "the master runs it, as the service's user (root by default for some)",
+	"libexec_dir":                  "the master runs the services' programs from it",
+	"import_environment":           "the variables reach every process the root master starts (LD_PRELOAD)",
+	"mail_plugin_dir":              "plugins load from the directory it names",
+	"base_dir":                     "the root master makes its sockets and files there",
+	"state_dir":                    "the root master writes its state there",
+	"dsync_remote_cmd":             "doveadm runs the command",
+	"replication_dsync_parameters": "the replicator hands them to doveadm's server, root's, which runs a command among them",
+	"director_flush_socket":        "the director runs a program it names",
+	"auth_winbind_helper_path":     "the auth service runs it",
+	"auth_use_winbind":             "the auth service runs Samba's helper for it",
+	"doveadm_password":             "it opens doveadm's server, root's, to whoever knows it",
+	"doveadm_api_key":              "it opens doveadm's HTTP API, root's, to whoever knows it",
+	"ssl_crypto_device":            "it loads an OpenSSL engine",
 }
+
+// dovecotFileValues are the settings of dovecot 2.3 whose value is the
+// content of a file ("ssl_key = </path"): certificates and keys. Any other
+// setting would put what the file holds where dovecot quotes a value it
+// cannot use, in the log. dovecot 2.4 has settings that take the path.
+var dovecotFileValues = map[string]bool{
+	"ssl_cert": true, "ssl_key": true, "ssl_alt_cert": true, "ssl_alt_key": true, "ssl_ca": true, "ssl_dh": true,
+	"ssl_client_cert": true, "ssl_client_key": true, "ssl_key_password": true,
+}
+
+// dovecotFileRefRe is a word that stands for the value of one of them.
+var dovecotFileRefRe = regexp.MustCompile(`(?i)^\$(SET:)?ssl_`)
 
 type dcSection struct {
 	typ, name string
@@ -235,6 +260,10 @@ func (c *checker) checkDovecotConf(p string, content []byte) error {
 		var err error
 		switch l.kind {
 		case dcInclude:
+			if len(stack) > 0 {
+				err = notAllowed(fmt.Sprintf("dovecot %s %s inside the section %q", l.key, l.value, stack[len(stack)-1].typ), "dovecot reads the file as a part of the section, this check reads it on its own; an include stands at the top of a file")
+				break
+			}
 			err = dovecotInclude(path.Dir(p), l.key, l.value)
 		case dcSectionBegin:
 			s := dcSection{typ: strings.ToLower(l.key), name: l.value, line: l.n}
@@ -302,10 +331,13 @@ var dovecotPinned = map[string]bool{
 }
 
 var (
-	dovecotServiceUsers  = map[string]bool{"": true, "$default_internal_user": true, "$default_login_user": true, "$SET:default_internal_user": true, "$SET:default_login_user": true, "dovecot": true, "dovenull": true, vmailUser: true}
+	dovecotServiceUsers  = map[string]bool{"$default_internal_user": true, "$default_login_user": true, "$SET:default_internal_user": true, "$SET:default_login_user": true, "dovecot": true, "dovenull": true, vmailUser: true}
 	dovecotListenerUsers = map[string]bool{"": true, "postfix": true, vmailUser: true, "dovecot": true, "dovenull": true, "$default_internal_user": true, "$SET:default_internal_user": true}
 	dovecotModeRe        = regexp.MustCompile(`^0?[0-7]{3,4}$`)
 	dovecotFieldRe       = regexp.MustCompile(`^(uid|gid|home|quota_rule|quota_storage_size|mail)=`)
+	dovecotArgRe         = regexp.MustCompile(`^(scheme|username_format)=[^\s/$]+$`)
+	// dovecotGroupRefs stand for the groups of dovecot's own users.
+	dovecotGroupRefs = map[string]bool{"$default_internal_group": true, "$default_internal_user": true, "$default_login_user": true, "$SET:default_internal_group": true, "$SET:default_internal_user": true, "$SET:default_login_user": true}
 )
 
 func (c *checker) dovecotKV(main bool, stack []dcSection, key string, l dcLine) error {
@@ -322,17 +354,25 @@ func (c *checker) dovecotKV(main bool, stack []dcSection, key string, l dcLine) 
 		return notAllowed(what, "a setting is named plainly, inside its section; the panel writes no paths or groups of settings")
 	}
 	ctx, name := dcKeyContext(key, parent)
-	if l.keyfile && !strings.HasPrefix(key, "ssl_") {
+	if l.keyfile && !dovecotFileValues[key] {
 		return notAllowed(what+" = <"+v, "\"<file\" takes the value from a file this check cannot see; only TLS keys and certificates are read that way")
+	}
+	for _, w := range blankFields(v) {
+		if dovecotFileRefRe.MatchString(w) {
+			return notAllowed(fmt.Sprintf("%s = %s", what, v), "%s may stand for the content of a key or certificate file; only the ssl settings themselves name those", w)
+		}
 	}
 	if why := dcNameDenied(key); why != "" {
 		return notAllowed(what, "%s", why)
 	}
 	if dcGroupLists[parent] {
 		// A boolean list of groups (dovecot 2.4): the keys are the groups.
-		if err := c.groupAllowed(key); err != nil {
+		if err := c.dovecotGroup(key); err != nil {
 			return notAllowed(fmt.Sprintf("dovecot %s %s", parent, l.key), "%v", err)
 		}
+	}
+	if parent == "auth_mechanisms" && dovecotProgramMechs[key] {
+		return notAllowed(fmt.Sprintf("dovecot auth_mechanisms %s", l.key), "%s", dovecotProgramMechWhy)
 	}
 	if dovecotPinned[key] {
 		if !main || len(stack) > 0 {
@@ -350,9 +390,21 @@ func (c *checker) dovecotKV(main bool, stack []dcSection, key string, l dcLine) 
 	switch key {
 	case "mail_privileged_group", "mail_access_groups":
 		for _, g := range postfixList(v) {
-			if err := c.groupAllowed(g); err != nil {
+			if err := c.dovecotGroup(g); err != nil {
 				return notAllowed(fmt.Sprintf("%s = %s", what, v), "%v", err)
 			}
+		}
+	case "auth_mechanisms":
+		for _, m := range postfixList(v) {
+			if dovecotProgramMechs[strings.ToLower(m)] {
+				return notAllowed(fmt.Sprintf("%s = %s", what, v), "%s", dovecotProgramMechWhy)
+			}
+		}
+	case "mail_replica":
+		// remote: and remoteprefix: make doveadm's server run ssh, with what
+		// follows on its command line, before it becomes the mail user.
+		if !strings.HasPrefix(v, "tcp:") && !strings.HasPrefix(v, "tcps:") {
+			return notAllowed(fmt.Sprintf("%s = %s", what, v), "doveadm's server, root's, runs a command for it; a replica is reached over tcp: or tcps:")
 		}
 	case "default_internal_user", "default_login_user", "default_internal_group":
 		if v != "dovecot" && v != "dovenull" {
@@ -380,6 +432,16 @@ func (c *checker) dovecotKV(main bool, stack []dcSection, key string, l dcLine) 
 		if !dovecotMailPath(v) {
 			return notAllowed(fmt.Sprintf("%s = %s", what, v), "mail lives in %s", mailBase)
 		}
+	case "mail_chroot":
+		if v != "" && !dovecotMailPath(v) {
+			return notAllowed(fmt.Sprintf("%s = %s", what, v), "the mail processes change to the directory while they are root; it is in %s", mailBase)
+		}
+	}
+	// Whoever answers at auth_socket_path tells the mail processes, root
+	// until then, the user's account and any setting (mail_plugin_dir among
+	// them): that is dovecot's own auth service and nobody else.
+	if strings.HasSuffix(key, "auth_socket_path") && !dovecotOwnSocket(v) {
+		return notAllowed(fmt.Sprintf("%s = %s", what, v), "the mail processes take a user's account and settings, plugins included, from whoever answers there; it is a socket in dovecot's run directory")
 	}
 	userdb := ctx == "passdb" || ctx == "userdb"
 	switch {
@@ -393,10 +455,19 @@ func (c *checker) dovecotKV(main bool, stack []dcSection, key string, l dcLine) 
 		// The passwd-file is the panel's users file and no other: the extra
 		// fields of another file's lines (userdb_mail_plugin_dir,
 		// userdb_mail_access_groups, userdb_system_groups_user) would load
-		// plugins into and hand groups to the mail processes.
-		for _, f := range blankFields(v) {
-			if !strings.Contains(f, "=") && path.Clean(f) != dovecotUsers {
-				return notAllowed(fmt.Sprintf("%s %s", what, f), "the passwd-file is the panel's, %s, whose lines this check reads", dovecotUsers)
+		// plugins into and hand groups to the mail processes. The driver
+		// reads options up to the first word that begins with a slash; from
+		// there to the end is the path, whatever it contains.
+		words := strings.Split(v, " ")
+		for i, f := range words {
+			last := i == len(words)-1
+			switch {
+			case strings.HasPrefix(f, "/"):
+				if !last || path.Clean(f) != dovecotUsers {
+					return notAllowed(fmt.Sprintf("%s %s", what, strings.Join(words[i:], " ")), "the passwd-file is the panel's, %s, whose lines this check reads", dovecotUsers)
+				}
+			case last || (f != "" && !dovecotArgRe.MatchString(f)):
+				return notAllowed(fmt.Sprintf("%s %s", what, f), "the passwd-file driver takes scheme= and username_format=, then the panel's users file, %s", dovecotUsers)
 			}
 		}
 	case name == "passwd_file_path":
@@ -414,17 +485,29 @@ func (c *checker) dovecotKV(main bool, stack []dcSection, key string, l dcLine) 
 		}
 	case ctx == "service" && name == "user":
 		if !dovecotServiceUsers[v] {
-			return notAllowed(fmt.Sprintf("service %s %s = %s", dcSectionName(stack), l.key, v), "the root master runs the service as that account; services run as dovecot's own users")
+			return notAllowed(fmt.Sprintf("service %s %s = %s", dcSectionName(stack), l.key, v), "the root master runs the service as that account, as root when it is empty; services run as dovecot's own users")
 		}
 	case ctx == "service" && (name == "group" || name == "extra_groups" || name == "privileged_group"):
 		for _, g := range postfixList(v) {
-			if err := c.groupAllowed(g); err != nil {
+			if err := c.dovecotGroup(g); err != nil {
 				return notAllowed(fmt.Sprintf("service %s %s = %s", dcSectionName(stack), l.key, v), "%v", err)
 			}
+		}
+	case ctx == "service" && name == "chroot":
+		// With drop_priv_before_exec the program itself is taken from there.
+		if v != "" && !dovecotOwnName(v) {
+			return notAllowed(fmt.Sprintf("service %s %s = %s", dcSectionName(stack), l.key, v), "the root master changes to the directory before it runs the service; it is one in dovecot's run directory (login)")
+		}
+	case (ctx == "unix_listener" || ctx == "fifo_listener") && name == "path":
+		if !dovecotListenerName(v) {
+			return notAllowed(fmt.Sprintf("listener %s %s = %s", dcSectionName(stack), l.key, v), "the root master removes what is at the path and makes the socket there; a listener is a name in dovecot's run directory or a socket in /var/spool/postfix/private")
 		}
 	case (ctx == "unix_listener" || ctx == "fifo_listener") && (name == "user" || name == "group"):
 		if !dovecotListenerUsers[v] {
 			return notAllowed(fmt.Sprintf("listener %s %s = %s", dcSectionName(stack), l.key, v), "the socket goes to postfix, the mail user or dovecot's own users; any other account could talk to a root service through it")
+		}
+		if v != "" && dcReachesDoveadm(stack) {
+			return notAllowed(fmt.Sprintf("listener %s %s = %s", dcSectionName(stack), l.key, v), "doveadm's server runs as root and does what it is told over its sockets, reading and writing files included; they stay root's")
 		}
 	case (ctx == "unix_listener" || ctx == "fifo_listener") && name == "mode":
 		m, err := strconv.ParseUint(v, 8, 32)
@@ -457,9 +540,23 @@ func dcNameDenied(key string) string {
 		return "it runs a script or a program as root"
 	case strings.HasSuffix(key, "_bin_dir"):
 		return "sieve scripts run the programs of the directory it names"
+	case strings.HasSuffix(key, "rawlog_dir") && !dovecotMailRawlogs[key]:
+		return "a process that is not the mail user yet, root for some, writes what it is sent into files there"
 	}
 	return ""
 }
+
+// dovecotMailRawlogs are the traffic logs of the mail processes, written
+// once they are the mail user.
+var dovecotMailRawlogs = map[string]bool{
+	"rawlog_dir": true, "imapc_rawlog_dir": true, "pop3c_rawlog_dir": true, "submission_relay_rawlog_dir": true,
+}
+
+// dovecotProgramMechs are the login mechanisms Samba's helper program
+// answers for the auth service.
+var dovecotProgramMechs = map[string]bool{"ntlm": true, "gss-spnego": true}
+
+const dovecotProgramMechWhy = "the auth service runs a helper program for ntlm and gss-spnego"
 
 // dcGroupLists are the list settings whose entries are groups the processes
 // get (dovecot 2.4 writes them as "extra_groups { name = yes }").
@@ -476,16 +573,57 @@ func dcSectionName(stack []dcSection) string {
 	return stack[len(stack)-1].name
 }
 
+// dcReachesDoveadm reports whether a listener's setting in stack is about
+// doveadm's service: it stands in it, or in no service at all, where
+// dovecot 2.4 takes it as the default of every listener.
+func dcReachesDoveadm(stack []dcSection) bool {
+	for _, s := range stack {
+		if s.typ == "service" {
+			return s.name == "doveadm"
+		}
+	}
+	return true
+}
+
+// dovecotGroup explains why a group may not be given to dovecot's
+// processes. "$name" stands for another setting's value, which this check
+// does not follow, but for dovecot's own users.
+func (c *checker) dovecotGroup(g string) error {
+	if strings.HasPrefix(g, "$") {
+		if dovecotGroupRefs[g] {
+			return nil
+		}
+		return fmt.Errorf("the group %s is whatever another setting says", g)
+	}
+	return c.groupAllowed(g)
+}
+
 var dovecotListenerRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// dovecotOwnName allows a bare name: a file or directory in dovecot's own
+// run directory.
+func dovecotOwnName(v string) bool {
+	return dovecotListenerRe.MatchString(v) && v != "." && v != ".."
+}
 
 // dovecotListenerName allows a socket in dovecot's own run directory (a
 // bare name) or one postfix connects to in its private directory.
 func dovecotListenerName(v string) bool {
-	if dovecotListenerRe.MatchString(v) && v != "." && v != ".." {
+	if dovecotOwnName(v) {
 		return true
 	}
 	p, ok := absPath(v)
 	return ok && directChild(p, "/var/spool/postfix/private") && dovecotListenerRe.MatchString(path.Base(p))
+}
+
+// dovecotOwnSocket allows a socket in dovecot's run directory, by its bare
+// name or its path.
+func dovecotOwnSocket(v string) bool {
+	if dovecotOwnName(v) {
+		return true
+	}
+	p, ok := absPath(v)
+	return ok && (directChild(p, "/run/dovecot") || directChild(p, "/var/run/dovecot")) && dovecotListenerRe.MatchString(path.Base(p))
 }
 
 func dovecotDriver(v string) bool { return v == "maildir" || v == "sdbox" || v == "mdbox" }

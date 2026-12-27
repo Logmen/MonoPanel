@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -49,6 +50,9 @@ type Layout struct {
 	// WebGroup and CLIGroup are the panel's own groups (sysusers.d).
 	WebGroup string
 	CLIGroup string
+	// MailFilterUsers are the system accounts root lets a pipe or spawn
+	// service of postfix run as (agent.mail_filter_users).
+	MailFilterUsers []string
 }
 
 // DefaultLayout is the layout of config.Default().
@@ -174,6 +178,9 @@ func Check(p string, content []byte) error {
 		return nil
 	}
 	p = path.Clean(p)
+	if err := sharedFile("writing", p); err != nil {
+		return err
+	}
 	c := &checker{l: layout()}
 	for _, f := range families {
 		if f.match(p) {
@@ -181,6 +188,34 @@ func Check(p string, content []byte) error {
 		}
 	}
 	return nil
+}
+
+// sharedDirs are directories in which the panel's files stand beside the
+// distribution's and the administrator's. The panel's carry its name, and the
+// agent writes and removes no other there: one of them written anew, emptied
+// or gone is a setting of the host's undone — what an administrator closed in
+// sshd, a jail, the rotation of a log.
+var sharedDirs = []string{"/etc/ssh/sshd_config.d", "/etc/fail2ban/jail.d", "/etc/fail2ban/filter.d", "/etc/logrotate.d", "/etc/nftables.d", "/etc/sysusers.d"}
+
+// sharedFile explains why the agent keeps away from p, a path in one of
+// sharedDirs or such a directory itself.
+func sharedFile(doing, p string) error {
+	for _, d := range sharedDirs {
+		if (p == d || under(p, d)) && !(directChild(p, d) && strings.Contains(path.Base(p), "monopanel")) {
+			return notAllowed(doing+" "+p, "the panel's files in %s carry its name; the others are the distribution's and the administrator's", d)
+		}
+	}
+	return nil
+}
+
+// CheckRemoval explains why paths/remove may not take p away: it is, or it
+// holds, a file of the host's the panel never wrote.
+func CheckRemoval(p string) error {
+	p = path.Clean(p)
+	if slices.Contains(repoDirs, p) || underAny(p, repoDirs...) {
+		return repoRemoval(p)
+	}
+	return sharedFile("removing", p)
 }
 
 // notAllowed is the refusal: what, and why it would reach root.
@@ -397,15 +432,21 @@ const DaemonTableMode = 0o640
 // CheckOwnership refuses an owner, a group or a mode that would make a file
 // root reads someone else's to change: the content checks vouch for what is
 // written now, and a file the API's account owns, or one anybody may write,
-// would change afterwards without them. Root's files stay root's and are
-// not writable by group or others; the panel gives away only what the
-// daemon reading it must own (opendkim's keys, dovecot's group on the users
-// file). config/apply calls it with FileSpec's fields; mode is the unix
-// permission (0 means the default 0644).
+// would change afterwards without them. Root's files stay root's, are not
+// writable by group or others and, but for composer, not executable; the
+// panel gives away only what the daemon reading it must own (opendkim's
+// keys, dovecot's group on the users file). config/apply calls it with
+// FileSpec's fields; mode is the unix permission (0 means the default 0644).
 func CheckOwnership(p, owner, group string, mode uint32) error {
 	p = path.Clean(p)
 	if mode&^0o777 != 0 || mode&0o022 != 0 {
 		return notAllowed(fmt.Sprintf("mode %04o for %s", mode, p), "files root reads are writable by root alone, with no special bits")
+	}
+	// What the checks read as configuration is not to be run: a file can be
+	// both. The programs the panel installs are the composer wrapper and the
+	// archives it starts.
+	if mode&0o111 != 0 && !isComposerWrapper(p) && !isPanelLib(p) {
+		return notAllowed(fmt.Sprintf("mode %04o for %s", mode, p), "a configuration file is no program; only %s and the archives in %s are executable", composerBin, panelLib)
 	}
 	ownerOK, groupOK := owner == "" || owner == "root", group == "" || group == "root"
 	// The backend secret of an account's Apache: anybody who reads it can

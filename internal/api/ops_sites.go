@@ -1435,6 +1435,9 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	if !proxy && !suspended {
 		jc.Logf("request timeout: %ds (php-fpm request_terminate_timeout; nginx waits %ds), from max_execution_time %s", conf.timeout, conf.site.RequestTimeout, conf.maxExecution)
 	}
+	if !proxy && !suspended && conf.outputOff {
+		jc.Logf("warning: the override %s %s", path.Join(s.cfg.TemplatesDir, "php-fpm/pool.conf.tmpl"), catchingOverride)
+	}
 	files := []agent.FileSpec{
 		{Path: l.nginxConf, Content: conf.nginx, Mode: 0o644},
 		{Path: path.Join(l.nginxDir, "README"), Content: "Custom nginx directives for " + site.Domain + " (inside server {}): *.conf files here are included by the panel and never overwritten.\n", Mode: 0o644},
@@ -1869,6 +1872,9 @@ type siteConfig struct {
 	// it came from.
 	timeout      int
 	maxExecution string
+	// outputOff: the override of the pool's template has
+	// catch_workers_output on, and the pool here has it off.
+	outputOff bool
 	// refused is why the server block of a proxy site passes nothing on
 	// (backendRefused).
 	refused error
@@ -1919,6 +1925,9 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 		if out.pool, err = s.render.Render("php-fpm/pool.conf.tmpl", pool); err != nil {
 			return nil, err
 		}
+		// An override copied from the template of 0.8.19 has the line on.
+		out.outputOff = len(catchingPools(out.pool)) > 0
+		out.pool = render.PoolOutputOff(out.pool)
 	}
 	rs := render.Site{
 		Domain: site.Domain, Aliases: site.Aliases, Mode: site.Mode, IP: site.IP, TLS: tls, HTTP2: site.HTTP2, HTTP3: site.HTTP3 && tls,

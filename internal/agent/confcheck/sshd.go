@@ -3,6 +3,7 @@ package confcheck
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -11,7 +12,10 @@ import (
 // log in as root, Banner shows any file to anyone who connects, Include
 // pulls in files the check has not seen. The panel's drop-in chroots the
 // SFTP-only accounts: Match blocks with ChrootDirectory %h, ForceCommand
-// internal-sftp and the forwarding switched off. That is the allow-list.
+// internal-sftp and the forwarding switched off. That is the allow-list, and
+// it is for those accounts: sshd takes the first value of a keyword, so one
+// outside a Match, or in a Match of root or an administrator, would undo what
+// the host's own configuration says further down (PasswordAuthentication no).
 
 func isSSH(p string) bool { return under(p, "/etc/ssh") }
 
@@ -85,7 +89,7 @@ func sshKexList(what, value string) error {
 	return nil
 }
 
-func checkSSH(_ *checker, p string, content []byte) error {
+func checkSSH(c *checker, p string, content []byte) error {
 	if !(under(p, "/etc/ssh/sshd_config.d") && strings.HasSuffix(p, ".conf")) {
 		return notAllowed("writing "+p, "the panel writes its drop-in in /etc/ssh/sshd_config.d; host keys and the client's configuration are root's")
 	}
@@ -111,7 +115,7 @@ func checkSSH(_ *checker, p string, content []byte) error {
 		var err error
 		if key == "match" {
 			inMatch = true
-			err = sshMatch(what, rest)
+			err = c.sshMatch(what, rest)
 		} else if key == "kexalgorithms" && p == SSHKexDropIn && !inMatch {
 			err = sshKexList(what, rest)
 		} else if key == "kexalgorithms" {
@@ -120,6 +124,8 @@ func checkSSH(_ *checker, p string, content []byte) error {
 			err = notAllowed(fmt.Sprintf("sshd keyword %q", kw), "the panel's drop-in chroots SFTP accounts; keywords such as AuthorizedKeysFile, TrustedUserCAKeys, PermitRootLogin, Include or Banner decide who logs in as root or what root reads")
 		} else if strings.ContainsAny(rest, "\"'") || !re.MatchString(rest) {
 			err = notAllowed(what, "not one of the values the panel writes")
+		} else if !inMatch {
+			err = notAllowed(what, "outside a Match it is for every login of the host; the panel's settings are for its SFTP accounts")
 		}
 		if err := atLine(i+1, err); err != nil {
 			return err
@@ -128,21 +134,31 @@ func checkSSH(_ *checker, p string, content []byte) error {
 	return nil
 }
 
-// sshMatch allows User and Group criteria.
-func sshMatch(what, rest string) error {
+// sshMatch allows the group of the SFTP-only accounts and accounts of the
+// panel as criteria.
+func (c *checker) sshMatch(what, rest string) error {
 	f := blankFields(rest)
 	if len(f) == 0 || len(f)%2 != 0 {
 		return notAllowed(what, "a Match names User and Group criteria")
 	}
+	ours := false
 	for i := 0; i < len(f); i += 2 {
-		switch strings.ToLower(f[i]) {
-		case "user", "group":
-			if !sshMatchName.MatchString(f[i+1]) {
-				return notAllowed(what, "criteria are plain names")
-			}
-		default:
+		key := strings.ToLower(f[i])
+		if key != "user" && key != "group" {
 			return notAllowed(what, "the panel matches by User and Group")
 		}
+		if !sshMatchName.MatchString(f[i+1]) {
+			return notAllowed(what, "criteria are plain names")
+		}
+		if key == "group" {
+			ours = ours || f[i+1] == sftpGroup
+			continue
+		}
+		foreign := slices.ContainsFunc(strings.Split(f[i+1], ","), func(u string) bool { return c.panelAccount(u) != nil })
+		ours = ours || !foreign
+	}
+	if !ours {
+		return notAllowed(what, "the panel sets how its own accounts sign in: a Match names the group %s or accounts of the panel", sftpGroup)
 	}
 	return nil
 }

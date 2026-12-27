@@ -924,6 +924,8 @@ func TestDoctorCatchWorkersOutput(t *testing.T) {
 		{"[a]\ncatch_workers_output = yes\n[b]\ncatch_workers_output=On ; for the logs\n[c]\ncatch_workers_output = no\n", []string{"a", "b"}},
 		{"[a]\n# catch_workers_output = yes\ncatch_workers_output = 'true'\n", []string{"a"}},
 		{"[a]\ncatch_workers_output = off\n", nil},
+		{"[a]\ncatch_workers_output =\n[b]\ncatch_workers_output = None ; as before\n[c]\ncatch_workers_output = \"0\"\n", nil},
+		{"[a]\ncatch_workers_output = ${LOGS}\n[b]\ncatch_workers_output = {{ .Name }}\n", []string{"a"}},
 	} {
 		if got := catchingPools(c.conf); !slices.Equal(got, c.want) {
 			t.Errorf("%q: %v, want %v", c.conf, got, c.want)

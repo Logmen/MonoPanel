@@ -44,6 +44,33 @@ var dkimKeys = map[string]bool{
 	"requiresafekeys": true, "trustanchorfile": true, "softwareheader": true, "removeoldsignatures": true, "logresults": true,
 }
 
+// dkimSets are the keys whose value is a data set: a list in place, or one
+// in a file or a database that opendkim opens as root, before the switch to
+// UserID.
+var dkimSets = map[string]bool{
+	"keytable": true, "signingtable": true, "externalignorelist": true, "internalhosts": true, "domain": true, "oversignheaders": true,
+}
+
+// dkimSetFile allows a data set in place, one a server answers for, and one
+// in a file or a database in opendkim's own directories, the panel's and the
+// one the Debian package makes: root reads the file, and makes the lock file
+// of an LMDB database beside it — in a directory of anybody else's through
+// whatever link lies there under that name.
+func dkimSetFile(val string) bool {
+	file := false
+	if typ, rest, ok := strings.Cut(val, ":"); ok {
+		switch strings.ToLower(typ) {
+		case "file", "refile", "db", "bdb", "mdb":
+			file, val = true, trimBlanks(rest)
+		}
+	}
+	if !file && !strings.HasPrefix(val, "/") {
+		return true
+	}
+	p, ok := absPath(val)
+	return ok && plainPathRe.MatchString(val) && underAny(p, dkimDir, "/etc/dkimkeys")
+}
+
 var (
 	dkimSocketRe = regexp.MustCompile(`^(local:(/run/opendkim|/var/run/opendkim|/var/spool/postfix/opendkim)/[A-Za-z0-9_.-]+|inet6?:[0-9]{1,5}(@(127\.0\.0\.1|localhost|\[?::1\]?))?|[0-9]{1,5}@(127\.0\.0\.1|localhost))$`)
 	dkimPIDRe    = regexp.MustCompile(`^(/run/opendkim|/var/run/opendkim)/[A-Za-z0-9_.-]+$`)
@@ -82,6 +109,8 @@ func checkDKIMConf(content []byte) error {
 			err = notAllowed(what, "it is not one of the keys the panel writes; scripts, report commands and the like run in opendkim")
 		case strings.Contains(strings.ToLower(val), "lua:"):
 			err = notAllowed(what+" "+val, "a lua: dataset is a script opendkim runs")
+		case dkimSets[key] && !dkimSetFile(val):
+			err = notAllowed(what+" "+val, "root opens the list before opendkim becomes its user; its file lies in %s", dkimDir)
 		case key == "userid":
 			user = true
 			if val != "opendkim" && val != "opendkim:opendkim" {

@@ -11,7 +11,8 @@ func TestAptRefusals(t *testing.T) {
 		// ppa:ondrej/php, which the panel set up on Ubuntu up to 0.8.19:
 		// the API moves such a host to packages.sury.org and writes it no
 		// more (removing its two files stays allowed: paths/remove).
-		{"ppa:ondrej/php", "/etc/apt/sources.list.d/ondrej-php.list", "deb [signed-by=/etc/apt/keyrings/ondrej-php.asc] https://ppa.launchpadcontent.net/ondrej/php/ubuntu noble main\n", []string{"ppa.launchpadcontent.net", "packages.sury.org/php"}},
+		{"ppa:ondrej/php", "/etc/apt/sources.list.d/ondrej-php.list", "deb [signed-by=/etc/apt/keyrings/ondrej-php.asc] https://ppa.launchpadcontent.net/ondrej/php/ubuntu noble main\n", []string{"ondrej-php.list"}},
+		{"ppa:ondrej/php in a file of the panel's", "/etc/apt/sources.list.d/sury-php.list", "deb [signed-by=/etc/apt/keyrings/ondrej-php.asc] https://ppa.launchpadcontent.net/ondrej/php/ubuntu noble main\n", []string{"ppa.launchpadcontent.net", "packages.sury.org/php"}},
 		{"ppa:ondrej/php signed by Sury's key", "/etc/apt/sources.list.d/sury-php.list", "deb [signed-by=/etc/apt/keyrings/sury-php.gpg] https://ppa.launchpadcontent.net/ondrej/php/ubuntu noble main\n", []string{"ppa.launchpadcontent.net"}},
 		{"ppa:ondrej/php keyring", "/etc/apt/keyrings/ondrej-php.asc", "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nxsFNBFt...\n-----END PGP PUBLIC KEY BLOCK-----\n", []string{"ondrej-php.asc"}},
 		{"plain http", list, "deb " + nginxKey + " http://nginx.org/packages/debian trixie nginx\n", []string{"https"}},
@@ -31,9 +32,30 @@ func TestAptRefusals(t *testing.T) {
 		{"deb822", "/etc/apt/sources.list.d/evil.sources", "Types: deb\nURIs: http://evil.example/\nSuites: x\nTrusted: yes\n", []string{"evil.sources"}},
 		{"not a source", list, "Types: deb\n", nil},
 		{"pin downgrade", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin nginx.org\nPin-Priority: 1001\n", []string{"1001"}},
-		{"pin downgrade at 1000", "/etc/apt/preferences.d/99nginx", "Package: nginx\nPin: version 1.4.*\nPin-Priority: 1000\n", []string{"1000"}},
-		{"pin that holds updates back", "/etc/apt/preferences.d/99nginx", "Package: openssl\nPin: release *\nPin-Priority: -1\n", []string{"-1"}},
+		{"pin downgrade at 1000", "/etc/apt/preferences.d/99nginx", "Package: nginx\nPin: release o=nginx\nPin-Priority: 1000\n", []string{"1000"}},
+		{"pin that holds updates back", "/etc/apt/preferences.d/99nginx", "Package: openssl\nPin: origin nginx.org\nPin-Priority: -1\n", []string{"-1"}},
 		{"pin of undefined priority", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin nginx.org\nPin-Priority: 0\n", []string{"Pin-Priority: 0"}},
+		// A priority below 100 holds the updates of an installed package back
+		// as a negative one does, and one below 500 lets another release go
+		// first.
+		{"pin of priority 1", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin nginx.org\nPin-Priority: 1\n", []string{"Pin-Priority: 1"}},
+		{"pin of priority 100", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin nginx.org\nPin-Priority: 100\n", []string{"Pin-Priority: 100"}},
+		{"pin of priority 499", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin nginx.org\nPin-Priority: 499\n", []string{"Pin-Priority: 499"}},
+		{"pin of the security archive", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: release a=*-security\nPin-Priority: 500\n", []string{"release a=*-security", "line 2"}},
+		{"pin of the distribution", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin deb.debian.org\nPin-Priority: 900\n", []string{"origin deb.debian.org"}},
+		{"pin of a version", "/etc/apt/preferences.d/99nginx", "Package: openssl\nPin: version 3.0.*\nPin-Priority: 990\n", []string{"version 3.0.*"}},
+		{"pin of any origin", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin \"\"\nPin-Priority: 900\n", []string{"Pin"}},
+		{"pin with more criteria", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: release o=nginx, a=stable\nPin-Priority: 900\n", []string{"o=nginx, a=stable"}},
+		{"second pin of the distribution", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin nginx.org\nPin-Priority: 900\n\nPackage: *\nPin: release o=Debian\nPin-Priority: 500\n", []string{"o=Debian", "line 6"}},
+		{"pin of nothing", "/etc/apt/preferences.d/99nginx", "Package: *\nPin:\nPin-Priority: 900\n", []string{"line 2"}},
+		{"pin of no host", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin\nPin-Priority: 900\n", []string{"line 2"}},
+		{"pin of a host and another", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin nginx.org deb.debian.org\nPin-Priority: 900\n", []string{"nginx.org deb.debian.org"}},
+		{"continued pin", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin nginx.org\n , release a=x\nPin-Priority: 900\n", nil},
+		// The other files are the distribution's and the administrator's: one
+		// written anew takes its updates away.
+		{"source of the distribution", "/etc/apt/sources.list.d/debian.list", "# nothing\n", []string{"debian.list", "nginx.list"}},
+		{"source of the administrator", "/etc/apt/sources.list.d/php.list", "deb [signed-by=/etc/apt/keyrings/sury-php.gpg] https://packages.sury.org/php/ trixie main\n", []string{"php.list"}},
+		{"pins of the administrator", "/etc/apt/preferences.d/limit-backports", "# nothing\n", []string{"limit-backports", "99nginx"}},
 		{"pin other field", "/etc/apt/preferences.d/99nginx", "Package: *\nPost-Invoke: id\n", []string{"Post-Invoke"}},
 		{"keyring name", "/etc/apt/keyrings/evil.asc", "-----BEGIN PGP PUBLIC KEY BLOCK-----\n", []string{"evil.asc"}},
 		{"keyring private", "/etc/apt/keyrings/nginx.asc", "-----BEGIN PGP PUBLIC KEY BLOCK-----\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n", []string{"nginx.asc"}},
@@ -65,8 +87,48 @@ func TestYumRefusals(t *testing.T) {
 		{"variable host", repo, head + "baseurl=https://$evil/x/\n", nil},
 		{"continued URL", repo, head + "baseurl=https://nginx.org/packages/centos/9/$basearch/\n        https://evil.example/x/\n", []string{"evil.example"}},
 		{"not a repo file", "/etc/yum.repos.d/x.conf", head, []string{"x.conf"}},
+		{"repositories of the distribution", "/etc/yum.repos.d/rocky.repo", "# nothing\n", []string{"rocky.repo", "nginx.repo"}},
+		// dnf knows a repository by its id: a second [baseos] stands in for
+		// the distribution's.
+		{"id of the distribution's", repo, "[baseos]\nname=x\ngpgcheck=1\nbaseurl=https://nginx.org/packages/centos/9/$basearch/\n", []string{"[baseos]", "line 1"}},
+		{"dnf's own section", repo, "[main]\ngpgcheck=1\nexclude=*\n", []string{"[main]"}},
+		{"id like a vendor's", repo, "[nginxx]\ngpgcheck=1\n", []string{"[nginxx]"}},
 		{"dnf config", "/etc/dnf/dnf.conf", "[main]\ngpgcheck=0\n", []string{"/etc/dnf/dnf.conf"}},
 	})
+}
+
+// Oracle's own file of the name has more repositories, which the panel keeps
+// when it moves the key.
+func TestYumVendorIDsPass(t *testing.T) {
+	const tail = "\nname=x\nbaseurl=https://repo.mysql.com/yum/x/\nenabled=0\ngpgcheck=1\n"
+	pass(t, "/etc/yum.repos.d/mysql-community.repo", "[mysql-8.4-lts-community]"+tail+"[mysql80-community]"+tail+"[mysql-connectors-community-source]"+tail)
+	pass(t, "/etc/yum.repos.d/nginx.repo", "[nginx-mainline]\nbaseurl=https://nginx.org/packages/mainline/centos/9/$basearch/\ngpgcheck=1\n")
+}
+
+// paths/remove takes the panel's files out of the directories it shares with
+// the distribution and the administrator, and no others.
+func TestCheckRemoval(t *testing.T) {
+	for _, p := range []string{
+		"/etc/apt/sources.list.d/sury-php.list", "/etc/apt/keyrings/sury-php.gpg", "/etc/apt/sources.list.d/ondrej-php.list", "/etc/apt/keyrings/ondrej-php.asc",
+		"/etc/apt/preferences.d/99nginx", "/etc/yum.repos.d/nginx.repo", "/etc/yum.repos.d/mysql-community.repo",
+		"/etc/ssh/sshd_config.d/monopanel.conf", SSHKexDropIn, "/etc/fail2ban/jail.d/monopanel.local", "/etc/fail2ban/filter.d/monopanel-postfix.conf",
+		"/etc/logrotate.d/monopanel-sites", "/etc/nftables.d/monopanel.nft", "/etc/nginx/monopanel/sites/example.com.conf", "/etc/php/8.4/fpm/pool.d/example.com.conf",
+	} {
+		if err := CheckRemoval(p); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	for _, p := range []string{
+		"/etc/apt/sources.list.d/debian.sources", "/etc/apt/sources.list.d/php.list", "/etc/apt/preferences.d/limit-backports", "/etc/apt/keyrings/docker.asc",
+		"/etc/apt/sources.list.d", "/etc/apt/sources.list.d/", "/etc/apt/keyrings", "/etc/apt", "/etc/yum.repos.d", "/etc/yum.repos.d/rocky.repo", "/etc/yum.repos.d/nginx.repo/../rocky.repo",
+		"/etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9", "/etc/pki/rpm-gpg", "/usr/share/keyrings/debian-archive-keyring.gpg", "/usr/share/keyrings",
+		"/etc/ssh/sshd_config.d/10-hardening.conf", "/etc/ssh/sshd_config.d", "/etc/fail2ban/jail.d/zz-local.local", "/etc/fail2ban/jail.d", "/etc/logrotate.d/rsyslog",
+		"/etc/nftables.d/own.nft", "/etc/sysusers.d/x.conf",
+	} {
+		if err := CheckRemoval(p); err == nil {
+			t.Errorf("%s: may be removed", p)
+		}
+	}
 }
 
 func TestPanelFilesRefusals(t *testing.T) {

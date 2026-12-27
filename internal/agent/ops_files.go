@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/osprofile"
 )
 
@@ -763,6 +764,14 @@ func (s *Server) removePaths(ctx context.Context, req *RemovePathsRequest) (*Rem
 			return nil, &Error{Status: http.StatusBadRequest, Message: "validator must be an absolute argv"}
 		}
 		if err := s.validatorAllowed(argv); err != nil {
+			return nil, &Error{Status: http.StatusForbidden, Message: err.Error()}
+		}
+	}
+	// The files the panel never wrote stay, the distribution's and the
+	// administrator's beside its own, and with one of them in the request
+	// nothing of it is removed.
+	for _, p := range req.Paths {
+		if err := confcheck.CheckRemoval(p); err != nil {
 			return nil, &Error{Status: http.StatusForbidden, Message: err.Error()}
 		}
 	}

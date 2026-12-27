@@ -2,8 +2,10 @@ package confcheck
 
 import (
 	"fmt"
+	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"monopanel/internal/phpmyadmin"
@@ -39,7 +41,7 @@ func checkPHP(c *checker, p string, content []byte) error {
 	}
 	switch {
 	case strings.HasSuffix(p, ".ini"):
-		return checkPHPIni(content)
+		return checkPHPIni(p, content)
 	case path.Base(p) == "php-fpm.conf":
 		return c.checkFPM(p, content, true)
 	case strings.HasSuffix(p, ".conf"):
@@ -170,8 +172,20 @@ func parsePHPIni(content []byte) ([]iniEntry, error) {
 		n := i + 1
 		// The scanner's blanks are spaces and tabs (TABS_AND_SPACES).
 		s := trimBlanks(raw)
-		if s == "" || s[0] == ';' || s[0] == '#' {
+		if s == "" || s[0] == ';' {
 			continue
+		}
+		if s[0] == '#' {
+			// No comment since PHP 7.0 but a setting of that name, which
+			// means nothing to PHP — unless a tab ends the name: what
+			// follows the tab is a setting of its own.
+			key, val, hasEq := strings.Cut(s, "=")
+			key = trimBlanks(key)
+			tab := strings.LastIndexByte(key, '\t')
+			if !hasEq || tab < 0 {
+				continue
+			}
+			s = key[tab+1:] + "=" + val
 		}
 		if s[0] == '[' {
 			end := strings.IndexByte(s, ']')
@@ -203,10 +217,18 @@ func parsePHPIni(content []byte) ([]iniEntry, error) {
 			}
 			e.base = strings.ToLower(trimBlanks(e.key[:i]))
 		}
+		// A tab ends a name for the scanner, and a second setting starts
+		// after it; a byte order mark belongs to the name.
+		if !iniKeyRe.MatchString(e.base) {
+			return nil, unreadable(n, "the name of the setting %q is not a plain word", e.key)
+		}
 		out = append(out, e)
 	}
 	return out, nil
 }
+
+// iniKeyRe is the name of a setting of PHP's or php-fpm's, in lower case.
+var iniKeyRe = regexp.MustCompile(`^[a-z0-9_][a-z0-9_.-]*$`)
 
 // iniValue is the value without its quotes and trailing comment.
 func iniValue(raw string) string {
@@ -225,13 +247,29 @@ func iniValue(raw string) string {
 	return trimBlanks(raw)
 }
 
-// iniToken is a value that is one plain token: unquoted without blanks,
-// quotes, ${...} or the ini operators, or one quoted string without escapes
-// and expansions, either followed by nothing but a comment. PHP's ini
-// grammar joins several strings and expands ${...} inside double quotes, so
-// a value the checks below vouch for has to be one the check reads exactly
-// as PHP does.
+// iniWords are the bare words the scanner turns into 1 or into nothing, in
+// any case: "user = yes" is the user with the uid 1.
+var (
+	iniWords = map[string]bool{"true": true, "on": true, "yes": true, "false": true, "off": true, "no": true, "none": true, "null": true}
+	iniOn    = map[string]bool{"true": true, "on": true, "yes": true}
+)
+
+// iniToken is a value that is one plain token, a name or a path: as iniPlain
+// reads it, and none of iniWords.
 func iniToken(raw string) (string, bool) {
+	v, ok := iniPlain(raw)
+	if ok && raw[0] != '"' && raw[0] != '\'' && iniWords[strings.ToLower(v)] {
+		return "", false
+	}
+	return v, ok
+}
+
+// iniPlain is a value of one token: unquoted without blanks, quotes, ${...}
+// or the ini operators, or one quoted string without escapes and expansions,
+// either followed by nothing but a comment. PHP's ini grammar joins several
+// strings and expands ${...} inside double quotes, so a value the checks
+// below vouch for has to be one the check reads exactly as PHP does.
+func iniPlain(raw string) (string, bool) {
 	if raw == "" {
 		return "", false
 	}
@@ -259,11 +297,22 @@ func iniToken(raw string) (string, bool) {
 	return v, true
 }
 
+// iniOff reports whether raw is one of the ways to write "off" in PHP's ini
+// syntax; a setting without a value is off too.
+func iniOff(raw string) bool {
+	if raw == "" || raw[0] == ';' {
+		return true
+	}
+	v, ok := iniPlain(raw)
+	return ok && (v == "0" || iniWords[strings.ToLower(v)] && !iniOn[strings.ToLower(v)])
+}
+
 // phpRootKeys are the ini settings through which a php.ini file runs code,
 // loads a library or writes files for a PHP that runs as root (the CLI, the
 // FPM master at start): include and extension paths, opcache's preload and
 // file cache, FFI's preload, mail commands and logs, temporary and session
-// directories, xdebug's and mysqlnd's traces.
+// directories, mysqlnd's traces. Xdebug's are a rule of their own
+// (xdebugSetting).
 var phpRootKeys = map[string]string{
 	"extension_dir":               "extensions load from the directory it names",
 	"auto_prepend_file":           "PHP runs the file before every script, the root CLI's included",
@@ -295,12 +344,6 @@ var phpRootKeys = map[string]string{
 	"assert.callback":             "assert() calls the function",
 	"user_dir":                    "the panel never sets it",
 	"doc_root":                    "the panel never sets it",
-	"xdebug.log":                  "xdebug writes the file",
-	"xdebug.output_dir":           "xdebug writes there",
-	"xdebug.trace_output_dir":     "xdebug writes there",
-	"xdebug.profiler_output_dir":  "xdebug writes there",
-	"xdebug.remote_log":           "xdebug writes the file",
-	"xdebug.gc_stats_output_dir":  "xdebug writes there",
 	"newrelic.daemon.location":    "the master starts the program",
 	"newrelic.logfile":            "the master writes the file",
 	"newrelic.daemon.logfile":     "the daemon writes the file as root",
@@ -313,11 +356,67 @@ var phpRootKeys = map[string]string{
 	// the pager and evaluates the PHP code in backticks of the prompt.
 	"cli.pager":  "php -a runs it as the administrator who started it, root included",
 	"cli.prompt": "php -a evaluates the PHP code in its backticks, as root when root started it",
-	// xdebug builds trace and profile file names from these; "../" in one
-	// leaves the output directory.
-	"xdebug.trace_output_name":    "xdebug writes the file it names",
-	"xdebug.profiler_output_name": "xdebug writes the file it names",
-	"xdebug.gc_stats_output_name": "xdebug writes the file it names",
+	// Extensions and tracers the panel does not install.
+	"mongodb.debug":                       "the extension writes its trace into the directory it names",
+	"grpc.log_filename":                   "the root CLI writes the log it names",
+	"vld.save_dir":                        "the root CLI writes its output there",
+	"datadog.trace.sources_path":          "the tracer runs PHP files from it with every script",
+	"datadog.appsec.helper_path":          "the tracer starts the program",
+	"elastic_apm.bootstrap_php_part_file": "the agent runs the file with every script",
+}
+
+// phpReadFiles are the settings that name a file the FPM master reads while
+// it starts, as root, and whose content comes back to the scripts of any
+// pool (opcache_get_configuration, get_browser, Yaconf::get) or, where a line
+// cannot be used, in the master's log.
+var phpReadFiles = map[string]bool{"opcache.blacklist_filename": true, "browscap": true, "yaconf.directory": true, "sp.configuration_file": true}
+
+// phpShared are root's directories without secrets: PHP's own configuration,
+// and what packages install for everyone.
+var phpShared = []string{"/etc/php", "/etc/opt/remi", "/usr/share", "/usr/local/share"}
+
+// phpReadFile allows no file at all or one of phpShared; PHP hands the
+// blacklist to glob(3), Remi's own is a pattern (globPlain).
+func phpReadFile(e iniEntry) error {
+	if e.raw == "" || e.value == "" {
+		return nil
+	}
+	if v, ok := iniToken(e.raw); ok {
+		if p, ok := absPath(v); ok && globPlain(p) && underAny(p, phpShared...) {
+			return nil
+		}
+	}
+	return notAllowed(fmt.Sprintf("PHP setting %q = %s", e.key, e.raw), "the root master reads the file at its start and hands what it holds to the scripts; it lies in %s, with a wildcard in the file name alone", strings.Join(phpShared, ", "))
+}
+
+// xdebugPlainRe are the settings of Xdebug that change what it prints and
+// how much; xdebugModes the modes that do no more; xdebugSwitchRe what turns
+// its debugger, traces and profiles on, in Xdebug 2 one by one.
+var (
+	xdebugPlainRe = regexp.MustCompile(`^xdebug\.(var_display_max_(children|data|depth)|max_nesting_level|max_stack_frames|cli_color|show_[a-z_]+|force_display_errors|force_error_reporting|halt_level|scream|default_enable|overload_var_dump|coverage_enable|dump_(globals|once|undefined)|file_link_format|filename_format)$`)
+	xdebugModes   = map[string]bool{"off": true, "develop": true, "coverage": true}
+
+	xdebugSwitchRe = regexp.MustCompile(`^xdebug\.(remote_(enable|autostart|connect_back)|profiler_enable(_trigger)?|auto_trace|trace_enable_trigger|start_with_request|discover_client_host)$`)
+)
+
+// xdebugSetting allows those. With the others every PHP of the host that
+// loads Xdebug — the CLI root starts, Debian's half-hourly sessionclean —
+// connects to a debugger and runs the code it sends, or writes traces and
+// profiles where it is told.
+func xdebugSetting(e iniEntry) error {
+	if xdebugPlainRe.MatchString(e.base) {
+		return nil
+	}
+	if xdebugSwitchRe.MatchString(e.base) && iniOff(e.raw) {
+		return nil
+	}
+	if e.base == "xdebug.mode" {
+		if v, ok := iniPlain(e.raw); ok && !slices.ContainsFunc(strings.Split(strings.ToLower(v), ","), func(m string) bool { return !xdebugModes[m] }) {
+			return nil
+		}
+		return notAllowed(fmt.Sprintf("PHP setting %q = %s", e.key, e.raw), "in the other modes than off, develop and coverage Xdebug runs what a debugger sends it, in root's PHP too, or writes files; root sets it by hand, in an ini file of its own beside the panel's")
+	}
+	return notAllowed(fmt.Sprintf("PHP setting %q", e.key), "it steers Xdebug's debugger or its output files, for root's PHP too; root sets it by hand, in an ini file of its own beside the panel's")
 }
 
 // phpRootKeySuffix explains why a key outside phpRootKeys is refused by its
@@ -332,6 +431,8 @@ func phpRootKeySuffix(base string) string {
 		return "the root CLI writes the log it names"
 	case last == "pidfile" || last == "pid_file":
 		return "the root CLI writes the pid file it names"
+	case last == "output_handler":
+		return "PHP passes everything a script prints to the function it names"
 	case last == "output_dir" || strings.HasSuffix(last, "_output_dir") || last == "output_name" || strings.HasSuffix(last, "_output_name"):
 		return "the root CLI writes its output where it says"
 	case strings.HasSuffix(last, "request_init_hook") || strings.HasSuffix(last, "prepend_file") || strings.HasSuffix(last, "append_file"):
@@ -358,17 +459,48 @@ func phpExtension(what, raw string) error {
 	return notAllowed(fmt.Sprintf("%s = %s", what, raw), "an extension is given by its bare name (or in the distribution's module directory); a path loads any shared object into a root PHP")
 }
 
-func checkPHPIni(content []byte) error {
+func checkPHPIni(p string, content []byte) error {
 	entries, err := parsePHPIni(content)
 	if err != nil {
 		return err
 	}
+	kept := phpSettingsInPlace(p, entries)
 	for _, e := range entries {
+		if kept && !e.loadsExtension() {
+			continue
+		}
 		if err := atLine(e.line, phpIniEntry(e)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// loadsExtension tells an extension= or zend_extension= line from a setting.
+func (e iniEntry) loadsExtension() bool {
+	return e.offset == "" && (e.base == "extension" || e.base == "zend_extension")
+}
+
+// phpSettingsInPlace tells whether the settings are those of the file that
+// is at p already, extension= lines aside. On EL the panel switches an
+// extension by commenting that line in or out in the extension's own ini and
+// writes the rest back as it found it: what root has set there, Xdebug's
+// debugger for one, is no reason to refuse the switch. It takes every one of
+// them, in their order: one left out, such as the host Xdebug connects to,
+// changes what the others do.
+func phpSettingsInPlace(p string, entries []iniEntry) bool {
+	b, err := os.ReadFile(path.Join(etcDir, strings.TrimPrefix(p, "/etc/")))
+	if err != nil {
+		return false
+	}
+	present, err := parsePHPIni(b)
+	if err != nil {
+		return false
+	}
+	return slices.EqualFunc(slices.DeleteFunc(slices.Clone(entries), iniEntry.loadsExtension), slices.DeleteFunc(present, iniEntry.loadsExtension),
+		func(a, b iniEntry) bool {
+			return a.section == b.section && a.key == b.key && a.hasEq == b.hasEq && a.raw == b.raw
+		})
 }
 
 func phpIniEntry(e iniEntry) error {
@@ -384,6 +516,15 @@ func phpIniEntry(e iniEntry) error {
 			return notAllowed(what, "it needs a value")
 		}
 		return phpExtension(e.key, e.raw)
+	}
+	if phpReadFiles[e.base] {
+		return phpReadFile(e)
+	}
+	if strings.HasPrefix(e.base, "xdebug.") {
+		return xdebugSetting(e)
+	}
+	if e.base == "opcache.jit_debug" && e.value != "0" && e.value != "" {
+		return notAllowed(fmt.Sprintf("%s = %s", what, e.raw), "opcache writes what it compiles into files in /tmp, root's PHP too")
 	}
 	if why, ok := phpRootKeys[e.base]; ok {
 		return notAllowed(what, "%s", why)
@@ -606,6 +747,13 @@ func (c *checker) fpmPool(e iniEntry) error {
 			return nil
 		}
 		return notAllowed(fmt.Sprintf("%s = %s", what, v), "the root master opens the log; a site's logs live in its account's directory of %s", c.l.siteLogRoot())
+	case "catch_workers_output":
+		// Not even for an override that has had it on: what its workers
+		// print goes through the master, which is root. The doctor names
+		// such an override (templateChecks).
+		if !iniOff(e.raw) {
+			return notAllowed(fmt.Sprintf("%s = %s", what, e.raw), "with it on a worker writes into the php-fpm master, which runs as root, and gets root through it where PHP has no fix for that (CVE-2026-129291); a pool has it off")
+		}
 	case "php_value", "php_admin_value", "php_flag", "php_admin_flag":
 		switch strings.ToLower(e.offset) {
 		case "extension", "zend_extension":

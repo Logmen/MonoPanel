@@ -398,6 +398,7 @@ func (s *Server) jobPMAInstall(ctx context.Context, jc *jobs.Context) error {
 	if err != nil {
 		return err
 	}
+	pool = render.PoolOutputOff(pool)
 	// A branch's first reload since process_control_timeout went in waits
 	// for the requests of its sites (guardFPMReload), here and below.
 	if _, err := s.guardedApply(ctx, jc.Logf, &agent.ApplyConfigSetRequest{

@@ -130,10 +130,14 @@ func checkMemcached(_ *checker, p string, content []byte) error {
 	return nil
 }
 
-// Sphinx: searchd reads its configuration, and the indexer runs the
-// commands of xmlpipe and tsvpipe sources; a configuration that starts with
-// #! is run as a script. The panel writes one real-time index and the
-// searchd section, and Debian's switch to start the daemon.
+// Sphinx: searchd and the indexer read the configuration, both as Sphinx's
+// own account (the init script and the daily job of Debian's package, the
+// panel's unit on EL). The indexer does what the sources say: it runs the
+// commands of xmlpipe and tsvpipe sources and hooks, loads the driver an ODBC
+// source names and reads the files sql_file_field names; a configuration that
+// starts with #! is run as a script. The panel writes one real-time index and
+// the searchd section, and Debian's switch to start the daemon. An index over
+// a database of an administrator's may stand beside it.
 
 const sphinxDefaults = "/etc/default/sphinxsearch"
 
@@ -168,45 +172,118 @@ func checkSphinx(_ *checker, p string, content []byte) error {
 	if strings.HasPrefix(string(content), "#!") {
 		return notAllowed("a sphinx.conf starting with #!", "Sphinx runs such a configuration as a script")
 	}
+	settings, err := sphinxSettings(lines)
+	if err != nil {
+		return err
+	}
+	for _, s := range settings {
+		if err := atLine(s.line, sphinxSetting(s)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sphinxKey is one setting of sphinx.conf; the section's type and the key are
+// in lower case, as Sphinx compares them.
+type sphinxKey struct {
+	line                int
+	section, key, value string
+}
+
+var (
+	sphinxWordRe = regexp.MustCompile(`^[A-Za-z0-9_-]+`)
+	// sphinxSections says which sections have a name.
+	sphinxSections = map[string]bool{"index": true, "source": true, "searchd": false, "indexer": false, "common": false}
+)
+
+// sphinxSettings reads sphinx.conf the way Sphinx does, as a stream of words
+// in which the end of a line ends a value and nothing else: a section's type,
+// name, parent and brace may stand on lines of their own or share one with
+// the first setting ("index x { path = …"). Refused is what the panel does
+// not write and another version could read another way: a line that goes on
+// after a backslash, and a key whose "=" is not on its line — Sphinx looks
+// for it further down, past comments too.
+func sphinxSettings(lines []string) ([]sphinxKey, error) {
+	var out []sphinxKey
+	var head []string // the header of the section, up to its brace
+	open := false
 	for i, raw := range lines {
 		n := i + 1
 		s := trimBlanks(raw)
-		// Whether Sphinx strips a comment before it joins a continued line
-		// decides what the next line is; the panel continues none.
 		if strings.HasSuffix(s, "\\") {
-			return atLine(n, notAllowed("a continued line in sphinx.conf", "Sphinx and this check could join it differently; the panel writes one setting per line"))
+			return nil, atLine(n, notAllowed("a continued line in sphinx.conf", "Sphinx and this check could join it differently; the panel writes one setting per line"))
 		}
-		if s == "" || s[0] == '#' || s == "{" || s == "}" || !strings.Contains(s, "=") {
-			continue
+		for s != "" && s[0] != '#' {
+			w := sphinxWordRe.FindString(s)
+			rest := trimBlanks(s[len(w):])
+			switch {
+			case open && s[0] == '}':
+				head, open, s = nil, false, trimBlanks(s[1:])
+			case open:
+				if w == "" || !strings.HasPrefix(rest, "=") {
+					return nil, unreadable(n, "%q is no \"key = value\" of a Sphinx section", s)
+				}
+				v := rest[1:]
+				if j := sphinxComment(v); j >= 0 {
+					v = v[:j]
+				}
+				out = append(out, sphinxKey{n, head[0], strings.ToLower(w), trimBlanks(v)})
+				s = ""
+			case w != "" && (len(head) == 0 || (sphinxSections[head[0]] && (len(head) == 1 || (len(head) == 3 && head[2] == ":")))):
+				if len(head) == 0 {
+					w = strings.ToLower(w)
+					if _, ok := sphinxSections[w]; !ok {
+						return nil, unreadable(n, "%q starts no section of Sphinx's", s)
+					}
+				}
+				head, s = append(head, w), rest
+			case s[0] == ':' && len(head) == 2:
+				head, s = append(head, ":"), trimBlanks(s[1:])
+			case s[0] == '{' && len(head) > 0 && (!sphinxSections[head[0]] || len(head) == 2 || len(head) == 4):
+				open, s = true, trimBlanks(s[1:])
+			default:
+				return nil, unreadable(n, "%q in the header of a Sphinx section", s)
+			}
 		}
-		k, v, _ := strings.Cut(s, "=")
-		// Sphinx reads the configuration as a stream of tokens: a section's
-		// name and brace may share the line with its first key
-		// ("index x { path = …"). The key is the word right before "=".
-		if j := strings.LastIndexAny(k, "{}"); j >= 0 {
-			k = k[j+1:]
+	}
+	return out, nil
+}
+
+// sphinxComment is where a comment starts in a value: at a "#" without a
+// backslash before it.
+func sphinxComment(v string) int {
+	for i := 0; i < len(v); i++ {
+		if v[i] == '#' && (i == 0 || v[i-1] != '\\') {
+			return i
 		}
-		if f := blankFields(k); len(f) > 0 {
-			k = f[len(f)-1]
-		}
-		k, v = strings.ToLower(trimBlanks(k)), trimBlanks(v)
-		what := fmt.Sprintf("Sphinx setting %q", k)
-		var err error
-		switch {
-		case strings.HasSuffix(k, "_command") || strings.Contains(k, "pipe"):
-			err = notAllowed(what, "the indexer runs the command")
-		case k == "plugin_dir" || k == "sphinxql_state" || k == "snippets_file_prefix" || k == "lemmatizer_base":
-			err = notAllowed(what, "the panel never sets it; it loads code or reads and writes files of its choosing")
-		case k == "log" || k == "query_log":
-			err = sphinxPath(what, v, sphinxLogDirs)
-		case k == "pid_file":
-			err = sphinxPath(what, v, sphinxRunDirs)
-		case k == "path" || k == "binlog_path":
-			err = sphinxPath(what, v, sphinxDataDirs)
-		}
-		if err := atLine(n, err); err != nil {
-			return err
-		}
+	}
+	return -1
+}
+
+// sphinxSources are the sources that read a database over the network or its
+// socket. The pipes do nothing without their command, which is refused.
+var sphinxSources = map[string]bool{"mysql": true, "pgsql": true, "xmlpipe": true, "xmlpipe2": true, "tsvpipe": true, "csvpipe": true}
+
+func sphinxSetting(s sphinxKey) error {
+	k, v := s.key, s.value
+	what := fmt.Sprintf("Sphinx setting %q", k)
+	switch {
+	case strings.HasSuffix(k, "_command") || strings.Contains(k, "pipe") || strings.HasPrefix(k, "hook_"):
+		return notAllowed(what, "the indexer runs the command")
+	case s.section == "source" && k == "type" && !sphinxSources[strings.ToLower(v)],
+		strings.HasPrefix(k, "odbc_"), strings.HasPrefix(k, "mssql_"):
+		return notAllowed(fmt.Sprintf("%s = %s", what, v), "the indexer loads the driver such a source names, or reads the file; a source is a mysql or pgsql database")
+	case k == "sql_file_field" || strings.HasPrefix(k, "mysql_ssl_") || k == "join_file":
+		return notAllowed(what, "the indexer reads the files it names into the index")
+	case k == "plugin_dir" || k == "sphinxql_state" || k == "snippets_file_prefix" || k == "lemmatizer_base" || strings.HasPrefix(k, "rlp_"):
+		return notAllowed(what, "the panel never sets it; it loads code or reads and writes files of its choosing")
+	case k == "log" || k == "query_log" || k == "crash_log_path":
+		return sphinxPath(what, v, sphinxLogDirs)
+	case k == "pid_file":
+		return sphinxPath(what, v, sphinxRunDirs)
+	case k == "path" || k == "binlog_path" || k == "datadir":
+		return sphinxPath(what, v, sphinxDataDirs)
 	}
 	return nil
 }

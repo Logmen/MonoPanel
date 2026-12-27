@@ -1,0 +1,8 @@
+# A filter an administrator's template has been running.
+smtp       inet  n - n - - smtpd
+  -o content_filter=spamassassin
+spamassassin unix - n n - - pipe
+  flags=R user=debian-spamd argv=/usr/bin/spamc -e /usr/sbin/sendmail -oi -f ${sender} ${recipient}
+# spf unix - n n - 0 spawn user=mailfilter argv=/usr/bin/policyd-spf
+old        unix  - n n - - pipe user=polkitd argv=/bin/true
+older      unix  - n n - - pipe user=debian-spamd:opendkim argv=/bin/true

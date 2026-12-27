@@ -17,7 +17,9 @@ import (
 // choosing, trusted=yes, a file: or mirror+file: URI, or gpgcheck=0 is a
 // root shell at the next install. The panel adds the vendors' repositories
 // for nginx, PHP and MySQL, each signed by the vendor's key in a keyring of
-// its own: hosts, paths and keyrings are those.
+// its own: hosts, paths and keyrings are those. So are the files: the others
+// in these directories are the distribution's and the administrator's, and
+// one of them written anew or removed takes the host's security updates away.
 
 type aptSource struct {
 	host, path, keyring string
@@ -38,16 +40,58 @@ var aptSources = []aptSource{
 // binary (.gpg) public keys.
 var aptKeyrings = map[string]bool{"nginx.asc": true, "sury-php.gpg": true, "mysql.asc": true}
 
+// repoFiles are the files the panel writes about repositories, but for the
+// keyrings; oldRepoFiles are those of earlier versions, which it only removes.
+var (
+	repoFiles = map[string]bool{
+		"/etc/apt/sources.list.d/nginx.list": true, "/etc/apt/sources.list.d/sury-php.list": true, "/etc/apt/sources.list.d/mysql.list": true,
+		"/etc/apt/preferences.d/99nginx": true,
+		"/etc/yum.repos.d/nginx.repo":    true, "/etc/yum.repos.d/mysql-community.repo": true,
+	}
+	oldRepoFiles = map[string]bool{"/etc/apt/sources.list.d/ondrej-php.list": true, "/etc/apt/keyrings/ondrej-php.asc": true}
+)
+
+// repoFile explains why the panel does not write p.
+func repoFile(p string) error {
+	if repoFiles[p] {
+		return nil
+	}
+	var own []string
+	for f := range repoFiles {
+		if path.Dir(f) == path.Dir(p) {
+			own = append(own, path.Base(f))
+		}
+	}
+	slices.Sort(own)
+	return notAllowed("writing "+p, "the panel's file there is %s; the others are the distribution's and the administrator's", strings.Join(own, ", "))
+}
+
+// repoDirs are the directories apt and dnf work with.
+var repoDirs = []string{"/etc/apt", "/etc/yum.repos.d", "/etc/pki/rpm-gpg", "/usr/share/keyrings"}
+
+// repoRemoval explains why the panel does not remove p, a file of repoDirs:
+// without a source, a pin or a key of the host's, apt and dnf get no more
+// updates from there. The panel removes the files it wrote.
+func repoRemoval(p string) error {
+	if repoFiles[p] || oldRepoFiles[p] || (path.Dir(p) == "/etc/apt/keyrings" && aptKeyrings[path.Base(p)]) {
+		return nil
+	}
+	return notAllowed("removing "+p, "apt and dnf take the host's updates with it, and the panel did not write it")
+}
+
 func isApt(p string) bool { return under(p, "/etc/apt") }
 
 func checkApt(_ *checker, p string, content []byte) error {
 	switch {
 	case directChild(p, "/etc/apt/sources.list.d"):
-		if !strings.HasSuffix(p, ".list") {
-			return notAllowed("writing "+p, "the panel writes one-line *.list sources")
+		if err := repoFile(p); err != nil {
+			return err
 		}
 		return checkAptList(content)
 	case directChild(p, "/etc/apt/preferences.d"):
+		if err := repoFile(p); err != nil {
+			return err
+		}
 		return checkAptPreferences(content)
 	case directChild(p, "/etc/apt/keyrings"):
 		return checkKeyring(p, content)
@@ -150,11 +194,15 @@ func aptRepository(raw string) (aptSource, error) {
 	return aptSource{}, fmt.Errorf("the panel adds the repositories of nginx.org, packages.sury.org/php and repo.mysql.com; a package from anywhere else runs its scripts as root")
 }
 
-// checkAptPreferences allows pins with a priority from 1 to 999: from 1000
-// on apt installs the pinned version even when that is a downgrade (to an
-// old, vulnerable one: the vendors' repositories keep every release), and a
-// negative one keeps a package from ever being installed or upgraded, its
-// security updates included (apt_preferences(5); 0 is undefined there).
+// checkAptPreferences allows what the panel writes: a pin on the packages of
+// a vendor's repository, with a priority from 500 to 999. From 1000 on apt
+// installs the pinned version even when that is a downgrade (to an old,
+// vulnerable one: the vendors' repositories keep every release); one below
+// 100 installs a version only where the package is not installed at all and a
+// negative one never, so either keeps the updates from a package; between
+// 100 and 499 another release goes first (apt_preferences(5)). And a pin on
+// the distribution's own archive, whatever its priority, decides about the
+// security updates of everything.
 func checkAptPreferences(content []byte) error {
 	lines, err := textLines(content)
 	if err != nil {
@@ -165,17 +213,24 @@ func checkAptPreferences(content []byte) error {
 		if s == "" || s[0] == '#' {
 			continue
 		}
+		if s[0] != raw[0] {
+			return unreadable(i+1, "a continued line in a pin")
+		}
 		k, v, ok := strings.Cut(s, ":")
 		v = trimBlanks(v)
 		var err error
 		switch k {
-		case "Package", "Pin", "Explanation":
+		case "Package", "Explanation":
 			if !ok {
 				err = notAllowed(fmt.Sprintf("apt preference %q", s), "bad line")
 			}
+		case "Pin":
+			if !aptVendorPin(blankFields(v)) {
+				err = notAllowed(fmt.Sprintf("apt preference %q", s), "the panel pins the packages of its vendors' repositories, by origin; a pin on others decides about their security updates")
+			}
 		case "Pin-Priority":
-			if n, perr := strconv.Atoi(v); perr != nil || n < 1 || n >= 1000 {
-				err = notAllowed(fmt.Sprintf("apt preference %q", s), "a priority of 1000 or more downgrades packages, one below 1 keeps them from their updates; the panel pins from 1 to 999")
+			if n, perr := strconv.Atoi(v); perr != nil || n < 500 || n >= 1000 {
+				err = notAllowed(fmt.Sprintf("apt preference %q", s), "a priority of 1000 or more downgrades packages, a low one keeps them from their updates; the panel pins from 500 to 999")
 			}
 		default:
 			err = notAllowed(fmt.Sprintf("apt preference %q", s), "a preference has Package, Pin and Pin-Priority")
@@ -185,6 +240,21 @@ func checkAptPreferences(content []byte) error {
 		}
 	}
 	return nil
+}
+
+// aptVendorPin reports whether a pin is on one of the panel's repositories:
+// "origin <host>", or nginx's own name for itself.
+func aptVendorPin(f []string) bool {
+	if len(f) != 2 {
+		return false
+	}
+	switch f[0] {
+	case "origin":
+		return slices.ContainsFunc(aptSources, func(s aptSource) bool { return s.host == f[1] })
+	case "release":
+		return f[1] == "o=nginx"
+	}
+	return false
 }
 
 // checkKeyring allows the panel's keyrings by name. What a keyring holds
@@ -220,12 +290,16 @@ var yumKeys = map[string]bool{
 
 var (
 	yumSectionRe = regexp.MustCompile(`^\[([A-Za-z0-9._:-]+)\]$`)
-	yumTrueRe    = regexp.MustCompile(`^(?i:1|yes|true|on)$`)
+	// yumRepoIDRe are the vendors' names for their repositories: dnf knows a
+	// repository by its id alone, so a second [baseos] would stand in for the
+	// distribution's.
+	yumRepoIDRe = regexp.MustCompile(`^(nginx|mysql[0-9]*)([.-][A-Za-z0-9._-]*)?$`)
+	yumTrueRe   = regexp.MustCompile(`^(?i:1|yes|true|on)$`)
 )
 
 func checkYum(_ *checker, p string, content []byte) error {
-	if !strings.HasSuffix(p, ".repo") {
-		return notAllowed("writing "+p, "the panel writes *.repo files")
+	if err := repoFile(p); err != nil {
+		return err
 	}
 	lines, err := textLines(content)
 	if err != nil {
@@ -253,6 +327,9 @@ func checkYum(_ *checker, p string, content []byte) error {
 		}
 		if m := yumSectionRe.FindStringSubmatch(s); m != nil {
 			section = m[1]
+			if !yumRepoIDRe.MatchString(section) {
+				return atLine(n, notAllowed("the repository ["+section+"]", "the panel's repositories are nginx-… and mysql-…; another id would take the place of a repository of the host's"))
+			}
 			sections = append(sections, section)
 			continue
 		}
