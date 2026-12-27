@@ -17,9 +17,10 @@ ARCH    ?= amd64
 DEV_HOST ?= root@panel.example.com
 DEV_SSH  ?= ssh
 DEV_SCP  ?= scp
-GOLANGCI_VERSION ?= v2.13.2
+GOLANGCI_VERSION ?= v2.16.0
+GOVULNCHECK_VERSION ?= v1.11.0
 
-.PHONY: build build-arm64 demo test test-race test-short cover cover-html lint vet fmt fmt-check check web web-check web-stub e2e deb rpm packages arch-artifacts sign release keygen deploy-dev clean help testbed-up testbed-reset testbed-start testbed-stop testbed-down testbed-purge testbed-status testbed-deploy testbed-e2e testbed-checks testbed-matrix testbed-upgrade testbed-migrate testbed-dns testbed-cms testbed-sources testbed-full shots-vm
+.PHONY: build build-arm64 demo test test-race test-short cover cover-html lint vet fmt fmt-check check vulncheck pinned web web-check web-stub e2e deb rpm packages arch-artifacts sign release keygen deploy-dev clean help testbed-up testbed-reset testbed-start testbed-stop testbed-down testbed-purge testbed-status testbed-deploy testbed-e2e testbed-checks testbed-matrix testbed-upgrade testbed-migrate testbed-dns testbed-cms testbed-sources testbed-full shots-vm
 
 help: ## Show the available targets
 	@grep -hE '^[a-z0-9-]+:.*##' $(MAKEFILE_LIST) | sort | awk 'BEGIN{FS=":.*## "} {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -76,6 +77,12 @@ web-check: ## Type-check the web UI
 	cd web && pnpm install --frozen-lockfile && node_modules/.bin/svelte-kit sync && node_modules/.bin/svelte-check --tsconfig ./tsconfig.json
 
 check: fmt-check vet lint test web-check ## Everything CI runs, locally
+
+vulncheck: web-stub ## Look for known vulnerabilities in what the binary uses (govulncheck)
+	$(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+
+pinned: ## Compare Go, Roundcube and phpMyAdmin with what their authors publish (before every release)
+	@scripts/pinned-versions.sh
 
 web: ## Build the web UI into web/build
 	cd web && pnpm install --frozen-lockfile && node_modules/.bin/svelte-kit sync && node_modules/.bin/vite build

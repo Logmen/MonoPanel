@@ -128,10 +128,10 @@ type ruleset struct {
 
 func newRuleset(abi int) (*ruleset, error) {
 	h := Handled(abi)
-	attr := unix.LandlockRulesetAttr{Access_fs: h}
+	attr := unix.LandlockRulesetAttr{Handled_access_fs: h}
 	// Only handled_access_fs is passed: every ABI version reads that much,
 	// and the network and scope fields that follow it stay unhandled.
-	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr.Access_fs), 0)
+	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr.Handled_access_fs), 0)
 	if errno != 0 {
 		return nil, fmt.Errorf("landlock_create_ruleset: %w", errno)
 	}

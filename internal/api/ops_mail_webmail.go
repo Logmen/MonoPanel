@@ -33,11 +33,11 @@ import (
 // the panel needs neither composer nor npm on the server. The version is
 // pinned here and its digest checked: the panel installs code that will read
 // everybody's mail.
-const roundcubeVersion = "1.7.4"
+const roundcubeVersion = "1.7.7"
 
 // roundcubeSHA256 is the digest of that tarball — a variable only so that the
 // tests can hand the job a small archive of their own.
-var roundcubeSHA256 = "2c6c878f0093f1bf7fb6086781d2dd9269d652c016b86939c157c5f1729139a2"
+var roundcubeSHA256 = "cc9358a27cda7b3e62c4b6758897bc0f132fe58420d02b2e842be7e10a1dd3fb"
 
 // roundcubePlugins are the plugins the panel switches on. A reinstall keeps
 // the ones an administrator added to config.inc.php by hand after them.

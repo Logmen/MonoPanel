@@ -26,7 +26,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.27"
+          # Exactly go.mod's: "1.27" took whatever 1.27.x the runner had.
+          go-version-file: go.mod
           cache-dependency-path: go.sum
       - uses: actions/setup-node@v7
         with:

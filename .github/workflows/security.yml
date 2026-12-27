@@ -1,0 +1,51 @@
+name: security
+# Known vulnerabilities in what the panel is built from. A change of the
+# dependencies is checked at once; a vulnerability published later is found by
+# the weekly run, whose failure GitHub reports by mail.
+on:
+  push:
+    paths: [go.mod, go.sum, "web/pnpm-lock.yaml", "demo/package-lock.json", "site/package-lock.json", ".github/workflows/security.yml"]
+  pull_request:
+    paths: [go.mod, go.sum, "web/pnpm-lock.yaml", "demo/package-lock.json", "site/package-lock.json", ".github/workflows/security.yml"]
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: go (govulncheck)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: make vulncheck
+
+  npm:
+    name: npm (web, demo, site)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: cd web && pnpm audit --audit-level high
+      - run: cd demo && npm audit --package-lock-only --audit-level high
+        if: always()
+      - run: cd site && npm audit --package-lock-only --audit-level high
+        if: always()
+
+  pinned:
+    name: pinned programs (Go, Roundcube, phpMyAdmin)
+    runs-on: ubuntu-24.04
+    # A newer version upstream is no reason to fail somebody's change.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/pinned-versions.sh

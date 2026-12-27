@@ -11,10 +11,10 @@
     "@cloudflare/containers": "0.3.7"
   },
   "devDependencies": {
-    "wrangler": "4.137.0"
+    "wrangler": "4.177.0"
   },
   "allowScripts": {
-    "workerd@1.20260921.1": true,
-    "esbuild@0.28.1": true
+    "workerd@1.20261217.1": true,
+    "esbuild@0.28.2": true
   }
 }

@@ -1,3 +1,12 @@
 # esbuild ships a platform binary and needs its install script to run.
 allowBuilds:
   esbuild: true
+
+# cookie 0.6.0 comes with SvelteKit 2 and has a published advisory; 0.7 has the same API.
+overrides:
+  cookie: ^0.7.2
+# Read by `pnpm audit` (.github/workflows/security.yml). Remote functions run on
+# a SvelteKit server; the panel ships a static build and has none.
+auditConfig:
+  ignoreGhsas:
+    - GHSA-3r8g-jcqq-3p5j
