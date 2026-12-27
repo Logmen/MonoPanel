@@ -852,6 +852,54 @@ func TestResetPasswordEndsTheSessions(t *testing.T) {
 	}
 }
 
+// mp setup --hostname gives the panel no name an ordinary account has: the
+// setup ends before it changes anything. A database that cannot be asked is
+// no reason to end it.
+func TestSetupTakesNoNameOfAnAccount(t *testing.T) {
+	cfg := &config.Config{DataDir: t.TempDir()}
+	var said []string
+	step := func(format string, a ...any) { said = append(said, fmt.Sprintf(format, a...)) }
+	take := func(opts Options) error { return takeHostname(t.Context(), cfg, opts, step) }
+	if err := take(Options{Hostname: "Panel.example.com."}); err != nil || cfg.Web.Hostname != "panel.example.com" || len(said) != 0 {
+		t.Fatalf("before the database is there: %v %q %q", err, cfg.Web.Hostname, said)
+	}
+	db, err := store.Open(t.Context(), cfg.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	bob := &store.User{Login: "bob"}
+	if err := db.CreateUser(t.Context(), bob); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateSite(t.Context(), &store.Site{UserID: bob.ID, Domain: "shop.example.com", Aliases: []string{"cp.example.com"}, PHPVersion: "8.4"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := take(Options{Hostname: "cp.example.com"}); err == nil || !strings.Contains(err.Error(), "shop.example.com") || !strings.Contains(err.Error(), "bob") || !strings.Contains(err.Error(), "--shared-name") || cfg.Web.Hostname != "panel.example.com" {
+		t.Errorf("an alias of bob's site: %v, the panel is %s", err, cfg.Web.Hostname)
+	}
+	if err := take(Options{Hostname: "cp2.example.com"}); err != nil || cfg.Web.Hostname != "cp2.example.com" || len(said) != 0 {
+		t.Errorf("a name nobody has: %v %q %q", err, cfg.Web.Hostname, said)
+	}
+	if err := take(Options{Hostname: "cp.example.com", SharedName: true}); err != nil || cfg.Web.Hostname != "cp.example.com" {
+		t.Errorf("a name that is meant: %v %q", err, cfg.Web.Hostname)
+	}
+	// Setup run again: with the name the panel has, and without one.
+	for _, opts := range []Options{{Hostname: "cp.example.com"}, {}} {
+		if err := take(opts); err != nil || cfg.Web.Hostname != "cp.example.com" || len(said) != 0 {
+			t.Errorf("setup run again with %q: %v %q %q", opts.Hostname, err, cfg.Web.Hostname, said)
+		}
+	}
+	// The database cannot be asked: it is said, and setup goes on.
+	cfg.DataDir = t.TempDir()
+	if err := os.Mkdir(cfg.DBPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := take(Options{Hostname: "shop.example.com"}); err != nil || cfg.Web.Hostname != "shop.example.com" || len(said) != 1 {
+		t.Errorf("no database to ask: %v %q %q", err, cfg.Web.Hostname, said)
+	}
+}
+
 // The setup keeps to the rule for new passwords. The password the
 // administrator has already is not a new one: a script that runs the setup
 // again with it goes on.

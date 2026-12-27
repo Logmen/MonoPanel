@@ -1,6 +1,10 @@
 package render
 
-import "strings"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+)
 
 // NginxMain feeds nginx/nginx.conf.tmpl.
 type NginxMain struct {
@@ -59,8 +63,25 @@ type Site struct {
 	IPv6              string   // the host's IPv6 the site also listens on; empty = IPv4 only
 	SecurityHeaders   bool     // X-Content-Type-Options, X-Frame-Options, Referrer-Policy on every response
 	RateLimit         int      // requests per second from one address on dynamic pages; 0 = no limit
+	KeepRateZone      bool     // the limit's zone keeps its name of before 0.9.18: directives of the administrator's own refer to it
 	NoPHPPaths        []string // docroot-relative folders where PHP is never executed (shared folders of other accounts)
 }
+
+// SiteLogName is what the names of a site's log files begin with: its
+// domain, and an underscore behind one that ends as the names of the logs'
+// kinds begin (<domain>.php.error.log, <domain>.apache.access.log). The
+// error log nginx has for x.php would otherwise bear the name of PHP's log
+// of the site x, which is the account's to write, and be handled as one. No
+// domain has an underscore, so what follows it tells the kind of every log.
+func SiteLogName(domain string) string {
+	if strings.HasSuffix(domain, ".php") || strings.HasSuffix(domain, ".apache") {
+		return domain + "_"
+	}
+	return domain
+}
+
+// LogName begins the names of the site's logs in LogDir.
+func (s Site) LogName() string { return SiteLogName(s.Domain) }
 
 // UpstreamTimeout is RequestTimeout, or the 300 s every site waited before
 // 0.9.14 when a caller leaves it unset: never 0, which nginx would take for
@@ -82,15 +103,39 @@ func (s Site) Plain() Site {
 	return s
 }
 
-// RateZone names the limit_req zone and its key variable: nginx variable
-// names take letters, digits and underscores, so the domain is flattened.
+// RateZone names the limit_req zone and its key variable. A variable of nginx
+// takes letters, digits and underscores, so the domain is flattened, and
+// a-b.com and a.b.com come to the same: a digest of the whole name keeps them
+// apart, for nginx refuses a configuration with one zone defined twice. The
+// domain is cut short because the table nginx keeps its variables in has no
+// room for a name of more than 46 characters (variables_hash_bucket_size).
+// No name begins as the ones of FormerRateZone do, so a block that an older
+// version wrote stays valid beside the ones of this version.
 func (s Site) RateZone() string {
-	return "mp_" + strings.Map(func(r rune) rune {
+	if s.KeepRateZone {
+		return s.FormerRateZone()
+	}
+	sum := sha256.Sum256([]byte(strings.ToLower(s.Domain)))
+	flat := flatDomain(s.Domain)
+	return "mpz_" + flat[:min(len(flat), rateZoneDomain)] + "_" + hex.EncodeToString(sum[:8])
+}
+
+// rateZoneDomain is how much of the domain RateZone has room for: with what
+// is around it and the _key of the variable, 46 characters at most.
+const rateZoneDomain = 20
+
+// FormerRateZone is what the versions before 0.9.18 called the zone.
+func (s Site) FormerRateZone() string { return "mp_" + flatDomain(s.Domain) }
+
+// flatDomain is the domain with an underscore for every character that the
+// name of a variable of nginx may not have.
+func flatDomain(domain string) string {
+	return strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
 			return r
 		}
 		return '_'
-	}, strings.ToLower(s.Domain))
+	}, strings.ToLower(domain))
 }
 
 // RateBurst is how many requests above the rate one address may make at
@@ -187,6 +232,9 @@ type Pool struct {
 	OpenBasedir bool
 }
 
+// LogName begins the names of the pool's logs in LogDir.
+func (p Pool) LogName() string { return SiteLogName(p.Name) }
+
 // DefaultDisableFunctions is the per-site default; "allow exec" clears it.
 const DefaultDisableFunctions = "passthru,shell_exec,system,proc_open,popen,pcntl_exec,pcntl_fork"
 
@@ -261,10 +309,12 @@ type Fail2ban struct {
 	// when the host has none.
 	Mail       bool
 	PostfixUID int
-	// AccessLogs and ErrorLogs are the sites' own nginx logs, which the nginx
-	// jails read besides the shared ones.
+	// AccessLogs are the sites' own nginx access logs, which the jail for
+	// scanners reads besides the shared one.
 	AccessLogs []string
-	ErrorLogs  []string
+	// ErrorLogs is always empty since 0.9.18, when the panel's jails stopped
+	// reading error logs; an override of the template may name it.
+	ErrorLogs []string
 }
 
 // Fail2banPorts feeds fail2ban/ports.conf.tmpl.

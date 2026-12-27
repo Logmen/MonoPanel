@@ -20,6 +20,16 @@ KillMode=mixed
 UMask=0027
 PrivateTmp=yes
 ProtectSystem=full
+# NoNewPrivileges=, and what brings it along (RestrictSUIDSGID=,
+# ProtectKernelTunables=, PrivateDevices= …), is left out on purpose: an app
+# may send mail through sendmail, which hands it to postfix's setgid postdrop.
+#
+# When memory runs out the kernel ends the app before what every site needs:
+# the database, PHP, the web server. Restart= brings it back.
+OOMScoreAdjust=500
+# One app must not use up the processes and threads of the whole server. This
+# much is systemd's own default, which EL raises to 80%.
+TasksMax=15%
 
 [Install]
 WantedBy=multi-user.target

@@ -324,6 +324,11 @@ func TestCancelledRemovalOfASite(t *testing.T) {
 		}
 		release := f.keepQueued("site:example.com")
 		f.loginAs("alex", "alex-password")
+		if was == store.SiteSuspended {
+			// An administrator's to remove, not its account's (heldByAdmin).
+			f.call(http.MethodDelete, "/sites/example.com", nil, http.StatusForbidden, nil)
+			f.login()
+		}
 		first := f.jobID(http.MethodDelete, "/sites/example.com", nil)
 		if again := f.jobID(http.MethodDelete, "/sites/example.com", nil); again != first {
 			t.Fatalf("a removal asked for twice: #%d and #%d", first, again)

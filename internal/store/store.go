@@ -35,6 +35,12 @@ var (
 	// removal is under way: it has its job queued, which must find the row
 	// as its removal left it.
 	ErrBeingRemoved = errors.New("being removed")
+	// ErrSuspended is returned for what the account of a suspended site may
+	// not do with it: remove it, or take a name off it.
+	ErrSuspended = errors.New("suspended")
+	// ErrChanged is returned for a change of a row whose check was made on a
+	// field another request has changed since: read again, it may be refused.
+	ErrChanged = errors.New("changed meanwhile")
 )
 
 // DB wraps the SQLite handle.
@@ -71,6 +77,10 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	if err := db.migrate(ctx); err != nil {
 		sqldb.Close()
 		return nil, err
+	}
+	if err := db.settleSuspensions(ctx); err != nil {
+		sqldb.Close()
+		return nil, fmt.Errorf("sites: %w", err)
 	}
 	return db, nil
 }

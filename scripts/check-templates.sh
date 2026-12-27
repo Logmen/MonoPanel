@@ -24,7 +24,10 @@ echo "nginx $version"
 
 # A minimal tree that mirrors what the panel creates on a host.
 mkdir -p "$work"/{conf,snippets,sites,logs,docroot,certs,run/php,backend}
-cp templates/nginx/snippets/*.conf "$work/snippets/"
+# The snippets write into the host's shared access log, which is not ours here.
+for f in templates/nginx/snippets/*.conf; do
+	sed -e "s#/var/log/nginx/#$work/logs/#" "$f" > "$work/snippets/$(basename "$f")"
+done
 # The backend secret of alex's Apache, in the one form the agent writes
 # (confcheck.NginxApacheBackendConf, ApacheBackendConf).
 secret=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
@@ -50,6 +53,7 @@ http {
     uwsgi_temp_path $work/tmp-uwsgi;
     scgi_temp_path $work/tmp-scgi;
     map \$http_upgrade \$connection_upgrade { default upgrade; '' close; }
+    map "\$status:\$upstream_status:\$remote_user" \$monopanel_refused { default 0; "~^401::." 1; }
     include $work/sites/site.conf;
 }
 EOF

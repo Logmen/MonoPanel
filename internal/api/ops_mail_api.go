@@ -151,6 +151,9 @@ func (s *Server) registerMail() {
 		if h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(in.Body.Hostname), ".")); h != "" && !mailDomainOK(h) {
 			return nil, huma.Error422UnprocessableEntity("mail server hostname must be fully qualified, e.g. mail.example.com")
 		}
+		if err := s.mailNameFree(ctx, in.Body.Hostname, in.Body.SharedName); err != nil {
+			return nil, err
+		}
 		// An install again over domains that receive mail here: on
 		// localhost only their mail would stop arriving.
 		if in.Body.Listen == mailListenLocal {
@@ -160,7 +163,7 @@ func (s *Server) registerMail() {
 				return nil, huma.Error422UnprocessableEntity(why)
 			}
 		}
-		job, err := s.jobs.Enqueue(ctx, "mail.install", mailInstallPayload{Hostname: in.Body.Hostname, POP3: in.Body.POP3, Listen: in.Body.Listen}, jobs.WithLockKey("mail"), jobs.WithRequestedBy(p.Login))
+		job, err := s.jobs.Enqueue(ctx, "mail.install", mailInstallPayload{Hostname: in.Body.Hostname, SharedName: in.Body.SharedName, POP3: in.Body.POP3, Listen: in.Body.Listen}, jobs.WithLockKey("mail"), jobs.WithRequestedBy(p.Login))
 		if err != nil {
 			return nil, err
 		}
@@ -193,6 +196,9 @@ func (s *Server) registerMail() {
 			hostname = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(b.Hostname), "."))
 			if !mailDomainOK(hostname) {
 				return nil, huma.Error422UnprocessableEntity("mail server hostname must be fully qualified, e.g. mail.example.com")
+			}
+			if err := s.mailNameFree(ctx, hostname, b.SharedName); err != nil {
+				return nil, err
 			}
 		}
 		if b.WebmailPort != nil {

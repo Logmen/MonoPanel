@@ -455,16 +455,13 @@ func TestCMSInstallStopsForWhatIsBeingRemoved(t *testing.T) {
 // and nothing is unpacked into the home after it was purged.
 func TestUserDeleteWaitsForACMSInstall(t *testing.T) {
 	f, _ := wordpressFixture(t)
-	// The install is held at its first look at the docroot, before the
-	// database and the unpack.
+	// The install is held as it makes its database, before the unpack: its
+	// last look at the account came just before that.
 	held, release := make(chan struct{}), make(chan struct{})
 	var once, opened sync.Once
 	open := func() { opened.Do(func() { close(release) }) }
-	// The request looks at the docroot first, to refuse a full one before
-	// it changes anything (the first list); the job's look is the second.
-	var lists atomic.Int32
 	f.agent.SetBefore(func(p string, body []byte) {
-		if p == "/v1/runas" && strings.Contains(string(body), `"list"`) && lists.Add(1) == 2 {
+		if p == "/v1/tool" && strings.Contains(string(body), "CREATE DATABASE") {
 			once.Do(func() {
 				close(held)
 				<-release
@@ -480,7 +477,7 @@ func TestUserDeleteWaitsForACMSInstall(t *testing.T) {
 	select {
 	case <-held:
 	case <-time.After(20 * time.Second):
-		t.Fatal("the install did not reach the docroot")
+		t.Fatal("the install did not reach its database")
 	}
 	var del apitypes.JobRef
 	f.call(http.MethodDelete, "/users/alex?purge=true", nil, http.StatusAccepted, &del)

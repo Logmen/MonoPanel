@@ -86,7 +86,7 @@ func TestMigrationAuthorities(t *testing.T) {
 	}
 	const old = `INSERT INTO certificates(user_id, name, names, kind, directory_url, key_type, email, issuer, serial, not_before, not_after, auto_renew, status, last_error, last_attempt, cert_path, key_path, chain_path, dns_provider, created_at, updated_at)
 		VALUES(NULL,?,'["old.example.com"]','acme','https://acme.example/dir','ec384','ops@example.com','R12','0A',NULL,NULL,1,'valid','',NULL,'/c','/k','/ch','cf','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`
-	for _, stmt := range slices.Concat([]string{`DELETE FROM schema_migrations WHERE version >= 32`}, before0032, before0033) {
+	for _, stmt := range slices.Concat([]string{`DELETE FROM schema_migrations WHERE version >= 32`}, before0032, before0033, before0035) {
 		if _, err := db.SQL().ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}

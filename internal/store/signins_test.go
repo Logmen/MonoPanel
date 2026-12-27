@@ -304,7 +304,7 @@ func TestMigrationSignIns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, stmt := range slices.Concat([]string{`DELETE FROM schema_migrations WHERE version >= 33`}, before0033, []string{
+	for _, stmt := range slices.Concat([]string{`DELETE FROM schema_migrations WHERE version >= 33`}, before0033, before0035, []string{
 		`INSERT INTO users(id, login, role, created_at, updated_at, totp_secret_enc, totp_enabled) VALUES(1, 'admin', 'admin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'on', 1)`,
 		// bob was #2 and #3 before this one, the first of them removed twice over;
 		// the removal of admin failed, and that account is still there.

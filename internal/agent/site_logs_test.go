@@ -423,3 +423,44 @@ func TestRemoveSiteLogFilesTakesOneSite(t *testing.T) {
 		t.Fatalf("no directory: %v %v", files, err)
 	}
 }
+
+// A site whose name ends as the names of the logs' kinds begin has logs with
+// an underscore. The account writes PHP's error log and none of the others,
+// and a removal takes the site's logs of now and of before, but not the log
+// that is PHP's of the site with the shorter name.
+func TestSiteLogsOfANameLikeAKind(t *testing.T) {
+	for name, account := range map[string]bool{
+		"x.example.php_.error.log": false, "x.example.php_.access.log": false, "x.example.php_.php.slow.log": false,
+		"x.example.php_.php.error.log": true, "x.example.php.error.log": true, "x.example.apache_.error.log": false,
+	} {
+		if !siteLogNameRe.MatchString(name) || accountWritesLog(name) != account {
+			t.Errorf("%s: the account writes it: %v, want %v", name, accountWritesLog(name), account)
+		}
+	}
+	all := []string{
+		"x.example.access.log", "x.example.error.log", "x.example.php.error.log", "x.example.php.error.log.1", "x.example.php.slow.log", "x.example.apache.access.log",
+		"x.example.php_.access.log", "x.example.php_.error.log", "x.example.php_.error.log.2.gz", "x.example.php_.php.error.log",
+		"x.example.php.access.log", "x.example.php.php.error.log", "x.example.php.php.slow.log.1",
+		"x.example.apache_.access.log", "x.example.apache_.apache.error.log", "x.example.apache.php.error.log",
+	}
+	for domain, want := range map[string][]string{
+		"x.example":        {"x.example.access.log", "x.example.apache.access.log", "x.example.error.log", "x.example.php.error.log", "x.example.php.error.log.1", "x.example.php.slow.log"},
+		"x.example.php":    {"x.example.php.access.log", "x.example.php.php.error.log", "x.example.php.php.slow.log.1", "x.example.php_.access.log", "x.example.php_.error.log", "x.example.php_.error.log.2.gz", "x.example.php_.php.error.log"},
+		"x.example.apache": {"x.example.apache.php.error.log", "x.example.apache_.access.log", "x.example.apache_.apache.error.log"},
+	} {
+		logDir := t.TempDir()
+		dir := filepath.Join(logDir, "sites", "alex")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range all {
+			if err := os.WriteFile(filepath.Join(dir, n), nil, 0o640); err != nil {
+				t.Fatal(err)
+			}
+		}
+		files, err := removeSiteLogFiles(logDir, "alex", domain, os.Getuid())
+		if err != nil || strings.Join(files, " ") != strings.Join(want, " ") {
+			t.Errorf("%s: removed %v (%v), want %v", domain, files, err, want)
+		}
+	}
+}

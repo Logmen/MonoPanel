@@ -47,14 +47,16 @@ const (
 
 type cmsDef struct {
 	ID, Name, Preset, Source, Notes, AdminPath string
-	Editions                                   []string
+	// Installer is a file of the CMS's own installer, from the docroot.
+	Installer string
+	Editions  []string
 }
 
 var cmsCatalog = []cmsDef{
-	{ID: "wordpress", Name: "WordPress", Preset: presetWordPress, Source: "wordpress.org (latest), wp-cli from wp-cli.org", AdminPath: "wp-admin/", Notes: "Pretty permalinks (/%year%/%monthnum%/%day%/%postname%/) are switched on, the preset serves them; no e-mail is sent to the administrator."},
-	{ID: "joomla", Name: "Joomla", Preset: presetJoomla, Source: "github.com/joomla/joomla-cms, latest release", AdminPath: "administrator/", Notes: "The installation/ directory is removed after the install."},
-	{ID: "opencart", Name: "OpenCart", Preset: presetOpenCart, Source: "github.com/opencart/opencart, latest release", AdminPath: "admin/", Notes: "The install/ directory is removed after the install; the preset closes storage/."},
-	{ID: "bitrix", Name: "1C-Bitrix", Preset: presetBitrix, Source: "1c-bitrix.ru, trial edition: start, standard, small_business or business", AdminPath: "bitrix/admin/", Editions: []string{"start", "standard", "small_business", "business"},
+	{ID: "wordpress", Name: "WordPress", Preset: presetWordPress, Source: "wordpress.org (latest), wp-cli from wp-cli.org", AdminPath: "wp-admin/", Installer: "wp-admin/install.php", Notes: "Pretty permalinks (/%year%/%monthnum%/%day%/%postname%/) are switched on, the preset serves them; no e-mail is sent to the administrator."},
+	{ID: "joomla", Name: "Joomla", Preset: presetJoomla, Source: "github.com/joomla/joomla-cms, latest release", AdminPath: "administrator/", Installer: "installation/index.php", Notes: "The installation/ directory is removed after the install."},
+	{ID: "opencart", Name: "OpenCart", Preset: presetOpenCart, Source: "github.com/opencart/opencart, latest release", AdminPath: "admin/", Installer: "install/index.php", Notes: "The install/ directory is removed after the install; the preset closes storage/."},
+	{ID: "bitrix", Name: "1C-Bitrix", Preset: presetBitrix, Source: "1c-bitrix.ru, trial edition: start, standard, small_business or business", AdminPath: "bitrix/admin/", Installer: "bitrix/modules/main/install/wizard/wizard.php", Editions: []string{"start", "standard", "small_business", "business"},
 		Notes: "A trial version, registered on 1c-bitrix.ru in the site administrator's name. By default the Marketplace clean install goes in (no demo site); demo is the demo site from the distribution; a Marketplace solution id can be given instead. The licence key is entered later in the Bitrix settings, and the edition must match the key."},
 }
 
@@ -91,6 +93,10 @@ type cmsPayload struct {
 	// PresetWas is the site's preset before the install gave it the CMS's
 	// (ApplyPreset): a refused install puts it back.
 	PresetWas string `json:"preset_was,omitempty"`
+	// Noted: the install is noted on the site while it is unfinished, and
+	// takes back what it made when it fails (cms_unfinished.go). Those asked
+	// for before 0.9.18 did neither: the doctor looks for what they left.
+	Noted bool `json:"noted,omitempty"`
 }
 
 // Test hooks: the downloads and the release lookup.
@@ -201,6 +207,12 @@ func (s *Server) registerCMS() {
 		if email == "" {
 			email = "admin@" + site.Domain
 		}
+		if err := cmsEmailError(email); err != nil {
+			if in.Body.AdminEmail == "" {
+				err = fmt.Errorf("%w; give the administrator another one (admin_email)", err)
+			}
+			return nil, huma.Error422UnprocessableEntity(err.Error())
+		}
 		title := in.Body.Title
 		if title == "" {
 			title = site.Domain
@@ -218,6 +230,16 @@ func (s *Server) registerCMS() {
 			}
 			dbName = name
 		}
+		// One install at a time: a second one would be refused by the files of
+		// the first, or with force take them away under it. The gate keeps
+		// two requests from both finding none.
+		s.cmsGate.Lock()
+		defer s.cmsGate.Unlock()
+		if id, err := s.cmsJobOf(ctx, site.ID); err != nil {
+			return nil, err
+		} else if id != 0 {
+			return nil, huma.Error409Conflict(fmt.Sprintf("a CMS is being installed into the site already (job #%d): wait for its end; nothing was changed", id))
+		}
 		dbPassword, _ := auth.NewPassword(20)
 		pwEnc, err := s.secrets.Encrypt(password)
 		if err != nil {
@@ -227,7 +249,7 @@ func (s *Server) registerCMS() {
 		if err != nil {
 			return nil, err
 		}
-		payload := cmsPayload{SiteID: site.ID, Domain: site.Domain, CMS: def.ID, Title: title, AdminLogin: login, AdminEmail: email, AdminPasswordEnc: pwEnc, Edition: in.Body.Edition, Solution: in.Body.Solution, Database: dbName, DBPasswordEnc: dbEnc, Force: in.Body.Force, ReuseDatabase: reuse}
+		payload := cmsPayload{SiteID: site.ID, Domain: site.Domain, CMS: def.ID, Title: title, AdminLogin: login, AdminEmail: email, AdminPasswordEnc: pwEnc, Edition: in.Body.Edition, Solution: in.Body.Solution, Database: dbName, DBPasswordEnc: dbEnc, Force: in.Body.Force, ReuseDatabase: reuse, Noted: true}
 		// Without force a docroot with files of the site's own refuses the
 		// install, and nothing changes: not the preset either, whose rules a
 		// live site keeps (the WordPress preset's closed xmlrpc.php and its
@@ -244,6 +266,9 @@ func (s *Server) registerCMS() {
 			// above stays (UpdateSiteChanges).
 			was := site.Clone()
 			site.Preset = def.Preset
+			if err := s.poolChange(ctx, p, owner, was, site); err != nil {
+				return nil, err
+			}
 			if err := s.writeSiteChange(ctx, was, site); err != nil {
 				return nil, err
 			}
@@ -316,46 +341,31 @@ func (s *Server) ownsDatabase(ctx context.Context, owner *store.User, name strin
 	return err == nil && db.UserID == owner.ID
 }
 
-// jobSiteCMS does the install: the preset (when it changed), an empty
-// docroot, the database, the files, the installer, the record.
+// jobSiteCMS does the install: an empty docroot, the site closed to visitors
+// with the CMS's preset, the database, the files, the installer, the record,
+// and the site open again.
 func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) (err error) {
 	var p cmsPayload
 	if err := json.Unmarshal(jc.Payload, &p); err != nil {
 		return err
 	}
-	// A first look, before the preset's apply: a site gone or being
-	// removed — its removal or its account's asked for while the install
-	// waited in the queue — gets nothing, the preset neither. The look under
-	// the site's lock below is the one that counts.
-	site, owner, err := s.cmsSiteStays(ctx, p.SiteID, p.Domain)
-	if err != nil {
-		return err
-	}
-	// The request gave the site the CMS's preset. Until the CMS's files are
-	// in the docroot nothing is installed, and an install that ends before
-	// — the docroot holds files now, the preset's apply, the database or
-	// the download failed — gives the site back the preset it had, applied
-	// by a site.apply after this job. This runs after the site's lock below
-	// is let go (deferred before it), which that apply takes. A site gone
-	// or being removed by then (site nil) gets nothing back, and neither
-	// does one whose install a shutdown broke off (as siteFail): the runner
-	// queues the job again after the restart, and its run applies the
-	// CMS's preset the site still has and goes on with the install — the
-	// old one put back here would be what the CMS is installed and recorded
-	// with.
-	delivered := false
+	// An install that ends before the CMS is there leaves nothing of itself,
+	// the preset the request gave the site included (cmsUndo). This runs
+	// after the site's lock below is let go (deferred before it), and not
+	// for an install a shutdown broke off (as siteFail): the runner queues
+	// the job again after the restart, and its run starts over — with the
+	// CMS's preset the site still has, since the old one put back here would
+	// be what the CMS is installed and recorded with. The site stays closed
+	// until then.
+	installed := false
 	defer func() {
-		if err != nil && !delivered && site != nil && !errors.Is(ctx.Err(), context.Canceled) {
-			s.cmsPresetBack(ctx, jc, p, site)
+		if err != nil && !installed && !errors.Is(ctx.Err(), context.Canceled) {
+			s.cmsUndo(ctx, jc, p)
 		}
 	}()
 	def := cmsByID(p.CMS)
 	if def == nil {
 		return errors.New("unknown CMS " + p.CMS)
-	}
-	l := s.layoutFor(site, owner)
-	if l.php == nil {
-		return errors.New("no PHP layout for this OS")
 	}
 	adminPassword, err := s.secrets.Decrypt(p.AdminPasswordEnc)
 	if err != nil {
@@ -365,43 +375,52 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) (err error) {
 	if err != nil {
 		return fmt.Errorf("decrypt the database password: %w", err)
 	}
-	if p.ApplyPreset {
-		jc.Progress(2, "applying the "+def.Name+" preset")
-		// The site's apply is a step of the install: its progress within
-		// 2-10 %, and no "is live" before the CMS is there.
-		if err := s.jobSiteApply(ctx, jc.Step(2, 10)); err != nil {
-			return fmt.Errorf("apply the preset: %w", err)
-		}
-	}
 
-	// From here on the install changes the site's docroot, the owner's
+	// The install changes the site's configuration and docroot, the owner's
 	// databases and the files in the home, under the site's lock — the one
 	// the removal of a site's configuration takes, site.delete's and
 	// user.delete's for each of the account's sites (removeSiteConfig) —
-	// with the site and its owner read again under it. A removal that came
-	// first left them being removed, or gone: the install stops before it
-	// empties the docroot, makes a database after the account's were
-	// dropped, or unpacks root's files into a home on its way out. One that
-	// comes later waits for the install and then takes away what it made:
-	// the files with the site or the home, the database recorded as the
-	// owner's with the account's (user.delete lists the databases once it
-	// is past the sites). Unlike the webmail's, the download is inside: it
-	// streams straight into the unpack. The lock holds back only the jobs of
-	// other keys that touch the site — its account's removal, which has to
-	// wait, the webmail's work in its tree (the webmail looks again under
-	// the lock whether the site holds files of its own, so it is not
-	// unpacked over the CMS), and the rare move of its address or its
-	// Apache; the site's own jobs wait for the install anyway, under its job
-	// lock. The preset's apply above takes the lock itself.
+	// with the site and its owner read under it. A removal that came first
+	// left them being removed, or gone: the install stops before it empties
+	// the docroot, makes a database after the account's were dropped, or
+	// unpacks root's files into a home on its way out. One that comes later
+	// waits for the install and then takes away what it made: the files with
+	// the site or the home, the database recorded as the owner's with the
+	// account's (user.delete lists the databases once it is past the sites).
+	// Unlike the webmail's, the download is inside: it streams straight into
+	// the unpack. The lock holds back only the jobs of other keys that touch
+	// the site — its account's removal, which has to wait, the webmail's
+	// work in its tree (the webmail looks again under the lock whether the
+	// site holds files of its own, so it is not unpacked over the CMS), and
+	// the rare move of its address or its Apache; the site's own jobs wait
+	// for the install anyway, under its job lock.
 	defer s.lockSite(p.SiteID)()
-	if site, owner, err = s.cmsSiteStays(ctx, p.SiteID, p.Domain); err != nil {
+	site, owner, err := s.cmsSiteStays(ctx, p.SiteID, p.Domain)
+	if err != nil {
 		return err
 	}
-	if l = s.layoutFor(site, owner); l.php == nil {
+	l := s.layoutFor(site, owner)
+	if l.php == nil {
 		return errors.New("no PHP layout for this OS")
 	}
+	// What an earlier run of this job left, which the panel's stop broke off.
+	if site.CMSInstall == nil {
+		if err := s.cmsNoteRunBefore(ctx, jc.ID, p, site, strings.TrimPrefix(l.docroot, l.home+"/")); err != nil {
+			return err
+		}
+	}
+	if in := site.CMSInstall; in != nil && in.JobID == jc.ID {
+		if in.Installed {
+			installed = true
+			return s.cmsOpen(ctx, jc, site, def)
+		}
+		jc.Logf("the panel stopped in the middle of this install: it starts over")
+		if err := s.cmsTakeBack(ctx, jc, site, owner, l.home); err != nil {
+			return err
+		}
+	}
 
-	jc.Progress(10, "checking the docroot")
+	jc.Progress(2, "checking the docroot")
 	rel, entries, placeholder, err := s.cmsDocroot(ctx, owner, l, site.Domain)
 	if err != nil {
 		return fmt.Errorf("list the docroot: %w", err)
@@ -414,27 +433,8 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) (err error) {
 			// Files came in since the request looked: the preset goes back.
 			return cmsDocrootFull(l, len(entries))
 		}
-		args := []string{"rm"}
-		for _, e := range entries {
-			args = append(args, path.Join(rel, e.Name))
-		}
-		// a site still serving requests keeps writing cache and session files
-		// under the tree being removed: try again rather than fail on the race
-		var rmErr error
-		for attempt := 0; attempt < 3; attempt++ {
-			if _, rmErr = s.fsop(ctx, owner, nil, args...); rmErr == nil {
-				break
-			}
-			if attempt == 0 {
-				// An unpack that broke off before 0.9.0 left root's files
-				// behind, which the account cannot remove: everything in
-				// its docroot is its own anyway.
-				s.handOverTree(ctx, jc, l.docroot, owner.Login, owner.Login)
-			}
-			time.Sleep(2 * time.Second)
-		}
-		if rmErr != nil {
-			return fmt.Errorf("empty the docroot: %w", rmErr)
+		if err := s.cmsEmpty(ctx, jc, owner, l.home, rel, entries, cmsForceTries); err != nil {
+			return fmt.Errorf("empty the docroot: %w", err)
 		}
 		if placeholder {
 			jc.Logf("placeholder page removed")
@@ -443,39 +443,34 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) (err error) {
 		}
 	}
 
-	jc.Progress(15, "database "+p.Database)
-	inst, err := s.dbInstance(ctx)
-	if err != nil {
+	// From here on what is in the docroot is this install's, and nobody but
+	// the panel gets to it: the mark first, so that whatever applies the site
+	// meanwhile keeps it closed, then the site's apply with it — a step of
+	// the install: its progress within 5-15 %, and no "is live" before the
+	// CMS is there.
+	was := site.Clone()
+	site.CMSInstall = &store.CMSInstall{JobID: jc.ID, CMS: def.ID, Docroot: rel}
+	if err := s.db.UpdateSiteChanges(ctx, was, site); err != nil {
 		return err
 	}
-	if p.ReuseDatabase {
-		// a forced reinstall over this site's own CMS starts from its database
-		// emptied, as it starts from an empty docroot
-		jc.Logf("database %s: emptied for the reinstall", p.Database)
-		if _, err := s.mysqlExec(ctx, "DROP DATABASE IF EXISTS `"+p.Database+"`;\n"); err != nil {
-			return fmt.Errorf("drop database %s: %w", p.Database, err)
-		}
+	jc.Progress(5, "closing the site to visitors, with the "+def.Name+" preset")
+	if err := s.applySiteLocked(ctx, jc.Step(5, 15), sitePayload{SiteID: site.ID}); err != nil {
+		return fmt.Errorf("close the site to visitors: %w", err)
 	}
-	db, _, _, err := s.createDatabase(ctx, inst, owner, p.Database, dbPassword, nil)
-	if err != nil {
-		return fmt.Errorf("database %s: %w", p.Database, err)
+	if site, owner, err = s.cmsSiteStays(ctx, p.SiteID, p.Domain); err != nil {
+		return err
 	}
-	jc.Logf("database %s and its account are ready", p.Database)
-	// The database is the site's: the site's size counts it. Nothing of
-	// the install depends on the link, so a failure to make it is noted
-	// and the install goes on (mp db set --site makes it later).
-	if err := s.db.SetDatabaseSite(ctx, db.ID, &site.ID); err != nil {
-		jc.Logf("database %s: not linked with site %s: %v", p.Database, site.Domain, err)
+	jc.Logf("%s answers its visitors with 403 until %s is installed", site.Domain, def.Name)
+
+	if err := s.cmsDatabase(ctx, jc, &p, site, owner, dbPassword); err != nil {
+		return err
 	}
 
-	jc.Progress(25, "downloading "+def.Name)
+	jc.Progress(cmsDownloads, "downloading "+def.Name)
 	version, err := s.cmsDeliver(ctx, jc, def, p.Edition, l, owner.Login)
 	if err != nil {
 		return err
 	}
-	// The CMS's files are the site's now: its preset stays, whatever the
-	// installer does.
-	delivered = true
 
 	jc.Progress(60, "running the "+def.Name+" installer")
 	siteURL := s.siteURL(ctx, site)
@@ -498,19 +493,98 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) (err error) {
 	// The record of the install alone: the site was read minutes ago, and
 	// what changed since — mp site set, the address sites.move-ip gave it —
 	// stays (UpdateSiteChanges); the whole row read then would put it back.
-	was := site.Clone()
+	was = site.Clone()
 	site.CMS, site.CMSVersion, site.CMSAt, site.CMSDatabase = def.ID, version, time.Now().UTC().Format(time.RFC3339), p.Database
+	site.CMSInstall.Installed = true
 	if err := s.db.UpdateSiteChanges(ctx, was, site); errors.Is(err, store.ErrBeingRemoved) {
 		// The site's removal, asked for during the install, waits for it
 		// under the site's job lock and takes its files with the site (with
-		// purge); the database stays the owner's, as for any site removal.
+		// purge). The CMS is there, and so nothing is taken back: the
+		// database stays the owner's, as for any site removal.
+		installed = true
 		return fmt.Errorf("site %s is being removed: %s is not recorded on it", site.Domain, def.Name)
 	} else if err != nil {
 		return err
 	}
-	admin := siteURL + "/" + def.AdminPath
-	jc.Logf("administrator %s signs in at %s", p.AdminLogin, admin)
-	jc.Progress(100, fmt.Sprintf("%s %s installed: %s", def.Name, version, admin))
+	installed = true
+	jc.Logf("administrator %s signs in at %s", p.AdminLogin, siteURL+"/"+def.AdminPath)
+	return s.cmsOpen(ctx, jc, site, def)
+}
+
+// cmsOpen opens a site to visitors once its CMS is installed and recorded:
+// the last step of the install. The caller holds the site's lock.
+func (s *Server) cmsOpen(ctx context.Context, jc *jobs.Context, site *store.Site, def *cmsDef) error {
+	jc.Progress(95, "opening the site")
+	if err := s.applySiteLocked(ctx, jc.Step(95, 99), sitePayload{SiteID: site.ID}); err != nil {
+		return fmt.Errorf("%s %s is installed, but the site is still closed to visitors (mp site apply %s opens it once the cause is gone): %w", def.Name, site.CMSVersion, site.Domain, err)
+	}
+	was := site.Clone()
+	site.CMSInstall = nil
+	if err := s.db.UpdateSiteChanges(ctx, was, site); err != nil {
+		// The site is open all the same, and its next apply looks again
+		// (cmsSettle).
+		jc.Logf("warning: the install stays noted on the site: %v", err)
+	}
+	jc.Progress(100, fmt.Sprintf("%s %s installed: %s", def.Name, site.CMSVersion, s.siteURL(ctx, site)+"/"+def.AdminPath))
+	return nil
+}
+
+// cmsDatabase makes the install's database, or empties the one the site's
+// CMS had (ReuseDatabase). The name the request picked may be taken by now —
+// by the install of another site of the account, which would share its
+// database with this one, under this one's password —: the next free one is
+// it then, and p has it. The database is named in the site's unfinished
+// install once it is made: what an install that fails takes back.
+func (s *Server) cmsDatabase(ctx context.Context, jc *jobs.Context, p *cmsPayload, site *store.Site, owner *store.User, password string) error {
+	inst, err := s.dbInstance(ctx)
+	if err != nil {
+		return err
+	}
+	// Two installs of an account's sites run side by side: each picks its
+	// name and makes the database before the other looks.
+	s.cmsDBGate.Lock()
+	defer s.cmsDBGate.Unlock()
+	if p.ReuseDatabase {
+		// a forced reinstall over this site's own CMS starts from its database
+		// emptied, as it starts from an empty docroot
+		jc.Progress(16, "database "+p.Database)
+		jc.Logf("database %s: emptied for the reinstall", p.Database)
+		if _, err := s.mysqlExec(ctx, "DROP DATABASE IF EXISTS `"+p.Database+"`;\n"); err != nil {
+			return fmt.Errorf("drop database %s: %w", p.Database, err)
+		}
+	} else {
+		name, err := s.freeDatabaseName(ctx, owner, p.CMS)
+		if err != nil {
+			return err
+		}
+		if name != p.Database {
+			jc.Logf("the database is %s: %s is not free any more", name, p.Database)
+			p.Database = name
+		}
+		jc.Progress(16, "database "+p.Database)
+	}
+	db, _, _, err := s.createDatabase(ctx, inst, owner, p.Database, password, nil)
+	if err != nil {
+		return fmt.Errorf("database %s: %w", p.Database, err)
+	}
+	if !p.ReuseDatabase {
+		was := site.Clone()
+		site.CMSInstall.Database = p.Database
+		if err := s.db.UpdateSiteChanges(ctx, was, site); err != nil {
+			// Nothing would take it back later.
+			if derr := s.dropDatabase(context.WithoutCancel(ctx), db, jc.Logf); derr != nil {
+				jc.Logf("warning: the database %s stays: %v (mp db rm %s)", db.Name, derr, db.Name)
+			}
+			return err
+		}
+	}
+	jc.Logf("database %s and its account are ready", p.Database)
+	// The database is the site's: the site's size counts it. Nothing of
+	// the install depends on the link, so a failure to make it is noted
+	// and the install goes on (mp db set --site makes it later).
+	if err := s.db.SetDatabaseSite(ctx, db.ID, &site.ID); err != nil {
+		jc.Logf("database %s: not linked with site %s: %v", p.Database, site.Domain, err)
+	}
 	return nil
 }
 
@@ -519,12 +593,10 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) (err error) {
 // alone — an empty docroot for a CMS.
 func (s *Server) cmsDocroot(ctx context.Context, owner *store.User, l *siteLayout, domain string) (string, []apitypes.FileEntry, bool, error) {
 	rel := strings.TrimPrefix(l.docroot, l.home+"/")
-	out, err := s.fsop(ctx, owner, nil, "list", rel)
+	entries, err := s.cmsFiles(ctx, owner, rel)
 	if err != nil {
 		return rel, nil, false, err
 	}
-	var entries []apitypes.FileEntry
-	_ = json.Unmarshal(out, &entries)
 	return rel, entries, len(entries) > 0 && s.onlyPlaceholder(ctx, owner, rel, domain, entries), nil
 }
 
@@ -534,35 +606,31 @@ func cmsDocrootFull(l *siteLayout, n int) error {
 	return fmt.Errorf("the docroot %s is not empty (%d entries); install with force to replace its files", l.docroot, n)
 }
 
-// cmsPresetBack gives a site whose install was refused the preset it had
-// before the request gave it the CMS's, while it still has that one: a
-// preset changed meanwhile stays (UpdateSiteChanges). The job applied the
-// CMS's preset already: a site.apply, queued behind this job under the
-// site's key, applies the old one again.
-func (s *Server) cmsPresetBack(ctx context.Context, jc *jobs.Context, p cmsPayload, site *store.Site) {
+// cmsPresetBack gives a site whose install failed the preset it had before
+// the request gave it the CMS's, while it still has that one: a preset
+// changed meanwhile stays (UpdateSiteChanges). It tells whether the site has
+// to be applied for it.
+func (s *Server) cmsPresetBack(ctx context.Context, jc *jobs.Context, p cmsPayload, site *store.Site) bool {
 	def := cmsByID(p.CMS)
 	if !p.ApplyPreset || def == nil || site.Preset != def.Preset {
-		return
+		return false
 	}
-	ctx = context.WithoutCancel(ctx)
 	was := site.Clone()
 	site.Preset = p.PresetWas
 	if err := s.db.UpdateSiteChanges(ctx, was, site); err != nil {
 		jc.Logf("warning: the preset %s stays: %v", presetTitle(def.Preset), err)
-		return
+		return false
 	}
 	jc.Logf("the site keeps its preset: %s", presetTitle(p.PresetWas))
-	if id, err := s.enqueueSiteApply(ctx, site, jc.RequestedBy); err != nil {
-		jc.Logf("warning: the site is still served with the %s preset: %v (mp site apply %s)", presetTitle(def.Preset), err, site.Domain)
-	} else {
-		jc.Logf("job #%d applies it", id)
-	}
+	return true
 }
 
 // cmsSiteStays reads the site of an install and its owner again, under the
 // site's lock (the caller holds it): a site or an account being removed, or
 // gone — a site by another name under its id included (siteGone) — stops
-// the install before it changes anything of theirs.
+// the install before it changes anything of theirs, and so does a site an
+// administrator suspended meanwhile: its page would hide a CMS nobody can
+// look at.
 func (s *Server) cmsSiteStays(ctx context.Context, id int64, domain string) (*store.Site, *store.User, error) {
 	site, err := s.db.GetSite(ctx, id)
 	if siteGone(site, err, domain) {
@@ -580,6 +648,8 @@ func (s *Server) cmsSiteStays(ctx context.Context, id int64, domain string) (*st
 		return nil, nil, fmt.Errorf("site %s is being removed: nothing was installed", site.Domain)
 	case owner.Status == store.UserDeleting:
 		return nil, nil, fmt.Errorf("the account %s is being removed: nothing was installed into its site %s", owner.Login, site.Domain)
+	case site.Status == store.SiteSuspended:
+		return nil, nil, fmt.Errorf("site %s was suspended meanwhile: nothing was installed", site.Domain)
 	}
 	return site, owner, nil
 }
@@ -834,8 +904,8 @@ func (s *Server) cmsInstallJoomla(ctx context.Context, jc *jobs.Context, in cmsI
 		"--admin-password="+in.password, "--db-pass="+in.dbPassword); err != nil {
 		return fmt.Errorf("joomla installer: %w", err)
 	}
-	if _, err := s.fsop(ctx, in.owner, nil, "rm", path.Join(in.rel, "installation")); err != nil {
-		jc.Logf("warning: installation/ was not removed: %v", err)
+	if err := s.cmsInstallerGone(ctx, jc, in, "installation"); err != nil {
+		return err
 	}
 	jc.Logf("Joomla installed with its CLI installer, installation/ removed")
 	return nil
@@ -862,10 +932,38 @@ func (s *Server) cmsInstallOpenCart(ctx context.Context, jc *jobs.Context, in cm
 	if !strings.Contains(strings.ToLower(out), "success") {
 		return fmt.Errorf("opencart installer: %s", snippet(strings.TrimSpace(out), 300))
 	}
-	if _, err := s.fsop(ctx, in.owner, nil, "rm", path.Join(in.rel, "install")); err != nil {
-		jc.Logf("warning: install/ was not removed: %v", err)
+	if err := s.cmsInstallerGone(ctx, jc, in, "install"); err != nil {
+		return err
 	}
 	jc.Logf("OpenCart installed with its CLI installer, install/ removed")
+	return nil
+}
+
+// cmsInstallerGone removes the directory of a CMS's installer once it has
+// done its work. The CMS is not installed while it is there: whoever opens
+// it on the live site sets the CMS up anew.
+func (s *Server) cmsInstallerGone(ctx context.Context, jc *jobs.Context, in cmsInstall, dir string) error {
+	if err := s.cmsEmpty(ctx, jc, in.owner, in.layout.home, in.rel, []apitypes.FileEntry{{Name: dir}}, cmsForceTries); err != nil {
+		return fmt.Errorf("remove %s/ after the install: %w", dir, err)
+	}
+	return nil
+}
+
+// cmsEmailRe is the strictest of what the installers take for the
+// administrator's address: each refuses another set of the unusual ones, and
+// only once the CMS's files are in the docroot. WordPress and Joomla want a
+// domain with a dot in it and a plain local part, OpenCart no more than 96
+// characters and a top-level domain that begins with a letter, 1C-Bitrix one
+// of 2 to 20 characters.
+var cmsEmailRe = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+/=?^_{|}~-]+(?:\\.[A-Za-z0-9!#$%&'*+/=?^_{|}~-]+)*@" +
+	"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z](?:[A-Za-z0-9-]{0,18}[A-Za-z0-9])$")
+
+// cmsEmailError says why an address is not one for the administrator of a
+// CMS, nil for one every CMS takes.
+func cmsEmailError(addr string) error {
+	if len(addr) > 96 || strings.IndexByte(addr, '@') > 64 || !cmsEmailRe.MatchString(addr) {
+		return fmt.Errorf("admin_email: %q is not an address the CMS's installer takes: name@example.com, up to 96 characters, with a full domain", shown(addr))
+	}
 	return nil
 }
 

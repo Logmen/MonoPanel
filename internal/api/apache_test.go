@@ -617,9 +617,10 @@ func TestSiteApplyCarriesTheSharedCustomDirectives(t *testing.T) {
 }
 
 // A shared folder of a site in Apache mode: another account writes there, so
-// the site's Apache reads no .htaccess of it and runs no PHP from it. nginx's
-// 403 alone leaves both open — a .htaccess in the folder that rewrites x.foo
-// to x.php, or a request that goes straight to the account's address.
+// the site's Apache serves nothing of it — it would look at whose a symlink
+// is and open what the name leads to afterwards, as the site's account —,
+// also for a request that goes straight to the account's address, and nginx
+// serves it by itself.
 func TestApacheSharedFolderRunsNoGuestCode(t *testing.T) {
 	f := newApacheFixture(t)
 	f.createSite(map[string]any{"domain": "shop.example.com", "user": "alex", "php_version": "8.4", "ssl": "none", "mode": "apache"})
@@ -635,10 +636,23 @@ func TestApacheSharedFolderRunsNoGuestCode(t *testing.T) {
 	}
 	vhostPath := alexApacheDir + "/sites/shop.example.com.conf"
 	vhost, _ := f.agent.File(vhostPath)
-	block := "    <Directory /var/www/alex/data/www/shop.example.com/upload/kaspy>\n        AllowOverride None\n        Options +SymLinksIfOwnerMatch\n" +
-		"        <FilesMatch \"\\.(?:php|phtml|phar)$\">\n            Require all denied\n        </FilesMatch>\n    </Directory>\n"
+	block := "    <Directory /var/www/alex/data/www/shop.example.com/upload/kaspy>\n        AllowOverride None\n        Require all denied\n    </Directory>\n"
 	if !strings.Contains(vhost, block) {
-		t.Fatalf("the vhost lets the guest's files run as alex:\n%s", vhost)
+		t.Fatalf("the vhost serves the guest's files as alex:\n%s", vhost)
+	}
+	// nginx serves them, not one request for the folder goes to Apache, and
+	// it follows no symlink there.
+	conf, _ := f.agent.File(siteBlockPath("shop.example.com"))
+	for _, want := range []string{
+		`location / {
+        if ($uri ~ "^/(?:upload/kaspy)(?:/|$)") { return 470; }
+        proxy_http_version 1.1;`,
+		"    error_page 470 = @monopanel_shared;\n    location @monopanel_shared {\n",
+		"        disable_symlinks on from=/var/www/alex;\n        try_files $uri ${uri}index.html ${uri}index.htm $uri/ =404;\n",
+	} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("nginx's block lacks\n%s\nin\n%s", want, conf)
+		}
 	}
 	var gone apitypes.ShareStatus
 	f.call(http.MethodDelete, "/users/guest/shares/kaspy", nil, http.StatusOK, &gone)
@@ -647,6 +661,20 @@ func TestApacheSharedFolderRunsNoGuestCode(t *testing.T) {
 	}
 	if vhost, _ := f.agent.File(vhostPath); strings.Contains(vhost, "upload/kaspy") {
 		t.Fatalf("the folder is no longer shared, its denial stays:\n%s", vhost)
+	}
+
+	// An override of the template with nothing about shared folders gets the
+	// same.
+	tmpl := builtin(t, f.s.render, "apache/site.conf.tmpl")
+	head, rest, ok := strings.Cut(tmpl, "{{- range .NoPHPPaths }}")
+	_, tail, end := strings.Cut(rest, "{{- end }}\n")
+	if !ok || !end {
+		t.Fatalf("the template has no section on shared folders:\n%s", tmpl)
+	}
+	f.override("apache/site.conf.tmpl", head+tail)
+	f.call(http.MethodPost, "/users/guest/shares", map[string]any{"site": "shop.example.com", "path": "upload/kaspy", "no_php": true}, http.StatusCreated, nil)
+	if vhost, _ := f.agent.File(vhostPath); !strings.Contains(vhost, block) || strings.Contains(vhost, "Apache serves nothing of it") {
+		t.Fatalf("the virtual host of an override serves the guest's files as alex:\n%s", vhost)
 	}
 }
 

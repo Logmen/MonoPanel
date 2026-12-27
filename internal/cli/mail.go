@@ -96,6 +96,7 @@ func mailCmd() *cobra.Command {
 		return followJob(cmd, cl, res.JobID)
 	}}
 	inst.Flags().StringVar(&install.Hostname, "hostname", "", T("имя почтового сервера (MX и имя в сертификате); по умолчанию FQDN хоста", "mail server hostname (MX and the name in the certificate); defaults to the host's FQDN"))
+	inst.Flags().BoolVar(&install.SharedName, "shared-name", false, sharedNameHelp())
 	inst.Flags().BoolVar(&noPOP3, "no-pop3", false, T("не включать POP3", "do not enable POP3"))
 	inst.Flags().StringVar(&install.Listen, "listen", "", listenHelp())
 
@@ -164,6 +165,7 @@ func mailCmd() *cobra.Command {
 		return nil
 	}}
 	settings.Flags().StringVar(&set.Hostname, "hostname", "", T("имя почтового сервера", "mail server hostname"))
+	settings.Flags().BoolVar(&set.SharedName, "shared-name", false, sharedNameHelp())
 	settings.Flags().IntVar(&set.MaxSizeMB, "max-size", 0, T("максимальный размер письма, МБ", "maximum message size, MB"))
 	settings.Flags().StringVar(&pop3, "pop3", "", T("true|false — предлагать POP3", "true|false — offer POP3"))
 	settings.Flags().StringVar(&dkim, "dkim", "", T("true|false — подписывать письма", "true|false — sign messages"))
@@ -188,6 +190,12 @@ func mailCmd() *cobra.Command {
 
 	c.AddCommand(status, inst, apply, settings, mailDomainCmd(), mailboxCmd(), mailAliasCmd(), webmailCmd())
 	return c
+}
+
+// sharedNameHelp is the help of --shared-name, the same for the install and
+// the settings.
+func sharedNameHelp() string {
+	return T("взять --hostname, даже если у обычного аккаунта есть сайт, алиас или почтовый домен с этим именем (без флага — отказ)", "take --hostname although an ordinary account has a site, an alias or a mail domain by that name (refused otherwise)")
 }
 
 // listenHelp is the help of --listen, the same for the install and the

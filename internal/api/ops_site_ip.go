@@ -375,6 +375,11 @@ func (s *Server) moveSiteIP(ctx context.Context, jc *jobs.Context, listed *store
 		return false, webmail, err
 	}
 	jc.Logf("%s: %s → %s", site.Domain, listed.IP, to)
+	if gave, err := s.db.YieldDefaultTLS(context.WithoutCancel(ctx), site.ID); err != nil {
+		jc.Logf("warning: %s: %v", site.Domain, err)
+	} else if gave {
+		jc.Logf("%s: %s has a site for the clients without SNI already, which it keeps; this one answers them no more (mp site set %s --default-tls gives them back to it)", site.Domain, to, site.Domain)
+	}
 	return true, webmail, nil
 }
 

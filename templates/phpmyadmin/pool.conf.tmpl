@@ -24,6 +24,8 @@ php_admin_value[session.gc_probability] = 1
 php_admin_value[session.gc_divisor] = 100
 php_admin_value[error_log]          = {{ .StateDir }}/php.error.log
 php_admin_flag[log_errors]          = on
+;; To that file alone, not to nginx's error log as well.
+php_admin_flag[fastcgi.logging]     = off
 php_admin_flag[display_errors]      = off
 php_admin_flag[allow_url_fopen]     = off
 php_admin_value[disable_functions]  = {{ .DisableFunctions }}

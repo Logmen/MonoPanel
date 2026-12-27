@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -58,18 +59,18 @@ func TestGuardedBlock(t *testing.T) {
 		if old == block || preset != "" && strings.Contains(old, "(?s)") {
 			t.Fatalf("%q: not an older block:\n%s", preset, old)
 		}
-		if got := guardedBlock(old, "/var/www/alex/", ""); got != block {
+		if got := guardedBlock(old, "/var/www/alex/", "", nil); got != block {
 			t.Errorf("%q: the older block, its guards brought up to date, is not this version's:\n%s", preset, got)
 		}
-		if got := guardedBlock(block, "/var/www/alex", ""); got != block {
+		if got := guardedBlock(block, "/var/www/alex", "", nil); got != block {
 			t.Errorf("%q: this version's block changed", preset)
 		}
 	}
 	f.createSite(map[string]any{"domain": "app.example.com", "user": "alex", "mode": "proxy", "backend": "http://unix:/run/app.sock:", "ssl": "none"})
 	f.createSite(map[string]any{"domain": "httpd.example.com", "user": "alex", "mode": "apache", "php_version": "8.4", "ssl": "none"})
 	for _, d := range []string{"app.example.com", "httpd.example.com"} {
-		if block, _ := f.agent.File(siteBlockPath(d)); !strings.Contains(block, "proxy_pass http://") || guardedBlock(block, "/var/www/alex", "") != block {
-			t.Errorf("%s: a backend nginx is given goes:\n%s", d, guardedBlock(block, "/var/www/alex", ""))
+		if block, _ := f.agent.File(siteBlockPath(d)); !strings.Contains(block, "proxy_pass http://") || guardedBlock(block, "/var/www/alex", "", nil) != block {
+			t.Errorf("%s: a backend nginx is given goes:\n%s", d, guardedBlock(block, "/var/www/alex", "", nil))
 		}
 	}
 }
@@ -159,6 +160,42 @@ func TestOverridesOfOlderTemplatesAreGuarded(t *testing.T) {
 	}
 	if got, _ := f.agent.File(siteBlockPath("app.example.com")); strings.Contains(got, "marker") || strings.Contains(got, "proxy_pass") || !strings.Contains(got, "return 503;") {
 		t.Errorf("a refused backend from an override:\n%s", got)
+	}
+}
+
+// The pool of a site keeps PHP's messages from nginx's error log whatever
+// template it is written from: one of an older version, or one that says
+// otherwise. The pool of an older version is brought up to date once.
+func TestOverridesOfOlderPoolsAreQuiet(t *testing.T) {
+	const line = "\nphp_admin_flag[fastcgi.logging]"
+	f := newSiteFixture(t)
+	older := regexp.MustCompile(`(?m)^php_admin_flag\[fastcgi\.logging\].*\n`).ReplaceAllString(builtin(t, f.s.render, "php-fpm/pool.conf.tmpl"), "")
+	pool := phpLayout(f.s, "8.4").PoolDir + "/shop.example.com.conf"
+	for name, body := range map[string]string{"older": older, "loud": older + "php_admin_flag[fastcgi.logging] = on\n"} {
+		f.override("php-fpm/pool.conf.tmpl", "; mine\n"+body)
+		if name == "older" {
+			f.createSite(map[string]any{"domain": "shop.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+		} else {
+			f.siteAction("shop.example.com", "apply")
+		}
+		conf, _ := f.agent.File(pool)
+		head, rest, ok := strings.Cut(conf, "[shop.example.com]\n")
+		if !ok || !strings.Contains(head, "; mine\n") || !strings.HasPrefix(rest, ";; ") || strings.Index(rest, line+" = off\n") != strings.Index(rest, line) || !strings.Contains(rest, line) {
+			t.Errorf("%s:\n%s", name, conf)
+		}
+	}
+	quiet, _ := f.agent.File(pool)
+	head, rest, _ := strings.Cut(quiet, "[shop.example.com]\n")
+	_, body, _ := strings.Cut(rest, "php_admin_flag[fastcgi.logging] = off\n")
+	f.writeAsAgent(pool, head+"[shop.example.com]\n"+body)
+	if job := f.firstStart(); job == nil || job.Status != store.JobDone {
+		t.Fatalf("the refresh: %+v", job)
+	}
+	if got, _ := f.agent.File(pool); got != quiet {
+		t.Errorf("after the first start:\n%s", got)
+	}
+	if job := f.firstStart(); job != nil {
+		t.Errorf("applied once more:\n%s", job.Log)
 	}
 }
 

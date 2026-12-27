@@ -2336,6 +2336,59 @@ func TestMailSettingsShowAndListen(t *testing.T) {
 	}
 }
 
+// config set --local is the way back to a panel that does not start: a name
+// an account has is written all the same, with a warning, and so is one the
+// database cannot be asked about.
+func TestConfigSetLocalWarnsOfAnAccountsName(t *testing.T) {
+	euid := geteuid
+	geteuid = func() int { return 0 }
+	t.Cleanup(func() { geteuid = euid })
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("data_dir: "+dir+"\nrun_dir: "+dir+"\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	set := func(name string) string {
+		t.Helper()
+		_, stderr, err := mpBoth(t, "", "--config", path, "config", "set", "web.hostname", name, "--local")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(b), "hostname: "+name) {
+			t.Fatalf("%v\n%s", err, b)
+		}
+		return stderr
+	}
+	if got := set("a.example.com"); got != "" {
+		t.Errorf("without a database: %q", got)
+	}
+	db, err := store.Open(t.Context(), filepath.Join(dir, "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	bob := &store.User{Login: "bob"}
+	if err := db.CreateUser(t.Context(), bob); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateSite(t.Context(), &store.Site{UserID: bob.ID, Domain: "shop.example.com", PHPVersion: "8.4"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := set("shop.example.com"); !strings.Contains(got, "warning: shop.example.com is a site of the account bob too") {
+		t.Errorf("a name bob has: %q", got)
+	}
+	if got := set("panel.example.com"); got != "" {
+		t.Errorf("a name nobody has: %q", got)
+	}
+	if _, err := db.SQL().ExecContext(t.Context(), `ALTER TABLE sites RENAME TO sites_away`); err != nil {
+		t.Fatal(err)
+	}
+	if got := set("b.example.com"); !strings.Contains(got, "was not checked") {
+		t.Errorf("a database that does not answer: %q", got)
+	}
+}
+
 // monopanel db-unseal, before a version older than 0.9.18: as root only, it
 // has the secrets of the database in the clear, says how many, names what the
 // key does not open, and is content with a host that was never set up. The

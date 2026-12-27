@@ -175,7 +175,11 @@ func (s *Server) waitPoolListens(ctx context.Context, sock string, listens bool)
 // taken, with every site it has. So a pool new to this php-fpm needs its
 // socket free, and what a failure leaves of it goes again: a php-fpm that
 // cannot start would be started over and over.
-func (s *Server) applyAccountPool(ctx context.Context, logf func(string, ...any), l *siteLayout, pool string) error {
+//
+// In a sites.refresh (batch) a php-fpm that runs and serves the site already
+// is reloaded once for all sites of its account, after them (reloadOwnFPMs):
+// until then it goes on with the pools it has, on the same sockets.
+func (s *Server) applyAccountPool(ctx context.Context, logf func(string, ...any), l *siteLayout, pool string, batch *siteReloads) error {
 	if err := s.freeOwnSocket(ctx, logf, l); err != nil {
 		return err
 	}
@@ -205,10 +209,16 @@ func (s *Server) applyAccountPool(ctx context.Context, logf func(string, ...any)
 		}
 		return err
 	}
-	apply, err := s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{
+	listens := s.poolListens(l.socket)
+	later := batch != nil && running && !isNew && listens
+	set := &agent.ApplyConfigSetRequest{
 		Files:    []agent.FileSpec{main, {Path: l.poolConf, Content: pool, Mode: 0o640}},
-		Validate: [][]string{l.fpm.FPMCheckArgv}, Reload: []string{unit}, Force: !running || !s.poolListens(l.socket), Origin: "site:" + l.site.Domain,
-	})
+		Validate: [][]string{l.fpm.FPMCheckArgv}, Reload: []string{unit}, Force: !running || !listens, Origin: "site:" + l.site.Domain,
+	}
+	if later {
+		set.Reload, set.Force = nil, false
+	}
+	apply, err := s.agent.ApplyConfigSet(ctx, set)
 	if err != nil {
 		return fail(fmt.Errorf("the php-fpm of %s: %w", l.user.Login, err))
 	}
@@ -217,14 +227,14 @@ func (s *Server) applyAccountPool(ctx context.Context, logf func(string, ...any)
 			return fail(err)
 		}
 	}
-	listens := s.waitPoolListens(ctx, l.socket, true)
-	state := "its state is not known"
-	if st, err := s.agent.Service(ctx, unit, "status"); err == nil {
-		state = "it is " + st.Status.ActiveState
-		listens = listens && !fpmDown(st.Status.ActiveState)
+	if later {
+		// Also for a pool that is unchanged: a run cut off between the files
+		// and the reload left the master with the old one.
+		batch.addOwn(l.fpm)
+		return nil
 	}
-	if !listens {
-		return fail(fmt.Errorf("%s does not listen on %s, %s (journalctl -u %s)", unit, l.socket, state, unit))
+	if err := s.ownPoolServed(ctx, l); err != nil {
+		return fail(err)
 	}
 	switch {
 	case !running:
@@ -233,6 +243,75 @@ func (s *Server) applyAccountPool(ctx context.Context, logf func(string, ...any)
 		logf("PHP %s of %s: %s reloaded", l.fpm.Version, l.user.Login, unit)
 	}
 	return nil
+}
+
+// ownPoolServed waits until the php-fpm of the account's own listens for the
+// site after a start or a reload, and says what is wrong where it does not.
+func (s *Server) ownPoolServed(ctx context.Context, l *siteLayout) error {
+	unit := l.fpm.FPMService
+	listens := s.waitPoolListens(ctx, l.socket, true)
+	state := "its state is not known"
+	if st, err := s.agent.Service(ctx, unit, "status"); err == nil {
+		state = "it is " + st.Status.ActiveState
+		listens = listens && !fpmDown(st.Status.ActiveState)
+	}
+	if !listens {
+		return fmt.Errorf("%s does not listen on %s, %s (journalctl -u %s)", unit, l.socket, state, unit)
+	}
+	return nil
+}
+
+// reloadOwnFPMs reloads the php-fpm of accounts' own whose pools a
+// sites.refresh wrote, each once and by itself: where one does not take its
+// pools, the sites of its account fail (ownPoolRefreshed) and nobody else's.
+// One whose branch is about to reload does so with it (its unit,
+// ReloadPropagatedFrom), and is not reloaded a second time.
+func (s *Server) reloadOwnFPMs(ctx context.Context, logf func(string, ...any), r *siteReloads) {
+	for _, own := range r.own {
+		if branch := phpLayout(s, own.fpm.Version); branch != nil && slices.Contains(r.reload, branch.FPMService) {
+			continue
+		}
+		if own.err = s.reloadOwnFPM(ctx, own.fpm); own.err == nil {
+			logf("PHP %s of %s: %s reloaded once for its sites", own.fpm.Version, own.fpm.Account, own.fpm.FPMService)
+		}
+	}
+}
+
+func (s *Server) reloadOwnFPM(ctx context.Context, fpm *osprofile.PHPLayout) error {
+	defer s.lockFPM(fpm.Account)()
+	st, err := s.agent.Service(ctx, fpm.FPMService, "status")
+	if err == nil && fpmDown(st.Status.ActiveState) {
+		// Its last site left it meanwhile, and a reload would start it.
+		return nil
+	}
+	if err == nil {
+		_, err = s.agent.ApplyConfigSet(ctx, &agent.ApplyConfigSetRequest{Validate: [][]string{fpm.FPMCheckArgv}, Reload: []string{fpm.FPMService}, Force: true, Origin: "sites.refresh"})
+	}
+	if err != nil {
+		return fmt.Errorf("the php-fpm of %s: %w", fpm.Account, err)
+	}
+	return nil
+}
+
+// ownPoolRefreshed tells whether the php-fpm of the account's own serves the
+// site's pool a sites.refresh wrote, once it reloaded with the others'. A
+// pool that is another by now, or gone, is the business of the job that
+// changed it: the site was applied by itself meanwhile, or removed.
+func (s *Server) ownPoolRefreshed(ctx context.Context, r *siteReloads, l *siteLayout, pool string) error {
+	own := r.ownOf(l.fpm)
+	if own == nil {
+		return nil // its apply reloaded it, and saw it listen
+	}
+	err := own.err
+	if err == nil {
+		err = s.ownPoolServed(ctx, l)
+	}
+	if err != nil {
+		if gone, same := s.poolFileState(ctx, l.poolConf, pool); gone || !same {
+			return nil
+		}
+	}
+	return err
 }
 
 // freeOwnSocket takes a site's pool from the php-fpm of another account that

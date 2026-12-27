@@ -61,8 +61,8 @@ measuring is over an hour old ([03 §2](03-web-stack.md#2-file-layout-on-the-ser
 list waits for it a couple of seconds at most, a site never measured shows "measuring…" or a
 dash, never zero, and while a measuring goes on the list refreshes by itself. A site can be
 applied again, suspended — a 503 page is served in its place — and deleted; suspending
-and enabling is for administrators, and deleting with the files asks you to type the
-domain.
+and enabling is for administrators (until it is enabled its owner can neither delete the
+site nor take a name off it), and deleting with the files asks you to type the domain.
 
 The new site form has the domain, the owner (for an administrator), the mode, PHP and the
 preset, and under "More settings" the rest of `mp site add`'s fields: aliases, the docroot
@@ -107,7 +107,8 @@ written all at once — or not written at all if the check fails.
 
 On the "CMS" tab the panel installs WordPress, Joomla, OpenCart or 1C-Bitrix (edition and
 solution) into the site — how that works is in [03](03-web-stack.md#10-cms-installation);
-the CMS administrator's password is shown once. "PHP" lists the settings the panel writes
+the CMS administrator's password is shown once. Until the install has finished the site is
+closed to visitors, and its page says so. "PHP" lists the settings the panel writes
 into the pool with the source of each (panel, global, preset, site) and the site's
 overrides; saving restarts the pool; a proxy site, which has no pool, has no such tab.
 "Logs" offers only the logs the site can have (Apache's in apache mode, PHP's unless it is a
@@ -598,7 +599,9 @@ site without getting the account. The panel's agent binds the folders, after a r
 the panel's start. The table shows whether a folder is mounted; one the agent refused to
 bind (its owner swapped it for a symlink, the guest or the owner is in a system group)
 shows as not mounted, with why: once that is fixed, "Fix files" on the site
-(`mp site fix`) or the panel's next start binds it ([10](10-shared-folders.md)).
+(`mp site fix`) or the panel's next start binds it ([10](10-shared-folders.md)). A folder
+with the "no PHP" box is mounted once the site is applied and nginx has the denial; until
+then it "waits for the site", and the PHP column says "not denied yet".
 
 ![The account's Valkey: instances for the cache and for PHP sessions](img/valkey.webp)
 
@@ -634,7 +637,9 @@ stays). After several wrong passwords the form says how long to wait. An adminis
 (`jobs.keep_days`, `log.audit_keep_days`; 0 is for ever), and the log level and format
 (`log.level`, `log.format`) from `config.yaml`. They take effect when `monopanel-api`
 restarts, which can be done right away; if the panel's address changes, the page shows the
-new one beforehand, together with the command root runs to put the old value back. When
+new one beforehand, together with the command root runs to put the old value back. A name an ordinary account has (a
+site, an alias, a mail domain) is taken only once that is confirmed, and so is the mail
+server's on the Mail page. When
 the address changes, the restart also moves `monopanel-api.socket`, which holds the
 panel's port while the API restarts.
 

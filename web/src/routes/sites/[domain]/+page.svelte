@@ -291,6 +291,7 @@
 </PageHead>
 {#if error}<p class="text-danger text-sm mb-3 flex items-center gap-1.5"><Icon name="alert" size={15} /> {error}</p>{/if}
 {#if saved?.last_error}<div class="card mb-4 border-danger/40 text-sm flex items-start gap-2 rise"><Icon name="alert" size={15} class="text-danger shrink-0 mt-0.5" /><span class="min-w-0 break-words">{t('site.lastError', { error: saved.last_error })}</span></div>{/if}
+{#if saved?.cms_install && !saved.cms_install.installed && saved.mode !== 'proxy' && saved.status !== 'suspended'}<div class="card mb-4 border-warn/40 text-sm flex items-start gap-2 rise"><Icon name="alert" size={15} class="text-warn shrink-0 mt-0.5" /><span class="min-w-0 break-words">{t('site.cmsUnfinished', { cms: cmsName(saved.cms_install.cms) || 'CMS' })}</span></div>{/if}
 {#if job}<div class="mb-4"><JobLog jobId={job} onfinish={() => loadSite()} /></div>{/if}
 {#if site}
   {#if size}
@@ -352,6 +353,7 @@
         <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={site.static_by_nginx} /> {t('site.staticByNginx')}</label>
         {#if site.mode !== 'proxy'}<label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={site.allow_exec} /> {t('site.allowExec')}</label>{/if}
         <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={site.security_headers} /> {t('site.securityHeaders')}</label>
+        {#if site.mode === 'apache' && site.static_by_nginx}<p class="basis-full text-xs text-muted">{t('site.staticByNginxHint')}</p>{/if}
       </div>
       <div class="md:col-span-3"><button class="btn btn-primary"><Icon name="save" size={14} /> {t('site.saveApply')}</button></div>
     </form>

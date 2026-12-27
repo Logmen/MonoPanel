@@ -12,16 +12,14 @@
         Options -Indexes +SymLinksIfOwnerMatch
         Require all granted
     </Directory>
-    # Shared folder: another account writes here. No .htaccess in it is read
-    # (one would hand any name to PHP or switch the owner check of symlinks
-    # off), no PHP from it runs, also for a request that comes past nginx, and
-    # a symlink in it leads only to a file of the link's owner.
+    # Shared folder: another account writes here, and nginx serves it by itself.
+    # Apache serves nothing of it, also for a request that a rule of the site's
+    # sends there: it looks at whose a symlink is before it opens a file, as the
+    # site's account, and by then the name may lead elsewhere. No .htaccess in
+    # the folder is read.
     <Directory /var/www/alex/data/www/example.com/upload/exchange>
         AllowOverride None
-        Options +SymLinksIfOwnerMatch
-        <FilesMatch "\.(?:php|phtml|phar)$">
-            Require all denied
-        </FilesMatch>
+        Require all denied
     </Directory>
     <FilesMatch "\.php$">
         SetHandler "proxy:unix:/run/monopanel/php/example.com.sock|fcgi://localhost"

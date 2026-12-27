@@ -23,10 +23,10 @@ func TestMigrationQueueAndRetention(t *testing.T) {
 			VALUES('user.provision', 'user:alex', ?, '{"user_id":1,"password_enc":"v1:c2VjcmV0"}', 100, 'done', '', 'admin', ?, ?, ?, ?)`
 		oldEntry = `INSERT INTO audit_log(ts, actor, action, target, ip, result, details) VALUES(?, 'alex', 'site.create', 'example.com', '203.0.113.5', 'ok', '{}')`
 	)
-	for _, stmt := range []string{
+	for _, stmt := range append([]string{
 		`DELETE FROM schema_migrations WHERE version >= 34`,
 		`DROP INDEX jobs_served`, `DROP INDEX jobs_finished`, `DROP INDEX audit_ts`, `DROP INDEX audit_actor`, `DROP INDEX audit_denied`,
-	} {
+	}, before0035...) {
 		if _, err := db.SQL().ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
 		}

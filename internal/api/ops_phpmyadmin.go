@@ -398,7 +398,7 @@ func (s *Server) jobPMAInstall(ctx context.Context, jc *jobs.Context) error {
 	if err != nil {
 		return err
 	}
-	pool = render.PoolOutputOff(pool)
+	pool = render.PoolOutputOff(render.QuietPool(pool))
 	// A branch's first reload since process_control_timeout went in waits
 	// for the requests of its sites (guardFPMReload), here and below.
 	if _, err := s.guardedApply(ctx, jc.Logf, &agent.ApplyConfigSetRequest{
@@ -943,11 +943,19 @@ func (s *Server) pmaDropAll(ctx context.Context, logf func(string, ...any)) erro
 
 // refreshPHPMyAdmin runs at the API's start: the sweep, and a panel that
 // pins a newer release than the installed one queues the move to it once
-// (the install job keeps the port, the branch and the secret).
+// (the install job keeps the port, the branch and the secret). An install
+// that stays keeps its pool, but for what a panel before 0.9.18 left out of
+// it.
 func (s *Server) refreshPHPMyAdmin(ctx context.Context) {
 	s.pmaSweep(ctx)
 	st := s.pmaState(ctx)
-	if !st.installed() || st.Version == phpmyadmin.Version {
+	if !st.installed() {
+		return
+	}
+	if st.Version == phpmyadmin.Version {
+		if err := s.pmaQuietPool(ctx, st.PHP); err != nil {
+			s.log.Warn("phpmyadmin: its pool still sends PHP's messages to nginx's error log; the next start tries again", "err", err)
+		}
 		return
 	}
 	if _, err := s.jobs.Enqueue(ctx, "phpmyadmin.install", pmaPayload{Upgrade: true}, jobs.WithLockKey("phpmyadmin"), jobs.WithRequestedBy("system")); err != nil {
@@ -955,6 +963,30 @@ func (s *Server) refreshPHPMyAdmin(ctx context.Context) {
 		return
 	}
 	s.log.Info("phpmyadmin: moving to the pinned release", "from", st.Version, "to", phpmyadmin.Version)
+}
+
+// pmaQuietPool keeps PHP's messages in the pool of the installed phpMyAdmin
+// out of nginx's error log (render.QuietPool), once: a pool that has the
+// line is not written, nor one that is not there.
+func (s *Server) pmaQuietPool(ctx context.Context, php string) error {
+	layout := phpLayout(s, php)
+	if layout == nil {
+		return nil
+	}
+	p := path.Join(layout.PoolDir, phpmyadmin.Pool+".conf")
+	cur, err := s.agent.ReadFile(ctx, p, 1<<20)
+	if err != nil {
+		return err
+	}
+	quiet := render.QuietPool(cur.Content)
+	if quiet == cur.Content {
+		return nil
+	}
+	_, err = s.guardedApply(ctx, s.infof, &agent.ApplyConfigSetRequest{
+		Files:    []agent.FileSpec{{Path: p, Content: quiet, Mode: 0o640}},
+		Validate: [][]string{layout.FPMCheckArgv}, Reload: []string{layout.FPMService}, Origin: "phpmyadmin",
+	})
+	return err
 }
 
 // pmaCheck is the doctor's line.

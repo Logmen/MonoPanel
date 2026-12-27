@@ -14,6 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"monopanel/internal/agent"
+	"monopanel/internal/render"
 	"monopanel/internal/store"
 )
 
@@ -349,7 +350,7 @@ func (s *Server) siteTreeBytes(ctx context.Context, site *store.Site) (int64, er
 }
 
 // siteLogSuffix names the site's log files: <domain><suffix> in the
-// account's directory of the log tree.
+// account's directory of the log tree (render.SiteLogName).
 var siteLogSuffix = map[string]string{"access": ".access.log", "error": ".error.log", "php": ".php.error.log", "slow": ".php.slow.log", "apache-access": ".apache.access.log", "apache-error": ".apache.error.log"}
 
 // siteLogRotations is how many rotated copies of a site log logrotate keeps
@@ -367,7 +368,7 @@ func (s *Server) siteLogsBytes(ctx context.Context, login, domain string) (int64
 	sort.Strings(suffixes)
 	var paths []string
 	for _, suffix := range suffixes {
-		base := path.Join(dir, domain+suffix)
+		base := path.Join(dir, render.SiteLogName(domain)+suffix)
 		paths = append(paths, base)
 		// Both forms of each copy: compress and delaycompress may change.
 		for i := 1; i <= siteLogRotations; i++ {

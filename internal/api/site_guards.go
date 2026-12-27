@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"monopanel/internal/agent"
@@ -48,18 +49,21 @@ const rootOnlySymlinks = "disable_symlinks if_not_owner from=$document_root;"
 
 // guardedRender is a server block as a template rendered it — an override's
 // may be a copy of an older version's — with the symlinks, the upload rules
-// and the panel's cookie on its ports as this version writes them. What it passes to stays: the renderer
-// lets no other backend than a well-formed one in.
-func guardedRender(block, home string) string {
+// and the panel's cookie on its ports as this version writes them, and the
+// site's shared folders, folders (siteSharedFolders), served by nginx alone
+// (render.SharedFolders), closed
+// those among them a .htaccess closes (closedShares). What it passes to
+// stays: the renderer lets no other backend than a well-formed one in.
+func guardedRender(block, home string, folders []string, closed ...string) string {
 	block = strings.ReplaceAll(block, rootOnlySymlinks, "disable_symlinks if_not_owner from="+path.Clean(home)+";")
-	return hidesSession(uploadRuleRe.ReplaceAllString(block, "${1}(?s)${2}"))
+	return hidesSession(render.SharedFolders(uploadRuleRe.ReplaceAllString(block, "${1}(?s)${2}"), home, folders, closed...))
 }
 
 // guardedBlock is a server block an older version may have written, with
 // the lines that guard the other accounts as this version writes them.
 // backend is the one the site's record holds.
-func guardedBlock(block, home, backend string) string {
-	return proxyPassRe.ReplaceAllStringFunc(guardedRender(block, home), func(m string) string {
+func guardedBlock(block, home, backend string, folders []string, closed ...string) string {
+	return proxyPassRe.ReplaceAllStringFunc(guardedRender(block, home, folders, closed...), func(m string) string {
 		p := proxyPassRe.FindStringSubmatch(m)
 		if !refusedTarget(p[2], backend) {
 			return m
@@ -122,8 +126,16 @@ func (s *Server) unguarded(ctx context.Context, site *store.Site) (bool, error) 
 		return false, nil
 	}
 	l := s.layoutFor(site, user)
+	folders, err := s.siteSharedFolders(ctx, l)
+	if err != nil {
+		return false, err
+	}
+	closed, err := s.closedShares(ctx, user, l, folders)
+	if err != nil {
+		return false, err
+	}
 	cur, err := s.siteBlock(ctx, l.nginxConf)
-	return err == nil && guardedBlock(cur, l.home, site.Backend) != cur, err
+	return err == nil && guardedBlock(cur, l.home, site.Backend, folders, closed.below(l.docroot)...) != cur, err
 }
 
 // guardSiteBlock writes the guards of this version into the server block of
@@ -145,11 +157,19 @@ func (s *Server) guardSiteBlock(ctx context.Context, id int64, reloads *siteRelo
 		return false, nil // its removal takes the block away
 	}
 	l := s.layoutFor(site, user)
+	folders, err := s.siteSharedFolders(ctx, l)
+	if err != nil {
+		return false, err
+	}
+	closed, err := s.closedShares(ctx, user, l, folders)
+	if err != nil {
+		return false, err
+	}
 	cur, err := s.siteBlock(ctx, l.nginxConf)
 	if err != nil {
 		return false, err
 	}
-	block := guardedBlock(cur, l.home, site.Backend)
+	block := guardedBlock(cur, l.home, site.Backend, folders, closed.below(l.docroot)...)
 	if block == cur {
 		return false, nil
 	}
@@ -177,23 +197,67 @@ func (s *Server) refreshWebmailGuards(ctx context.Context) {
 		s.log.Warn("webmail: its server block cannot be read; mp mail apply writes it as this version does", "file", conf, "err", err)
 		return
 	}
-	if !strings.Contains(cur, rootOnlySymlinks) {
+	if cur == "" {
 		return
 	}
 	site, err := s.db.GetSiteByDomain(ctx, s.loadMailConfig(ctx).Webmail)
 	if err != nil {
-		s.log.Warn("webmail: its server block is an older version's, and its site is not known; mp mail apply writes it again", "file", conf, "err", err)
+		if strings.Contains(cur, rootOnlySymlinks) {
+			s.log.Warn("webmail: its server block is an older version's, and its site is not known; mp mail apply writes it again", "file", conf, "err", err)
+		}
 		return
 	}
 	owner, err := s.db.GetUserByID(ctx, site.UserID)
 	if err != nil {
 		return
 	}
-	if err := s.rewriteWebmailBlock(ctx, cur, guardedRender(cur, s.homeOf(owner))); err != nil {
+	block, err := s.guardedFor(ctx, cur, s.layoutFor(site, owner))
+	if err == nil && block != cur {
+		err = s.rewriteWebmailBlock(ctx, cur, block)
+	}
+	if err != nil {
 		s.log.Warn("webmail: its server block is not this version's; mp mail apply writes it again, and so does the next start", "err", err)
 		return
 	}
-	s.log.Info("webmail: nginx follows a symlink on the way to its site's root only to what the link's owner owns", "file", conf)
+	if block != cur {
+		s.log.Info("webmail: the lines of its server block that guard the other accounts are this version's now (symlinks, shared folders)", "file", conf)
+	}
+}
+
+// guardedFor is guardedRender for a block that serves the root of l's site,
+// closed to visitors while the site is (render.Closed).
+func (s *Server) guardedFor(ctx context.Context, block string, l *siteLayout) (string, error) {
+	folders, err := s.siteSharedFolders(ctx, l)
+	if err != nil {
+		return "", err
+	}
+	return render.Closed(guardedRender(block, l.home, folders), l.site.CMSInstall.Closed(), nil), nil
+}
+
+// webmailShares has the webmail's server block on its port follow the shared
+// folders of the site it lives in, whose root it serves: PHP in them runs on
+// that port no more than on the site's own. So it does the site while a CMS
+// is being installed there.
+func (s *Server) webmailShares(ctx context.Context, logf func(string, ...any), l *siteLayout) {
+	if s.loadMailConfig(ctx).Webmail != l.site.Domain {
+		return
+	}
+	s.webmailMu.Lock()
+	defer s.webmailMu.Unlock()
+	cur, err := s.readNginxFile(s.webmailConfPath())
+	if err == nil && cur == "" {
+		return
+	}
+	var block string
+	if err == nil {
+		block, err = s.guardedFor(ctx, cur, l)
+	}
+	if err == nil && block != cur {
+		err = s.rewriteWebmailBlock(ctx, cur, block)
+	}
+	if err != nil {
+		logf("warning: the webmail on its port does not follow the site's shared folders: %v", err)
+	}
 }
 
 // rewriteWebmailBlock writes the webmail's server block with lines changed
@@ -331,6 +395,26 @@ func (s *Server) customPoolMoved(ctx context.Context, logf func(string, ...any),
 		}
 		logf("the custom directives pass PHP to the site's pool %s now", l.socket)
 	}
+}
+
+// namesFormerRateZone tells whether directives an administrator put beside a
+// site's block (<domain>.d) name the zone of its rate limit as the versions
+// before 0.9.18 called it — for a tighter limit on one page, say. nginx takes
+// no configuration that names a zone nothing defines, so such a site keeps
+// the name it had (render.Site.KeepRateZone) for as long as they do.
+func (s *Server) namesFormerRateZone(l *siteLayout, zone string) bool {
+	entries, err := os.ReadDir(s.hostPath(l.nginxDir))
+	if err != nil {
+		return false
+	}
+	named := regexp.MustCompile(`\bzone=` + regexp.QuoteMeta(zone) + `\b`)
+	return slices.ContainsFunc(entries, func(e os.DirEntry) bool {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
+			return false
+		}
+		text, err := s.readNginxFile(path.Join(l.nginxDir, e.Name()))
+		return err == nil && named.MatchString(text)
+	})
 }
 
 // rootLink is a symlink on the way from an account's home to the root of a

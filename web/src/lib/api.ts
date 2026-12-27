@@ -32,6 +32,11 @@ export class ApiError extends Error {
   }
 }
 
+// nameHolders are the accounts that already have the host name a request
+// gives the panel or its mail server, "" when that is not why it was
+// refused. The same request with shared_name takes the name all the same.
+export const nameHolders = (e: unknown): string => (e instanceof ApiError ? e.value('shared_name') : '');
+
 // waitText is a wait rounded up to the unit people count it in, like the API's
 // own words for it.
 function waitText(sec: number): string {

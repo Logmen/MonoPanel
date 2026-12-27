@@ -552,20 +552,10 @@ func (s *Server) registerDB() {
 		if err != nil {
 			return nil, err
 		}
-		sql := fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\n", db.Name)
-		for _, u := range db.Users {
-			sql += fmt.Sprintf("DROP USER IF EXISTS %s;\n", sqlAccount(u.Name, u.Host))
-		}
-		sql += "FLUSH PRIVILEGES;\n"
-		if _, err := s.mysqlExec(ctx, sql); err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
-		}
-		if err := s.db.DeleteDatabase(ctx, db.ID); err != nil {
+		if err := s.dropDatabase(ctx, db, func(format string, args ...any) { s.log.Info(fmt.Sprintf(format, args...)) }); err != nil {
 			return nil, err
 		}
-		s.pmaDropDatabases(ctx, db.Name)
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "db.delete", Target: db.Name, IP: requestInfo(ctx).IP})
-		s.retireBackupScopes(context.WithoutCancel(ctx), "the database was deleted", func(format string, args ...any) { s.log.Info(fmt.Sprintf(format, args...)) }, "db:"+db.Name)
 		return nil, nil
 	})
 
@@ -607,6 +597,25 @@ func (s *Server) registerDB() {
 		}
 		return out, nil
 	})
+}
+
+// dropDatabase drops a database with its accounts, in MySQL and in the
+// panel's records, and what names it: the temporary accounts of phpMyAdmin
+// and the schedules of backups of it alone.
+func (s *Server) dropDatabase(ctx context.Context, db *store.Database, logf func(format string, args ...any)) error {
+	sql := fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\n", db.Name)
+	for _, u := range db.Users {
+		sql += fmt.Sprintf("DROP USER IF EXISTS %s;\n", sqlAccount(u.Name, u.Host))
+	}
+	if _, err := s.mysqlExec(ctx, sql+"FLUSH PRIVILEGES;\n"); err != nil {
+		return huma.Error502BadGateway(err.Error())
+	}
+	if err := s.db.DeleteDatabase(ctx, db.ID); err != nil {
+		return err
+	}
+	s.pmaDropDatabases(ctx, db.Name)
+	s.retireBackupScopes(context.WithoutCancel(ctx), "the database was deleted", logf, "db:"+db.Name)
+	return nil
 }
 
 func (s *Server) loadDatabaseFor(ctx context.Context, name string) (*store.Database, error) {

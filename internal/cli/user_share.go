@@ -32,8 +32,11 @@ func userShareCmd() *cobra.Command {
 				mounted = T("да", "yes")
 			}
 			php := T("разрешён", "allowed")
-			if st.Share.NoPHP {
+			switch {
+			case st.Share.NoPHP && st.PHPDenied:
 				php = T("запрещён", "denied")
+			case st.Share.NoPHP:
+				php = T("ещё не запрещён", "not denied yet")
 			}
 			entry := ""
 			if st.Share.Entry {
@@ -61,6 +64,10 @@ func userShareCmd() *cobra.Command {
 		if g.json {
 			return printJSON(st)
 		}
+		if !st.Mounted && st.JobID > 0 {
+			fmt.Printf(T("папка %s → %s смонтируется, когда nginx перестанет выполнять из неё PHP: конфигурация сайта ещё применяется\n", "folder %s → %s is mounted once nginx no longer runs PHP from it: the site's configuration is still being applied\n"), st.Target, st.Share.Login)
+			return followJob(cmd, cl, st.JobID)
+		}
 		mountPoint := st.MountPoint
 		if mountPoint == "" {
 			mountPoint = st.Where
@@ -74,7 +81,7 @@ func userShareCmd() *cobra.Command {
 			fmt.Println(T("вход по SFTP теперь начинается в этой папке", "SFTP sign-in now starts inside this folder"))
 		}
 		if st.Share.NoPHP {
-			fmt.Println(T("PHP в этой папке на сайте запрещён; конфигурация сайта применяется", "PHP in this folder is denied on the site; the site configuration is being applied"))
+			fmt.Println(T("PHP в этой папке на сайте запрещён: nginx отдаёт её сам, только файлы, и не идёт в ней по символьным ссылкам", "PHP in this folder is denied on the site: nginx serves it by itself, files alone, and follows no symlink in it"))
 		} else {
 			fmt.Println(T("внимание: файлы .php из этой папки сайт выполнит от имени своего аккаунта; для обмена файлами добавьте --no-php", "note: .php files from this folder run on the site as its account; for file exchange add --no-php"))
 		}
@@ -126,6 +133,9 @@ func userShareCmd() *cobra.Command {
 			return printJSON(st)
 		}
 		fmt.Printf(T("папка %s у %s отобрана\n", "folder %s taken away from %s\n"), args[1], args[0])
+		if st.Share != nil && st.Share.NoPHP {
+			fmt.Println(T("запрет PHP снимается вместе с папкой, а файлы гостя остались у сайта: посмотрите, нет ли среди них .php", "the denial of PHP goes with the folder, and the guest's files stay with the site: look for .php among them"))
+		}
 		if st.JobID > 0 {
 			return followJob(cmd, cl, st.JobID)
 		}

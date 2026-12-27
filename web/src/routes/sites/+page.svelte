@@ -233,6 +233,7 @@
           {#if form.mode === 'apache'}<label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={form.static_by_nginx} /> {t('site.staticByNginx')}</label>{/if}
           {#if !proxy}<label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={form.allow_exec} /> {t('site.allowExec')}</label>{/if}
           <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={form.security_headers} /> {t('site.securityHeaders')}</label>
+          {#if form.mode === 'apache' && form.static_by_nginx}<p class="basis-full text-xs text-muted">{t('site.staticByNginxHint')}</p>{/if}
         </div>
         <datalist id="site-ips-new">{#each siteIPs as ip}<option value={ip}></option>{/each}</datalist>
       </div>
@@ -266,7 +267,8 @@
             <button class="btn btn-sm" onclick={() => (ask = askApply(s))} title={t('sites.applyTitle')}><Icon name="refresh" size={13} /></button>
             <!-- Кнопки строки — иконки, как «применить» и «удалить»: с колонкой IP подписанная «стоп» выталкивала их за край таблицы уже на 1024px; что произойдёт, объясняет окно подтверждения. -->
             {#if admin}{#if s.status === 'suspended'}<button class="btn btn-sm" onclick={() => (ask = askSuspend(s))} title={t('sites.enable')} aria-label={t('sites.enable')}><Icon name="play" size={13} /></button>{:else}<button class="btn btn-sm" onclick={() => (ask = askSuspend(s))} title={t('sites.suspend')} aria-label={t('sites.suspend')}><Icon name="stop" size={13} /></button>{/if}{/if}
-            <button class="btn btn-danger btn-sm" onclick={() => { del = s; purge = false; confirmDomain = ''; }} title={t('sites.delBtnTitle')}><Icon name="trash" size={13} /></button>
+            <!-- Приостановленный сайт убирает администратор: владелец после удаления создал бы его заново, уже работающим. -->
+            <button class="btn btn-danger btn-sm" disabled={!admin && s.status === 'suspended'} onclick={() => { del = s; purge = false; confirmDomain = ''; }} title={!admin && s.status === 'suspended' ? t('sites.delSuspended') : t('sites.delBtnTitle')}><Icon name="trash" size={13} /></button>
           </div></td>
         </tr>
       {/each}

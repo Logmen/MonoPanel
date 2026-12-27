@@ -778,6 +778,18 @@ func (s *Server) vetSite(site *store.Site) (changed []string, err error) {
 			return nil, err
 		}
 	}
+	// The files of a CMS whose installer has not finished on the source come
+	// along: the site is closed to visitors here as well, until they are gone
+	// or an install has finished. The job and the database are the source's.
+	if in := site.CMSInstall; !in.Closed() {
+		site.CMSInstall = nil
+	} else {
+		cms := ""
+		if cmsByID(in.CMS) != nil {
+			cms = in.CMS
+		}
+		site.CMSInstall = &store.CMSInstall{CMS: cms, Docroot: path.Join("data/www", site.Domain, site.Docroot)}
+	}
 	// IPv4 is chosen when the site is applied; IPv6 like sites-create does
 	// for a site that wants it: the host's first global address, if any.
 	site.IP = ""

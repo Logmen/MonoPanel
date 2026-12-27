@@ -9,6 +9,7 @@ package agenttest
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -279,6 +280,9 @@ type Agent struct {
 	// Kept answers agent.KeptFiles: what the web root holds that no
 	// account owns (none by default).
 	Kept []agent.KeptFile
+	// Hostname is the host's name agent.SystemInfo reports ("test-host" by
+	// default).
+	Hostname string
 	// MemTotalBytes is the RAM agent.SystemInfo reports (0 by default),
 	// Container the container it says it runs in ("" for none).
 	MemTotalBytes uint64
@@ -1210,6 +1214,9 @@ func (a *Agent) respond(path string, body []byte) any {
 				return *res
 			}
 		}
+		if len(req.Args) > 0 && req.Args[0] == "htaccess" {
+			return agent.RunAsUserResponse{StdoutBase64: base64.StdEncoding.EncodeToString([]byte("{}"))} // no folder is closed
+		}
 		return agent.RunAsUserResponse{}
 
 	case "/v1/phpmyadmin":
@@ -1411,7 +1418,7 @@ func (a *Agent) respond(path string, body []byte) any {
 		return agent.UnixShadowResponse{}
 
 	case "/v1/system/info":
-		return map[string]any{"hostname": "test-host", "cpus": 2, "mem_total_bytes": a.MemTotalBytes, "container": a.Container}
+		return map[string]any{"hostname": cmp.Or(a.Hostname, "test-host"), "cpus": 2, "mem_total_bytes": a.MemTotalBytes, "container": a.Container}
 
 	case "/v1/apache/ctl":
 		// Like the agent: switching something of the distribution's Apache

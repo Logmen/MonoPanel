@@ -87,7 +87,10 @@ type Server struct {
 	// mailProofLimit bounds the DNS lookups an account may ask for by adding
 	// mail domains (proveMailDomain).
 	mailProofLimit *loginLimiter
-	tls            *certHolder
+	// poolChanges bounds how often an account may have the php-fpm the
+	// accounts share reloaded (php_reload_limit.go).
+	poolChanges *poolChangeLimit
+	tls         *certHolder
 	// defaultWith is what the default servers nginx has were last written
 	// with, nil while not known (syncDefaultServers).
 	defaultWith atomic.Pointer[defaultInputs]
@@ -103,6 +106,15 @@ type Server struct {
 	// is what tests with a fake agent want.
 	poolSocketWait time.Duration
 	nginxWait      time.Duration
+	// shareWait is how long the request for a shared folder without PHP
+	// waits for the job that mounts it (shareApplyWait).
+	shareWait time.Duration
+	// cmsRetry is the pause between two tries to empty a docroot
+	// (cmsRetryEvery).
+	cmsRetry time.Duration
+	// homeLook is how long an apply waits for an account to look at files of
+	// its own (homeLookTime).
+	homeLook time.Duration
 	// fpmReexecMargin is how long past its process_control_timeout a
 	// reloaded php-fpm's master may take to execute its new binary and
 	// start on it, fpmReexecCap the longest the stack upgrade waits for
@@ -149,6 +161,10 @@ type Server struct {
 	// accounts' Apaches, and jobs under other keys change the site too (its
 	// removal with the account, sites.move-ip, the webmail).
 	siteLocks sync.Map
+	// cmsGate lets one request at a time look for an install of a CMS under
+	// way and queue its own; cmsDBGate one install at a time pick a name for
+	// its database and make it (cmsDatabase).
+	cmsGate, cmsDBGate sync.Mutex
 	// movesMu orders the changes of the site moves (settingSiteMoves): the
 	// start-up refresh queues them, every site.apply that succeeds takes
 	// its site out.
@@ -522,7 +538,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{cfg: cfg, db: db, agent: ag, jobs: runner, profile: profile, render: render.New(cfg.TemplatesDir), log: log, started: time.Now(), mailProofLimit: newLoginLimiter(mailProofTries, time.Minute), doctorCheckLimit: 20 * time.Second,
+	s := &Server{cfg: cfg, db: db, agent: ag, jobs: runner, profile: profile, render: render.New(cfg.TemplatesDir), log: log, started: time.Now(), mailProofLimit: newLoginLimiter(mailProofTries, time.Minute), poolChanges: newPoolChangeLimit(), doctorCheckLimit: 20 * time.Second,
 		limiter: newLoginLimiter(clientTries, clientWindow), accountLimit: newLoginLimiter(accountTries, accountWindow), strangerLimit: newLoginLimiter(accountTries, accountWindow), againLimit: newLoginLimiter(againTries, accountWindow),
 		refusalNotes: newLoginLimiter(10, time.Minute), passwords: auth.NewChecker(passwordSlots, passwordCrowd, passwordWait), denials: os.Stderr,
 		appSettle: 1500 * time.Millisecond, appSettlePoll: 250 * time.Millisecond}
@@ -537,6 +553,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	// process_control_timeout (30 s, php_pools.go): only then do the new
 	// pools listen and the removed ones stop.
 	s.poolSocketWait, s.nginxWait, s.apacheWait = 40*time.Second, 15*time.Second, apacheWaitDefault
+	s.shareWait, s.cmsRetry, s.homeLook = shareApplyWait, cmsRetryEvery, homeLookTime
 	s.poolReleaseWait = poolReleaseWaitDefault
 	s.transferPatience = transferPatienceDefault
 	s.fpmReexecMargin, s.fpmReexecCap, s.fpmReexecSettle = fpmReexecMarginDefault, fpmReexecCapDefault, fpmReexecSettleDefault

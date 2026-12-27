@@ -20,6 +20,8 @@ import (
 	"monopanel/internal/apitypes"
 	"monopanel/internal/client"
 	"monopanel/internal/config"
+	"monopanel/internal/setup"
+	"monopanel/internal/store"
 	"monopanel/internal/systemd"
 	"monopanel/internal/updater"
 )
@@ -112,7 +114,7 @@ recovery when the API does not start.`),
 }
 
 func configSetCmd() *cobra.Command {
-	var restart, local bool
+	var restart, local, shared bool
 	c := &cobra.Command{Use: T("set <ключ> <значение>", "set <key> <value>"), Short: T("изменить настройку панели в config.yaml", "change a panel setting in config.yaml"),
 		Long: T(`Ключи: web.hostname (имя панели; пустая строка — панель открывается по IP), web.listen (адрес
 HTTPS-порта, например :8443 или 203.0.113.10:8443), log.level (debug, info, warn, error), log.format
@@ -122,7 +124,11 @@ HTTPS-порта, например :8443 или 203.0.113.10:8443), log.level (d
 
 Изменение проходит через API панели и вступает в силу после перезапуска monopanel-api — --restart
 перезапускает его сразу. --local пишет файл напрямую, без API: для восстановления, когда API не
-запускается (например, после неудачного web.listen); только от root на сервере.`, `Keys: web.hostname (the panel's name; an empty string means the panel is reached by IP), web.listen
+запускается (например, после неудачного web.listen); только от root на сервере.
+
+Имя, которое уже есть у обычного аккаунта — сайт, алиас или почтовый домен, — для web.hostname не
+принимается: cookie браузер отдаёт всем портам имени, и сайт аккаунта получал бы cookie панели.
+--shared-name — взять его всё равно.`, `Keys: web.hostname (the panel's name; an empty string means the panel is reached by IP), web.listen
 (the HTTPS address, e.g. :8443 or 203.0.113.10:8443), log.level (debug, info, warn, error), log.format
 (text, json), log.audit_keep_days (how many days the database keeps the audit log), jobs.workers (how
 many jobs run at once, 1–64), jobs.keep_days (how many days finished jobs are kept). The terms are
@@ -130,7 +136,11 @@ many jobs run at once, 1–64), jobs.keep_days (how many days finished jobs are 
 
 The change goes through the panel API and takes effect once monopanel-api restarts; --restart restarts
 it right away. --local writes the file directly, without the API: for recovery when the API does not
-start (say, after a bad web.listen); as root on the server only.`),
+start (say, after a bad web.listen); as root on the server only.
+
+A name an ordinary account has — a site, an alias or a mail domain — is refused for web.hostname:
+browsers send the cookies of a name to all of its ports, so the account's site would receive the
+panel's. --shared-name takes it all the same.`),
 		Args: cobra.ExactArgs(2), ValidArgs: configKeys, RunE: func(cmd *cobra.Command, args []string) error {
 			if local {
 				return configSetLocal(cmd.Context(), args[0], args[1], restart)
@@ -140,7 +150,7 @@ start (say, after a bad web.listen); as root on the server only.`),
 			if err != nil {
 				return err
 			}
-			upd.Restart = restart
+			upd.Restart, upd.SharedName = restart, shared
 			cl, err := newClient()
 			if err != nil {
 				return err
@@ -170,6 +180,7 @@ start (say, after a bad web.listen); as root on the server only.`),
 			return nil
 		}}
 	c.Flags().BoolVar(&restart, "restart", false, T("перезапустить monopanel-api после изменения", "restart monopanel-api after the change"))
+	c.Flags().BoolVar(&shared, "shared-name", false, T("web.hostname: взять имя, даже если у обычного аккаунта есть сайт, алиас или почтовый домен с ним", "web.hostname: take the name although an ordinary account has a site, an alias or a mail domain by it"))
 	c.Flags().BoolVar(&local, "local", false, T("записать config.yaml напрямую, без API (восстановление; root на сервере)", "write config.yaml directly, without the API (recovery; root on the server)"))
 	return c
 }
@@ -439,6 +450,9 @@ func configSetLocal(ctx context.Context, key, raw string, restart bool) error {
 			return err
 		}
 		restoreconFile(ctx, cfg.Path())
+		if key == config.KeyHostname {
+			nameNotes(ctx, cfg.DBPath(), val)
+		}
 	}
 	if !g.json {
 		if changed {
@@ -530,6 +544,20 @@ func apiSocketSyncCmd() *cobra.Command {
 	c.Flags().BoolVar(&probe, "probe", false, T("ничего не делать и выйти с 0: так юнит API узнаёт, что бинарник берёт сокет", "do nothing and exit 0: so the API unit learns that the binary takes the socket"))
 	_ = c.Flags().MarkHidden("probe")
 	return c
+}
+
+// nameNotes says what the API refuses a web.hostname for, and config set
+// --local does not: it is the way back to a panel that does not start, and
+// must not depend on the database.
+func nameNotes(ctx context.Context, dbPath, name string) {
+	held, err := store.NameHoldersIn(ctx, dbPath, name)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, T("внимание: нет ли имени %s у сайта или почтового домена обычного аккаунта, не проверено: %v; после запуска панели посмотрите mp doctor\n", "warning: whether an ordinary account has a site or a mail domain named %s was not checked: %v; see mp doctor once the panel is up\n"), name, err)
+		return
+	}
+	if len(held) > 0 {
+		fmt.Fprintf(os.Stderr, T("внимание: %s — это и %s: cookie браузер отдаёт всем портам имени, и сайт аккаунта будет получать cookie панели; возьмите другое имя\n", "warning: %s is %s too: browsers send the cookies of a name to all of its ports, so the account's site will receive the panel's; choose another name\n"), name, setup.HoldersText(held))
+	}
 }
 
 // listenNotes says what config set --local does not do for a new web.listen,

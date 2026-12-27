@@ -268,6 +268,7 @@ func (s *Server) applyApacheSite(ctx context.Context, jc *jobs.Context, inst *ap
 	if err != nil {
 		return err
 	}
+	vhost = rs.SharedVhost(vhost)
 	files := []agent.FileSpec{
 		{Path: inst.vhost(site.Domain), Content: vhost, Mode: 0o644},
 		{Path: path.Join(rs.IncludeDir, "README"), Content: "Custom Apache directives for " + site.Domain + " (inside <VirtualHost>).\n", Mode: 0o644},
@@ -579,7 +580,8 @@ func (s *Server) apacheDoctor(ctx context.Context, wait apacheMoveWait) []apityp
 	if err := s.apachePortHeld(); err != nil {
 		out = append(out, check("apache port", "warn", err.Error()))
 	}
-	return append(out, s.apacheBackendDoctor(ctx)...)
+	out = append(out, s.apacheBackendDoctor(ctx)...)
+	return append(out, s.htaccessCheck(ctx)...)
 }
 
 // shortList is list cut to its first n entries and how many more there are.

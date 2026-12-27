@@ -422,13 +422,17 @@ type sitesRefreshPayload struct {
 // siteReloads gathers the checks and reloads of the sites a sites.refresh
 // applies: each site's set is written and checked as its own apply does
 // (nginx -t, php-fpm -t), and the servers reload once at the end — nginx,
-// and each php-fpm branch whose pools changed. A reload of php-fpm stops
-// every worker of the branch, after the requests they run (the branch's
-// process_control_timeout, php_pools.go): one per site would do that as
-// many times in a row for every site of the branch.
+// each php-fpm branch whose pools changed, and each php-fpm of an account's
+// own whose pools did. A reload of php-fpm stops every worker of the branch,
+// after the requests they run (the branch's process_control_timeout,
+// php_pools.go): one per site would do that as many times in a row for every
+// site of the branch.
 type siteReloads struct {
 	validate [][]string
 	reload   []string
+	// own are the php-fpm of accounts' own that wait for their reload
+	// (reloadOwnFPMs).
+	own []*ownFPMReload
 	// blocks are the server blocks the applies wrote over others: what goes
 	// back when nginx does not take the reload (blocksNotTaken).
 	blocks []refreshedBlock
@@ -457,6 +461,30 @@ func (r *siteReloads) add(validate [][]string, reload []string) {
 			r.reload = append(r.reload, u)
 		}
 	}
+}
+
+// ownFPMReload is a php-fpm of an account's own whose pools a sites.refresh
+// wrote; err is why it did not take them.
+type ownFPMReload struct {
+	fpm *osprofile.PHPLayout
+	err error
+}
+
+// addOwn takes the php-fpm of an account's own, once for all of its sites.
+func (r *siteReloads) addOwn(fpm *osprofile.PHPLayout) {
+	if r.ownOf(fpm) == nil {
+		r.own = append(r.own, &ownFPMReload{fpm: fpm})
+	}
+}
+
+// ownOf is the reload a php-fpm of an account's own waits for, nil for one
+// that waits for none.
+func (r *siteReloads) ownOf(fpm *osprofile.PHPLayout) *ownFPMReload {
+	i := slices.IndexFunc(r.own, func(o *ownFPMReload) bool { return o.fpm.FPMService == fpm.FPMService })
+	if i < 0 {
+		return nil
+	}
+	return r.own[i]
 }
 
 // refreshedBlock is a site's server block as a sites.refresh wrote it, and
@@ -524,9 +552,17 @@ func (s *Server) jobSitesRefresh(ctx context.Context, jc *jobs.Context) error {
 			if !slices.Contains(failed, name) {
 				failed = append(failed, name)
 			}
+			s.sharesNotApplied(ctx, id, err)
+			continue
 		case wrote:
 			jc.Logf("%s: not applied; the lines of its server block that guard the other accounts are this version's now (symlinks, folders without PHP, the backend)", name)
 		}
+		// Its shared folders that waited for the rule against PHP, once nginx
+		// has it.
+		reloads.after = append(reloads.after, settleStep{domain: name, run: func() error {
+			s.mountSiteShares(ctx, jc.Logf, id)
+			return nil
+		}})
 	}
 	links, _ := s.blockedRoots(ctx)
 	for _, l := range links {
@@ -562,6 +598,7 @@ func (s *Server) jobSitesRefresh(ctx context.Context, jc *jobs.Context) error {
 			return nil
 		}})
 	}
+	s.reloadOwnFPMs(ctx, jc.Logf, reloads)
 	if len(reloads.reload) > 0 {
 		jc.Progress(90, "reloading "+strings.Join(reloads.reload, ", "))
 		// The first start of an upgrade: a branch whose master runs without
@@ -588,6 +625,9 @@ func (s *Server) jobSitesRefresh(ctx context.Context, jc *jobs.Context) error {
 			}
 		}
 		if err != nil {
+			for _, id := range slices.Concat(p.SiteIDs, p.Guards) {
+				s.sharesNotApplied(ctx, id, err)
+			}
 			return fmt.Errorf("the sites' configuration is in place, but the reload failed: %w (mp site apply %s)", err, strings.Join(append(applied, failed...), " "))
 		}
 		jc.Logf("reloaded once for %d sites: %s", len(applied), strings.Join(res.Reloaded, ", "))

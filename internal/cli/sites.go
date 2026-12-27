@@ -199,7 +199,7 @@ func siteCmd() *cobra.Command {
 	// another key=value (iniPairs), the comma list 0.9.13 took.
 	add.Flags().StringArrayVar(&ini, "ini", nil, T("php_value key=value (можно несколько раз или через запятую: a=1,b=2)", "php_value key=value (repeatable, or a comma list: a=1,b=2)"))
 	add.Flags().Bool("http2", true, "HTTP/2")
-	add.Flags().Bool("static-by-nginx", true, T("в режиме apache отдавать статику через nginx", "in apache mode, serve static files through nginx"))
+	add.Flags().Bool("static-by-nginx", true, T("в режиме apache отдавать статику через nginx: пароли и запреты из .htaccess на неё не действуют", "in apache mode, serve static files through nginx: passwords and bans in .htaccess do not cover them"))
 	add.Flags().BoolVar(&http3, "http3", false, T("включить HTTP/3 (после выпуска сертификата)", "enable HTTP/3 (once the certificate is issued)"))
 	add.Flags().BoolVar(&allowExec, "allow-exec", false, T("не отключать exec/system/proc_open", "do not disable exec/system/proc_open"))
 	add.Flags().BoolVar(&noRedirect, "no-https-redirect", false, T("не перенаправлять HTTP на HTTPS", "do not redirect HTTP to HTTPS"))
@@ -357,7 +357,7 @@ func siteCmd() *cobra.Command {
 	set.Flags().Bool("http3", false, "HTTP/3")
 	set.Flags().Bool("default-tls", false, T("клиенты TLS без SNI на адресе сайта (обратный прокси, который ходит по IP) получают его сертификат, а сайт выбирает их Host; один сайт на адрес (администратор)", "TLS clients without SNI on the site's address (a reverse proxy that connects by IP) get its certificate, and their Host picks the site; one site per address (administrators)"))
 	set.Flags().Bool("https-redirect", true, T("перенаправлять HTTP на HTTPS", "redirect HTTP to HTTPS"))
-	set.Flags().Bool("static-by-nginx", true, T("в режиме apache отдавать статику через nginx", "in apache mode, serve static files through nginx"))
+	set.Flags().Bool("static-by-nginx", true, T("в режиме apache отдавать статику через nginx: пароли и запреты из .htaccess на неё не действуют (=false — всё отдаёт Apache)", "in apache mode, serve static files through nginx: passwords and bans in .htaccess do not cover them (=false leaves everything to Apache)"))
 	set.Flags().Bool("allow-exec", false, T("разрешить exec/system/proc_open", "allow exec/system/proc_open"))
 	set.Flags().StringSliceVar(&allowFrom, "allow", nil, T("заменить список разрешённых IP/CIDR", "replace the list of allowed IPs/CIDRs"))
 	set.Flags().BoolVar(&allowAll, "allow-all", false, T("снять ограничение по IP", "lift the IP restriction"))
@@ -368,7 +368,12 @@ func siteCmd() *cobra.Command {
 		action := action
 		short := map[string]string{"apply": T("перегенерировать и применить конфигурацию", "regenerate and apply the configuration"), "suspend": T("приостановить (503-заглушка, пул остановлен)", "suspend a site (503 placeholder page, pool stopped)"), "unsuspend": T("снова включить", "enable a site again"),
 			"fix": T("починить владельца, права, ACL и метки SELinux файлов сайта", "repair the owner, permissions, ACLs and SELinux labels of the site's files")}[action]
-		c.AddCommand(&cobra.Command{Use: action + " <domain>", Short: short, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		long := ""
+		if action == "suspend" {
+			long = T("Вместо сайта nginx отдаёт страницу 503, а его PHP остановлен. Приостанавливает и включает (mp site unsuspend) только администратор: ни неудачное применение конфигурации, ни применение её владельцем приостановку не снимают, а сам владелец до этого не может удалить сайт или убрать у него имя.",
+				"nginx serves a 503 page in place of the site, and its PHP is stopped. Only an administrator suspends a site and enables it (mp site unsuspend): neither a failed apply nor one its owner asks for ends the suspension, and until then the owner cannot delete the site or take a name off it.")
+		}
+		c.AddCommand(&cobra.Command{Use: action + " <domain>", Short: short, Long: long, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 			cl, err := newClient()
 			if err != nil {
 				return err

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -73,6 +74,8 @@ type sharePlace struct {
 	target string
 	// where is the folder as the guest sees it: <home>/<name>.
 	where string
+	// site is the layout of the site the folder is in.
+	site *siteLayout
 }
 
 func (s *Server) sharePlace(ctx context.Context, sh *store.Share) (*sharePlace, error) {
@@ -89,7 +92,7 @@ func (s *Server) sharePlace(ctx context.Context, sh *store.Share) (*sharePlace, 
 		return nil, err
 	}
 	l := s.layoutFor(site, owner)
-	return &sharePlace{guest: guest, target: path.Join(l.docroot, sh.Path), where: path.Join(s.userHome(guest), sh.Name)}, nil
+	return &sharePlace{guest: guest, target: path.Join(l.docroot, sh.Path), where: path.Join(s.userHome(guest), sh.Name), site: l}, nil
 }
 
 func (s *Server) userHome(u *store.User) string {
@@ -147,7 +150,7 @@ func (s *Server) applyShareAt(ctx context.Context, sh *store.Share, pl *sharePla
 	target := pl.target
 	here, there := s.shareBindFor(pl.guest, sh.Name, shell), s.shareBindFor(pl.guest, sh.Name, !shell)
 	fail := func(err error) error {
-		s.db.SetShareStatus(context.WithoutCancel(ctx), sh.ID, "failed", err.Error()) //nolint:errcheck // the error being reported matters more
+		s.db.SetShareStatus(context.WithoutCancel(ctx), sh.ID, store.ShareFailed, err.Error()) //nolint:errcheck // the error being reported matters more
 		return err
 	}
 	unsafe := shell && !homeRoots
@@ -180,7 +183,7 @@ func (s *Server) applyShareAt(ctx context.Context, sh *store.Share, pl *sharePla
 			return nil, err
 		}
 	}
-	if err := s.bindShare(ctx, sh, target, here); err != nil {
+	if err := s.bindShare(ctx, sh, pl, here); err != nil {
 		return nil, fail(err)
 	}
 	s.shareActive(ctx, sh)
@@ -200,16 +203,21 @@ func (s *Server) ensureShareFolder(ctx context.Context, sh *store.Share, target 
 
 // shareActive records that the folder is mounted where it belongs.
 func (s *Server) shareActive(ctx context.Context, sh *store.Share) {
-	sh.Status, sh.LastError = "active", ""
+	sh.Status, sh.LastError = store.ShareActive, ""
 	s.db.SetShareStatus(context.WithoutCancel(ctx), sh.ID, sh.Status, "") //nolint:errcheck // status is advisory
 }
 
-// bindShare mounts target at b: the mount point (and for a guest with a
-// shell the directories of .shares on the way, root's, the guest's own one
-// readable by its group), the agent's bind of the folder, and last the
+// bindShare mounts a share's folder at b: the mount point (and for a guest
+// with a shell the directories of .shares on the way, root's, the guest's own
+// one readable by its group), the agent's bind of the folder, and last the
 // guest's symlink — a name of its home in the way fails the share before
-// anything of the guest's is touched.
-func (s *Server) bindShare(ctx context.Context, sh *store.Share, target string, b shareBind) error {
+// anything of the guest's is touched. A folder given without PHP is mounted
+// only where nginx keeps PHP in it from running (phpDenied): the guest never
+// has a folder whose scripts run as the site's account.
+func (s *Server) bindShare(ctx context.Context, sh *store.Share, pl *sharePlace, b shareBind) error {
+	if err := s.phpDenied(ctx, sh, pl); err != nil {
+		return err
+	}
 	var dirs []agent.DirSpec
 	if b.link != "" {
 		dirs = append(dirs,
@@ -228,7 +236,7 @@ func (s *Server) bindShare(ctx context.Context, sh *store.Share, target string, 
 			return fmt.Errorf("mount point: %w", err)
 		}
 	}
-	if _, err := s.agent.ShareBind(ctx, &agent.ShareBindRequest{What: target, Where: b.mount, Origin: "share:" + sh.Login + "/" + sh.Name}); err != nil {
+	if _, err := s.agent.ShareBind(ctx, &agent.ShareBindRequest{What: pl.target, Where: b.mount, Origin: "share:" + sh.Login + "/" + sh.Name}); err != nil {
 		return err
 	}
 	if b.link != "" {
@@ -378,6 +386,7 @@ func (s *Server) shareStatus(ctx context.Context, sh *store.Share) *apitypes.Sha
 	here := s.shareBindFor(pl.guest, sh.Name, pl.guest.Shell)
 	out.Target, out.Where, out.MountPoint = pl.target, pl.where, here.mount
 	out.Mounted = s.shareMounted(ctx, here)
+	out.PHPDenied = sh.NoPHP && s.phpDenied(ctx, sh, pl) == nil
 	return out
 }
 
@@ -427,7 +436,11 @@ func (s *Server) moveUserShares(ctx context.Context, userID int64, shell bool, l
 // a restore of the database brought back a share whose name the guest was
 // given again since, for another folder, say; the share's own is bound
 // there instead. A folder the agent keeps that no share names any more goes
-// first (unbindStrayShares).
+// first (unbindStrayShares). One given without PHP is mounted only where
+// nginx keeps PHP in it from running (phpDenied): where it does not, a job
+// writes the rule into the site's server block and mounts the folder then,
+// also of a site whose own apply fails (denySharedPHP); a folder mounted
+// without the rule stays mounted meanwhile.
 func (s *Server) refreshShareMounts(ctx context.Context) {
 	// The agent's records before the shares: a share made meanwhile is in
 	// the database before its folder is bound and recorded, so the record
@@ -444,6 +457,19 @@ func (s *Server) refreshShareMounts(ctx context.Context) {
 		s.unbindStrayShares(ctx, shares, recs.Records)
 		kept = keptFolders(recs.Records)
 	}
+	var open []int64 // the sites whose folders wait for nginx's rule
+	defer func() {
+		if err := s.denySharedPHP(ctx, open); err != nil {
+			s.log.Warn("the rules against PHP in shared folders are not queued: the folders stay as they are until their sites are applied or the panel starts again", "err", err)
+		}
+	}()
+	waits := func(sh *store.Share, why error) {
+		if !slices.Contains(open, sh.SiteID) {
+			open = append(open, sh.SiteID)
+		}
+		s.db.SetShareStatus(ctx, sh.ID, store.ShareWaiting, why.Error()) //nolint:errcheck // the job that mounts it goes by the block, not by this
+		s.log.Warn("a shared folder given without PHP waits for nginx's rule against it", "guest", sh.Login, "name", sh.Name, "folder", sh.Domain+"/"+sh.Path, "err", why)
+	}
 	for _, sh := range shares {
 		pl, err := s.sharePlace(ctx, sh)
 		if err != nil || pl.guest.UnixUID == nil {
@@ -451,12 +477,22 @@ func (s *Server) refreshShareMounts(ctx context.Context) {
 		}
 		here := s.shareBindFor(pl.guest, sh.Name, pl.guest.Shell)
 		elsewhere := s.shareBound(ctx, s.shareBindFor(pl.guest, sh.Name, !pl.guest.Shell))
-		if sh.Status != "failed" && !elsewhere {
+		if sh.Status != store.ShareFailed && !elsewhere {
 			other, another := keptOther(kept, here.mount, pl.target)
 			if !another && s.shareMounted(ctx, here) {
+				if err := s.phpDenied(ctx, sh, pl); err != nil {
+					waits(sh, err)
+				} else if sh.Status == store.ShareWaiting {
+					s.shareActive(ctx, sh)
+				}
 				continue
 			}
-			if err := s.bindShare(ctx, sh, pl.target, here); err == nil {
+			err := s.bindShare(ctx, sh, pl, here)
+			if errors.Is(err, errPHPNotDenied) {
+				waits(sh, err)
+				continue
+			}
+			if err == nil {
 				s.shareActive(ctx, sh)
 				if another {
 					s.log.Warn("a shared folder showed another folder than its share's: the share's own is bound there now", "guest", sh.Login, "name", sh.Name, "mount_point", here.mount, "folder", pl.target, "was", other)
@@ -468,6 +504,10 @@ func (s *Server) refreshShareMounts(ctx context.Context) {
 			// whatever stood in the way, the whole apply finds it and says so
 		}
 		st, err := s.applyShareAt(ctx, sh, pl, pl.guest.Shell, false)
+		if errors.Is(err, errPHPNotDenied) {
+			waits(sh, err)
+			continue
+		}
 		if err != nil {
 			s.log.Warn("shared folder not mounted", "guest", sh.Login, "name", sh.Name, "err", err)
 			continue
@@ -632,9 +672,11 @@ func (s *Server) strayShareNotes(recs []agent.ShareRecordState, named map[string
 // last apply failed while the folder was bound — the owner swapped it for a
 // symlink since, and mp site fix or the panel's start was refused — keeps
 // the directory bound before, which is not at the share's path any more:
-// it is named too, with why, as its status says. The line also names a
-// folder the agent still keeps that no share names any more: the panel's
-// start unbinds those, all but one in use, say. nil without either.
+// it is named too, with why, as its status says. A folder given without PHP
+// is compared with what nginx serves: one it has no rule against PHP for is
+// named with where the rule is missing. The line also names a folder the
+// agent still keeps that no share names any more: the panel's start unbinds
+// those, all but one in use, say. nil without either.
 func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 	// The records before the shares, as at the start (refreshShareMounts).
 	var recs []agent.ShareRecordState
@@ -646,7 +688,8 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 		return nil
 	}
 	kept := keptFolders(recs)
-	var points, targets []string
+	var points []string
+	var places []*sharePlace
 	var listed []*store.Share
 	named, placed := map[string]bool{}, true
 	for _, sh := range shares {
@@ -660,7 +703,7 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 			continue
 		}
 		points = append(points, s.shareBindFor(pl.guest, sh.Name, pl.guest.Shell).mount)
-		targets = append(targets, pl.target)
+		places = append(places, pl)
 		listed = append(listed, sh)
 	}
 	var strays []string
@@ -680,13 +723,14 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 		// missing: nothing of the folder's at its mount point; failing: the
 		// folder's last apply failed while it stays mounted (the agent
 		// refused it once it was bound, or its mode or ACLs could not be
-		// set), which is no "not mounted".
-		var missing, failing []string
+		// set), which is no "not mounted"; open: mounted, given without PHP,
+		// and nginx has no rule against it.
+		var missing, failing, open []string
 		for i, e := range res.Entries {
 			sh := listed[i]
 			var why string
 			bad := &missing
-			switch other, another := keptOther(kept, points[i], targets[i]); {
+			switch other, another := keptOther(kept, points[i], places[i].target); {
 			case !e.Mounted:
 				why = "not mounted"
 				if sh.LastError != "" {
@@ -704,11 +748,15 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 					why = sh.LastError + "; the directory bound before stays mounted"
 				}
 			default:
-				continue
+				err := s.phpDenied(ctx, sh, places[i])
+				if err == nil {
+					continue
+				}
+				bad, why = &open, err.Error()
 			}
 			*bad = append(*bad, fmt.Sprintf("%s of %s (%s/%s): %s", sh.Name, sh.Login, sh.Domain, sh.Path, why))
 		}
-		if len(missing) == 0 && len(failing) == 0 {
+		if len(missing)+len(failing)+len(open) == 0 {
 			parts = append(parts, fmt.Sprintf("%d mounted", len(points)))
 		} else {
 			status = "warn"
@@ -719,7 +767,12 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 			if len(failing) > 0 {
 				bad = append(bad, fmt.Sprintf("%d of %d failed at the last apply, still mounted — %s", len(failing), len(points), strings.Join(failing, "; ")))
 			}
-			parts = append(parts, strings.Join(bad, "; ")+"; mp site fix <the site's domain> mounts a site's folders again")
+			if len(bad) > 0 {
+				parts = append(parts, strings.Join(bad, "; ")+"; mp site fix <the site's domain> mounts a site's folders again")
+			}
+			if len(open) > 0 {
+				parts = append(parts, fmt.Sprintf("%d of %d mounted without the rule against PHP they were given with — %s; mp site apply <the site's domain> writes it", len(open), len(points), strings.Join(open, "; ")))
+			}
 		}
 	}
 	if len(strays) > 0 {
@@ -728,21 +781,6 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 	}
 	c := check("shared folders", status, strings.Join(parts, "; "))
 	return &c
-}
-
-// siteNoPHPPaths lists the shared folders of a site where PHP must not run.
-func (s *Server) siteNoPHPPaths(ctx context.Context, siteID int64) []string {
-	shares, err := s.db.ListSiteShares(ctx, siteID)
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, sh := range shares {
-		if sh.NoPHP {
-			out = append(out, sh.Path)
-		}
-	}
-	return out
 }
 
 // reapplyShareACLs restores the guests' ACLs after mp site fix rewrote the
@@ -879,7 +917,7 @@ func (s *Server) registerShares() {
 		// The path is taken as written: cleaning "../x" into "x" would hide
 		// an attempt to leave the docroot, so it is refused instead.
 		rel := strings.Trim(in.Body.Path, "/")
-		if rel == "" || strings.Contains(rel, "..") || path.Clean(rel) != rel || !sharePathRe.MatchString(rel) {
+		if rel == "" || rel == "." || strings.Contains(rel, "..") || path.Clean(rel) != rel || !sharePathRe.MatchString(rel) {
 			return nil, huma.Error422UnprocessableEntity("path must be a folder inside the site, like kaspy or upload/exchange")
 		}
 		name := in.Body.Name
@@ -900,14 +938,18 @@ func (s *Server) registerShares() {
 			return nil, huma.Error422UnprocessableEntity("an entry folder is for SFTP-only accounts; an account with a shell signs in wherever it likes")
 		}
 		sh := &store.Share{UserID: guest.ID, Login: guest.Login, SiteID: site.ID, Domain: site.Domain, OwnerLogin: owner.Login, Path: rel, Name: name, NoPHP: in.Body.NoPHP, Entry: in.Body.Entry}
+		if sh.NoPHP {
+			sh.Status = store.ShareWaiting
+		}
 		if err := s.db.CreateShare(ctx, sh); err != nil {
 			if errors.Is(err, store.ErrExists) {
 				return nil, huma.Error409Conflict("the account already has a shared folder named " + name)
 			}
 			return nil, err
 		}
-		st, err := s.applyShare(ctx, sh)
-		if err != nil {
+		st, err := s.giveShare(ctx, p.Login, sh)
+		var refused *shareRefused
+		if errors.As(err, &refused) {
 			// What the attempt made goes again; a name in the guest's home is
 			// left alone, it may be the guest's own.
 			cctx := context.WithoutCancel(ctx)
@@ -917,21 +959,28 @@ func (s *Server) registerShares() {
 			if derr := s.forgetShare(cctx, sh); derr != nil {
 				s.db.DeleteShare(cctx, sh.ID) //nolint:errcheck // nothing to keep
 			}
-			return nil, agentStatus(err.Error(), err)
+			if sh.NoPHP {
+				// The rule goes with the folder.
+				if _, qerr := s.jobs.Enqueue(cctx, "site.apply", sitePayload{SiteID: site.ID}, jobs.WithLockKey("site:"+site.Domain), jobs.WithRequestedBy(p.Login)); qerr != nil {
+					s.log.Warn("share: the site of a failed share is not applied again", "site", site.Domain, "err", qerr)
+				}
+			}
+			return nil, agentStatus(refused.Error(), refused.err)
 		}
+		// The share stays from here on, mounted or waiting for its site, also
+		// when the one who asked has gone.
+		s.db.Audit(context.WithoutCancel(ctx), store.AuditEntry{Actor: p.Login, Action: "share.create", Target: guest.Login, IP: requestInfo(ctx).IP, Details: map[string]any{"site": site.Domain, "path": rel, "name": name, "no_php": sh.NoPHP, "entry": sh.Entry}})
 		if sh.Entry {
 			if err := s.ensureSSHConfig(ctx); err != nil {
 				return nil, huma.Error502BadGateway("sshd: " + err.Error())
 			}
 		}
-		if sh.NoPHP {
-			job, err := s.jobs.Enqueue(ctx, "site.apply", sitePayload{SiteID: site.ID}, jobs.WithLockKey("site:"+site.Domain), jobs.WithRequestedBy(p.Login))
-			if err != nil {
-				return nil, err
-			}
-			st.JobID = job.ID
+		if err != nil {
+			return nil, err
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "share.create", Target: guest.Login, IP: requestInfo(ctx).IP, Details: map[string]any{"site": site.Domain, "path": rel, "name": name, "no_php": sh.NoPHP, "entry": sh.Entry}})
+		if !st.Mounted {
+			return &shareOutput{Status: http.StatusAccepted, Body: st}, nil
+		}
 		return &shareOutput{Status: http.StatusCreated, Body: st}, nil
 	})
 

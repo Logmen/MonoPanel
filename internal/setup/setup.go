@@ -43,8 +43,11 @@ func T(ru, en string) string { return i18n.T(ru, en) }
 
 // Options controls setup.
 type Options struct {
-	ConfigPath    string
-	Hostname      string
+	ConfigPath string
+	Hostname   string
+	// SharedName takes Hostname although an ordinary account has a site, an
+	// alias or a mail domain by it.
+	SharedName    bool
 	Listen        string
 	AdminLogin    string
 	AdminPassword string
@@ -428,6 +431,63 @@ func resetPassword(ctx context.Context, db *store.DB, id int64, password string)
 	return err
 }
 
+// takeHostname gives the panel the name --hostname asks for; without one the
+// name it has stays, and a panel that has none gets the host's.
+//
+// A new name that an ordinary account has is refused, as the API does
+// (panelNameFree there): what browsers keep for the panel goes to every port
+// of its name, to the account's site too. --shared-name takes it all the
+// same, and a database that cannot be read is no reason to stop here.
+func takeHostname(ctx context.Context, cfg *config.Config, opts Options, step func(string, ...any)) error {
+	if opts.Hostname == "" {
+		if cfg.Web.Hostname == "" {
+			cfg.Web.Hostname, _ = os.Hostname()
+		}
+		return nil
+	}
+	name, err := config.NormalizePanelValue(config.KeyHostname, opts.Hostname)
+	if err != nil {
+		return err
+	}
+	if !opts.SharedName && name != cfg.Web.Hostname {
+		if err := hostnameFree(ctx, cfg.DBPath(), name, step); err != nil {
+			return err
+		}
+	}
+	cfg.Web.Hostname = name
+	return nil
+}
+
+func hostnameFree(ctx context.Context, dbPath, name string, step func(string, ...any)) error {
+	held, err := store.NameHoldersIn(ctx, dbPath, name)
+	if err != nil {
+		step(T("предупреждение: нет ли имени %s у сайта или почтового домена обычного аккаунта, не проверено: %v", "warning: whether an ordinary account has a site or a mail domain named %s was not checked: %v"), name, err)
+		return nil
+	}
+	if len(held) == 0 {
+		return nil
+	}
+	return fmt.Errorf(T("имя панели %s — это и %s: cookie браузер отдаёт всем портам имени, и сайт аккаунта получал бы cookie панели; ничего не изменено, возьмите другое имя (или --shared-name, если так и нужно)",
+		"the panel's name %s is %s too: browsers send the cookies of a name to all of its ports, so the account's site would receive the panel's; nothing was changed, choose another name (or --shared-name if it is meant)"), name, HoldersText(held))
+}
+
+// HoldersText names what accounts have a host name as, in the language of
+// the terminal.
+func HoldersText(held []store.NameHolder) string {
+	out := make([]string, len(held))
+	for i, h := range held {
+		switch {
+		case h.MailDomain:
+			out[i] = fmt.Sprintf(T("почтовый домен аккаунта %s", "a mail domain of the account %s"), h.Login)
+		case h.Alias:
+			out[i] = fmt.Sprintf(T("алиас сайта %s аккаунта %s", "an alias of the site %s of the account %s"), h.Site, h.Login)
+		default:
+			out[i] = fmt.Sprintf(T("сайт аккаунта %s", "a site of the account %s"), h.Login)
+		}
+	}
+	return strings.Join(out, T(" и ", " and "))
+}
+
 // defaultAdmin is the administrator's login when none is given.
 const defaultAdmin = "admin"
 
@@ -464,12 +524,8 @@ func Run(ctx context.Context, opts Options, out io.Writer) (*Result, error) {
 	}
 	// --hostname and --listen are checked by the rules PUT /system/config and
 	// mp config set apply.
-	if opts.Hostname != "" {
-		if cfg.Web.Hostname, err = config.NormalizePanelValue(config.KeyHostname, opts.Hostname); err != nil {
-			return nil, err
-		}
-	} else if cfg.Web.Hostname == "" {
-		cfg.Web.Hostname, _ = os.Hostname()
+	if err := takeHostname(ctx, &cfg, opts, step); err != nil {
+		return nil, err
 	}
 	if opts.Listen != "" {
 		if cfg.Web.Listen, err = config.NormalizePanelValue(config.KeyListen, opts.Listen); err != nil {

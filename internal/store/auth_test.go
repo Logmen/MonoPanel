@@ -110,7 +110,7 @@ func TestMigrationTokenIDsOnUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Back to the schema before 0025.
-	for _, stmt := range append(append([]string{`DELETE FROM schema_migrations WHERE version >= 25`}, slices.Concat(before0029, before0032, before0033)...), []string{
+	for _, stmt := range append(append([]string{`DELETE FROM schema_migrations WHERE version >= 25`}, slices.Concat(before0029, before0032, before0033, before0035)...), []string{
 		`DROP TABLE api_tokens`,
 		`CREATE TABLE api_tokens (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL DEFAULT '[]', last_used_at TEXT, expires_at TEXT, created_at TEXT NOT NULL)`,
 		`ALTER TABLE users DROP COLUMN totp_last_step`,
@@ -164,7 +164,7 @@ func TestMigrationTokenIDsRevokedBeforeUpgrade(t *testing.T) {
 	}
 	// Back to the schema before 0025, as 0.9.13 left it: #1 kept, #2 revoked,
 	// #3 the console's, #4 the newest, revoked.
-	for _, stmt := range append(append([]string{`DELETE FROM schema_migrations WHERE version >= 25`}, slices.Concat(before0029, before0032, before0033)...), []string{
+	for _, stmt := range append(append([]string{`DELETE FROM schema_migrations WHERE version >= 25`}, slices.Concat(before0029, before0032, before0033, before0035)...), []string{
 		`DROP TABLE api_tokens`,
 		`CREATE TABLE api_tokens (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL DEFAULT '[]', last_used_at TEXT, expires_at TEXT, created_at TEXT NOT NULL)`,
 		`ALTER TABLE users DROP COLUMN totp_last_step`,

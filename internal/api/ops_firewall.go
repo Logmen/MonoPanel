@@ -968,7 +968,7 @@ func (s *Server) installFail2ban(ctx context.Context, jc *jobs.Context) error {
 	if err := s.applyFail2ban(ctx, true); err != nil {
 		return err
 	}
-	if access, _ := s.fail2banSiteLogs(ctx); len(access) > 0 {
+	if access := s.fail2banSiteLogs(ctx); len(access) > 0 {
 		jc.Logf("the nginx jails read the logs of %d site(s) besides the shared ones", len(access))
 	}
 	if _, err := s.agent.Service(ctx, "fail2ban.service", "enable"); err != nil {
