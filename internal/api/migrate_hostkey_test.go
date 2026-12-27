@@ -1,14 +1,17 @@
 package api
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -288,6 +291,57 @@ func TestSSHHostKeyKinds(t *testing.T) {
 			}
 			if got := remote.sent(); !slices.Equal(got, want) {
 				t.Errorf("passwords sent: %d", len(got))
+			}
+		})
+	}
+}
+
+// certifiedKey is a server's key that shows a host certificate where the
+// plain key was agreed on.
+type certifiedKey struct {
+	ssh.Signer
+	cert *ssh.Certificate
+}
+
+func (k certifiedKey) PublicKey() ssh.PublicKey {
+	return certifiedPublicKey{k.Signer.PublicKey(), k.cert}
+}
+
+type certifiedPublicKey struct {
+	ssh.PublicKey
+	cert *ssh.Certificate
+}
+
+func (k certifiedPublicKey) Marshal() []byte { return k.cert.Marshal() }
+
+// A server that answers with something else than the kinds of key it was asked
+// for has nothing an administrator could compare, and is not asked again and
+// again: one connection, and the answer says what came.
+func TestSSHHostKeyOfAnotherKind(t *testing.T) {
+	plain, _ := newSigner(t)
+	ca, _ := newSigner(t)
+	cert := &ssh.Certificate{Key: plain.PublicKey(), CertType: ssh.HostCert, ValidPrincipals: []string{"127.0.0.1"}, ValidBefore: ssh.CertTimeInfinity}
+	if err := cert.SignCert(rand.Reader, ca); err != nil {
+		t.Fatal(err)
+	}
+	for name, confirmed := range map[string]string{"nothing confirmed": "", "the plain key confirmed": ssh.FingerprintSHA256(plain.PublicKey())} {
+		t.Run(name, func(t *testing.T) {
+			remote := newFakeSSH(t, certifiedKey{plain, cert})
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			conn, err := dialSSH(ctx, "root@"+remote.addr, remote.password, "", confirmed)
+			if err == nil {
+				conn.close()
+			}
+			var unconfirmed *hostKeyUnconfirmed
+			if err == nil || errors.As(err, &unconfirmed) || !strings.Contains(err.Error(), "a kind it was not asked for (ssh-ed25519-cert-v01@openssh.com)") {
+				t.Errorf("got %v", err)
+			}
+			remote.mu.Lock()
+			conns := remote.conns
+			remote.mu.Unlock()
+			if conns != 1 || len(remote.sent()) != 0 {
+				t.Errorf("%d connections, %d passwords sent", conns, len(remote.sent()))
 			}
 		})
 	}

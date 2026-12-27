@@ -157,8 +157,8 @@ func dialSSH(ctx context.Context, target, password, key, hostKey string) (*sshCo
 
 // dial makes one connection that takes a host key of the given kinds: the one
 // with the fingerprint want, or any without one. met is the key the server
-// answered with, empty when it did not come to that. Without a way to sign in
-// it goes no further than that key.
+// answered with, one of these kinds, and empty when it did not come to that.
+// Without a way to sign in it goes no further than that key.
 func (t sshTarget) dial(ctx context.Context, addr string, auth []ssh.AuthMethod, kinds []sshKeyKind, want string) (c *sshConn, met sshHostKey, err error) {
 	var algos []string
 	for _, k := range kinds {
@@ -179,12 +179,13 @@ func (t sshTarget) dial(ctx context.Context, addr string, auth []ssh.AuthMethod,
 				}
 				return nil
 			}
-			met = sshHostKey{fingerprint: got}
-			for _, k := range kinds {
-				if slices.Contains(k.algos, key.Type()) {
-					met.kind = k.name
-				}
+			i := slices.IndexFunc(kinds, func(k sshKeyKind) bool { return slices.Contains(k.algos, key.Type()) })
+			if i < 0 {
+				// A certificate, say, in the place of the plain key it was
+				// asked for: nothing an administrator could compare.
+				return fmt.Errorf("the server answered with a host key of a kind it was not asked for (%s)", shown(key.Type()))
 			}
+			met = sshHostKey{fingerprint: got, kind: kinds[i].name}
 			switch {
 			case want != "" && got != want:
 				refused = errOtherHostKey
