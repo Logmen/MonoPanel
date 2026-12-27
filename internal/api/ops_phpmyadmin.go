@@ -594,17 +594,31 @@ func (s *Server) pmaSELinux(ctx context.Context, jc *jobs.Context, port int) err
 // jobPMARemove takes phpMyAdmin away: the temporary accounts, the server
 // block, the pool, the tree, its state and its tickets. Its system user
 // stays, as the package declares it (sysusers.d); its blowfish_secret goes.
-func (s *Server) jobPMARemove(ctx context.Context, jc *jobs.Context) error {
+func (s *Server) jobPMARemove(ctx context.Context, jc *jobs.Context) (err error) {
 	st := s.pmaState(ctx)
 	// Not installed from here on: the button refuses, and a press already
 	// under way ends before (pmaGate) — its account is on the list the
 	// next step drops.
 	s.pmaGate.Lock()
-	err := s.db.DeleteSetting(context.WithoutCancel(ctx), settingPMAVersion)
+	err = s.db.DeleteSetting(context.WithoutCancel(ctx), settingPMAVersion)
 	s.pmaGate.Unlock()
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
+	// A removal that ends while nginx still serves phpMyAdmin leaves it
+	// installed: the status, the doctor, the ports of the firewall and the
+	// updates of the release go by that.
+	served := true
+	defer func() {
+		if err == nil || !served || !st.installed() {
+			return
+		}
+		if serr := s.db.SetSetting(context.WithoutCancel(ctx), settingPMAVersion, st.Version); serr != nil {
+			jc.Logf("warning: phpMyAdmin is still served on port %d, and the panel calls it not installed: %v", st.Port, serr)
+			return
+		}
+		jc.Logf("phpMyAdmin is still served on port %d and stays installed: remove it again once what stopped the removal is mended", st.Port)
+	}()
 	jc.Progress(10, "temporary accounts")
 	if err := s.pmaDropAll(ctx, jc.Logf); err != nil {
 		return err
@@ -614,6 +628,7 @@ func (s *Server) jobPMARemove(ctx context.Context, jc *jobs.Context) error {
 	if _, err := s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: []string{s.pmaNginxConf()}, Validate: [][]string{web.NginxCheckArgv}, Reload: []string{web.NginxService}}); err != nil {
 		return err
 	}
+	served = false
 	jc.Progress(50, "php-fpm pool")
 	for _, v := range osprofileVersions() {
 		l := phpLayout(s, v)

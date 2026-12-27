@@ -367,6 +367,50 @@ func TestPMARemove(t *testing.T) {
 	}
 }
 
+// A removal that ends while nginx still serves phpMyAdmin leaves it
+// installed: the panel names it, keeps its port in the firewall and moves it
+// to new releases, and the next removal takes it away. One that fails after
+// that has nothing served left behind.
+func TestPMARemovalThatFails(t *testing.T) {
+	f, _ := newPMAFixture(t)
+	f.pmaInstalled(map[string]any{"port": 2091})
+	status := func() (st apitypes.PhpMyAdminStatus) {
+		t.Helper()
+		f.call(http.MethodGet, "/db/phpmyadmin", nil, http.StatusOK, &st)
+		return st
+	}
+	was := status()
+	f.agent.Fail["/v1/paths/remove"] = "nginx -t: the configuration is broken"
+	job := f.pmaJob(http.MethodDelete, nil)
+	if job.Status != store.JobFailed || !strings.Contains(job.Log, "phpMyAdmin is still served on port 2091 and stays installed") {
+		t.Fatalf("remove: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if st := status(); !st.Installed || st.Version != was.Version || st.Port != 2091 || f.s.pmaPortOpen(f.ctx) != 2091 {
+		t.Errorf("after a removal that left it served: %+v, before it %+v", st, was)
+	}
+
+	delete(f.agent.Fail, "/v1/paths/remove")
+	var gone atomic.Bool
+	f.agent.SetBefore(func(p string, body []byte) {
+		if p == "/v1/paths/remove" && strings.Contains(string(body), f.s.pmaNginxConf()) {
+			gone.Store(true)
+		} else if p == "/v1/paths/remove" && gone.Load() {
+			f.agent.Fail["/v1/paths/remove"] = "read-only file system"
+		}
+	})
+	if job := f.pmaJob(http.MethodDelete, nil); job.Status != store.JobFailed || strings.Contains(job.Log, "still served") {
+		t.Fatalf("a removal that fails after nginx let go of it: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	f.agent.SetBefore(nil)
+	delete(f.agent.Fail, "/v1/paths/remove")
+	if st := status(); st.Installed {
+		t.Errorf("no longer served and still installed: %+v", st)
+	}
+	if job := f.pmaJob(http.MethodDelete, nil); job.Status != store.JobDone {
+		t.Fatalf("the removal after them: %s %s", job.Status, job.Error)
+	}
+}
+
 // A panel that pins a newer release moves an older install to it at its
 // start, keeping the port, and the tree of the older one goes.
 func TestPMAUpgradeAtStart(t *testing.T) {
