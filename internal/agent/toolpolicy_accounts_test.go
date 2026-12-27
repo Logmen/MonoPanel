@@ -164,6 +164,12 @@ func TestAccountRPCsRefuseOthersThanClients(t *testing.T) {
 			t.Errorf("runas fsop %q must be refused", args)
 		}
 	}
+	// What the API asks for beside the file manager's own (htaccess.go).
+	for _, op := range []string{"tail", "htaccess"} {
+		if !fsopCommands[op] {
+			t.Errorf("fsop %s must be allowed: the API runs it", op)
+		}
+	}
 	// removal: the web root's own directories, and the account's own home
 	for name, req := range map[string]RemoveUnixUserRequest{
 		"home under /":        {Login: "gone", RemoveHome: true, HomeUnder: "/", Home: "/etc"},

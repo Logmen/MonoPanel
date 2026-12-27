@@ -580,7 +580,8 @@ func (s *Server) apacheDoctor(ctx context.Context, wait apacheMoveWait) []apityp
 	if err := s.apachePortHeld(); err != nil {
 		out = append(out, check("apache port", "warn", err.Error()))
 	}
-	return append(out, s.apacheBackendDoctor(ctx)...)
+	out = append(out, s.apacheBackendDoctor(ctx)...)
+	return append(out, s.htaccessCheck(ctx)...)
 }
 
 // shortList is list cut to its first n entries and how many more there are.

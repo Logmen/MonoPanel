@@ -353,6 +353,7 @@
         <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={site.static_by_nginx} /> {t('site.staticByNginx')}</label>
         {#if site.mode !== 'proxy'}<label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={site.allow_exec} /> {t('site.allowExec')}</label>{/if}
         <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={site.security_headers} /> {t('site.securityHeaders')}</label>
+        {#if site.mode === 'apache' && site.static_by_nginx}<p class="basis-full text-xs text-muted">{t('site.staticByNginxHint')}</p>{/if}
       </div>
       <div class="md:col-span-3"><button class="btn btn-primary"><Icon name="save" size={14} /> {t('site.saveApply')}</button></div>
     </form>

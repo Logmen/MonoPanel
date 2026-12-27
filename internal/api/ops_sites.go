@@ -1274,6 +1274,9 @@ func (s *Server) jobSiteApply(ctx context.Context, jc *jobs.Context) error {
 		return err
 	}
 	err := s.applySite(ctx, jc, p)
+	if err == nil {
+		s.logHtaccessOpen(ctx, jc, p.SiteID)
+	}
 	if p.MailAfter && !errors.Is(err, errSiteGone) {
 		// Also after a failed apply: the block follows the mail settings,
 		// and the next apply of the site brings the socket.

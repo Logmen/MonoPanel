@@ -233,6 +233,7 @@
           {#if form.mode === 'apache'}<label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={form.static_by_nginx} /> {t('site.staticByNginx')}</label>{/if}
           {#if !proxy}<label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={form.allow_exec} /> {t('site.allowExec')}</label>{/if}
           <label class="flex items-center gap-1.5"><input type="checkbox" bind:checked={form.security_headers} /> {t('site.securityHeaders')}</label>
+          {#if form.mode === 'apache' && form.static_by_nginx}<p class="basis-full text-xs text-muted">{t('site.staticByNginxHint')}</p>{/if}
         </div>
         <datalist id="site-ips-new">{#each siteIPs as ip}<option value={ip}></option>{/each}</datalist>
       </div>

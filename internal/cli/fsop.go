@@ -46,6 +46,7 @@ func fsopCmd() *cobra.Command {
 		}
 		return full, nil
 	}
+	c.AddCommand(fsopHtaccess(inside))
 	type entry struct {
 		Name    string `json:"name"`
 		Type    string `json:"type"`
