@@ -90,11 +90,40 @@ service auth {
   }
 }
 
+# The sockets dovecot makes by itself in /run/dovecot are for its own
+# processes; its defaults leave these four open to every local user. Mail is
+# delivered through postfix alone, on the listener in postfix's private
+# directory, so nobody needs lmtp; the other three serve the mail processes,
+# which run as vmail.
 service lmtp {
+  unix_listener lmtp {
+    mode = 0600
+  }
   unix_listener /var/spool/postfix/private/dovecot-lmtp {
     mode = 0600
     user = postfix
     group = postfix
+  }
+}
+
+service dns-client {
+  unix_listener dns-client {
+    mode = 0600
+    user = vmail
+  }
+}
+
+service imap-urlauth-login {
+  unix_listener imap-urlauth {
+    mode = 0600
+    user = vmail
+  }
+}
+
+service indexer {
+  unix_listener indexer {
+    mode = 0600
+    user = vmail
   }
 }
 

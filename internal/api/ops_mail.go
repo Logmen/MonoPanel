@@ -856,6 +856,8 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 		return err
 	}
 	doveTemplate := dovecotTemplate(c)
+	doveSum, _ := s.dovecotTemplateSum(c)
+	force = force || s.dovecotOwesReload(ctx, doveSum)
 	var apply *agent.ApplyConfigSetResponse
 	var written []string // across both tries: opendkim's restart below looks at the first one too
 	for {
@@ -940,6 +942,10 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	}
 	// And who may read the lookup tables (closeMailTables).
 	if err := s.db.SetSetting(ctx, settingMailTables, mailTables); err != nil {
+		logf("warning: %v", err)
+	}
+	// And the template dovecot's sockets are as (closeMailSockets).
+	if err := s.db.SetSetting(ctx, settingMailSockets, doveSum); err != nil {
 		logf("warning: %v", err)
 	}
 	// opendkim re-reads its tables on a reload but keeps the socket it started

@@ -422,6 +422,8 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// Once, unless the step before has just rendered: the lookup tables an
 	// earlier version left readable by every account.
 	step(s.closeMailTables)
+	// Once: the sockets of its own that dovecot left open to every account.
+	step(s.closeMailSockets)
 	// Once: the webmail's visitors get an address each towards the mail
 	// server (monopanel_visitor).
 	step(s.webmailTellsVisitorsApart)
@@ -470,9 +472,10 @@ func (s *Server) retryMoves(ctx context.Context) {
 	s.refreshMailPolicy(ctx)
 	// So is a render for the host name's place in mydestination.
 	s.followMailHostname(ctx)
-	// And one that failed to close the lookup tables, and a webmail whose
-	// plugin was not put in place.
+	// And one that failed to close the lookup tables or dovecot's sockets,
+	// and a webmail whose plugin was not put in place.
 	s.closeMailTables(ctx)
+	s.closeMailSockets(ctx)
 	s.webmailTellsVisitorsApart(ctx)
 	// The jails follow the host's addresses.
 	s.followFail2banAddrs(ctx)
