@@ -601,6 +601,22 @@ func TestChangesWithoutTheCurrentPassword(t *testing.T) {
 	}
 }
 
+// A new password in a session is no free turn at argon2 when the current one
+// is right: the client's tries count either way.
+func TestNewPasswordsInASession(t *testing.T) {
+	f := newSiteFixture(t)
+	f.alexWithPassword()
+	in := f.signIn(caller{addr: "192.0.2.50"}, "alex", "alex-password", "")
+	in.wants(t, "alex signs in", http.StatusOK, "")
+	c, current := caller{addr: "198.51.100.1", cookie: in.Result().Cookies()[0]}, "alex-password"
+	for i := range clientTries {
+		next := "alex-password-" + strconv.Itoa(i)
+		f.as(c, http.MethodPatch, "/users/alex", map[string]any{"password": next, "current_password": current}).wants(t, "a new password", http.StatusOK, "")
+		current = next
+	}
+	f.as(c, http.MethodPatch, "/users/alex", map[string]any{"password": "alex-password-9", "current_password": current}).wants(t, "one more", http.StatusTooManyRequests, "too many attempts; try again in ")
+}
+
 // A stolen session that keeps guessing does not keep the owner, in another
 // one, from changing the password. The API tokens of an account can make each
 // other and have one count together.
