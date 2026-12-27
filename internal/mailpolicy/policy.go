@@ -384,9 +384,14 @@ func (ix *Index) MailboxAccount(address string) string {
 // Owners are the accounts that own domain: those of the longest of the
 // policy's domains that domain is, or lies under (a.example.com of one
 // account is its own; x.example.com is the owner of example.com's when no
-// account has it). None: the domain is foreign to the panel, anybody's.
+// account has it). None: the domain is foreign to the panel, anybody's. The
+// mail server's host name is its own: only the account that has the very name
+// owns it, the one of example.com does not own mail.example.com.
 func (ix *Index) Owners(domain string) []string {
 	d, _ := NormalizeDomain(domain)
+	if d != "" && d == ix.hostname {
+		return ix.owners[d]
+	}
 	for d != "" {
 		if o, ok := ix.owners[d]; ok {
 			return o

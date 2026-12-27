@@ -57,6 +57,9 @@ const (
 	dkimDefaults            = "/etc/default/opendkim"
 	dkimSocketPath          = "/run/opendkim/opendkim.sock"
 	vmailUser               = "vmail"
+	// quotaStatusSocket is dovecot's answer to postfix whether a mailbox has
+	// room, in postfix's queue directory (both dovecot templates).
+	quotaStatusSocket = "private/quota-status"
 
 	postfixService = "postfix.service"
 	dovecotService = "dovecot.service"
@@ -844,16 +847,6 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 	for i, ip := range own {
 		own[i] = bracket(ip)
 	}
-	main, err := s.render.Render("mail/main.cf.tmpl", render.Postfix{
-		Hostname: c.Hostname, HostnameLocal: hostLocal, MapsDir: postfixMapsDir, MailBase: mailBase,
-		MessageSizeBytes: int64(c.MaxSizeMB) * 1024 * 1024, VmailUID: c.VmailUID, VmailGID: c.VmailGID,
-		TLS: tls, CertPath: certPath, KeyPath: keyPath, RBL: c.RBL, Milters: s.mailMilters(c),
-		CompatLevel: compat, MapType: c.mapType(), CacheType: cacheType, CA: ca, TLSProtocols: tlsProtocols, TLSGroups: pfGroups,
-		LoopbackOnly: c.local(), IPv4Only: !s.ipv6On(), OwnAddresses: own,
-	})
-	if err != nil {
-		return err
-	}
 	master, err := s.render.Render("mail/master.cf.tmpl", render.PostfixMaster{
 		MapsDir: postfixMapsDir, TLS: tls, Port25: c.Port25,
 		PickupCleanup: mailpolicy.PickupCleanup, PickupDaemonName: mailpolicy.PickupDaemonName, PickupHeaderChecks: mailpolicy.HeaderChecksFile,
@@ -871,6 +864,22 @@ func (s *Server) renderMail(ctx context.Context, logf func(string, ...any), forc
 			Hostname: c.Hostname, MailBase: mailBase, UsersFile: dovecotUsers, VmailUser: vmailUser,
 			VmailUID: c.VmailUID, VmailGID: c.VmailGID, TLS: tls, CertPath: certPath, KeyPath: keyPath,
 			POP3: c.POP3, Postmaster: "postmaster@" + c.Hostname, CurveList: curveList, Listen: s.dovecotListen(c),
+		})
+		if err != nil {
+			return err
+		}
+		// Postfix asks dovecot's quota-status where dovecot.conf has it: an
+		// override from before the service has none.
+		quotaStatus := ""
+		if strings.Contains(dove, "/"+quotaStatusSocket+" {") {
+			quotaStatus = quotaStatusSocket
+		}
+		main, err := s.render.Render("mail/main.cf.tmpl", render.Postfix{
+			Hostname: c.Hostname, HostnameLocal: hostLocal, MapsDir: postfixMapsDir, MailBase: mailBase,
+			MessageSizeBytes: int64(c.MaxSizeMB) * 1024 * 1024, VmailUID: c.VmailUID, VmailGID: c.VmailGID,
+			TLS: tls, CertPath: certPath, KeyPath: keyPath, RBL: c.RBL, Milters: s.mailMilters(c),
+			CompatLevel: compat, MapType: c.mapType(), CacheType: cacheType, CA: ca, TLSProtocols: tlsProtocols, TLSGroups: pfGroups,
+			LoopbackOnly: c.local(), IPv4Only: !s.ipv6On(), OwnAddresses: own, QuotaStatus: quotaStatus,
 		})
 		if err != nil {
 			return err

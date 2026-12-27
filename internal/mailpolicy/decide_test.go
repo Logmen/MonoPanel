@@ -151,3 +151,38 @@ func TestCheckRootAtAnAccountsHostName(t *testing.T) {
 		t.Errorf("root@ a host name nobody owns: %v", r)
 	}
 }
+
+// A host name below an account's domain (mail.b-corp.test of b-corp.test, the
+// layout the documentation recommends) is the server's own all the same:
+// root@ it goes for every account, and the owner of the domain sends as no
+// other login of it. The other names below the domain stay the owner's.
+func TestCheckHostNameBelowAnAccountsDomain(t *testing.T) {
+	p := testPolicy()
+	p.Hostname = "mail.b-corp.test"
+	ix := NewIndex(p)
+	a := Identity{Kind: KindAccount, Login: "tenanta", Local: true, Via: "test"}
+	b := Identity{Kind: KindAccount, Login: "tenantb", Local: true, Via: "test"}
+	for _, tc := range []struct {
+		id      Identity
+		from    string
+		refused bool
+	}{
+		{a, "root@mail.b-corp.test", false},
+		{a, "tenanta@mail.b-corp.test", false},
+		{a, "tenantb@mail.b-corp.test", true},
+		{b, "root@mail.b-corp.test", false},
+		{b, "tenantb@mail.b-corp.test", false},
+		{b, "postmaster@mail.b-corp.test", true},
+		{b, "tenanta@mail.b-corp.test", true},
+		{b, "info@news.b-corp.test", false},
+		{a, "info@news.b-corp.test", true},
+	} {
+		addrs, ok := FromAddresses(tc.from)
+		if r := Check(ix, tc.id, nil, addrs, ok); (r != nil) != tc.refused {
+			t.Errorf("%s sends From: %s: %v, want refused=%v", tc.id.Login, tc.from, r, tc.refused)
+		}
+	}
+	if got := ix.AddressAccount("postmaster@mail.b-corp.test"); got != "" {
+		t.Errorf("the host name's postmaster is %s's", got)
+	}
+}

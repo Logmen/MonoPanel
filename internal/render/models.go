@@ -505,6 +505,12 @@ type Postfix struct {
 	// postfix command there warns "disabling IPv6 name/address support".
 	// False is all, as before.
 	IPv4Only bool
+	// QuotaStatus is the socket of dovecot's quota-status service, a path in
+	// the queue directory: smtpd asks it whether a mailbox has room. Empty
+	// when the dovecot.conf rendered with this one has no such service (an
+	// override from before 0.9.18): asking nobody would hold up every
+	// recipient.
+	QuotaStatus string
 }
 
 // PostfixGroups are Postfix's key exchange groups. Both parameters are

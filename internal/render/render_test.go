@@ -46,7 +46,8 @@ func examplePostfix() Postfix {
 		TLS: true, CertPath: "/var/lib/monopanel/certs/mail.example.com/fullchain.pem", KeyPath: "/var/lib/monopanel/certs/mail.example.com/privkey.pem",
 		RBL: []string{"zen.spamhaus.org"}, Milters: "{ unix:/var/spool/postfix/private/monopanel-mailpolicy, default_action=tempfail }, local:/run/opendkim/opendkim.sock",
 		CompatLevel: "3.6", MapType: "hash", CacheType: "btree", CA: "smtp_tls_CApath = /etc/ssl/certs", TLSProtocols: ">=TLSv1.2",
-		TLSGroups: &PostfixGroups{EECDH: "X25519MLKEM768 X25519 prime256v1 secp384r1", FFDHE: "ffdhe2048 ffdhe3072"},
+		TLSGroups:   &PostfixGroups{EECDH: "X25519MLKEM768 X25519 prime256v1 secp384r1", FFDHE: "ffdhe2048 ffdhe3072"},
+		QuotaStatus: "private/quota-status",
 	}
 }
 

@@ -109,6 +109,21 @@ service indexer {
   }
 }
 
+# Postfix asks it at RCPT TO whether the mailbox has room: mail to a full one
+# is refused in the SMTP session. Taken in first, it came back as a bounce to
+# its sender, who may be forged. While nobody answers here, postfix takes the
+# message as before.
+service quota-status {
+  executable = quota-status -p postfix
+  user = vmail
+  client_limit = 1
+  unix_listener /var/spool/postfix/private/quota-status {
+    mode = 0600
+    user = postfix
+    group = postfix
+  }
+}
+
 service imap-login {
   inet_listener imap {
     port = 143

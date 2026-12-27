@@ -73,6 +73,10 @@ smtpd_relay_restrictions = permit_mynetworks permit_sasl_authenticated reject_un
 # reject_unlisted_recipient, so that no answer tells which logins exist (the
 # hostname_recipients table, patterns: a domain in an access table would
 # match its subdomains too).
+{{- if .QuotaStatus }}
+# A mailbox without room for the message refuses it here, a lenient domain's
+# too (dovecot's quota-status).
+{{- end }}
 smtpd_recipient_restrictions =
     permit_mynetworks
     permit_sasl_authenticated
@@ -80,6 +84,9 @@ smtpd_recipient_restrictions =
     check_recipient_access regexp:{{ .MapsDir }}/hostname_recipients
     reject_unknown_recipient_domain
     reject_unlisted_recipient
+{{- with .QuotaStatus }}
+    check_policy_service { unix:{{ . }}, default_action=DUNNO, timeout=10s }
+{{- end }}
     check_recipient_access {{ .MapType }}:{{ .MapsDir }}/lenient
     reject_invalid_helo_hostname
     reject_non_fqdn_helo_hostname

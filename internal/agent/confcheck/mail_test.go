@@ -181,7 +181,7 @@ func TestPostfixOverridesPass(t *testing.T) {
 		"certificates":    "smtpd_tls_cert_file = /etc/ssl/x.pem\nsmtpd_tls_key_file = $smtpd_tls_cert_file\nsmtp_tls_CAfile = /etc/pki/tls/certs/ca-bundle.crt\nsmtpd_tls_dh1024_param_file = ${config_directory}/dh2048.pem\nsmtpd_tls_chain_files = /etc/ssl/a.pem, /etc/ssl/b.pem\ntlsproxy_tls_cert_file = $smtpd_tls_cert_file\ntlsproxy_client_CApath = /etc/ssl/certs\n",
 		"under stress":    "smtpd_timeout = ${stress?{10}:{300}}s\nsmtpd_hard_error_limit = ${stress?{1}:{20}}\nsmtpd_junk_command_limit = ${stress?1}${stress:100}\nsmtpd_client_restrictions = ${stress?{reject}:{permit_mynetworks, $x}}\nmynetworks_style = ${{$compatibility_level} <level {2} ? {subnet} : {host}}\n",
 		"maps":            "proxy_read_maps = $local_recipient_maps $mydestination proxy:unix:passwd.byname proxy:$virtual_alias_maps\nvirtual_alias_maps = unionmap:{$x, hash:/etc/postfix/monopanel/aliases}\n",
-		"milters":         "smtpd_milters = { unix:/run/x.sock, default_action=accept }, inet:127.0.0.1:11332\nsmtpd_recipient_restrictions = check_policy_service unix:private/policy\n",
+		"milters":         "smtpd_milters = { unix:/run/x.sock, default_action=accept }, inet:127.0.0.1:11332\nsmtpd_recipient_restrictions = check_policy_service unix:private/policy\nsmtpd_end_of_data_restrictions = check_policy_service { unix:private/quota-status, default_action=DUNNO, timeout=10s }\n",
 		"milter macros":   "milter_macro_v = $mail_name $mail_version\nmilter_macro_daemon_name = ORIGINATING/$myhostname\nmilter_macro_defaults = auth_type=TLS, v=$mail_name\nmilter_connect_macros = j {daemon_name} v\n",
 		"ciphers":         "tls_high_cipherlist = aNULL:-aNULL:HIGH:@STRENGTH\nsmtpd_tls_mandatory_protocols = !SSLv2, !SSLv3\n",
 		"paths":           "bounce_template_file = $config_directory/bounce.cf\nsmtpd_sasl_path = /run/dovecot/auth-client\nmaillog_file_rotate_suffix = %Y%m%d-%H%M%S\ntls_random_source = dev:/dev/urandom\ntls_random_exchange_name = ${data_directory}/prng_exch\n",
@@ -214,6 +214,11 @@ const dcHead = "first_valid_uid = 990\nlast_valid_uid = 990\n"
 func TestDovecotRefusals(t *testing.T) {
 	runRefusals(t, []refusal{
 		{"executable", dovecot, dcHead + "service imap {\n  executable = /tmp/evil\n}\n", []string{"executable", "line 4"}},
+		{"quota-status by another name", dovecot, dcHead + "service quota {\n  executable = quota-status -p postfix\n}\n", []string{"executable"}},
+		{"another program of quota-status", dovecot, dcHead + "service quota-status {\n  executable = script -p postfix\n}\n", []string{"executable"}},
+		{"more than quota-status", dovecot, dcHead + "service quota-status {\n  executable = quota-status -p postfix -c /tmp/x\n}\n", []string{"executable"}},
+		{"its executable by the prefix", dovecot, dcHead + "service quota-status {\n  service_executable = quota-status -p postfix\n}\n", []string{"service_executable"}},
+		{"its executable in a listener", dovecot, dcHead + "service quota-status {\n  unix_listener x {\n    executable = quota-status -p postfix\n  }\n}\n", []string{"executable"}},
 		{"import environment", dovecot, dcHead + "import_environment = LD_PRELOAD=/tmp/x.so\n", []string{"import_environment"}},
 		{"plugin dir", dovecot, dcHead + "mail_plugin_dir = /tmp\n", []string{"mail_plugin_dir"}},
 		{"base dir", dovecot, dcHead + "base_dir = /var/lib/monopanel/run\n", []string{"base_dir"}},
@@ -376,6 +381,7 @@ func TestDovecotOverridesPass(t *testing.T) {
 		"as the mail user": "rawlog_dir = /tmp/rawlog/%u\nsendmail_path = /usr/bin/msmtp\nmail_attachment_dir = /srv/attachments\nmail_chroot = /var/mail/monopanel/%d/%n\n",
 		"passwd-file":      "passdb {\n  driver = passwd-file\n  args = scheme=CRYPT  username_format=%Ln /etc/dovecot/monopanel/users\n}\nuserdb {\n  driver = passwd-file\n  args = /etc/dovecot//monopanel/users\n}\n",
 		"doveadm":          "service doveadm {\n  unix_listener doveadm-server {\n    mode = 0600\n  }\n}\n",
+		"quota-status":     "service quota-status {\n  executable = quota-status -p postfix\n  user = vmail\n  client_limit = 1\n  unix_listener /var/spool/postfix/private/quota-status {\n    mode = 0600\n    user = postfix\n    group = postfix\n  }\n}\n",
 		"replica":          "plugin {\n  mail_replica = tcp:backup.example.com\n}\n",
 		"config":           "service config {\n  unix_listener config {\n    user = vmail\n  }\n}\n",
 		"group by number":  "service auth {\n  extra_groups = 113\n}\n",

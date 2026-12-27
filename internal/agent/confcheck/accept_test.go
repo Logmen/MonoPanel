@@ -490,6 +490,7 @@ func TestMailContentPasses(t *testing.T) {
 					Hostname: "mail.example.com", HostnameLocal: local, MapsDir: "/etc/postfix/monopanel", MailBase: "/var/mail/monopanel", MessageSizeBytes: 52428800,
 					VmailUID: 990, VmailGID: 990, TLS: withTLS, CertPath: "/var/lib/monopanel/mail/tls.crt", KeyPath: "/var/lib/monopanel/mail/tls.key",
 					RBL: []string{"zen.spamhaus.org", "bl.spamcop.net"}, Milters: v.milter, CompatLevel: v.compat, MapType: v.mapType, CacheType: v.cache, CA: v.ca, TLSProtocols: v.protocols,
+					QuotaStatus: "private/quota-status",
 				})
 				add(fmt.Sprintf("main.cf tls=%v %s local=%v", withTLS, v.mapType, local), "/etc/postfix/main.cf", main)
 			}

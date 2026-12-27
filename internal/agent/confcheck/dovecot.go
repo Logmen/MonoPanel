@@ -230,6 +230,15 @@ var dovecotDenied = map[string]string{
 	"ssl_crypto_device":            "it loads an OpenSSL engine",
 }
 
+// The one service that names its program: dovecot has quota-status, which
+// tells postfix whether a mailbox has room, but no service for it, and its
+// documentation gives this line. libexec_dir, where the program is looked
+// for, is not to be set.
+const (
+	quotaStatusService = "quota-status"
+	quotaStatusProgram = "quota-status -p postfix"
+)
+
 // dovecotFileValues are the settings of dovecot 2.3 whose value is the
 // content of a file ("ssl_key = </path"): certificates and keys. Any other
 // setting would put what the file holds where dovecot quotes a value it
@@ -361,6 +370,9 @@ func (c *checker) dovecotKV(main bool, stack []dcSection, key string, l dcLine) 
 		if dovecotFileRefRe.MatchString(w) {
 			return notAllowed(fmt.Sprintf("%s = %s", what, v), "%s may stand for the content of a key or certificate file; only the ssl settings themselves name those", w)
 		}
+	}
+	if key == "executable" && len(stack) == 1 && stack[0].typ == "service" && stack[0].name == quotaStatusService && v == quotaStatusProgram {
+		return nil
 	}
 	if why := dcNameDenied(key); why != "" {
 		return notAllowed(what, "%s", why)

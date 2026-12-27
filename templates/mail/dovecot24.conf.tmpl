@@ -69,6 +69,9 @@ userdb passwd-file {
 quota "User quota" {
   driver = count
 }
+quota_status_success = DUNNO
+quota_status_nouser = DUNNO
+quota_status_overquota = "552 5.2.2 Mailbox is full"
 
 {{- if .TLS }}
 
@@ -133,6 +136,21 @@ service indexer {
   unix_listener indexer {
     mode = 0600
     user = {{ .VmailUser }}
+  }
+}
+
+# Postfix asks it at RCPT TO whether the mailbox has room: mail to a full one
+# is refused in the SMTP session. Taken in first, it came back as a bounce to
+# its sender, who may be forged. While nobody answers here, postfix takes the
+# message as before.
+service quota-status {
+  executable = quota-status -p postfix
+  user = {{ .VmailUser }}
+  client_limit = 1
+  unix_listener /var/spool/postfix/private/quota-status {
+    mode = 0600
+    user = postfix
+    group = postfix
   }
 }
 
