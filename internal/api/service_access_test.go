@@ -274,6 +274,16 @@ func TestSharedServiceRemovedAndBack(t *testing.T) {
 	if got := f.guarded(); !slices.Equal(got["memcached"], []string{"bob"}) {
 		t.Errorf("installed over itself: %v", got)
 	}
+	// Nor does a package that came back past the panel: the list is the one
+	// an administrator made.
+	if job := f.stackJob(t, http.MethodDelete, "/stack/memcached", nil); job.Status != store.JobDone {
+		t.Fatalf("remove: %s %s", job.Status, job.Error)
+	}
+	f.hostWithout("sphinxsearch")
+	f.s.startupRefresh(f.ctx)
+	if got := f.guarded(); !slices.Equal(got["memcached"], []string{"bob"}) {
+		t.Errorf("found again: %v", got)
+	}
 }
 
 // The uid of a deleted account is free for the next one: it leaves the lists
