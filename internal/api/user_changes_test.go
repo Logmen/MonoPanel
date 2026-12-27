@@ -271,8 +271,9 @@ func TestShutdownWhileUserDeleteWaitsForACMSInstall(t *testing.T) {
 }
 
 // Asking for an account's removal again — while the first still waits
-// behind another job of the account — ends done: the second finds the
-// account gone, and nothing fails for the doctor to count. A removal or a
+// behind another job of the account — gets the job that waits, and asking
+// for its files to go as well gets a second one, which ends done: it finds
+// the account gone, and nothing fails for the doctor to count. A removal or a
 // provision whose account id another account took meanwhile is not that
 // account's either: SQLite gives the newest row's id to the next row once
 // that row is gone.
@@ -283,9 +284,13 @@ func TestUserRemovalAskedAgainEndsDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	release := f.holdKey("user:alex")
-	var first, second apitypes.JobRef
+	var first, same, second apitypes.JobRef
 	f.call(http.MethodDelete, "/users/alex", nil, http.StatusAccepted, &first)
-	f.call(http.MethodDelete, "/users/alex", nil, http.StatusAccepted, &second)
+	f.call(http.MethodDelete, "/users/alex", nil, http.StatusAccepted, &same)
+	f.call(http.MethodDelete, "/users/alex?purge=true", nil, http.StatusAccepted, &second)
+	if same.JobID != first.JobID || second.JobID == first.JobID {
+		t.Errorf("the removal is job #%d, asked for again #%d, and with the files #%d", first.JobID, same.JobID, second.JobID)
+	}
 	release()
 	if j := f.waitJob(first.JobID); j.Status != store.JobDone {
 		t.Fatalf("the first removal: %s %s", j.Status, j.Error)
