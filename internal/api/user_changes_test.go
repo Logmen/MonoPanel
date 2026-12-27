@@ -6,6 +6,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -545,5 +547,80 @@ func TestMigrationKeepsASuspensionMadeDuringTheMove(t *testing.T) {
 	}
 	if !strings.Contains(j.Log, "the account alex2 was suspended during the move: it stays suspended") {
 		t.Errorf("the move's log does not say so:\n%s", j.Log)
+	}
+}
+
+// A shell and a password given to an account reach its unix user whatever the
+// account is: an administrator with a unix user of its own, and an account
+// whose creation has not run yet — its provision sets the password of the
+// creation, and one after it the new one. The administrator mp setup makes
+// has no unix user and gets none from either.
+func TestTheUnixUserFollowsTheAccount(t *testing.T) {
+	f := newSiteFixture(t)
+	unix := func(login string) (shell string, passwords []string) {
+		for _, c := range f.agent.Calls() {
+			switch c.Path {
+			case "/v1/user/ensure":
+				var req agent.EnsureUnixUserRequest
+				if json.Unmarshal(c.Body, &req) == nil && req.Login == login && req.Shell != "" {
+					shell = req.Shell
+				}
+			case "/v1/user/password":
+				var req agent.SetUnixPasswordRequest
+				if json.Unmarshal(c.Body, &req) == nil && req.Login == login {
+					passwords = append(passwords, req.Password)
+				}
+			}
+		}
+		return shell, passwords
+	}
+	done := func(id int64) {
+		t.Helper()
+		if id == 0 {
+			t.Fatal("no user.provision queued")
+		}
+		if j := f.waitJob(id); j.Type != "user.provision" || j.Status != store.JobDone {
+			t.Fatalf("%s: %s %s\n%s", j.Type, j.Status, j.Error, j.Log)
+		}
+	}
+
+	var made, changed apitypes.UserWithJob
+	f.call(http.MethodPost, "/users", map[string]any{"login": "ops", "role": "admin", "shell": true}, http.StatusAccepted, &made)
+	done(made.JobID)
+	if shell, _ := unix("ops"); shell != "/bin/bash" {
+		t.Fatalf("an administrator with a shell got %q", shell)
+	}
+	f.call(http.MethodPatch, "/users/ops", map[string]any{"shell": false}, http.StatusAccepted, &changed)
+	done(changed.JobID)
+	if shell, _ := unix("ops"); shell != "/usr/sbin/nologin" {
+		t.Errorf("SFTP only leaves the administrator the shell %q", shell)
+	}
+
+	// Both changes come while the creation waits for its turn.
+	release := f.holdKey("user:fresh")
+	f.call(http.MethodPost, "/users", map[string]any{"login": "fresh", "shell": true, "password": "made-with-this-one"}, http.StatusAccepted, &made)
+	f.call(http.MethodPatch, "/users/fresh", map[string]any{"password": "changed-to-this-one"}, http.StatusAccepted, &changed)
+	var both apitypes.UserWithJob
+	f.call(http.MethodPatch, "/users/fresh", map[string]any{"password": "and-then-to-this-one", "shell": false}, http.StatusAccepted, &both)
+	release()
+	done(made.JobID)
+	done(changed.JobID)
+	done(both.JobID)
+	shell, passwords := unix("fresh")
+	if want := []string{"made-with-this-one", "changed-to-this-one", "and-then-to-this-one"}; shell != "/usr/sbin/nologin" || !slices.Equal(passwords, want) {
+		t.Errorf("the unix user of an account changed before it was made: shell %q, passwords %q, want nologin and %q", shell, passwords, want)
+	}
+	if u, _ := f.db.GetUserByLogin(f.ctx, "fresh"); u.Status != store.UserActive || u.Shell {
+		t.Errorf("the account: %s, shell %v", u.Status, u.Shell)
+	}
+
+	root := &store.User{Login: "chief", Role: store.RoleAdmin}
+	if err := f.db.CreateUser(f.ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	changed = apitypes.UserWithJob{}
+	f.call(http.MethodPatch, "/users/chief", map[string]any{"password": "a-new-one-for-it", "shell": true}, http.StatusOK, &changed)
+	if shell, passwords := unix("chief"); changed.JobID != 0 || shell != "" || len(passwords) != 0 {
+		t.Errorf("an administrator without a unix user: job %d, shell %q, %d passwords", changed.JobID, shell, len(passwords))
 	}
 }

@@ -149,6 +149,10 @@ func (s *Server) registerUserUpdate() {
 		if u.Status == store.UserDeleting {
 			return nil, accountBeingRemoved(u)
 		}
+		// Without its unix user yet: the provision of its creation waits,
+		// runs or failed, and takes a new shell or password from a provision
+		// after it.
+		unmade := u.UnixUID == nil && u.Status == store.UserPending
 		// Only what the request changes goes in (UpdateUserChanges): a
 		// suspension or the provision's activation made since this read
 		// stays.
@@ -238,8 +242,14 @@ func (s *Server) registerUserUpdate() {
 			}
 		}
 		out := &createUserOutput{Status: http.StatusAccepted, Body: apitypes.UserWithJob{User: u}}
-		if reprovision && u.Role == store.RoleUser {
-			job, err := s.jobs.Enqueue(ctx, "user.provision", userProvisionPayload{UserID: u.ID, Login: u.Login, Shell: u.Shell}, jobs.WithLockKey("user:"+u.Login), jobs.WithRequestedBy(p.Login))
+		// An administrator may have a unix user too, and its shell is as good
+		// as anybody's; the one mp setup makes has none and gets none here.
+		payload := userProvisionPayload{UserID: u.ID, Login: u.Login, Shell: u.Shell}
+		if b.Password != "" && unmade && s.secrets != nil {
+			payload.PasswordEnc, _ = s.secrets.Encrypt(b.Password)
+		}
+		if reprovision && (u.Role == store.RoleUser || u.UnixUID != nil || unmade) || payload.PasswordEnc != "" {
+			job, err := s.jobs.Enqueue(ctx, "user.provision", payload, jobs.WithLockKey("user:"+u.Login), jobs.WithRequestedBy(p.Login))
 			if err != nil {
 				return nil, err
 			}
