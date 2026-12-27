@@ -132,22 +132,14 @@ func (s *Server) cmsEmpty(ctx context.Context, jc *jobs.Context, owner *store.Us
 	}
 }
 
-// cmsTakeBack removes what an unfinished install made: the files in the
-// docroot it went into and its database. The mark goes with the files; while
-// they stay it stays too, and the site is closed. The caller holds the
-// site's lock and has seen that the install is its own: nobody else's files
-// go this way.
+// cmsTakeBack removes what an unfinished install made: its database and the
+// files in the docroot it went into. The database goes first, and so also
+// where the files do not: nothing would name it later. The mark goes with the
+// files; while they stay it stays too, and the site is closed. The caller
+// holds the site's lock and has seen that the install is its own: nobody
+// else's files go this way.
 func (s *Server) cmsTakeBack(ctx context.Context, jc *jobs.Context, site *store.Site, owner *store.User, home string) error {
 	in := site.CMSInstall
-	entries, err := s.cmsFiles(ctx, owner, in.Docroot)
-	if err == nil && len(entries) > 0 {
-		if err = s.cmsEmpty(ctx, jc, owner, home, in.Docroot, entries, cmsBackTries); err == nil {
-			jc.Logf("the files of the unfinished install are removed from %s", path.Join(home, in.Docroot))
-		}
-	}
-	if err != nil {
-		return fmt.Errorf("empty the docroot: %w", err)
-	}
 	if in.Database != "" {
 		db, err := s.db.GetDatabaseByName(ctx, in.Database)
 		if err == nil && db.UserID == owner.ID {
@@ -160,6 +152,15 @@ func (s *Server) cmsTakeBack(ctx context.Context, jc *jobs.Context, site *store.
 		default:
 			jc.Logf("the database %s, made for the install, is dropped", in.Database)
 		}
+	}
+	entries, err := s.cmsFiles(ctx, owner, in.Docroot)
+	if err == nil && len(entries) > 0 {
+		if err = s.cmsEmpty(ctx, jc, owner, home, in.Docroot, entries, cmsBackTries); err == nil {
+			jc.Logf("the files of the unfinished install are removed from %s", path.Join(home, in.Docroot))
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("empty the docroot: %w", err)
 	}
 	was := site.Clone()
 	site.CMSInstall = nil

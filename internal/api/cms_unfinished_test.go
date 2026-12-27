@@ -368,6 +368,10 @@ func TestCMSInstallWhoseFilesStay(t *testing.T) {
 		if got := mustSite(t, f, site.Domain); got.CMSInstall == nil || got.Preset != "" || !strings.Contains(block(), closedToVisitors) {
 			t.Fatalf("the site is open over the files of a failed install: %+v, preset %q\n%s", got.CMSInstall, got.Preset, block())
 		}
+		// Nothing names its database later.
+		if dbs, err := f.db.ListDatabases(f.ctx, 0); err != nil || len(dbs) != 0 {
+			t.Errorf("the failed install left %d databases: %v", len(dbs), err)
+		}
 	}
 	fails()
 	f.siteAction(site.Domain, "apply")
