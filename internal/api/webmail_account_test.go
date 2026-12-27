@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -9,9 +10,11 @@ import (
 	"os/user"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"monopanel/internal/agent"
 	"monopanel/internal/agent/agenttest"
@@ -24,12 +27,15 @@ import (
 // accounts: it runs what the panel sends it statement by statement and stops
 // at the first that fails, as the client does. A table is its content; of
 // Roundcube's, system holds the schema's version and users the server the
-// webmail's users are known by.
+// webmail's users are known by. rows are the values the webmail serialized:
+// the settings in users and the data in searches, by the row's id.
 type accountsMySQL struct {
 	mu       sync.Mutex
 	dbs      map[string]map[string]string // database → table → content
 	views    map[string][]string
 	triggers map[string][]string
+	rows     map[string]map[int]string
+	longest  int               // answer about rows
 	accounts map[string]string // MySQL account on localhost → password
 	batches  []string
 	// refuses has the statement that contains the key fail with the value;
@@ -42,6 +48,8 @@ var (
 	mysqlQuoted   = regexp.MustCompile("`((?:[^`]|``)+)`")
 	mysqlString   = regexp.MustCompile(`'((?:[^'\\]|\\.|'')*)'`)
 	mysqlRenameRe = regexp.MustCompile("^`([^`]+)`\\.`([^`]+)` TO `([^`]+)`\\.`([^`]+)`$")
+	mysqlPageRe   = regexp.MustCompile("^SELECT id, IF\\(size > ([0-9]+), '', HEX\\(value\\)\\) FROM .* FROM `([^`]+)`\\.`([^`]+)` WHERE `(?:user_id|search_id)` > ([0-9]+) AND `(?:preferences|data)` <> '' .* LIMIT ([0-9]+)\\) AS next\\) AS page WHERE upto <= ([0-9]+) ORDER BY id$")
+	mysqlChangeRe = regexp.MustCompile("^(?:UPDATE `([^`]+)`\\.`users` SET `preferences` = (?:NULL|X'([0-9a-f]*)') WHERE `user_id`|DELETE FROM `([^`]+)`\\.`searches` WHERE `search_id`) = ([0-9]+)$")
 )
 
 func (m *accountsMySQL) hook(req agent.ToolRequest) *agent.ToolResponse {
@@ -177,13 +185,49 @@ func (m *accountsMySQL) run(stmt string, use *string, rows *int) (string, error)
 			m.dbs[t[3]][t[4]] = m.dbs[t[1]][t[2]]
 			delete(m.dbs[t[1]], t[2])
 		}
+	case mysqlPageRe.MatchString(stmt):
+		p := mysqlPageRe.FindStringSubmatch(stmt)
+		if _, ok := m.dbs[p[2]][p[3]]; !ok {
+			return "", fmt.Errorf("ERROR 1146 (42S02): Table '%s.%s' doesn't exist", p[2], p[3])
+		}
+		num := func(s string) int { n, _ := strconv.Atoi(s); return n }
+		var page []string
+		upto := 0
+		for _, id := range slices.Sorted(maps.Keys(m.rows[p[3]])) {
+			value := m.rows[p[3]][id]
+			if id <= num(p[4]) || value == "" {
+				continue
+			}
+			if upto += min(len(value), num(p[1])); upto > num(p[6]) || len(page) == num(p[5]) {
+				break
+			}
+			if len(value) > num(p[1]) {
+				value = ""
+			}
+			page = append(page, fmt.Sprintf("%d\t%X\n", id, value))
+		}
+		answer := strings.Join(page, "")
+		m.longest = max(m.longest, len(answer))
+		return answer, nil
+	case mysqlChangeRe.MatchString(stmt):
+		c := mysqlChangeRe.FindStringSubmatch(stmt)
+		id, _ := strconv.Atoi(c[4])
+		if c[3] != "" {
+			delete(m.rows["searches"], id)
+			break
+		}
+		value, err := hex.DecodeString(c[2])
+		if err != nil {
+			return "", err
+		}
+		m.rows["users"][id] = string(value)
 	case has(`^UPDATE IGNORE`):
 		if *rows = 0; m.dbs[quoted[0]][quoted[1]] == literals[1] {
 			m.dbs[quoted[0]][quoted[1]], *rows = literals[0], 1
 		}
 	case has(`^SELECT ROW_COUNT`):
 		return fmt.Sprintf("%d\n", *rows), nil
-	case has(`^DELETE FROM`):
+	case has(`^TRUNCATE TABLE`):
 		if _, ok := m.dbs[quoted[0]][quoted[1]]; !ok {
 			return "", fmt.Errorf("ERROR 1146 (42S02): Table '%s.%s' doesn't exist", quoted[0], quoted[1])
 		}
@@ -199,7 +243,7 @@ func (m *accountsMySQL) run(stmt string, use *string, rows *int) (string, error)
 		m.accounts[literals[0]] = literals[2]
 	case has(`^DROP USER IF EXISTS`):
 		delete(m.accounts, literals[0])
-	case has(`^(SET|GRANT|FLUSH) `):
+	case has(`^(SET|GRANT|FLUSH) |^START TRANSACTION$|^COMMIT$`):
 	default:
 		return "", fmt.Errorf("the test's MySQL does not know: %s", stmt)
 	}
@@ -232,7 +276,7 @@ func (m *accountsMySQL) refuse(part, msg string) {
 func newWebmailAccounts(t *testing.T) (*siteFixture, *accountsMySQL, *ownerSide) {
 	t.Helper()
 	f, _, home := newWebmailFixture(t)
-	my := &accountsMySQL{dbs: map[string]map[string]string{}, views: map[string][]string{}, triggers: map[string][]string{}, accounts: map[string]string{}}
+	my := &accountsMySQL{dbs: map[string]map[string]string{}, views: map[string][]string{}, triggers: map[string][]string{}, rows: map[string]map[int]string{}, accounts: map[string]string{}}
 	f.agent.ToolHook = my.hook
 	f.agent.StatWritten = true
 	systemAccounts(t)
@@ -681,9 +725,11 @@ func movable(t *testing.T, f *siteFixture, my *accountsMySQL, home *ownerSide) r
 	webmailDone(t, f, home, map[string]any{"domain": "webmail.example.com", "user": "alex", "port": 2096})
 	f.certOf(made(t, f, "alex"), store.CertKindACME, "webmail.example.com")
 	my.with(func(m *accountsMySQL) {
-		for table, content := range map[string]string{"contacts": "everybody's", "session": "signed in", "users": "mail.example.com"} {
+		for table, content := range map[string]string{"contacts": "everybody's", "session": "signed in", "cache_messages": "alex's or not", "users": "mail.example.com", "searches": "saved"} {
 			m.dbs["alex_roundcube"][table] = content
 		}
+		m.rows["users"] = map[int]string{1: webmailUsersSettings, 5: ""}
+		m.rows["searches"] = map[int]string{1: "a:0:{}"}
 	})
 	home.with(func(o *ownerSide) {
 		const key = "alex:data/www/webmail.example.com/config/config.inc.php"
@@ -713,12 +759,18 @@ func movedWebmail(t *testing.T, f *siteFixture, my *accountsMySQL, was roundcube
 	if c.Webmail != "webmail.example.com" || c.WebmailPort != 2096 || c.WebmailVersion != roundcubeVersion {
 		t.Errorf("the mail settings: %+v", c)
 	}
-	// Everybody's data, and nobody's session.
+	// Everybody's data, nobody's session, and no cache another account could
+	// write.
 	tables := my.tables("webmail_roundcube")
-	if tables["contacts"] != "everybody's" || tables["users"] != "mail.example.com" || tables["session"] != "" || tables["system"] == "" {
+	if tables["contacts"] != "everybody's" || tables["users"] != "mail.example.com" || tables["searches"] != "saved" || tables["session"] != "" || tables["cache_messages"] != "" || tables["system"] == "" {
 		t.Errorf("the webmail's tables: %v", tables)
 	}
 	my.with(func(m *accountsMySQL) {
+		for id, settings := range m.rows["users"] {
+			if (id == 1) != (settings == webmailUsersSettings) || strings.Contains(settings, "smtp_host") {
+				t.Errorf("the settings of user %d: %.200s", id, settings)
+			}
+		}
 		if m.dbs["alex_roundcube"] != nil {
 			t.Errorf("alex's database is still there: %v", m.dbs["alex_roundcube"])
 		}
@@ -765,6 +817,12 @@ func movedWebmail(t *testing.T, f *siteFixture, my *accountsMySQL, was roundcube
 	}) {
 		t.Error("the old files were removed")
 	}
+	if !slices.ContainsFunc(f.agent.Calls(), func(c agenttest.Call) bool {
+		var req agent.ChownRequest
+		return c.Path == "/v1/chown" && json.Unmarshal(c.Body, &req) == nil && req.Path == "/var/www/alex/data/www/webmail.example.com" && req.Owner == "alex" && req.Group == "alex" && req.Recursive
+	}) {
+		t.Error("the old files are not alex's, whose rights are to remove them")
+	}
 }
 
 // One command moves a webmail out of an account it shares: the address, the
@@ -789,10 +847,10 @@ func TestWebmailMovesIntoAnAccountOfItsOwn(t *testing.T) {
 	movedWebmail(t, f, my, was, old)
 	for _, want := range []string{
 		"the webmail webmail.example.com moves out of the account alex into webmail, an account of its own",
-		"4 tables moved from alex_roundcube into webmail_roundcube",
+		"6 tables moved from alex_roundcube into webmail_roundcube",
 		"database alex_roundcube, empty now, removed with its accounts (alex_roundcube@localhost)",
 		"plugins added or configured by hand do not come along: password, ours;",
-		"rm -rf /var/www/alex/data/www/webmail.example.com",
+		"mp files rm --user alex data/www/webmail.example.com removes them",
 		"backup target t-db: its schedule",
 		"backup target t-user saves the account alex on its schedule, and the webmail is not in it any more",
 	} {
@@ -802,6 +860,12 @@ func TestWebmailMovesIntoAnAccountOfItsOwn(t *testing.T) {
 	}
 	if strings.Contains(job.Log, "t-site") {
 		t.Errorf("a backup of the site follows it:\n%s", job.Log)
+	}
+	if strings.Contains(job.Log, "rm -rf") || strings.Contains(job.Log, "stay root's") {
+		t.Errorf("root is to remove something in alex's directories:\n%s", job.Log)
+	}
+	if strings.Contains(job.Log, "change the passwords") {
+		t.Errorf("the log warns of settings nobody has:\n%s", job.Log)
 	}
 	// The tables wait for whoever reads them, but not longer than the panel
 	// waits for MySQL.
@@ -827,9 +891,10 @@ func TestWebmailMoveGoesOnAfterAFailure(t *testing.T) {
 	own := map[string]any{"domain": domain, "own_account": true}
 	for _, c := range []struct {
 		name string
-		// breaks makes the first run fail; its error says so.
-		breaks func(f *siteFixture, my *accountsMySQL, home *ownerSide)
-		says   string
+		// breaks makes the first run fail; its error says so, and its log
+		// what else there is to know.
+		breaks     func(f *siteFixture, my *accountsMySQL, home *ownerSide)
+		says, logs string
 		// moved: the tables went over before the run stopped; given: the
 		// site too.
 		moved, given bool
@@ -853,7 +918,11 @@ func TestWebmailMoveGoesOnAfterAFailure(t *testing.T) {
 			my.with(func(m *accountsMySQL) { m.lost = true })
 		}},
 		{name: "MySQL goes away after the tables moved", says: "run mp mail webmail webmail.example.com --own-account again", moved: true, breaks: func(_ *siteFixture, my *accountsMySQL, _ *ownerSide) {
-			my.refuse("DELETE FROM", "ERROR 2002 (HY000): Can't connect to local MySQL server")
+			my.refuse("TRUNCATE TABLE", "ERROR 2002 (HY000): Can't connect to local MySQL server")
+		}},
+		{name: "a setting is not taken out", says: "run mp mail webmail webmail.example.com --own-account again", logs: "those stay behind: smtp_host;", moved: true, breaks: func(_ *siteFixture, my *accountsMySQL, _ *ownerSide) {
+			my.with(func(m *accountsMySQL) { m.rows["users"][2] = string(phpArray("smtp_host", "a")) })
+			my.refuse("UPDATE `webmail_roundcube`.`users`", "ERROR 2013 (HY000): Lost connection to MySQL server during query")
 		}},
 		{name: "the schema is not updated", says: "bin/updatedb.sh", moved: true, given: true, breaks: func(_ *siteFixture, my *accountsMySQL, home *ownerSide) {
 			my.with(func(m *accountsMySQL) { m.dbs["alex_roundcube"]["system"] = "2024010100" })
@@ -867,7 +936,7 @@ func TestWebmailMoveGoesOnAfterAFailure(t *testing.T) {
 				old, _ := f.db.GetSiteByDomain(f.ctx, domain)
 				c.breaks(f, my, home)
 				_, job := webmailRan(t, f, home, own)
-				if job.Status != store.JobFailed || !strings.Contains(job.Error, c.says) {
+				if job.Status != store.JobFailed || !strings.Contains(job.Error, c.says) || !strings.Contains(job.Log, c.logs) {
 					t.Fatalf("the first run: %s %s\n%s", job.Status, job.Error, job.Log)
 				}
 				site, _ := f.db.GetSiteByDomain(f.ctx, domain)
@@ -924,7 +993,7 @@ func TestWebmailMoveGoesOnAfterAFailure(t *testing.T) {
 func TestWebmailMoveHalfWayKeepsOthersOut(t *testing.T) {
 	f, my, home := newWebmailAccounts(t)
 	movable(t, f, my, home)
-	my.refuse("DELETE FROM", "ERROR 2002 (HY000): Can't connect to local MySQL server")
+	my.refuse("TRUNCATE TABLE", "ERROR 2002 (HY000): Can't connect to local MySQL server")
 	if _, job := webmailRan(t, f, home, map[string]any{"domain": "webmail.example.com", "own_account": true}); job.Status != store.JobFailed {
 		t.Fatalf("the first run: %s", job.Status)
 	}
@@ -966,25 +1035,32 @@ func TestWebmailMoveHalfWayKeepsOthersOut(t *testing.T) {
 func TestWebmailMoveBesideTheRemovalOfAnAccount(t *testing.T) {
 	const domain = "webmail.example.com"
 	own := map[string]any{"domain": domain, "own_account": true}
-	// Before the agent takes the call: its lock is free, for other jobs.
-	during := func(f *siteFixture, stmt string, do func()) {
-		var once sync.Once
-		f.agent.SetBefore(func(p string, body []byte) {
-			if p == "/v1/tool" && strings.Contains(string(body), stmt) {
-				once.Do(do)
-			}
-		})
-	}
 
 	t.Run("the old account", func(t *testing.T) {
 		f, my, home := newWebmailAccounts(t)
 		was := movable(t, f, my, home)
 		old, _ := f.db.GetSiteByDomain(f.ctx, domain)
 		var del apitypes.JobRef
-		during(f, "RENAME TABLE", func() {
-			status, answer, err := f.send(http.MethodDelete, "/users/alex?purge=true", nil)
-			if err != nil || status != http.StatusAccepted || json.Unmarshal([]byte(answer), &del) != nil {
-				t.Errorf("the removal: %d %s %v", status, answer, err)
+		var asked, begun sync.Once
+		listed := make(chan struct{})
+		f.agent.SetBefore(func(p string, body []byte) {
+			switch {
+			case p == "/v1/tool" && strings.Contains(string(body), "RENAME TABLE"):
+				asked.Do(func() {
+					status, answer, err := f.send(http.MethodDelete, "/users/alex?purge=true", nil)
+					if err != nil || status != http.StatusAccepted || json.Unmarshal([]byte(answer), &del) != nil {
+						t.Errorf("the removal: %d %s %v", status, answer, err)
+					}
+					// The tables wait until the removal has the list of alex's
+					// sites, with the webmail on it: it takes the first away.
+					select {
+					case <-listed:
+					case <-time.After(20 * time.Second):
+						t.Error("the removal of alex does not get to his sites")
+					}
+				})
+			case p == "/v1/paths/remove" && strings.Contains(string(body), "/sites/shop.example.com.conf"):
+				begun.Do(func() { close(listed) })
 			}
 		})
 		webmailDone(t, f, home, own)
@@ -1006,23 +1082,29 @@ func TestWebmailMoveBesideTheRemovalOfAnAccount(t *testing.T) {
 		f, my, home := newWebmailAccounts(t)
 		was := movable(t, f, my, home)
 		old, _ := f.db.GetSiteByDomain(f.ctx, domain)
-		during(f, "RENAME TABLE", func() {
-			if status, answer, err := f.send(http.MethodDelete, "/users/webmail?purge=true", nil); err != nil || status != http.StatusConflict || !strings.Contains(answer, "half way into this account") {
-				t.Errorf("the removal: %d %s %v", status, answer, err)
-			}
-			// One that was let through a moment before the move was on record.
-			u := made(t, f, "webmail")
-			if err := f.db.SetUserStatus(f.ctx, u.ID, store.UserDeleting); err != nil {
-				t.Error(err)
-			}
-			del, err := f.s.jobs.Enqueue(f.ctx, "user.delete", userDeletePayload{UserID: u.ID, Login: u.Login, Purge: true}, jobs.WithLockKey("user:webmail"))
-			if err != nil {
-				t.Error(err)
+		var asked sync.Once
+		f.agent.SetBefore(func(p string, body []byte) {
+			if p != "/v1/tool" || !strings.Contains(string(body), "RENAME TABLE") {
 				return
 			}
-			if job := f.waitJob(del.ID); job.Status != store.JobFailed || !strings.Contains(job.Error, "half way into this account") {
-				t.Errorf("the removal's job: %s %s", job.Status, job.Error)
-			}
+			asked.Do(func() {
+				if status, answer, err := f.send(http.MethodDelete, "/users/webmail?purge=true", nil); err != nil || status != http.StatusConflict || !strings.Contains(answer, "half way into this account") {
+					t.Errorf("the removal: %d %s %v", status, answer, err)
+				}
+				// One that was let through a moment before the move was on record.
+				u := made(t, f, "webmail")
+				if err := f.db.SetUserStatus(f.ctx, u.ID, store.UserDeleting); err != nil {
+					t.Error(err)
+				}
+				del, err := f.s.jobs.Enqueue(f.ctx, "user.delete", userDeletePayload{UserID: u.ID, Login: u.Login, Purge: true}, jobs.WithLockKey("user:webmail"))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if job := f.waitJob(del.ID); job.Status != store.JobFailed || !strings.Contains(job.Error, "half way into this account") {
+					t.Errorf("the removal's job: %s %s", job.Status, job.Error)
+				}
+			})
 		})
 		webmailDone(t, f, home, own)
 		movedWebmail(t, f, my, was, old)
@@ -1059,7 +1141,7 @@ func TestWebmailMoveBesideTheRemovalOfAnAccount(t *testing.T) {
 func TestWebmailMoveOfAccountsThatAreGone(t *testing.T) {
 	f, my, home := newWebmailAccounts(t)
 	movable(t, f, my, home)
-	my.refuse("DELETE FROM", "ERROR 2002 (HY000): Can't connect to local MySQL server")
+	my.refuse("TRUNCATE TABLE", "ERROR 2002 (HY000): Can't connect to local MySQL server")
 	webmailRan(t, f, home, map[string]any{"domain": "webmail.example.com", "own_account": true})
 	var rec webmailMoveRecord
 	if ok, err := f.s.webmailRecord(f.ctx, settingWebmailMove, &rec); err != nil || !ok {
@@ -1095,9 +1177,16 @@ func TestWebmailMoveLeavesWhatIsNotRoundcubes(t *testing.T) {
 	f, my, home := newWebmailAccounts(t)
 	was := movable(t, f, my, home)
 	my.with(func(m *accountsMySQL) { m.views["alex_roundcube"] = []string{"report"} })
+	// Nor do files that do not go to alex hold it up.
+	f.agent.SetFail("/v1/chown", "a file system that takes no owner")
 	_, job := webmailDone(t, f, home, map[string]any{"domain": "webmail.example.com", "own_account": true})
-	if !strings.Contains(job.Log, "the database alex_roundcube, which the webmail does not use any more, stays: it holds report; mp db rm alex_roundcube removes it") {
-		t.Errorf("the log:\n%s", job.Log)
+	for _, want := range []string{
+		"the database alex_roundcube, which the webmail does not use any more, stays: it holds report; mp db rm alex_roundcube removes it",
+		"warning: some of the old files in /var/www/alex/data/www/webmail.example.com stay root's, and alex cannot remove those: ",
+	} {
+		if !strings.Contains(job.Log, want) {
+			t.Errorf("the log does not say %q:\n%s", want, job.Log)
+		}
 	}
 	if my.tables("alex_roundcube") == nil {
 		t.Error("the database with the view is gone")

@@ -15,6 +15,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"monopanel/internal/agent"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/jobs"
 	"monopanel/internal/store"
@@ -610,9 +611,7 @@ func (s *Server) moveWebmail(ctx context.Context, jc *jobs.Context, plan *webmai
 	if err := s.webmailUsersFollow(ctx, jc.Logf, tables.name, was, host); err != nil {
 		return again(err)
 	}
-	// Encrypted with the key the other account could read, and of no use
-	// without it: everybody signs in once more.
-	if _, err := s.mysqlExec(ctx, fmt.Sprintf("DELETE FROM `%s`.`session`;\n", tables.name)); err != nil {
+	if err := s.cleanWebmailData(ctx, jc.Logf, tables.name); err != nil {
 		return again(err)
 	}
 	if site.Mode == store.ModeApache {
@@ -699,8 +698,15 @@ func (s *Server) webmailLeft(ctx context.Context, jc *jobs.Context, site *store.
 	if site.PHPVersion != "" {
 		s.syncCLIPHP(ctx, jc.Logf, from)
 	}
-	if root := s.layoutFor(site, from).siteRoot; !s.pathGone(ctx, root) {
-		jc.Logf("the old files stay in %s, and nothing serves them any more: as root, rm -rf %s removes them; the logs so far are in %s (%s.*.log)", root, root, s.siteLogDir(from.Login), site.Domain)
+	if l := s.layoutFor(site, from); !s.pathGone(ctx, l.siteRoot) {
+		// Root unpacked them. They go to the account, whose own rights are
+		// enough to remove them then: the way there leads through directories
+		// of the account's, which it can have lead elsewhere, so that root
+		// had better remove nothing by that path.
+		if _, err := s.agent.Chown(ctx, &agent.ChownRequest{Path: l.siteRoot, Owner: from.Login, Group: from.Login, Recursive: true}); err != nil {
+			jc.Logf("warning: some of the old files in %s stay root's, and %s cannot remove those: %v", l.siteRoot, from.Login, err)
+		}
+		jc.Logf("the old files stay in %s, and nothing serves them any more: mp files rm --user %s %s removes them; the logs so far are in %s (%s.*.log)", l.siteRoot, from.Login, strings.TrimPrefix(l.siteRoot, l.home+"/"), s.siteLogDir(from.Login), site.Domain)
 	}
 	if err := s.db.DeleteSetting(context.WithoutCancel(ctx), settingWebmailMove); err != nil {
 		jc.Logf("warning: %v", err)
