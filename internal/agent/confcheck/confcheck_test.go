@@ -199,6 +199,12 @@ func TestCheckOwnership(t *testing.T) {
 		{"/etc/nginx/monopanel/sites/example.com.conf", "", "", 0o666},
 		{"/etc/nginx/monopanel/sites/example.com.conf", "", "", 0o664},
 		{"/usr/local/bin/composer", "", "", 0o4755},
+		// Only composer's wrapper and the archives beside it are run.
+		{"/etc/fail2ban/filter.d/monopanel.conf", "", "", 0o755},
+		{"/etc/fail2ban/jail.d/monopanel.local", "", "", 0o700},
+		{"/etc/nginx/monopanel/sites/example.com.conf", "", "", 0o744},
+		{"/etc/monopanel/templates/x.tmpl", "", "", 0o645},
+		{"/usr/local/bin/composer2", "", "", 0o755},
 		{"/etc/opendkim/KeyTable", "opendkim", "", 0o644},
 		// The tables that name every account's domains and addresses are
 		// their daemon's to read: never everybody's, nor another group's.
@@ -234,7 +240,7 @@ func TestGidZeroUnderAnotherName(t *testing.T) {
 // Control characters other than tabs and line feeds are refused in every
 // text family, and the refusal names the line.
 func TestOddControlsAreRefused(t *testing.T) {
-	for _, p := range []string{"/etc/postfix/main.cf", "/etc/dovecot/dovecot.conf", "/etc/logrotate.d/x", "/etc/ssh/sshd_config.d/x.conf", "/etc/mysql/conf.d/x.cnf", "/etc/opendkim.conf", "/etc/php/8.4/cli/conf.d/x.ini"} {
+	for _, p := range []string{"/etc/postfix/main.cf", "/etc/dovecot/dovecot.conf", "/etc/logrotate.d/monopanel-x", "/etc/ssh/sshd_config.d/monopanel.conf", "/etc/mysql/conf.d/x.cnf", "/etc/opendkim.conf", "/etc/php/8.4/cli/conf.d/x.ini"} {
 		refuse(t, p, "# x\n\x1b[31m\n", "control character", "line 2")
 	}
 }

@@ -2,6 +2,7 @@ package confcheck
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"strings"
 	"unicode"
@@ -13,8 +14,8 @@ import (
 // command lines. A jail file can override any part of an action
 // (action = name[actionban=...]), pick another one, or set ignorecommand;
 // bantime.formula is Python fail2ban evaluates. The panel writes one jail
-// file and one filter: jails with a fixed set of keys and plain values, a
-// filter with regular expressions.
+// file and its filters: jails with a fixed set of keys and plain values,
+// filters with regular expressions.
 
 const fail2banDir = "/etc/fail2ban"
 
@@ -22,12 +23,21 @@ func isFail2ban(p string) bool { return under(p, fail2banDir) }
 
 func checkFail2ban(c *checker, p string, content []byte) error {
 	switch {
-	case under(p, fail2banDir+"/jail.d") || p == fail2banDir+"/jail.local":
+	case p == fail2banDir+"/jail.local" || fail2banFile(p, "jail.d"):
 		return c.checkJails(content)
-	case under(p, fail2banDir+"/filter.d"):
+	case fail2banFile(p, "filter.d"):
 		return checkFilter(content)
 	}
-	return notAllowed("writing "+p, "the panel writes jails in jail.d and filters in filter.d; actions and fail2ban.conf run as root")
+	return notAllowed("writing "+p, "the panel writes jails and filters, *.conf or *.local right in jail.d and filter.d; actions and fail2ban.conf run as root, and so do the programs fail2ban ships below filter.d")
+}
+
+// fail2banFile reports whether p is a file fail2ban reads as one of the
+// configurations of dir: *.conf or *.local right in it. Anything else there
+// is no configuration, and reading it as one would say nothing about it: the
+// package keeps programs below filter.d (ignorecommands) that its own jails
+// run as root.
+func fail2banFile(p, dir string) bool {
+	return directChild(p, fail2banDir+"/"+dir) && (strings.HasSuffix(p, ".conf") || strings.HasSuffix(p, ".local"))
 }
 
 type cpEntry struct {
@@ -161,15 +171,24 @@ var jailKeys = map[string]func(v string) bool{
 	},
 }
 
-// logpathAllowed allows logs in /var/log and the site log tree: fail2ban
-// reads them as root, and a filter of the API's could pick any file apart.
+// logpathAllowed allows logs in /var/log and the site logs: fail2ban reads
+// them as root, and a filter of the API's could pick any file apart. The
+// panel's own log directory is not among them, but for the site logs that
+// lie where root alone makes entries (siteLog): the API makes entries there
+// too, and one may be a link to any file. For the same reason a wildcard
+// stays in the file name: in a directory's place it would match that
+// directory as well.
 func (c *checker) logpathAllowed(v string) bool {
 	for _, l := range strings.Split(v, "\n") {
 		f := strings.Fields(l)
 		if len(f) == 0 || len(f) > 2 || !f2bLogpathRe.MatchString(f[0]) || hasDotDot(f[0]) || (len(f) == 2 && f[1] != "head" && f[1] != "tail") {
 			return false
 		}
-		if !underAny(f[0], "/var/log", c.l.siteLogRoot()) {
+		p := path.Clean(f[0])
+		if strings.ContainsAny(path.Dir(p), "*?[") {
+			return false
+		}
+		if !c.l.siteLog(p) && (!under(p, "/var/log") || p == c.l.LogDir || under(p, c.l.LogDir)) {
 			return false
 		}
 	}
@@ -191,7 +210,7 @@ func (c *checker) checkJails(content []byte) error {
 			err = notAllowed(fmt.Sprintf("%s = %s", what, e.value), "interpolation and tags put other values into the actions root runs through the shell")
 		case e.key == "logpath":
 			if !c.logpathAllowed(e.value) {
-				err = notAllowed(fmt.Sprintf("%s = %s", what, e.value), "fail2ban reads the logs as root; they are in /var/log and %s", c.l.siteLogRoot())
+				err = notAllowed(fmt.Sprintf("%s = %s", what, e.value), "fail2ban reads the logs as root; they are in /var/log, outside %s but for the sites' logs right in %s/<login>, and only the file name has a wildcard", c.l.LogDir, c.l.siteLogRoot())
 			}
 		case jailKeys[e.key] == nil:
 			err = notAllowed(what, "it is not one of the jail settings the panel writes: action, action* overrides, ignorecommand and bantime.formula run commands or code as root")

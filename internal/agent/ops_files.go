@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/osprofile"
 )
 
@@ -768,6 +769,13 @@ func (s *Server) removePaths(ctx context.Context, req *RemovePathsRequest) (*Rem
 	}
 	if err := s.vetRootDaemonTrees(ctx, req.Reload, req.Validate); err != nil {
 		return nil, err
+	}
+	// So are the files the panel never wrote: the distribution's and the
+	// administrator's beside its own.
+	for _, p := range req.Paths {
+		if err := confcheck.CheckRemoval(p); err != nil {
+			return nil, &Error{Status: http.StatusForbidden, Message: err.Error()}
+		}
 	}
 	resp := &RemovePathsResponse{Removed: []string{}}
 	root := filepath.Clean(s.cfg.WWWRoot)
