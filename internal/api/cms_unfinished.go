@@ -321,7 +321,7 @@ func (s *Server) cmsCheck(ctx context.Context) *apitypes.Check {
 		}
 		seen[p.SiteID] = true // the newest install of the site is the one that counts
 		site, def := byID[p.SiteID], cmsByID(p.CMS)
-		if site == nil || def == nil || site.Domain != p.Domain || site.CMSInstall.Closed() || !servesFiles(site) || !cmsLeft(job, site) {
+		if p.Noted || site == nil || def == nil || site.Domain != p.Domain || site.CMSInstall.Closed() || !servesFiles(site) || !cmsLeft(job, site) {
 			continue
 		}
 		owner, err := s.db.GetUserByID(ctx, site.UserID)

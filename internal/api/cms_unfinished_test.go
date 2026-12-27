@@ -734,6 +734,25 @@ func TestCMSInstallOfBeforeInTheDoctor(t *testing.T) {
 	}
 }
 
+// An install of this version that failed took its files back: a CMS that
+// somebody puts there by hand afterwards has its installer too, and the
+// doctor says nothing of it.
+func TestCMSSetUpByHandAfterAFailedInstall(t *testing.T) {
+	f := cmsFixture(t, cmsSources(t))
+	f.createSite(map[string]any{"domain": "x.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	d := newFakeDocroot(t, f.agent, "data/www/x.example.com")
+	d.installer = refused
+	if _, job := f.installCMS(t, "x.example.com", map[string]any{"cms": "wordpress"}); job.Status != store.JobFailed || job.Progress < cmsDownloads {
+		t.Fatalf("install: %s at %d", job.Status, job.Progress)
+	}
+	f.settle()
+	byHand := newFakeDocroot(t, f.agent, "data/www/x.example.com/wp-admin")
+	byHand.files["install.php"] = "<?php"
+	if c := f.checks("cms installs"); len(c) != 0 {
+		t.Errorf("a CMS set up by hand after an install that left nothing: %+v", c)
+	}
+}
+
 // A site that comes with an unfinished install is closed here as well; what
 // the source says of the job, the docroot and the database is its own.
 func TestMigratedSiteWithAnUnfinishedInstall(t *testing.T) {

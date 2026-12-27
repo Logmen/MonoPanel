@@ -93,6 +93,10 @@ type cmsPayload struct {
 	// PresetWas is the site's preset before the install gave it the CMS's
 	// (ApplyPreset): a refused install puts it back.
 	PresetWas string `json:"preset_was,omitempty"`
+	// Noted: the install is noted on the site while it is unfinished, and
+	// takes back what it made when it fails (cms_unfinished.go). Those asked
+	// for before 0.9.18 did neither: the doctor looks for what they left.
+	Noted bool `json:"noted,omitempty"`
 }
 
 // Test hooks: the downloads and the release lookup.
@@ -245,7 +249,7 @@ func (s *Server) registerCMS() {
 		if err != nil {
 			return nil, err
 		}
-		payload := cmsPayload{SiteID: site.ID, Domain: site.Domain, CMS: def.ID, Title: title, AdminLogin: login, AdminEmail: email, AdminPasswordEnc: pwEnc, Edition: in.Body.Edition, Solution: in.Body.Solution, Database: dbName, DBPasswordEnc: dbEnc, Force: in.Body.Force, ReuseDatabase: reuse}
+		payload := cmsPayload{SiteID: site.ID, Domain: site.Domain, CMS: def.ID, Title: title, AdminLogin: login, AdminEmail: email, AdminPasswordEnc: pwEnc, Edition: in.Body.Edition, Solution: in.Body.Solution, Database: dbName, DBPasswordEnc: dbEnc, Force: in.Body.Force, ReuseDatabase: reuse, Noted: true}
 		// Without force a docroot with files of the site's own refuses the
 		// install, and nothing changes: not the preset either, whose rules a
 		// live site keeps (the WordPress preset's closed xmlrpc.php and its
