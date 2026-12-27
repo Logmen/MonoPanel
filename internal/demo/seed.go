@@ -47,8 +47,8 @@ func seed(ctx context.Context, cl *client.Client, db *store.DB, o Options, log *
 	s.siteJob(cl.CreateSite(ctx, apitypes.SiteRequest{Domain: "app.example.org", User: "maria", Mode: "proxy", Backend: "http://127.0.0.1:3000", SSL: "none", IP: SiteIP}))
 
 	s.step("valkey")
-	s.must(cl.ValkeyPut(ctx, "alex", "cache", 128))
-	s.must(cl.ValkeyPut(ctx, "alex", "sessions", 64))
+	s.must(cl.ValkeyPut(ctx, "alex", "cache", 128, false))
+	s.must(cl.ValkeyPut(ctx, "alex", "sessions", 64, false))
 	s.siteJob(cl.UpdateSite(ctx, "example.com", apitypes.SiteUpdateRequest{SessionStore: "valkey"}))
 
 	s.step("databases")

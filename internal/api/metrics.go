@@ -768,6 +768,9 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	for _, c := range s.localGuardChecks(actx) {
 		add(c)
 	}
+	if c := s.valkeyMemoryCheck(actx); c != nil {
+		add(*c)
+	}
 	if c := s.apiSocketCheck(actx); c != nil {
 		add(*c)
 	}

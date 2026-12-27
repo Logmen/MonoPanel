@@ -236,7 +236,7 @@ The `sphinx` extension installs the search server that Bitrix expects in "Settin
 
 ## 9. Valkey per account
 
-`mp stack install valkey` installs the server, `mp valkey add cache|sessions --user <login>` creates an account's instance. What the testbed showed (Debian 13 — Valkey 8.1, Ubuntu 22.04 — Redis 6.0, AlmaLinux 10 and Rocky 9 — Valkey 8.0, SELinux enforcing):
+`mp stack install valkey` installs the server, `mp valkey add cache|sessions --user <login>` creates an account's instance. An account gives an instance at most an eighth of the server's memory (no less than 128 MB, no more than 8 GB); an administrator gives more with `--force` (0.9.18). More that was set before stays, and `mp doctor` names such instances in its `valkey memory` line; an instance that moves in from another server gets at most that share. What the testbed showed (Debian 13 — Valkey 8.1, Ubuntu 22.04 — Redis 6.0, AlmaLinux 10 and Rocky 9 — Valkey 8.0, SELinux enforcing):
 
 - **The package's shared instance** listens on 127.0.0.1:6379 with no password, for every account on the host: Debian and Ubuntu start it on install, EL does not. The panel stops and disables it (`valkey-server`, `valkey`, `redis-server`).
 - **The configuration is in the arguments** of `ExecStart`: the process runs as the account, and `/etc/monopanel` is not readable to it (0750 root:monopanel). `--port 0`, `--unixsocket … --unixsocketperm 600`, the socket directory is `RuntimeDirectory=` with mode 0700, snapshots go to `StateDirectory=`. Redis 6.0, Valkey 7.2, 8.0 and 8.1 all understand the same arguments.

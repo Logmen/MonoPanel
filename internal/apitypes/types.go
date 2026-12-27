@@ -937,7 +937,8 @@ type AppStatus struct {
 // ValkeyRequest creates the cache or sessions instance of an account, or
 // changes its memory.
 type ValkeyRequest struct {
-	MemoryMB int `json:"memory_mb,omitempty" minimum:"16" maximum:"8192" doc:"Memory limit in MB; 128 for the cache and 64 for sessions when omitted on create"`
+	MemoryMB int  `json:"memory_mb,omitempty" minimum:"16" maximum:"8192" doc:"Memory limit in MB; 128 for the cache and 64 for sessions when omitted on create"`
+	Force    bool `json:"force,omitempty" doc:"An administrator's word for more than an account gives an instance on this server (max_memory_mb of the list); an account is refused with it too"`
 }
 
 // ValkeyStatus is an instance with its live state and the socket to connect to.
@@ -951,6 +952,8 @@ type ValkeyStatus struct {
 type ValkeyList struct {
 	Engine    string          `json:"engine,omitempty" doc:"valkey, or redis where the repositories have no Valkey; empty until mp stack install valkey"`
 	Instances []*ValkeyStatus `json:"instances"`
+	// MaxMemoryMB bounds what an account sets, not what an instance has.
+	MaxMemoryMB int `json:"max_memory_mb,omitempty" doc:"The most memory an account gives one of its instances on this server: an eighth of the server's, at least 128 MB; an administrator gives more with force"`
 }
 
 // ImportCertificateRequest installs an existing certificate. Let's Encrypt

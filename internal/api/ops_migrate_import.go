@@ -691,6 +691,13 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 					continue
 				}
 				inst := &store.ValkeyInstance{UserID: u.ID, Login: u.Login, Purpose: src.Purpose, MemoryMB: src.MemoryMB}
+				// Sized on another server: here it takes what an account may.
+				if _, most, err := s.valkeyBounds(ctx); err != nil {
+					inst.MemoryMB = min(inst.MemoryMB, valkeyDefaultMemory[src.Purpose])
+				} else if inst.MemoryMB > most {
+					jc.Logf("valkey %s: %d MB on the source, %d MB here, the most an account takes of this server; mp valkey add %s --user %s --memory %d --force gives it all", src.Purpose, inst.MemoryMB, most, src.Purpose, u.Login, inst.MemoryMB)
+					inst.MemoryMB = most
+				}
 				if err := s.db.CreateValkey(ctx, inst); err != nil {
 					jc.Logf("valkey %s: %v", src.Purpose, err)
 					failed++

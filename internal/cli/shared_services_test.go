@@ -62,3 +62,33 @@ func TestSharedServiceCommands(t *testing.T) {
 	out, err = mp(t, "", "stack", "memcached")
 	has("an older panel", out, err, "128 MB")
 }
+
+func TestValkeyForceAndDirectSMTP(t *testing.T) {
+	inst := map[string]any{"instance": map[string]any{"login": "bob", "purpose": "cache", "memory_mb": 2048}, "socket": "/run/x.sock"}
+	status := map[string]any{"installed": true, "hostname": "mail.example.com", "listen": "public", "block_direct_smtp": true}
+	routes := map[string]fakeResp{
+		"PUT /users/bob/valkey/cache": {body: inst},
+		"GET /users/bob/valkey":       {body: map[string]any{"engine": "valkey", "instances": []any{inst}, "max_memory_mb": 330}},
+		"GET /mail":                   {body: status},
+		"PUT /mail/settings":          {body: status},
+	}
+	f := newFakeAPI(t, routes)
+	if _, err := mp(t, "", "valkey", "add", "cache", "--user", "bob", "--memory", "2048", "--force"); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.call(t, http.MethodPut, "/users/bob/valkey/cache"), map[string]any{"memory_mb": float64(2048), "force": true})
+	if out, err := mp(t, "", "valkey", "list", "--user", "bob"); err != nil || !strings.Contains(out, "at most 330 MB") {
+		t.Errorf("mp valkey list: %v\n%s", err, out)
+	}
+	if out, err := mp(t, "", "mail", "settings"); err != nil || !strings.Contains(out, "--block-direct-smtp  true") {
+		t.Errorf("mp mail settings: %v\n%s", err, out)
+	}
+	f = newFakeAPI(t, routes)
+	if _, err := mp(t, "", "mail", "settings", "--block-direct-smtp", "false"); err != nil {
+		t.Fatal(err)
+	}
+	wantBody(t, f.call(t, http.MethodPut, "/mail/settings"), map[string]any{"block_direct_smtp": false})
+	if _, err := mp(t, "", "mail", "settings", "--block-direct-smtp", "maybe"); exitCode(err) != 2 {
+		t.Errorf("a value that is no answer: %v", err)
+	}
+}

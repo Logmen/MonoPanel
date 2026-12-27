@@ -583,7 +583,8 @@ shows as not mounted, with why: once that is fixed, "Fix files" on the site
 The valkey button opens the account's two Valkey instances — one for the cache and one for
 PHP sessions. Each runs as the account with a memory limit and listens only on its own
 unix socket: the path and a hint on how to connect phpredis or WordPress are shown right
-there. A site moves its sessions to Valkey in its own settings — the "PHP sessions" field.
+there. An account gives an instance at most an eighth of the server's memory, an
+administrator gives more after a confirmation (0.9.18). A site moves its sessions to Valkey in its own settings — the "PHP sessions" field.
 
 ## Account
 

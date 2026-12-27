@@ -148,7 +148,7 @@ mp                              # TUI-меню: разделы как в Web UI,
 `mp stack install valkey`, `mp valkey add|restart|rm cache|sessions [--user <login>] [--memory МБ]`, `mp valkey list`, `mp site set <домен> --sessions valkey|files`
 
 - У аккаунта два отдельных экземпляра: кеш (allkeys-lru, без записи на диск) и PHP-сессии (volatile-lru, снимок раз в минуту — сессии переживают перезапуск).
-- Каждый — systemd-юнит `monopanel-valkey-<login>-<cache|sessions>` от имени пользователя с лимитом памяти. Слушает только unix-сокет `/run/monopanel-valkey/<login>-<cache|sessions>/valkey.sock` с правами 600: ни другие аккаунты, ни веб-сервер к нему не подключатся, TCP-порта нет вовсе. На EL экземпляры работают в домене SELinux `redis_t`.
+- Каждый — systemd-юнит `monopanel-valkey-<login>-<cache|sessions>` от имени пользователя с лимитом памяти: аккаунт задаёт не больше восьмой части памяти сервера, администратор — больше, с `--force` (0.9.18). Слушает только unix-сокет `/run/monopanel-valkey/<login>-<cache|sessions>/valkey.sock` с правами 600: ни другие аккаунты, ни веб-сервер к нему не подключатся, TCP-порта нет вовсе. На EL экземпляры работают в домене SELinux `redis_t`.
 - Valkey берётся из дистрибутива (где его нет — Ubuntu 22.04, Debian 12 без backports — Redis с тем же протоколом); общий экземпляр из пакета выключается.
 - Сессии сайта переводятся в Valkey одной настройкой (нужно расширение redis у ветки PHP сайта); пока сайт держит там сессии, ни экземпляр, ни расширение не удалить. Сессии блокируются phpredis (`redis.session.locking_enabled`, как у файлов), ключи `redis.session.*` настраиваются в PHP-параметрах.
 - В Web UI — кнопка valkey на странице «Пользователи» и поле «PHP-сессии» в настройках сайта.

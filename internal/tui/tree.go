@@ -103,6 +103,9 @@ func adminFlag(path, flag string) bool {
 		// A certificate given by hand, the site for clients without SNI: the
 		// API takes them from administrators.
 		return flag == "cert" || flag == "default-tls"
+	case "valkey add":
+		// More memory than an account may give an instance.
+		return flag == "force"
 	case "user set":
 		return flag == "shell" || flag == "sftp-only" || flag == "status"
 	case "audit":

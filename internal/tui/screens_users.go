@@ -319,6 +319,9 @@ func valkeyScreen(m *model, login string) screen {
 			out.info = []string{styleWarn.Render(T("Valkey не установлен: Расширения → valkey (mp stack install valkey)", "Valkey is not installed: Extensions → valkey (mp stack install valkey)"))}
 		} else {
 			out.info = []string{fmt.Sprintf(T("Сервер: %s · кеш — для приложений, sessions — для PHP-сессий сайтов (mp site set --sessions valkey)", "Server: %s · cache is for applications, sessions for the sites' PHP sessions (mp site set --sessions valkey)"), res.Engine)}
+			if res.MaxMemoryMB > 0 {
+				out.info = append(out.info, styleMuted.Render(fmt.Sprintf(T("Аккаунт задаёт экземпляру не больше %d МБ, администратор — больше с «force»", "An account gives an instance at most %d MB, an administrator more with \"force\""), res.MaxMemoryMB)))
+			}
 		}
 		for _, v := range res.Instances {
 			state := v.Instance.Status

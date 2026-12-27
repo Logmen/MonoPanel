@@ -1047,10 +1047,11 @@ func (c *Client) Valkey(ctx context.Context, login string) (*apitypes.ValkeyList
 	return &out, c.do(ctx, http.MethodGet, "/users/"+login+"/valkey", nil, &out)
 }
 
-// ValkeyPut creates the cache or sessions instance of a user, or changes its memory.
-func (c *Client) ValkeyPut(ctx context.Context, login, purpose string, memoryMB int) (*apitypes.ValkeyStatus, error) {
+// ValkeyPut creates the cache or sessions instance of a user, or changes its
+// memory; force is an administrator's word for more than an account may set.
+func (c *Client) ValkeyPut(ctx context.Context, login, purpose string, memoryMB int, force bool) (*apitypes.ValkeyStatus, error) {
 	var out apitypes.ValkeyStatus
-	return &out, c.do(ctx, http.MethodPut, "/users/"+login+"/valkey/"+purpose, apitypes.ValkeyRequest{MemoryMB: memoryMB}, &out)
+	return &out, c.do(ctx, http.MethodPut, "/users/"+login+"/valkey/"+purpose, apitypes.ValkeyRequest{MemoryMB: memoryMB, Force: force}, &out)
 }
 
 // ValkeyRestart restarts an instance.

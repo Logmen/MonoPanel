@@ -238,7 +238,7 @@ HTTP/3 (0.9.16): QUIC идёт по udp/443, а в политике EL9 этот
 
 ## 9. Valkey на аккаунт
 
-`mp stack install valkey` ставит сервер, `mp valkey add cache|sessions --user <login>` — экземпляр аккаунта. Что выяснилось на площадке (Debian 13 — Valkey 8.1, Ubuntu 22.04 — Redis 6.0, AlmaLinux 10 и Rocky 9 — Valkey 8.0, SELinux enforcing):
+`mp stack install valkey` ставит сервер, `mp valkey add cache|sessions --user <login>` — экземпляр аккаунта. Аккаунт задаёт экземпляру не больше восьмой части памяти сервера (не меньше 128 МБ, не больше 8 ГБ); администратор — больше, с `--force` (0.9.18). Больше, заданное раньше, остаётся, а `mp doctor` называет такие экземпляры в строке `valkey memory`; при переносе с другого сервера экземпляр получает не больше этой доли. Что выяснилось на площадке (Debian 13 — Valkey 8.1, Ubuntu 22.04 — Redis 6.0, AlmaLinux 10 и Rocky 9 — Valkey 8.0, SELinux enforcing):
 
 - **Общий экземпляр пакета** слушает 127.0.0.1:6379 без пароля для всех аккаунтов хоста: Debian и Ubuntu запускают его при установке, EL — нет. Панель его останавливает и выключает (`valkey-server`, `valkey`, `redis-server`).
 - **Конфигурация — в аргументах** `ExecStart`: процесс работает от имени аккаунта, а `/etc/monopanel` ему не читается (0750 root:monopanel). `--port 0`, `--unixsocket … --unixsocketperm 600`, каталог сокета — `RuntimeDirectory=` с правами 0700, снимки — `StateDirectory=`. Одни и те же аргументы понимают Redis 6.0, Valkey 7.2, 8.0 и 8.1.

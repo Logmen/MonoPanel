@@ -73,10 +73,14 @@ func valkeyCmd() *cobra.Command {
 			rows = append(rows, []string{v.Instance.Login, v.Instance.Purpose, fmt.Sprintf(T("%d МБ", "%d MB"), v.Instance.MemoryMB), state, v.Socket})
 		}
 		table([]string{"LOGIN", "PURPOSE", "MEMORY", "STATE", "SOCKET"}, rows)
+		if res.MaxMemoryMB > 0 {
+			fmt.Printf(T("аккаунт задаёт экземпляру не больше %d МБ, администратор — больше с --force\n", "an account gives an instance at most %d MB, an administrator more with --force\n"), res.MaxMemoryMB)
+		}
 		return nil
 	}}
 
 	var memory int
+	var forceMemory bool
 	add := &cobra.Command{Use: "add <cache|sessions>", Short: T("создать экземпляр или изменить его память и перезапустить", "create an instance, or change its memory and restart it"), Args: cobra.ExactArgs(1), ValidArgs: valkeyPurposes, RunE: func(cmd *cobra.Command, args []string) error {
 		purpose, err := valkeyPurpose(args[0])
 		if err != nil {
@@ -90,7 +94,7 @@ func valkeyCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		st, err := cl.ValkeyPut(cmd.Context(), owner, purpose, memory)
+		st, err := cl.ValkeyPut(cmd.Context(), owner, purpose, memory, forceMemory)
 		if err != nil {
 			return err
 		}
@@ -105,6 +109,7 @@ func valkeyCmd() *cobra.Command {
 		return nil
 	}}
 	add.Flags().IntVar(&memory, "memory", 0, T("память в МБ (при создании по умолчанию 128 для кеша, 64 для сессий)", "memory in MB (on creation, 128 for the cache and 64 for sessions by default)"))
+	add.Flags().BoolVar(&forceMemory, "force", false, T("администратор: дать экземпляру больше, чем может взять аккаунт (восьмую часть памяти сервера)", "an administrator: give the instance more than an account may take (an eighth of the server's memory)"))
 
 	restart := &cobra.Command{Use: "restart <cache|sessions>", Short: T("перезапустить экземпляр (кеш после этого пуст)", "restart an instance (the cache is empty afterwards)"), Args: cobra.ExactArgs(1), ValidArgs: valkeyPurposes, RunE: func(cmd *cobra.Command, args []string) error {
 		purpose, err := valkeyPurpose(args[0])
