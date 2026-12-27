@@ -495,6 +495,10 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 		validators = append(validators, validator{"config nft", nftCheckArgv})
 		add(s.firewallRulesCheck(actx))
 	}
+	add(s.firewallTableCheck(actx))
+	if c := s.sshPortsCheck(actx); c != nil {
+		add(*c)
+	}
 	units = append(units, mailUnits(s.loadMailConfig(actx))...)
 	// What the panel installed beside the stack and sites depend on —
 	// memcached, Sphinx, the accounts' Valkey instances — goes through the

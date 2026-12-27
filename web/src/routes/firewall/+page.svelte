@@ -59,7 +59,26 @@
   const exceptedIn = (st: any) => new Map<number, string>((st?.excepted ?? []).map((e: any) => [e.id, e.allows.map((id: number) => '#' + id).join(', ')]));
   const excepted = $derived(exceptedIn(fw));
   const firewalldWhat = $derived(fw?.firewalld ? t('firewall.firewalldWhat', { zone: fw.firewalld.zone || '?', services: fw.firewalld.services.join(' ') || '—', ports: fw.firewalld.ports.join(' ') || '—' }) : '');
-  async function act(a: string) { error = ''; try { fw = await api(`/firewall/${a}`, { method: 'POST' }); notify(`Firewall: ${done(a)}`); } catch (e) { fail(e); } }
+  async function act(a: string) {
+    error = '';
+    try {
+      fw = await api(`/firewall/${a}`, { method: 'POST' });
+      notify(`Firewall: ${done(a)}`);
+      // Выключение, после которого firewalld не принял сервер обратно: API
+      // говорит об этом в ответе, и это остаётся на странице.
+      if (fw?.warning) { error = fw.warning; notify(fw.warning, 'err'); }
+    } catch (e) { fail(e); }
+  }
+  // Таблица, с которой что-то не так: нет, изменена вручную, с прежними
+  // правилами. API до этой версии говорит только, загружена ли она.
+  const tableState = $derived(!fw?.enabled ? 'off' : (fw.table ?? (fw.active ? 'loaded' : 'missing')));
+  const tableTag: Record<string, MsgKey> = { missing: 'firewall.notLoaded', changed: 'firewall.tableChanged', outdated: 'firewall.tableOutdated', unknown: 'firewall.tableUnknown' };
+  const tableHint: Record<string, MsgKey> = { missing: 'firewall.notLoadedHint', changed: 'firewall.tableChangedHint', outdated: 'firewall.tableOutdatedHint', unknown: 'firewall.tableUnknownHint' };
+  function restrictedText(r: any): string {
+    const v = { port: r.port, sources: r.sources.join(', '), family: r.family === 'ipv6' ? 'IPv6' : 'IPv4' };
+    if (r.family) return t(r.sources.length ? 'firewall.restrictedFamily' : 'firewall.restrictedFamilyNone', v);
+    return t(r.sources.length ? 'firewall.restricted' : 'firewall.restrictedNone', v);
+  }
   async function addRule(e: Event) {
     e.preventDefault(); error = '';
     try {
@@ -124,14 +143,16 @@
 <PageHead title="Firewall" sub={fw ? (fw.enabled ? t('firewall.sub', { ssh: fw.ssh_ports.join(','), panel: fw.panel_port }) + (alsoOpen ? ' · ' + t('firewall.alsoOpen', { list: alsoOpen }) : '') : t('firewall.subOff')) : ''}>
   {#if fw}
     <span class="tag {fw.enabled ? 'tag-ok' : 'tag-warn'}"><span class="dot"></span>{fw.enabled ? t('firewall.enabled') : t('firewall.disabled')}</span>
-    {#if fw.enabled && !fw.active}<span class="tag tag-err"><Icon name="alert" size={11} /> {t('firewall.notLoaded')}</span>{/if}
-    {#each fw.restricted ?? [] as r}<span class="tag tag-warn font-mono" title={t('firewall.orderHint')}>{r.sources.length ? t('firewall.restricted', { port: r.port, sources: r.sources.join(', ') }) : t('firewall.restrictedNone', { port: r.port })}</span>{/each}
+    {#if tableTag[tableState]}<span class="tag {tableState === 'missing' ? 'tag-err' : 'tag-warn'}"><Icon name="alert" size={11} /> {t(tableTag[tableState])}</span>{/if}
+    {#each fw.restricted ?? [] as r}<span class="tag tag-warn font-mono" title={t('firewall.orderHint')}>{restrictedText(r)}</span>{/each}
     {#if fw.enabled}<button class="btn" onclick={() => act('apply')}><Icon name="refresh" size={14} /> {t('firewall.applyBtn')}</button><button class="btn btn-danger" onclick={() => (ask = askDisable())}>{t('firewall.disableBtn')}</button>{:else}<button class="btn btn-primary" onclick={() => act('enable')}>{t('firewall.enableBtn')}</button>{/if}
   {/if}
 </PageHead>
 {#if error}<p class="text-danger text-sm mb-3">{error}</p>{/if}
 {#if fw}
-  {#if fw.enabled && !fw.active}<p class="text-sm text-danger mb-3 flex items-start gap-1.5"><Icon name="alert" size={15} class="shrink-0 mt-0.5" /> {t('firewall.notLoadedHint')}</p>{/if}
+  {#if tableHint[tableState]}<p class="text-sm mb-3 flex items-start gap-1.5 {tableState === 'missing' ? 'text-danger' : 'text-muted'}"><Icon name="alert" size={15} class="shrink-0 mt-0.5" /> {t(tableHint[tableState])}</p>{/if}
+  {#if !fw.enabled && !fw.firewalld}<p class="text-sm text-danger mb-3 flex items-start gap-1.5"><Icon name="alert" size={15} class="shrink-0 mt-0.5" /> {t('firewall.nothingFilters')}</p>{/if}
+  {#if fw.ssh_ports_error}<p class="text-sm text-danger mb-3 flex items-start gap-1.5"><Icon name="alert" size={15} class="shrink-0 mt-0.5" /> {t(fw.ssh_ports.length ? 'firewall.sshPortsLast' : 'firewall.sshPortsNone', { error: fw.ssh_ports_error })}</p>{/if}
   {#if fw.firewalld}<p class="text-sm mb-3 flex items-start gap-1.5 {fw.enabled ? 'text-danger' : 'text-muted'}"><Icon name={fw.enabled ? 'alert' : 'shield'} size={15} class="shrink-0 mt-0.5" /> {t(fw.enabled ? 'firewall.firewalldToo' : 'firewall.firewalldOff', { what: firewalldWhat })}</p>{/if}
   {#if skipped.size}<p class="text-sm text-danger mb-3 flex items-start gap-1.5"><Icon name="alert" size={15} class="shrink-0 mt-0.5" /> {t('firewall.skippedHint', { ids: [...skipped.keys()].map((id) => '#' + id).join(', ') })}</p>{/if}
   <form class="card grid md:grid-cols-6 gap-3 items-end mb-4 rise" onsubmit={addRule}>

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"monopanel/internal/mailpolicy"
+	"monopanel/internal/nft"
 	"monopanel/internal/osprofile"
 )
 
@@ -15,7 +16,8 @@ import (
 // socket of Debian and Ubuntu, postfix's own, or the loopback port of EL —
 // once it has made sure that what listens there is the panel's (PID 1's
 // socket on EL, not an account's process that took the port). It also reads
-// main.cf: postfix asks the policy only where main.cf names it first. The
+// main.cf: postfix asks the policy only where main.cf names it first. On EL
+// it looks at the guard's table as well. The
 // doctor's "mail policy" line, and the API's check before main.cf is told
 // to wait for the policy. The address is the OS family's, never the
 // caller's.
@@ -26,6 +28,16 @@ func (s *Server) mailPolicyProbe(ctx context.Context, _ *struct{}) (*MailPolicyP
 		resp.ConfigError = err.Error()
 	} else {
 		resp.Configured, resp.ConfigError = mailpolicy.MainCFAsks(string(b), l)
+	}
+	if l.Network == "tcp" {
+		switch _, ok, err := nft.Table(ctx, mailpolicy.GuardTable); {
+		case err != nil:
+			resp.GuardError = err.Error()
+		case ok:
+			resp.Guard = GuardLoaded
+		default:
+			resp.Guard = GuardMissing
+		}
 	}
 	// A milter that does not answer is the answer, not a failure of the
 	// call: the doctor says why.

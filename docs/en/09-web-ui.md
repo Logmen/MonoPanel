@@ -359,9 +359,11 @@ neither port nor source, an allow from every address, 0.0.0.0/0 or ::/0, with no
 left out of the table: the page and `mp doctor` name them;
 delete them and add what was meant again. The closed ports and whom they are open to are
 shown as tags. The buttons at the top apply the firewall again, enable and disable it, and
-if its nftables table is not loaded, the page warns about it. While it is off, the header
+if its nftables table is gone, had its rules changed by hand or was made with earlier rules
+and ports, the page warns about it, and Apply brings the panel's rules back. While it is off, the header
 says so, and if firewalld filters the server (EL), the page shows its zone, services and
-ports: Enable stops it and replaces it with the panel's table. Below are the fail2ban jails
+ports: Enable stops it and replaces it with the panel's table, and Disable starts it again.
+If nothing filters, the page says that too. Below are the fail2ban jails
 and their bans; an address is unbanned with a click, and an address can also be banned or
 unbanned by hand. A ban is a deny rule of the panel's firewall, so your own address cannot
 be banned, nor loopback (which the chain accepts before any rule), nor an address an allow

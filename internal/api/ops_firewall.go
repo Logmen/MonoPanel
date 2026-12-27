@@ -31,16 +31,23 @@ const (
 
 var portRe = regexp.MustCompile(`^[0-9]{1,5}(-[0-9]{1,5})?$`)
 
+// firewallUnit loads the table at boot. It goes with the distribution's
+// nftables.service, whose stop, restart and reload empty the whole ruleset,
+// this table included: the unit then loads it again, or stops too instead of
+// staying "active" without it.
 const firewallUnit = `[Unit]
 Description=MonoPanel firewall (nftables table inet monopanel)
-After=network-pre.target
+After=network-pre.target nftables.service
 Wants=network-pre.target
 Before=network.target
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/sbin/nft -f /etc/nftables.d/monopanel.nft
+ExecReload=/usr/sbin/nft -f /etc/nftables.d/monopanel.nft
 ExecStop=-/usr/sbin/nft delete table inet monopanel
 
 [Install]
@@ -140,25 +147,6 @@ func ruleLine(r *store.FirewallRule) string {
 	return strings.Join(parts, " ") + " " + verb
 }
 
-// sshPorts asks sshd for its effective listening ports.
-func (s *Server) sshPorts(ctx context.Context) []int {
-	res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "sshd", Args: []string{"-T"}, TimeoutSeconds: 20})
-	ports := []int{}
-	if err == nil && res.ExitCode == 0 {
-		for _, line := range strings.Split(res.Output, "\n") {
-			if f := strings.Fields(line); len(f) == 2 && f[0] == "port" {
-				if n, err := strconv.Atoi(f[1]); err == nil {
-					ports = append(ports, n)
-				}
-			}
-		}
-	}
-	if len(ports) == 0 {
-		ports = []int{22}
-	}
-	return ports
-}
-
 func (s *Server) panelPort() int {
 	_, port, _ := net.SplitHostPort(s.cfg.Web.Listen)
 	n, err := strconv.Atoi(port)
@@ -193,21 +181,28 @@ func (s *Server) panelPorts() []int {
 // monopanel-firewall.service at boot (nft -f of this file) meets it.
 var nftCheckArgv = []string{"/usr/sbin/nft", "-c", "-f", nftRulesPath}
 
-// applyFirewall renders and loads the nftables table of the stored rules.
-// extraPorts are opened along with the always-open ones: the port the panel
-// moves to after a change of web.listen, before config.yaml says so.
-func (s *Server) applyFirewall(ctx context.Context, extraPorts ...int) (*apitypes.FirewallStatus, error) {
-	if err := s.loadStoredFirewall(ctx, extraPorts...); err != nil {
-		return nil, err
+// applyFirewall renders and loads the nftables table of the stored rules
+// after a change of what it opens, while the panel's firewall is on; one that
+// is off — switched off since the caller looked — stays off. extraPorts are
+// opened along with the always-open ones: the port the panel moves to after a
+// change of web.listen, before config.yaml says so.
+func (s *Server) applyFirewall(ctx context.Context, extraPorts ...int) error {
+	if err := s.loadStoredFirewall(ctx, false, extraPorts...); !errors.Is(err, errFirewallOff) {
+		return err
 	}
-	return s.firewallStatus(ctx)
+	return nil
 }
 
 // loadStoredFirewall loads the table of the stored rules under firewallMu: no
-// change of the rules comes between its read of them and their load.
-func (s *Server) loadStoredFirewall(ctx context.Context, extraPorts ...int) error {
+// change of the rules comes between its read of them and their load, and no
+// disable between the look at the setting and the load. enable switches the
+// firewall on; without it the table is loaded for one that is on already.
+func (s *Server) loadStoredFirewall(ctx context.Context, enable bool, extraPorts ...int) error {
 	s.firewallMu.Lock()
 	defer s.firewallMu.Unlock()
+	if v, _ := s.db.GetSetting(ctx, settingFirewall); v != "yes" && !enable {
+		return errFirewallOff
+	}
 	rules, err := s.db.ListFirewallRules(ctx)
 	if err != nil {
 		return err
@@ -244,22 +239,35 @@ func (s *Server) firewallServicePorts(ctx context.Context) []apitypes.ServicePor
 	return out
 }
 
+// renderedTable is the panel's nftables table as text, with what the panel
+// remembers of it: whether it opens udp/443, and the ports of sshd it opens.
+type renderedTable struct {
+	text     string
+	http3    bool
+	sshPorts []int
+}
+
 // firewallTable renders the table of a rule set: the always-open ports, the
-// service ports, then the rules in the order of planFirewall. http3 says
-// whether it opens udp/443.
-func (s *Server) firewallTable(ctx context.Context, rules []*store.FirewallRule, extraPorts ...int) (text string, http3 bool, err error) {
+// service ports, then the rules in the order of planFirewall. Without the
+// ports sshd answers on there is none: loaded, it would shut SSH out.
+func (s *Server) firewallTable(ctx context.Context, rules []*store.FirewallRule, extraPorts ...int) (*renderedTable, error) {
 	base := map[int]bool{80: true, 443: true}
 	for _, p := range append(s.panelPorts(), extraPorts...) {
 		base[p] = true
 	}
-	for _, p := range s.sshPorts(ctx) {
+	sshPorts, err := s.sshPorts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w; a table without it would shut SSH out, so nothing is loaded", err)
+	}
+	for _, p := range sshPorts {
 		base[p] = true
 	}
+	t := &renderedTable{sshPorts: sshPorts}
 	var udp []string
 	for _, sp := range s.firewallServicePorts(ctx) {
 		if sp.Proto == "udp" {
 			udp = append(udp, "udp dport "+strconv.Itoa(sp.Port)+" accept")
-			http3 = http3 || sp.Service == "http3"
+			t.http3 = t.http3 || sp.Service == "http3"
 			continue
 		}
 		base[sp.Port] = true
@@ -279,10 +287,11 @@ func (s *Server) firewallTable(ctx context.Context, rules []*store.FirewallRule,
 	for _, r := range plan.skipped {
 		s.log.Warn("firewall: a stored rule is left out of the table", "rule", r.ID, "kind", r.Kind, "port", r.Port, "source", r.Source, "problem", ruleProblem(r))
 	}
-	fw.Except, fw.Deny = plan.except, plan.deny
+	fw.Except, fw.Deny, fw.Cut = plan.except, plan.deny, plan.cut
+	fw.Denied4, fw.Denied6 = deniedSources(liveRules(rules))
 	fw.Allow = append(fw.Allow, plan.allow...)
-	text, err = s.render.Render("nftables/monopanel.nft.tmpl", fw)
-	return text, http3, err
+	t.text, err = s.render.Render("nftables/monopanel.nft.tmpl", fw)
+	return t, err
 }
 
 // writeFirewall writes the table and has the agent check it with nft -c
@@ -307,9 +316,9 @@ func (s *Server) writeFirewall(ctx context.Context, text string) error {
 func (s *Server) restoreFirewallFile(ctx context.Context) {
 	rules, err := s.db.ListFirewallRules(ctx)
 	if err == nil {
-		var text string
-		if text, _, err = s.firewallTable(ctx, rules); err == nil {
-			err = s.writeFirewall(ctx, text)
+		var t *renderedTable
+		if t, err = s.firewallTable(ctx, rules); err == nil {
+			err = s.writeFirewall(ctx, t.text)
 		}
 	}
 	if err != nil {
@@ -317,27 +326,32 @@ func (s *Server) restoreFirewallFile(ctx context.Context) {
 	}
 }
 
+// firewallLoadLimit bounds a load from the write of the table on, whatever
+// becomes of the request that asked for it (loadFirewall).
+const firewallLoadLimit = 3 * time.Minute
+
 // loadFirewall renders, writes (checked) and loads the table of a rule set;
 // the caller holds firewallMu. loaded says whether nft -f took the table:
 // from then on it is what filters the host, whatever fails after it (the
-// unit's enable, fail2ban's start again) — a change must then be stored, or
-// the database (and the status, and unban) would not know what is loaded.
+// unit's enable, firewalld's stop, fail2ban's start again) — a change must
+// then be stored, or the database (and the status, and unban) would not know
+// what is loaded. The table is in force before firewalld stops, so the host
+// is filtered throughout; and a client that leaves in the middle ends none of
+// it — firewalld stopped, fail2ban with it, and nothing in their place.
 func (s *Server) loadFirewall(ctx context.Context, rules []*store.FirewallRule, extraPorts ...int) (loaded bool, err error) {
 	if err := s.ensurePackages(ctx, nil, "nftables"); err != nil {
 		return false, err
 	}
-	text, http3, err := s.firewallTable(ctx, rules, extraPorts...)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), firewallLoadLimit)
+	defer cancel()
+	table, err := s.firewallTable(ctx, rules, extraPorts...)
 	if err != nil {
 		return false, err
 	}
-	if err := s.writeFirewall(ctx, text); err != nil {
+	if err := s.writeFirewall(ctx, table.text); err != nil {
 		return false, err
 	}
 	if _, err := s.agent.ApplyUnit(ctx, &agent.ApplyUnitRequest{Name: nftUnit, Content: firewallUnit, Origin: "firewall"}); err != nil {
-		return false, err
-	}
-	fail2banStopped, err := s.firewalldRetire(ctx)
-	if err != nil {
 		return false, err
 	}
 	load, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "nft", Args: []string{"-f", nftRulesPath}})
@@ -348,27 +362,33 @@ func (s *Server) loadFirewall(ctx context.Context, rules []*store.FirewallRule, 
 		return false, fmt.Errorf("nft load failed: %s", strings.TrimSpace(load.Output))
 	}
 	// The table is in force: the settings say so before anything else can
-	// fail. What this table opened for HTTP/3 (firewallHTTP3); firewalld is
-	// gone.
+	// fail. What this table opened for HTTP/3 (firewallHTTP3).
 	s.db.SetSetting(ctx, settingFirewall, "yes")
-	if http3 {
+	if table.http3 {
 		s.db.SetSetting(ctx, settingHTTP3Port, "nft") //nolint:errcheck // a port left open is harmless
 	} else {
 		s.db.SetSetting(ctx, settingHTTP3Port, "") //nolint:errcheck // a port left open is harmless
 	}
+	s.recordFirewall(ctx, table)
+	fail2banStopped, retireErr := s.firewalldRetire(ctx)
 	s.agent.Service(ctx, "", "daemon-reload") //nolint:errcheck // best effort: the state is read back afterwards
-	if _, err := s.agent.Service(ctx, nftUnit, "enable"); err != nil {
-		return true, fmt.Errorf("the table is loaded, but %s was not enabled for the next boot: %w", nftUnit, err)
-	}
+	_, enableErr := s.agent.Service(ctx, nftUnit, "enable")
 	s.agent.Service(ctx, nftUnit, "start") //nolint:errcheck // best effort: the state is read back afterwards
+	var errs []error
+	if retireErr != nil {
+		errs = append(errs, fmt.Errorf("the table is loaded, but firewalld runs beside it: %w", retireErr))
+	}
+	if enableErr != nil {
+		errs = append(errs, fmt.Errorf("the table is loaded, but %s was not enabled for the next boot: %w", nftUnit, enableErr))
+	}
 	if fail2banStopped {
 		// firewalld took fail2ban down with it (PartOf); its bans live in its
 		// own nftables table, so it simply starts next to the panel's one.
 		if _, err := s.agent.Service(ctx, fail2banService, "start"); err != nil {
-			return true, fmt.Errorf("firewall applied, but fail2ban did not start again after firewalld was stopped: %w", err)
+			errs = append(errs, fmt.Errorf("firewall applied, but fail2ban did not start again after firewalld was stopped: %w", err))
 		}
 	}
-	return true, nil
+	return true, errors.Join(errs...)
 }
 
 // firewallChange makes of the stored rules, read under firewallMu, the set
@@ -481,13 +501,44 @@ func (s *Server) anySiteHTTP3(ctx context.Context) bool {
 	return false
 }
 
-func (s *Server) disableFirewall(ctx context.Context) error {
+// disableFirewall switches the panel's firewall off and leaves the host with
+// the filter it had before: a firewalld the panel stopped for its own table
+// runs again before the table goes (firewalldReturn). warning says why it
+// does not, if it does not: the firewall is off all the same, as asked. The
+// unit stops with the table — disabled alone, it stayed "active" until the
+// next boot.
+func (s *Server) disableFirewall(ctx context.Context) (warning string, err error) {
 	s.firewallMu.Lock()
 	defer s.firewallMu.Unlock()
-	s.agent.Tool(ctx, &agent.ToolRequest{Name: "nft", Args: []string{"delete", "table", "inet", "monopanel"}}) //nolint:errcheck // best effort: the state is read back afterwards
-	s.agent.Service(ctx, nftUnit, "disable")                                                                   //nolint:errcheck // best effort: the state is read back afterwards
-	s.db.SetSetting(ctx, settingHTTP3Port, "")                                                                 //nolint:errcheck // the table with its udp/443 is gone
-	return s.db.SetSetting(ctx, settingFirewall, "no")
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), firewallLoadLimit)
+	defer cancel()
+	back, rerr := s.firewalldReturn(ctx)
+	if rerr != nil {
+		warning = fmt.Sprintf("firewalld, which filtered this host before the panel's firewall, does not again, and nothing the panel knows of does: %v", rerr)
+	}
+	s.agent.Service(ctx, nftUnit, "stop") //nolint:errcheck // the table is looked for below
+	res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "nft", Args: []string{"delete", "table", "inet", "monopanel"}})
+	if err == nil && res.ExitCode != 0 {
+		// Mostly that there is none: the unit's stop deleted it.
+		if _, loaded, lerr := s.firewallListing(ctx); lerr == nil && loaded {
+			err = fmt.Errorf("the panel's table is loaded still, nft did not delete it: %s", strings.TrimSpace(res.Output))
+		}
+	}
+	if err != nil {
+		return warning, err
+	}
+	s.agent.Service(ctx, nftUnit, "disable")   //nolint:errcheck // best effort: the state is read back afterwards
+	s.db.SetSetting(ctx, settingHTTP3Port, "") //nolint:errcheck // the table with its udp/443 is gone
+	if err := s.db.SetSetting(ctx, settingFirewall, "no"); err != nil {
+		return warning, err
+	}
+	if err := s.db.DeleteSetting(ctx, settingFirewallLoaded); err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.log.Warn("firewall: the record of the table that is gone stays", "err", err)
+	}
+	if back {
+		s.firewalldServices(ctx)
+	}
+	return warning, nil
 }
 
 func (s *Server) firewallStatus(ctx context.Context) (*apitypes.FirewallStatus, error) {
@@ -514,7 +565,8 @@ func (s *Server) firewallStatus(ctx context.Context) (*apitypes.FirewallStatus, 
 	st.Excepted = firewallExcepted(st.Rules)
 	actx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	st.SSHPorts = s.sshPorts(actx)
+	ssh := s.readSSHPorts(actx)
+	st.SSHPorts, st.SSHPortsError = ssh.Ports, ssh.Problem
 	st.ServicePorts = s.firewallServicePorts(actx)
 	protected := append(append(append([]int{}, st.SSHPorts...), 80, 443), s.panelPorts()...)
 	for _, sp := range st.ServicePorts {
@@ -523,9 +575,7 @@ func (s *Server) firewallStatus(ctx context.Context) (*apitypes.FirewallStatus, 
 		}
 	}
 	st.Restricted = firewallRestricted(st.Rules, protected)
-	if res, err := s.agent.Tool(actx, &agent.ToolRequest{Name: "nft", Args: []string{"list", "table", "inet", "monopanel"}}); err == nil && res.ExitCode == 0 {
-		st.Active = true
-	}
+	st.Table, st.Active, _ = s.firewallTableState(actx)
 	st.Firewalld = s.firewalldStatus(actx)
 	// The trusted list is kept while fail2ban is not installed (it goes into
 	// ignoreip once it is), so it is shown either way: mp firewall trust must
@@ -585,18 +635,31 @@ func (s *Server) registerFirewall() {
 			actx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			defer cancel()
 			var st *apitypes.FirewallStatus
+			var warning string
 			var err error
-			if action == "disable" {
-				if err = s.disableFirewall(actx); err == nil {
-					st, err = s.firewallStatus(actx)
+			switch action {
+			case "disable":
+				warning, err = s.disableFirewall(actx)
+			case "enable":
+				err = s.loadStoredFirewall(actx, true)
+			default:
+				// The jails too: both are made for the ports sshd answers on.
+				if err = s.loadStoredFirewall(actx, false); err == nil {
+					s.refreshFail2ban(actx)
 				}
-			} else {
-				st, err = s.applyFirewall(actx)
 			}
-			s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "firewall." + action, IP: requestInfo(ctx).IP, Result: resultOf(err)})
+			if err == nil {
+				st, err = s.firewallStatus(actx)
+			}
+			entry := store.AuditEntry{Actor: p.Login, Action: "firewall." + action, IP: requestInfo(ctx).IP, Result: resultOf(err)}
+			if warning != "" {
+				entry.Details = map[string]any{"warning": warning}
+			}
+			s.db.Audit(context.WithoutCancel(ctx), entry)
 			if err != nil {
-				return nil, huma.Error502BadGateway(err.Error())
+				return nil, firewallError(err)
 			}
+			st.Warning = warning
 			return &firewallOutput{Body: *st}, nil
 		})
 	}
@@ -759,7 +822,11 @@ func (s *Server) registerFirewall() {
 							return before, func() error { return nil }, nil
 						}
 					}
-					return append(append([]*store.FirewallRule{}, before...), ban), func() error { return s.db.CreateFirewallRule(ctx, ban) }, nil
+					after := append(append([]*store.FirewallRule{}, before...), ban)
+					if lock := s.firewallGuard(ctx, before, after); lock != nil {
+						return nil, nil, huma.Error422UnprocessableEntity("a ban is a deny on every port: " + lock.Error())
+					}
+					return after, func() error { return s.db.CreateFirewallRule(ctx, ban) }, nil
 				}
 			} else {
 				plan = func(before []*store.FirewallRule) ([]*store.FirewallRule, func() error, error) {
@@ -813,11 +880,15 @@ func (s *Server) registerFirewall() {
 // caller out: their own address, loopback (accepted before any rule), an
 // allow with a source that takes in all of it (denyRefusal), or the firewall
 // being off (a ban is a deny rule of its table). nil when the ban may go
-// ahead. A trusted address may be banned: trust is fail2ban's ignoreip, not
-// the firewall's.
+// ahead, as far as the guard lets it (firewallGuard: a network with the
+// caller, the server or a trusted address in it). A trusted address may be
+// banned by its name: trust is fail2ban's ignoreip, not the firewall's.
 func (s *Server) banRefusal(ctx context.Context, ban *store.FirewallRule, enabled bool, rules []*store.FirewallRule) error {
 	ip := ban.Source
-	if caller := requestInfo(ctx).IP; sourceHas(ip, caller) {
+	if p, ok := sourcePrefix(ip); ok && p.Bits() == 0 {
+		return huma.Error422UnprocessableEntity(ip + " is every address of its family, not one to ban: the ban would close every port and every site to it; mp firewall deny --port N closes a port")
+	}
+	if caller := requestInfo(ctx).address(); sourceHas(ip, caller) {
 		return huma.Error422UnprocessableEntity(fmt.Sprintf("you cannot ban your own address: %s includes %s, which you are connected from", ip, caller))
 	}
 	if loopbackOnly(ip) {

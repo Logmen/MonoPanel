@@ -129,7 +129,7 @@ var (
 var jailKeys = map[string]func(v string) bool{
 	"enabled":              f2bBoolRe.MatchString,
 	"port":                 f2bPortRe.MatchString,
-	"protocol":             regexp.MustCompile(`^(tcp|udp|all|sctp|udplite)$`).MatchString,
+	"protocol":             regexp.MustCompile(`^((tcp|udp|sctp|udplite)(,(tcp|udp|sctp|udplite))*|all)$`).MatchString,
 	"chain":                f2bNameRe.MatchString,
 	"filter":               f2bFilterRe.MatchString,
 	"backend":              regexp.MustCompile(`^(auto|systemd|polling|pyinotify|gamin)$`).MatchString,

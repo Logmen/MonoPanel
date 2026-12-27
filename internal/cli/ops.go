@@ -277,6 +277,28 @@ func normalizeAddr(v string) (string, bool) {
 	return "", false
 }
 
+// tableMissing: the firewall is on, and the panel's table is not in nft. An
+// API older than this mp says only whether it is there.
+func tableMissing(st *apitypes.FirewallStatus) bool {
+	return st.Table == apitypes.FirewallTableMissing || st.Table == "" && !st.Active
+}
+
+// tableNote is what is amiss with the table of an enabled firewall, and the
+// command that puts it right; "" for one that is as it should be.
+func tableNote(st *apitypes.FirewallStatus) string {
+	switch {
+	case tableMissing(st):
+		return T("таблицы панели в nft нет: сервер сейчас не фильтруется; вернуть её — mp firewall apply", "the panel's table is not in nft: the host is not filtered now; mp firewall apply puts it back")
+	case st.Table == apitypes.FirewallTableChanged:
+		return T("правила таблицы изменены вручную (nft); вернуть правила панели — mp firewall apply", "the table's rules were changed by hand (nft); mp firewall apply brings the panel's back")
+	case st.Table == apitypes.FirewallTableOutdated:
+		return T("загружена таблица с прежними правилами или портами; обновить — mp firewall apply", "the table that is loaded has earlier rules or ports; mp firewall apply updates it")
+	case st.Table == apitypes.FirewallTableUnknown:
+		return T("nft не ответил: цела ли таблица, сказать нельзя", "nft did not answer: whether the table is as it should be cannot be told")
+	}
+	return ""
+}
+
 func firewallCmd() *cobra.Command {
 	c := &cobra.Command{Use: "firewall", Short: T("nftables-firewall и fail2ban", "nftables firewall and fail2ban")}
 	printStatus := func(st *apitypes.FirewallStatus) error {
@@ -289,17 +311,30 @@ func firewallCmd() *cobra.Command {
 		}
 		if st.Enabled {
 			state := T("включён", "enabled")
-			if !st.Active {
+			if tableMissing(st) {
 				state += T(" (таблица не загружена!)", " (table not loaded!)")
 			}
 			fmt.Printf(T("firewall: %s · policy drop · всегда открыты: ssh %s, 80, 443, панель %d\n", "firewall: %s · policy drop · always open: ssh %s, 80, 443, panel %d\n"), state, strings.Join(ports, ","), st.PanelPort)
 			if also := servicePortsLine(st.ServicePorts); also != "" {
 				fmt.Printf(T("  открыты и для служб: %s\n", "  also open for services: %s\n"), also)
 			}
+			if note := tableNote(st); note != "" {
+				fmt.Println("  " + note)
+			}
 		} else {
 			// Nothing of the panel's table is loaded: its policy and ports
 			// would describe a table that is not there.
 			fmt.Println(T("firewall (таблица nftables панели): выключен", "firewall (the panel's nftables table): disabled"))
+			if st.Firewalld == nil {
+				fmt.Println(T("  firewalld не запущен: панель не знает ничего, что фильтровало бы этот сервер (mp firewall enable)", "  firewalld does not run: the panel knows of nothing that filters this host (mp firewall enable)"))
+			}
+		}
+		if st.SSHPortsError != "" {
+			if len(st.SSHPorts) > 0 {
+				fmt.Printf(T("  порт SSH сейчас узнать нельзя (%s): открыт последний известный\n", "  the port of SSH cannot be told now (%s): the last known one stays open\n"), st.SSHPortsError)
+			} else {
+				fmt.Printf(T("  порт SSH узнать нельзя (%s): без него таблица не загрузится\n", "  the port of SSH cannot be told (%s): the table is not loaded without it\n"), st.SSHPortsError)
+			}
 		}
 		if fd := st.Firewalld; fd != nil {
 			zone := fd.Zone
@@ -324,7 +359,14 @@ func firewallCmd() *cobra.Command {
 			if len(r.Sources) > 0 {
 				only = strings.Join(r.Sources, ", ")
 			}
-			fmt.Printf(T("  порт %d закрыт для всех, кроме: %s\n", "  port %d is closed to everyone except: %s\n"), r.Port, only)
+			switch r.Family {
+			case "ipv4":
+				fmt.Printf(T("  порт %d закрыт для всех адресов IPv4, кроме: %s\n", "  port %d is closed to every IPv4 address except: %s\n"), r.Port, only)
+			case "ipv6":
+				fmt.Printf(T("  порт %d закрыт для всех адресов IPv6, кроме: %s\n", "  port %d is closed to every IPv6 address except: %s\n"), r.Port, only)
+			default:
+				fmt.Printf(T("  порт %d закрыт для всех, кроме: %s\n", "  port %d is closed to everyone except: %s\n"), r.Port, only)
+			}
 		}
 		rows := make([][]string, 0, len(st.Rules))
 		for _, r := range st.Rules {
@@ -347,6 +389,9 @@ func firewallCmd() *cobra.Command {
 				fmt.Printf("  jail %-16s banned now %d, total %d %s\n", j.Name, j.Banned, j.Total, strings.Join(j.IPs, " "))
 			}
 		}
+		if st.Warning != "" {
+			fmt.Println(T("внимание: ", "warning: ") + st.Warning)
+		}
 		return nil
 	}
 	status := &cobra.Command{Use: "status", Short: T("состояние", "current state"), RunE: func(cmd *cobra.Command, _ []string) error {
@@ -362,7 +407,7 @@ func firewallCmd() *cobra.Command {
 	}}
 	for _, action := range []string{"enable", "disable", "apply"} {
 		action := action
-		c.AddCommand(&cobra.Command{Use: action, Short: map[string]string{"enable": T("включить (policy drop, SSH/80/443/панель открыты)", "enable (policy drop, SSH/80/443/panel open)"), "disable": T("выключить (удалить таблицу)", "disable (remove the table)"), "apply": T("перегенерировать и применить", "regenerate and apply")}[action], RunE: func(cmd *cobra.Command, _ []string) error {
+		c.AddCommand(&cobra.Command{Use: action, Short: map[string]string{"enable": T("включить (policy drop, SSH/80/443/панель открыты)", "enable (policy drop, SSH/80/443/panel open)"), "disable": T("выключить: удалить таблицу и запустить снова firewalld, если его остановила панель", "disable: remove the table, and start firewalld again if the panel had stopped it"), "apply": T("загрузить таблицу включённого firewall заново", "load the table of an enabled firewall again")}[action], RunE: func(cmd *cobra.Command, _ []string) error {
 			cl, err := newClient()
 			if err != nil {
 				return err
@@ -420,9 +465,15 @@ func firewallCmd() *cobra.Command {
   mp firewall allow --port 8443 --source 203.0.113.5
   mp firewall deny  --port 8443
 
-Для SSH и порта панели deny без источника принимается только когда такой
-allow уже есть, а deny, накрывающий ваш текущий адрес, отклоняется — так
-нельзя запереть самого себя.`, `Deny a source, a port or a port for a source.
+Для SSH и порта панели deny для всех — без источника, от 0.0.0.0/0 или ::/0
+либо несколькими сетями вместе — принимается только когда такой allow уже
+есть. Отклоняется и deny, в который попадает адрес, с которого вы подключены
+(и адрес вашей SSH-сессии), доверенный адрес (mp firewall trust) или адрес
+самого сервера: сначала добавьте для него allow. Так нельзя запереть самого
+себя.
+
+deny с источником действует и на уже открытые соединения этого адреса; deny
+порта для всех их не обрывает.`, `Deny a source, a port or a port for a source.
 
 Order of checks in the chain: allow rules with a source first, then all deny
 rules, then the always-open ports and allow rules without a source. A deny on
@@ -432,9 +483,15 @@ allowed explicitly — that is how the panel or SSH is limited to a VPN:
   mp firewall allow --port 8443 --source 203.0.113.5
   mp firewall deny  --port 8443
 
-For SSH and the panel port a deny without a source is accepted only once an
-allow with a source exists, and a deny covering your current address is
-refused, so you cannot lock yourself out.`), RunE: func(cmd *cobra.Command, _ []string) error {
+For SSH and the panel port a deny for everyone — without a source, from
+0.0.0.0/0 or ::/0, or several networks together — is accepted only once an
+allow with a source exists. A deny that takes in the address you are connected
+from (or your SSH session's), a trusted address (mp firewall trust) or the
+server's own is refused: add an allow for it first. You cannot lock yourself
+out.
+
+A deny with a source holds for the connections that address has open already;
+a deny of a port for everyone does not cut them.`), RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, err := newClient()
 		if err != nil {
 			return err

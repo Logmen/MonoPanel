@@ -540,6 +540,8 @@ func TestSystemContentPasses(t *testing.T) {
 	}
 	add("jail no sites", "/etc/fail2ban/jail.d/monopanel.local", renderT(t, "fail2ban/jail.local.tmpl", render.Fail2ban{BanTime: "1h", FindTime: "10m", MaxRetry: 5, PanelPort: "8443"}))
 	add("jail mail", "/etc/fail2ban/jail.d/monopanel.local", renderT(t, "fail2ban/jail.local.tmpl", render.Fail2ban{BanTime: "1h", FindTime: "10m", MaxRetry: 5, PanelPort: "8443", Mail: true, PostfixUID: 111, OwnAddresses: []string{"192.0.2.10", "2001:db8::10"}}))
+	add("jail ports", "/etc/fail2ban/jail.d/monopanel.conf", renderT(t, "fail2ban/ports.conf.tmpl", render.Fail2banPorts{SSHPort: "22,2222", WebPorts: "80,443,2083,2096", WebProtocol: "tcp,udp"}))
+	add("jail ports, sshd's not known", "/etc/fail2ban/jail.d/monopanel.conf", renderT(t, "fail2ban/ports.conf.tmpl", render.Fail2banPorts{SSHPort: "1:65535", WebPorts: "80,443", WebProtocol: "tcp"}))
 	for _, name := range []string{"monopanel", "monopanel-dovecot", "monopanel-postfix"} {
 		filter, _, err := render.New("").Source("fail2ban/filter-" + name + ".conf")
 		if err != nil {
@@ -572,7 +574,8 @@ func TestSystemContentPasses(t *testing.T) {
 	add("selinux module", "/etc/monopanel/selinux/monopanel.cil", "; MonoPanel policy module (semodule -i): php-fpm traces slow requests.\n(allow httpd_t self (capability (sys_ptrace)))\n(allow httpd_t self (process (ptrace)))\n")
 	// ops_firewall.go
 	add("nftables", "/etc/nftables.d/monopanel.nft", renderT(t, "nftables/monopanel.nft.tmpl", render.Firewall{Policy: "drop", Except: []string{"ip saddr 198.51.100.4 tcp dport 8443 accept"},
-		Deny: []string{"ip saddr 203.0.113.7 drop", "tcp dport 8443 drop"}, Allow: []string{"tcp dport { 22, 80, 443, 8443 } accept", "udp dport 443 accept"}}))
+		Deny: []string{"ip saddr 203.0.113.7 drop", "ip6 saddr 2001:db8::/32 drop", "tcp dport 8443 drop"}, Cut: []string{"ip saddr 203.0.113.7 drop", "ip6 saddr 2001:db8::/32 drop"},
+		Denied4: []string{"203.0.113.7"}, Denied6: []string{"2001:db8::/32"}, Allow: []string{"tcp dport { 22, 80, 443, 8443 } accept", "udp dport 443 accept"}}))
 	// ops_tools.go: memcached, Sphinx, composer
 	add("memcached debian", "/etc/memcached.conf", renderT(t, "memcached/memcached.conf.tmpl", render.Memcached{MemoryMB: 128, MaxConn: 1024, Listen: "127.0.0.1", User: "memcache"}))
 	add("memcached el", "/etc/sysconfig/memcached", renderT(t, "memcached/sysconfig.tmpl", render.Memcached{MemoryMB: 256, MaxConn: 2048, Listen: "127.0.0.1", User: "memcached"}))

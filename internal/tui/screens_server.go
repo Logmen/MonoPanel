@@ -635,16 +635,37 @@ func openFirewall(m *model, a *area) screen {
 		var info []string
 		if st.Enabled {
 			state := styleKey.Render(T("включён", "enabled"))
-			if !st.Active {
+			missing := st.Table == apitypes.FirewallTableMissing || st.Table == "" && !st.Active
+			if missing {
 				state += styleErr.Render(T(" (таблица не загружена!)", " (table not loaded!)"))
 			}
 			info = append(info, fmt.Sprintf(T("nftables: %s · policy drop · всегда открыты: ssh %s, 80, 443, панель %d · правил: %d", "nftables: %s · policy drop · always open: ssh %s, 80, 443, panel %d · rules: %d"), state, strings.Join(ports, ","), st.PanelPort, len(st.Rules)))
 			if also := servicePorts(st.ServicePorts); also != "" {
 				info = append(info, T("Открыты и для служб: ", "Also open for services: ")+also)
 			}
+			switch {
+			case missing:
+				info = append(info, styleErr.Render(T("Таблицы панели в nft нет: сервер сейчас не фильтруется. «Применить» вернёт её.", "The panel's table is not in nft: the host is not filtered now. Apply puts it back.")))
+			case st.Table == apitypes.FirewallTableChanged:
+				info = append(info, styleWarn.Render(T("Правила таблицы изменены вручную (nft); «Применить» вернёт правила панели.", "The table's rules were changed by hand (nft); Apply brings the panel's back.")))
+			case st.Table == apitypes.FirewallTableOutdated:
+				info = append(info, styleWarn.Render(T("Загружена таблица с прежними правилами или портами; «Применить» обновит её.", "The table that is loaded has earlier rules or ports; Apply updates it.")))
+			case st.Table == apitypes.FirewallTableUnknown:
+				info = append(info, styleWarn.Render(T("nft не ответил: цела ли таблица, сказать нельзя.", "nft did not answer: whether the table is as it should be cannot be told.")))
+			}
 		} else {
 			// The panel's table is not loaded: no policy or ports of its to show.
 			info = append(info, fmt.Sprintf(T("nftables (таблица панели): %s · правил: %d", "nftables (the panel's table): %s · rules: %d"), styleWarn.Render(T("выключен", "disabled")), len(st.Rules)))
+			if st.Firewalld == nil {
+				info = append(info, styleWarn.Render(T("firewalld не запущен: панель не знает ничего, что фильтровало бы этот сервер.", "firewalld does not run: the panel knows of nothing that filters this host.")))
+			}
+		}
+		if st.SSHPortsError != "" {
+			note := T("без него таблица не загрузится", "the table is not loaded without it")
+			if len(st.SSHPorts) > 0 {
+				note = T("открыт последний известный", "the last known one stays open")
+			}
+			info = append(info, styleWarn.Render(fmt.Sprintf(T("порт SSH сейчас узнать нельзя (%s): %s", "the port of SSH cannot be told now (%s): %s"), st.SSHPortsError, note)))
 		}
 		if fd := st.Firewalld; fd != nil {
 			zone := fd.Zone
@@ -669,7 +690,14 @@ func openFirewall(m *model, a *area) screen {
 			if len(r.Sources) > 0 {
 				only = strings.Join(r.Sources, ", ")
 			}
-			info = append(info, styleWarn.Render(fmt.Sprintf(T("порт %d закрыт для всех, кроме: %s", "port %d is closed to everyone except: %s"), r.Port, only)))
+			line := T("порт %d закрыт для всех, кроме: %s", "port %d is closed to everyone except: %s")
+			switch r.Family {
+			case "ipv4":
+				line = T("порт %d закрыт для всех адресов IPv4, кроме: %s", "port %d is closed to every IPv4 address except: %s")
+			case "ipv6":
+				line = T("порт %d закрыт для всех адресов IPv6, кроме: %s", "port %d is closed to every IPv6 address except: %s")
+			}
+			info = append(info, styleWarn.Render(fmt.Sprintf(line, r.Port, only)))
 		}
 		if f := st.Fail2ban; f != nil {
 			if f.Installed {
@@ -694,7 +722,7 @@ func openFirewall(m *model, a *area) screen {
 		{act: &act{path: "firewall enable", quick: true}, key: "e", when: func(v map[string]string) bool { return !on(v) }},
 		{act: &act{path: "firewall apply"}, key: "p", when: on},
 		{act: &act{path: "firewall disable", note: func(map[string]string) string {
-			return T("Таблица nftables будет удалена: сервер останется без фильтрации.", "The nftables table is removed: the server is left without filtering.")
+			return T("Таблица nftables будет удалена. firewalld, который остановила панель, запустится снова; если его не было, сервер останется без фильтрации.", "The nftables table is removed. A firewalld the panel had stopped starts again; without one the server is left unfiltered.")
 		}}, key: "x", when: on},
 		{label: T("Правила", "Rules"), key: "l", open: firewallRulesScreen},
 		{label: T("Забаненные адреса (fail2ban)", "Banned addresses (fail2ban)"), key: "b", open: bansScreen},

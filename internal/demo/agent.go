@@ -196,6 +196,9 @@ func (a *Agent) Handler() http.Handler {
 	r.Post("/v1/shares/records", handle(a.shareRecords))
 	// The demo's mail policy answers as the real one would: the unit runs
 	// as far as the pretend systemd is concerned.
+	r.Post("/v1/ssh/ports", handle(func(context.Context, *struct{}) (*agent.SSHPortsResponse, error) {
+		return &agent.SSHPortsResponse{Ports: []int{22}}, nil
+	}))
 	r.Post("/v1/mailpolicy/probe", handle(func(context.Context, *struct{}) (*agent.MailPolicyProbeResponse, error) {
 		return &agent.MailPolicyProbeResponse{OK: true, Listener: mailpolicy.SocketPath, Configured: true}, nil
 	}))

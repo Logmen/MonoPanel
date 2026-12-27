@@ -65,6 +65,9 @@ type Server struct {
 	// mainCFPath and procRootPath are postfix's main.cf and where
 	// proc/net is, for the mail policy's probe: the host's but in tests.
 	mainCFPath, procRootPath string
+	// sshdUnits tells what systemd runs and holds for sshd: systemdSSHD but
+	// in tests.
+	sshdUnits func(ctx context.Context) (pids []int, listen []string, err error)
 	// landlock is the Landlock ABI version restic runs its sandbox with
 	// (restic_sandbox.go), 0 when the kernel has none — landlockErr says
 	// why, and restic then runs as it is.
@@ -123,7 +126,7 @@ func NewServer(cfg config.Config, profile osprofile.Profile, log *slog.Logger) *
 	s := &Server{cfg: cfg, profile: profile, log: log, rootUID: os.Geteuid(), unitDir: systemUnitDir,
 		lookupIP: net.DefaultResolver.LookupIPAddr, daemonReload: systemdReload, chownAt: chownNoFollow,
 		landlock: abi, landlockErr: err, sandboxExe: "/proc/self/exe", resticCache: resticCacheDir, resticTmp: resticTmpDir, restoreRoot: RestoreDir,
-		apacheLegacySites: confcheck.ApacheLegacySites}
+		apacheLegacySites: confcheck.ApacheLegacySites, sshdUnits: systemdSSHD}
 	s.closedDirs, s.poolDirs = s.closedConfDirs, s.phpPoolDirs
 	return s
 }
@@ -167,6 +170,7 @@ func (s *Server) Handler() http.Handler {
 	r.Post("/v1/shares/status", handle(s.shareStatus))
 	r.Post("/v1/shares/records", handle(s.listShareRecords))
 	r.Post("/v1/mailpolicy/probe", handle(s.mailPolicyProbe))
+	r.Post("/v1/ssh/ports", handle(s.sshPorts))
 	r.Post("/v1/phpmyadmin", handle(s.phpMyAdmin))
 	// Потоки идут мимо handle(): у них тело — это данные, а не JSON.
 	r.Post("/v1/stream/out", s.streamOut)

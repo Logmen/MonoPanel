@@ -255,7 +255,9 @@ func newClient() (*client.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return client.NewUnix(sock), nil
+	cl := client.NewUnix(sock)
+	cl.SSHClient = sshClient()
+	return cl, nil
 }
 
 // apiSocket is the panel socket mp talks to without --server.

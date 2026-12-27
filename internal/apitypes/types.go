@@ -505,6 +505,11 @@ type CronUpdateRequest struct {
 	Enabled  *bool   `json:"enabled,omitempty"`
 }
 
+// SSHClientHeader carries, over the local socket, the address of the SSH
+// session mp runs in: the API sees no address there, and the firewall's guard
+// against a lockout has to know which one the administrator would lose.
+const SSHClientHeader = "X-MonoPanel-SSH-Client"
+
 // FirewallRuleRequest adds an allow/deny rule.
 type FirewallRuleRequest struct {
 	Kind    string `json:"kind" enum:"allow,deny"`
@@ -535,14 +540,29 @@ type Fail2banStatus struct {
 	Trusted   []string     `json:"trusted" doc:"Addresses and networks fail2ban never bans (ignoreip), besides loopback; the same list as the top-level trusted"`
 }
 
+// The states of the panel's nftables table (FirewallStatus.Table).
+const (
+	FirewallTableOff      = "off"
+	FirewallTableLoaded   = "loaded"
+	FirewallTableMissing  = "missing"
+	FirewallTableChanged  = "changed"
+	FirewallTableOutdated = "outdated"
+	FirewallTableUnknown  = "unknown"
+)
+
 // FirewallStatus is the firewall page.
 type FirewallStatus struct {
-	Enabled    bool                  `json:"enabled"`
-	Active     bool                  `json:"active" doc:"nftables table currently loaded"`
-	PanelPort  int                   `json:"panel_port"`
-	SSHPorts   []int                 `json:"ssh_ports"`
-	Rules      []*store.FirewallRule `json:"rules"`
-	Restricted []RestrictedPort      `json:"restricted,omitempty" doc:"always-open and service ports a source-less deny closes to everyone but the listed sources"`
+	Enabled bool `json:"enabled"`
+	Active  bool `json:"active" doc:"nftables table currently loaded"`
+	// Table says more than Active: monopanel-firewall.service stays active
+	// also when something else emptied nft's rules after it.
+	Table     string `json:"table" enum:"off,loaded,missing,changed,outdated,unknown" doc:"The panel's nftables table: off (the firewall is off), loaded (as the panel wrote it), missing (the firewall is on, but its table is gone: nftables.service was restarted, or nft flush ruleset ran; the host is not filtered), changed (its rules were changed by hand), outdated (made by other rules, ports or an older version than now), unknown (nft did not say). POST /firewall/apply loads the current one"`
+	PanelPort int    `json:"panel_port"`
+	SSHPorts  []int  `json:"ssh_ports" doc:"The ports sshd answers on, by its configuration and by what listens; the last known ones while the host does not tell (ssh_ports_error)"`
+	// SSHPortsError is there while the host does not tell sshd's ports.
+	SSHPortsError string                `json:"ssh_ports_error,omitempty" doc:"Why the ports sshd answers on cannot be told now; the last known ones stay open and guarded, and with none known the table is not loaded"`
+	Rules         []*store.FirewallRule `json:"rules"`
+	Restricted    []RestrictedPort      `json:"restricted,omitempty" doc:"always-open and service ports a source-less deny closes to everyone but the listed sources"`
 	// ServicePorts are open besides SSH, 80, 443 and the panel's port; the
 	// table opens them while their component is there.
 	ServicePorts []ServicePort `json:"service_ports" doc:"Ports the panel's table opens besides SSH, 80, 443 and the panel, while what needs them is installed: mail, webmail, phpmyadmin, http3 (udp/443 while a site serves HTTP/3)"`
@@ -558,7 +578,10 @@ type FirewallStatus struct {
 	Fail2ban *Fail2banStatus `json:"fail2ban,omitempty"`
 	// Firewalld is there while firewalld runs: with the panel's table off it
 	// is what filters the host.
-	Firewalld *FirewalldStatus `json:"firewalld,omitempty" doc:"firewalld while it runs (read-only): it filters the host while the panel's table is off; mp firewall enable stops it"`
+	Firewalld *FirewalldStatus `json:"firewalld,omitempty" doc:"firewalld while it runs (read-only): it filters the host while the panel's table is off; mp firewall enable stops it, and mp firewall disable starts one the panel stopped"`
+	// Warning is there in the answer of an action that went through but for
+	// a part of it.
+	Warning string `json:"warning,omitempty" doc:"What an action could not do although it went through: disable, when the firewalld the panel had stopped did not take over again"`
 }
 
 // ServicePort is a port the panel opens for one of its components.
@@ -591,10 +614,12 @@ type FirewalldStatus struct {
 
 // RestrictedPort is an always-open port (SSH, 80, 443, the panel, a service
 // port) that a deny without a source has closed; only the listed sources
-// still get in.
+// still get in. So do denies of every address of a family, alone or
+// together: Family names it while the other one is open.
 type RestrictedPort struct {
 	Port    int      `json:"port"`
 	Sources []string `json:"sources"`
+	Family  string   `json:"family,omitempty" enum:"ipv4,ipv6" doc:"Set when the port is closed over one of the two only"`
 }
 
 // Metrics is a time series of host metrics.

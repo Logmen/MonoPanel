@@ -216,6 +216,10 @@ type Agent struct {
 	// MailPolicyStaysGone keeps MailPolicyGone past a restart of the
 	// socket unit: one that does not mend it.
 	MailPolicyStaysGone bool
+	// MailGuardGone is EL's mail guard after something emptied nft's
+	// rules: its unit is active and its table gone, until the unit is
+	// reloaded or restarted — a start does nothing to an active oneshot.
+	MailGuardGone bool
 	// ServiceFails makes a service call fail with the output (502), keyed
 	// by unit and action as ServiceActions lists them ("dovecot.service
 	// restart"): one daemon that does not start again while the rest of
@@ -227,6 +231,12 @@ type Agent struct {
 	// ReloadRefused answers the status of nginx with the reload its master
 	// refused last (agent.Status).
 	ReloadRefused map[string]time.Time
+	// SSHPorts answers which ports sshd is on; nil is an sshd on 22.
+	SSHPorts *agent.SSHPortsResponse
+	// NftTable is the panel's nftables table as nft lists it: nft -f loads
+	// the file the panel wrote, nft delete takes it away. A test puts in it
+	// what somebody else made of the table, or empties it.
+	NftTable string
 	// ToolHook, when set, may answer a tool call itself (nil = default).
 	ToolHook func(req agent.ToolRequest) *agent.ToolResponse
 	// MissingTools are not installed: a tool call answers as the agent does
@@ -379,6 +389,34 @@ func Start(t *testing.T) *Agent {
 	a.srv.Start()
 	t.Cleanup(a.srv.Close)
 	return a
+}
+
+// nft answers the panel's calls of nft: the table it loads from the file the
+// panel wrote is the one it lists, until it is deleted. Called under mu.
+func (a *Agent) nft(args []string) agent.ToolResponse {
+	switch cmd := strings.Join(args, " "); {
+	case len(args) == 2 && args[0] == "-f":
+		text := a.files[args[1]].Content
+		// The listing is the table alone, without what goes before it.
+		if i := strings.LastIndex(text, "\ntable inet monopanel {"); i >= 0 {
+			text = text[i+1:]
+		}
+		a.NftTable = text
+	case cmd == "list table inet monopanel" && a.NftTable == "", cmd == "delete table inet monopanel" && a.NftTable == "":
+		return agent.ToolResponse{ExitCode: 1, Output: "Error: No such file or directory\n" + cmd + "\n"}
+	case cmd == "list table inet monopanel":
+		return agent.ToolResponse{Output: a.NftTable}
+	case cmd == "delete table inet monopanel":
+		a.NftTable = ""
+	}
+	return agent.ToolResponse{}
+}
+
+// SetNftTable is NftTable set while requests run.
+func (a *Agent) SetNftTable(listing string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.NftTable = listing
 }
 
 // EmptyTar is what GNU tar writes for no members: the two zero blocks that
@@ -579,6 +617,12 @@ func (a *Agent) respond(path string, body []byte) any {
 			l := mailpolicy.ListenerFor(debian)
 			if ok, _ := mailpolicy.MainCFAsks(main, l); ok {
 				resp.Listener, resp.Configured, resp.ConfigError = l.Address, true, ""
+			}
+		}
+		if resp.Listener == mailpolicy.TCPAddress {
+			resp.Guard = agent.GuardLoaded
+			if a.MailGuardGone {
+				resp.Guard = agent.GuardMissing
 			}
 		}
 		if a.MailPolicyGone {
@@ -952,6 +996,9 @@ func (a *Agent) respond(path string, body []byte) any {
 				a.MailPolicyGone = a.MailPolicyStaysGone // bound anew
 			}
 		}
+		if unit == mailpolicy.GuardUnit && (req.Action == "reload" || req.Action == "restart" || req.Action == "reload-or-restart") {
+			a.MailGuardGone = false
+		}
 		if unit != "" && req.Action != "" && req.Action != "status" {
 			a.units[unit] = req.Action
 			a.actions = append(a.actions, unit+" "+req.Action)
@@ -1135,7 +1182,17 @@ func (a *Agent) respond(path string, body []byte) any {
 				return *res
 			}
 		}
-		return agent.ToolResponse{ExitCode: 0, Output: a.ToolOutput[req.Name]}
+		if out, ok := a.ToolOutput[req.Name]; req.Name == "nft" && !ok {
+			return a.nft(req.Args)
+		} else {
+			return agent.ToolResponse{ExitCode: 0, Output: out}
+		}
+
+	case "/v1/ssh/ports":
+		if a.SSHPorts != nil {
+			return *a.SSHPorts
+		}
+		return agent.SSHPortsResponse{Ports: []int{22}}
 
 	case "/v1/stat":
 		var req agent.StatRequest

@@ -750,6 +750,31 @@ type MailPolicyProbeResponse struct {
 	// with the policy; ConfigError says what is amiss otherwise.
 	Configured  bool   `json:"configured"`
 	ConfigError string `json:"config_error,omitempty"`
+	// Guard, on EL, is whether the guard's table is loaded
+	// (monopanel-mailguard.service), "loaded" or "missing": the unit stays
+	// active when something else empties nft's rules. Empty: not known, for
+	// GuardError's reason, or no guard on this OS family.
+	Guard      string `json:"guard,omitempty"`
+	GuardError string `json:"guard_error,omitempty"`
+}
+
+// Whether the table of one of the panel's guards is in the kernel.
+const (
+	GuardLoaded  = "loaded"
+	GuardMissing = "missing"
+)
+
+// SSHPortsResponse answers /v1/ssh/ports: the TCP ports sshd answers on, by
+// its configuration and by what listens.
+type SSHPortsResponse struct {
+	// Ports is empty on a host without sshd, and with one that listens on
+	// the loopback alone.
+	Ports []int `json:"ports"`
+	// Error says why nothing could be found out: Ports is no answer then.
+	Error string `json:"error,omitempty"`
+	// ConfigError is what sshd says of a configuration it does not take.
+	// The running sshd stays on its ports; it would not start again.
+	ConfigError string `json:"config_error,omitempty"`
 }
 
 // PhpMyAdminRequest is /v1/phpmyadmin: the panel's phpMyAdmin

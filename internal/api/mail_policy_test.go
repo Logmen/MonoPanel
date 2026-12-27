@@ -208,8 +208,8 @@ func TestMailPolicyOnEL(t *testing.T) {
 	if !strings.Contains(main, "\nsmtpd_milters = { inet:127.0.0.1:8890, default_action=tempfail }, inet:127.0.0.1:8891\n") {
 		t.Errorf("main.cf on EL:\n%s", main)
 	}
-	for _, unit := range []string{mailpolicy.GuardUnit, mailpolicy.SocketUnitInet, mailpolicy.Unit} {
-		if a := f.agent.UnitAction(unit); a != "start" || !slices.Contains(f.agent.ServiceActions(), unit+" enable") {
+	for unit, want := range map[string]string{mailpolicy.GuardUnit: "reload-or-restart", mailpolicy.SocketUnitInet: "start", mailpolicy.Unit: "start"} {
+		if a := f.agent.UnitAction(unit); a != want || !slices.Contains(f.agent.ServiceActions(), unit+" enable") {
 			t.Errorf("%s: %q, enabled %v", unit, a, slices.Contains(f.agent.ServiceActions(), unit+" enable"))
 		}
 	}
@@ -229,7 +229,7 @@ func TestMailPolicyOnEL(t *testing.T) {
 		return p == "/v1/pkg" && strings.Contains(b, "nftables")
 	})
 	guard := at(func(p, b string) bool {
-		return p == "/v1/service" && strings.Contains(b, mailpolicy.GuardUnit) && strings.Contains(b, `"start"`)
+		return p == "/v1/service" && strings.Contains(b, mailpolicy.GuardUnit) && strings.Contains(b, `"reload-or-restart"`)
 	})
 	mainCf := at(func(p, b string) bool {
 		return p == "/v1/config/apply" && strings.Contains(b, "default_action=tempfail")
@@ -470,6 +470,32 @@ func TestMailPolicyDoctorOnEL(t *testing.T) {
 	f.agent.ActiveState = map[string]string{mailpolicy.GuardUnit: "inactive"}
 	if c := line(); c.Status != "fail" || !strings.Contains(c.Detail, "opendkim sign any domain") {
 		t.Fatalf("EL without the guard: %+v", c)
+	}
+	// Active, and its table gone all the same: nft flush ruleset.
+	f.agent.ActiveState = nil
+	f.agent.MailGuardGone = true
+	if c := line(); c.Status != "fail" || !strings.Contains(c.Detail, "systemctl reload monopanel-mailguard") {
+		t.Fatalf("EL with the guard's table gone: %+v", c)
+	}
+	// Disabled by an administrator, it stays so; otherwise the hourly look
+	// loads the table again, and so does an apply of the mail configuration.
+	f.agent.UnitFileState = map[string]string{mailpolicy.GuardUnit: "disabled"}
+	f.s.keepMailGuard(f.ctx)
+	if c := line(); c.Status != "fail" {
+		t.Fatalf("a guard that was disabled came back: %+v", c)
+	}
+	f.agent.UnitFileState = nil
+	f.s.refreshed.Store(true)
+	f.s.retryMoves(f.ctx)
+	if c := line(); c.Status != "ok" {
+		t.Fatalf("after the hourly look: %+v", c)
+	}
+	f.agent.MailGuardGone = true
+	if err := f.s.startMailPolicy(f.ctx, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	if c := line(); c.Status != "ok" {
+		t.Fatalf("after an apply: %+v", c)
 	}
 }
 

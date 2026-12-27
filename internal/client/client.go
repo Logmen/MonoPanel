@@ -28,6 +28,9 @@ type Client struct {
 	base  string
 	http  *http.Client
 	token string
+	// SSHClient, over the local socket, is the address of the SSH session
+	// the client runs in (apitypes.SSHClientHeader), "" for none.
+	SSHClient string
 }
 
 // NewUnix connects through the local API socket.
@@ -104,6 +107,9 @@ func (c *Client) do(ctx context.Context, method, p string, in, out any) error {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
+	if c.SSHClient != "" {
+		req.Header.Set(apitypes.SSHClientHeader, c.SSHClient)
+	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}

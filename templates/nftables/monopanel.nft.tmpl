@@ -5,9 +5,31 @@ flush table inet monopanel
 table inet monopanel {
     set banned4 { type ipv4_addr; flags interval; }
     set banned6 { type ipv6_addr; flags interval; }
+    # The denies that name an address, for the connections it opened before:
+    # the same order as below, allows for an address first.
+    chain denied {
+{{- if .Cut }}
+{{- range .Except }}
+        {{ . }}
+{{- end }}
+{{- range .Cut }}
+        {{ . }}
+{{- end }}
+{{- end }}
+    }
     chain input {
         type filter hook input priority 0; policy {{ .Policy }};
         iif "lo" accept
+        # What a denied address opened is cut; what this server opened to it
+        # still gets its answers.
+        ct direction original ip saddr @banned4 drop
+        ct direction original ip6 saddr @banned6 drop
+{{- if .Denied4 }}
+        ct state established,related ct direction original ip saddr { {{ join .Denied4 ", " }} } jump denied
+{{- end }}
+{{- if .Denied6 }}
+        ct state established,related ct direction original ip6 saddr { {{ join .Denied6 ", " }} } jump denied
+{{- end }}
         ct state established,related accept
         ct state invalid drop
         ip saddr @banned4 drop
@@ -19,7 +41,13 @@ table inet monopanel {
         {{ . }}
 {{- end }}
         ip protocol icmp accept
-        ip6 nexthdr ipv6-icmp accept
+        # By the last header: neighbour discovery and MLD come with others
+        # before it.
+        meta l4proto ipv6-icmp accept
+        # The DHCPv6 server answers from its own address a request that went
+        # to a group: conntrack takes that for a new connection. Only the
+        # same link reaches a link-local address.
+        ip6 daddr fe80::/10 udp dport 546 accept
 {{- range .Allow }}
         {{ . }}
 {{- end }}

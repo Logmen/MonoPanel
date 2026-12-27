@@ -299,7 +299,8 @@ func TestUnitsAreThePackages(t *testing.T) {
 		mailPolicyUnixSocketUnit: {"\nListenStream=/var/spool/postfix/private/monopanel-mailpolicy\n", "\nSocketUser=postfix\n", "\nSocketGroup=postfix\n", "\nSocketMode=0600\n", "\nService=monopanel-mailpolicy.service\n", "\nTriggerLimitIntervalSec=0\n"},
 		// EL's guard loads its table before the network and the accounts'
 		// processes, and before opendkim and postfix (review r1 F1).
-		mailGuardUnit: {"\nType=oneshot\n", "\nRemainAfterExit=yes\n", "\nExecStart=%s mail-guard\n", "\nExecReload=%s mail-guard\n", "\nExecStop=%s mail-guard --remove\n", "\nDefaultDependencies=no\n", "\nBefore=network-pre.target opendkim.service postfix.service monopanel-mailpolicy-inet.socket shutdown.target\n"},
+		mailGuardUnit: {"\nType=oneshot\n", "\nRemainAfterExit=yes\n", "\nExecStart=%s mail-guard\n", "\nExecReload=%s mail-guard\n", "\nExecStop=%s mail-guard --remove\n", "\nDefaultDependencies=no\n", "\nBefore=network-pre.target opendkim.service postfix.service monopanel-mailpolicy-inet.socket shutdown.target\n",
+			"\nAfter=local-fs.target nftables.service\n", "\nPartOf=nftables.service\n", "\nReloadPropagatedFrom=nftables.service\n"},
 	} {
 		for _, line := range lines {
 			if !strings.Contains(unit, line) {
@@ -643,7 +644,9 @@ func TestUnitHistoryKeepsEveryRelease(t *testing.T) {
 		mailPolicyUnit:           "9eceba7eaf2d9ad51c7b9f7c51909101363f8fa1a7e910585b69ec0f9e151ca3",
 		mailPolicyUnixSocketUnit: "37b3be281a4f9f069f0e7e9ae441558898c581526321d604e00fa27dd7182b2a",
 		mailPolicyInetSocketUnit: "fe9ca75d9cc69bad18492f844fef1994eeac83baf1ab792edc34b5ee1fd1741e",
-		mailGuardUnit:            "31fe4555b30a7c8fce0d69e8cd9eb6dc0224949dd9dca56d8f51625e0a95b583",
+		mailGuardUnit090:         "31fe4555b30a7c8fce0d69e8cd9eb6dc0224949dd9dca56d8f51625e0a95b583",
+		// EL's guard since it goes with nftables.service.
+		mailGuardUnit: "456d0f637f4b1b5318a2b3335c0ea2c7ad421bd13e88e5c173c8ecf85431b93f",
 		// The accounts' own php-fpm, one template a PHP branch.
 		accountFPMUnitText: "66dbebdd5e5deba09bd56f2be862da062550c6c7ee7a63f330caadce270b2d86",
 	} {

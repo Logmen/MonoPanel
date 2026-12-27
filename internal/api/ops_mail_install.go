@@ -404,7 +404,7 @@ func (s *Server) jobMailInstall(ctx context.Context, jc *jobs.Context) error {
 
 	jc.Progress(90, "firewall ports")
 	if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
-		if _, err := s.applyFirewall(ctx); err != nil {
+		if err := s.applyFirewall(ctx); err != nil {
 			jc.Logf("warning: firewall reload failed: %v", err)
 		} else if list := mailPortList(c); list != "" {
 			jc.Logf("firewall: opened ports %s", list)

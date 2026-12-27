@@ -273,6 +273,7 @@ func (s *Server) registerMail() {
 			if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
 				s.applyFirewall(ctx) //nolint:errcheck // порты — не повод отказать в сохранении настроек
 			}
+			s.refreshFail2ban(ctx)
 			// A switch of listen, this one or one that did not finish.
 			if c.ListenPending {
 				if err := s.mailListenMoved(ctx, c, s.mailLogf); err != nil {
@@ -1248,7 +1249,7 @@ func (s *Server) mailListenMoved(ctx context.Context, c mailConfig, logf func(st
 // daemons and firewalld.
 func (s *Server) mailListenCatchUp(ctx context.Context, c mailConfig, logf func(string, ...any)) error {
 	if enabled, err := s.db.GetSetting(ctx, settingFirewall); err == nil && enabled == "yes" {
-		if _, err := s.applyFirewall(ctx); err != nil {
+		if err := s.applyFirewall(ctx); err != nil {
 			logf("warning: firewall reload failed: %v", err)
 		}
 	}

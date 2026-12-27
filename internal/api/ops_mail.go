@@ -1310,10 +1310,12 @@ func (s *Server) forgetWebmail(ctx context.Context, logf func(string, ...any), d
 // answered on the host itself, and nowhere else, until the next change of
 // the mail settings or the firewall, and a removed one's port stayed open.
 func (s *Server) firewallFollowsMail(ctx context.Context, logf func(string, ...any)) {
+	// The nginx jails close the webmail's port along with the sites'.
+	s.refreshFail2ban(context.WithoutCancel(ctx))
 	if v, _ := s.db.GetSetting(ctx, settingFirewall); v != "yes" {
 		return
 	}
-	if _, err := s.applyFirewall(context.WithoutCancel(ctx)); err != nil {
+	if err := s.applyFirewall(context.WithoutCancel(ctx)); err != nil {
 		logf("warning: the firewall was not reloaded: %v; mp firewall apply loads it again", err)
 	}
 }

@@ -63,6 +63,8 @@ func TestFail2banRefusals(t *testing.T) {
 		{"ignorecommand", jail, "[DEFAULT]\nignorecommand = /tmp/x <ip>\n", []string{"ignorecommand"}},
 		{"bantime formula", jail, "[DEFAULT]\nbantime.formula = __import__('os').system('id')\n", []string{"bantime.formula"}},
 		{"port injection", jail, "[monopanel]\nport = 8443; touch /tmp/x\n", []string{"port"}},
+		{"protocol injection", jail, "[nginx-http-auth]\nprotocol = tcp,udp; touch /tmp/x\n", []string{"protocol"}},
+		{"unknown protocol in a list", jail, "[nginx-http-auth]\nprotocol = tcp,evil\n", []string{"protocol"}},
 		{"interpolation", jail, "[DEFAULT]\nevil = 22; id\n[sshd]\nport = %(evil)s\n", []string{"evil"}},
 		{"tag", jail, "[sshd]\nchain = <evil>\n", []string{"chain"}},
 		{"includes", jail, "[INCLUDES]\nbefore = /tmp/x.conf\n", []string{"INCLUDES"}},

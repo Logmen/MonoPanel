@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 type firewallPlan struct {
 	except []string // allow с источником
 	deny   []string
+	cut    []string // те из deny, что рвут и открытые соединения (cutsConnections)
 	allow  []string // allow без источника
 	// skipped are the stored rules the table leaves out (ruleProblem).
 	skipped []*store.FirewallRule
@@ -107,6 +109,9 @@ func planFirewall(rules []*store.FirewallRule) firewallPlan {
 		switch {
 		case r.Kind == "deny":
 			p.deny = append(p.deny, ruleLine(r))
+			if cutsConnections(r) {
+				p.cut = append(p.cut, ruleLine(r))
+			}
 		case r.Source != "":
 			p.except = append(p.except, ruleLine(r))
 		default:
@@ -307,31 +312,121 @@ func sortByChain(rules []*store.FirewallRule) {
 	})
 }
 
-// firewallRestricted lists the protected ports a source-less deny has closed,
-// each with the sources that still get in.
+// portRules are the live rules that decide who reaches a tcp port: the allows
+// with a source, checked before every deny, and the denies.
+type portRules struct {
+	allows []*store.FirewallRule
+	denies []*store.FirewallRule
+}
+
+func rulesOn(live []*store.FirewallRule, port int) portRules {
+	var p portRules
+	for _, r := range live {
+		if !protoTCP(ruleProto(r)) || !portCovers(r.Port, port) {
+			continue
+		}
+		switch {
+		case r.Kind == "deny":
+			p.denies = append(p.denies, r)
+		case r.Source != "":
+			p.allows = append(p.allows, r)
+		}
+	}
+	return p
+}
+
+// closedBy are the denies that close the port to every address of a family:
+// one without a source or from all of it (0.0.0.0/0, ::/0), or several
+// networks that leave no address out together, as 0.0.0.0/1 and 128.0.0.0/1
+// do. nil while an address is left.
+func (p portRules) closedBy(v6 bool) []*store.FirewallRule {
+	var part []*store.FirewallRule
+	var nets []netip.Prefix
+	for _, d := range p.denies {
+		if d.Source == "" {
+			return []*store.FirewallRule{d}
+		}
+		n, ok := sourcePrefix(d.Source)
+		if !ok || n.Addr().Is6() != v6 {
+			continue
+		}
+		if n.Bits() == 0 {
+			return []*store.FirewallRule{d}
+		}
+		part, nets = append(part, d), append(nets, n)
+	}
+	if !coveredBy(anyAddress(v6), nets) {
+		return nil
+	}
+	return part
+}
+
+// letsIn reports whether an allow with a source takes in all of a network.
+func (p portRules) letsIn(n netip.Prefix) bool {
+	for _, a := range p.allows {
+		if s, ok := sourcePrefix(a.Source); ok && prefixContains(s, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// anyAddress is every address of a family.
+func anyAddress(v6 bool) netip.Prefix {
+	if v6 {
+		return netip.PrefixFrom(netip.IPv6Unspecified(), 0)
+	}
+	return netip.PrefixFrom(netip.IPv4Unspecified(), 0)
+}
+
+// prefixContains reports whether network a takes in all of network b.
+func prefixContains(a, b netip.Prefix) bool {
+	return a.Addr().BitLen() == b.Addr().BitLen() && a.Bits() <= b.Bits() && a.Contains(b.Addr())
+}
+
+// coveredBy reports whether the networks together leave no address of p out.
+func coveredBy(p netip.Prefix, nets []netip.Prefix) bool {
+	var inside []netip.Prefix
+	for _, n := range nets {
+		if prefixContains(n, p) {
+			return true
+		}
+		if prefixContains(p, n) {
+			inside = append(inside, n)
+		}
+	}
+	if len(inside) < 2 {
+		return false // one network smaller than p leaves some of it out
+	}
+	lo := netip.PrefixFrom(p.Addr(), p.Bits()+1)
+	addr := p.Addr().AsSlice()
+	addr[p.Bits()/8] |= 0x80 >> (p.Bits() % 8)
+	half, _ := netip.AddrFromSlice(addr)
+	return coveredBy(lo, inside) && coveredBy(netip.PrefixFrom(half, p.Bits()+1), inside)
+}
+
+// firewallRestricted lists the protected ports the denies have closed to
+// everyone, each with the sources that still get in; to every address of one
+// family alone where the other is left open.
 func firewallRestricted(rules []*store.FirewallRule, protected []int) []apitypes.RestrictedPort {
 	var out []apitypes.RestrictedPort
-	rules = liveRules(rules)
+	live := liveRules(rules)
 	for _, port := range protected {
-		closed := false
-		var sources []string
-		for _, r := range rules {
-			if !protoTCP(ruleProto(r)) || !portCovers(r.Port, port) {
-				continue
-			}
-			switch {
-			case r.Kind == "deny" && r.Source == "":
-				closed = true
-			case r.Kind == "allow" && r.Source != "":
-				sources = append(sources, r.Source)
-			}
+		on := rulesOn(live, port)
+		closed4, closed6 := on.closedBy(false) != nil, on.closedBy(true) != nil
+		if !closed4 && !closed6 {
+			continue
 		}
-		if closed {
-			if sources == nil {
-				sources = []string{}
-			}
-			out = append(out, apitypes.RestrictedPort{Port: port, Sources: sources})
+		r := apitypes.RestrictedPort{Port: port, Sources: []string{}}
+		if !closed6 {
+			r.Family = "ipv4"
+		} else if !closed4 {
+			r.Family = "ipv6"
 		}
+		for _, a := range on.allows {
+			r.Sources = append(r.Sources, a.Source)
+		}
+		out = append(out, r)
 	}
 	return out
 }
@@ -339,12 +434,85 @@ func firewallRestricted(rules []*store.FirewallRule, protected []int) []apitypes
 // firewallProtected are the ports the administrator reaches the server by:
 // SSH and the panel (also the port it moves to at its next restart). Closing
 // them to everyone is the lockout the guard refuses; 80/443 are open by
-// default too, but closing them costs sites, not access.
-func (s *Server) firewallProtected(ctx context.Context) []int {
-	ports := append([]int{}, s.sshPorts(ctx)...)
-	ports = append(ports, s.panelPorts()...)
+// default too, but closing them costs sites, not access. The error is that
+// nobody can tell which port SSH is on.
+func (s *Server) firewallProtected(ctx context.Context) ([]int, error) {
+	ssh, err := s.sshPorts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ports := append(append([]int{}, ssh...), s.panelPorts()...)
 	sort.Ints(ports)
-	return ports
+	return slices.Compact(ports), nil
+}
+
+// What a guarded address is to the administrator (guardedSource).
+const (
+	guardCaller  = "caller"
+	guardSession = "session"
+	guardTrusted = "trusted"
+	guardOwn     = "own"
+)
+
+// guardedSource is an address a deny must not shut out of SSH and the panel
+// by the way: where the request comes from, the SSH session mp runs in, an
+// address or a network on the trusted list, or the server's own.
+type guardedSource struct {
+	net  netip.Prefix
+	kind string
+}
+
+// heldBy reports whether a deny from the network shuts the address out. A
+// trusted one may be denied by its own name, or a part of a trusted network
+// by the part's: trust is fail2ban's list, and that is said in so many words.
+// A wider network takes it in unnoticed.
+func (g guardedSource) heldBy(n netip.Prefix) bool {
+	if g.kind == guardTrusted {
+		return prefixContains(n, g.net) && n.Bits() < g.net.Bits()
+	}
+	return prefixContains(n, g.net)
+}
+
+func (g guardedSource) name() string {
+	if g.net.IsSingleIP() {
+		return g.net.Addr().String()
+	}
+	return g.net.String()
+}
+
+// words say whose address it is.
+func (g guardedSource) words() string {
+	switch g.kind {
+	case guardSession:
+		return g.name() + ", which your SSH session comes from"
+	case guardTrusted:
+		return g.name() + ", which is on the trusted list"
+	case guardOwn:
+		return "this server's own address " + g.name()
+	}
+	return "your current address " + g.name()
+}
+
+// guardedSources are the addresses the guard looks after for this request.
+func (s *Server) guardedSources(ctx context.Context) []guardedSource {
+	var out []guardedSource
+	add := func(kind, src string) {
+		if n, ok := sourcePrefix(src); ok && n.Bits() > 0 {
+			out = append(out, guardedSource{net: n, kind: kind})
+		}
+	}
+	info := requestInfo(ctx)
+	if !loopbackOnly(info.IP) { // accepted before any rule
+		add(guardCaller, info.IP)
+	}
+	add(guardSession, info.SSHClient)
+	for _, t := range s.fail2banTrusted(ctx) {
+		add(guardTrusted, t)
+	}
+	for _, a := range s.ownAddresses() {
+		add(guardOwn, a)
+	}
+	return out
 }
 
 func (s *Server) portName(port int) string {
@@ -356,61 +524,129 @@ func (s *Server) portName(port int) string {
 	return fmt.Sprintf("SSH (port %d)", port)
 }
 
-// lockoutError says why a rule set would lock the administrator out: a
-// source-less deny on a protected port with no per-source allow to get
-// through it (Deny set), or a deny that covers the caller's own address (Self).
+// lockoutError says why a rule set would lock the administrator out: denies
+// that close a protected port to every address, of both families or of one,
+// with no per-source allow to get through them (Denies), or a deny that takes
+// in an address the guard looks after (Self and Who).
 type lockoutError struct {
-	Port     string              // "the panel (port 8443)"
-	Deny     *store.FirewallRule // the source-less deny that closes the port
-	Self     *store.FirewallRule // the deny covering the caller
+	Port     string                // "the panel (port 8443)"
+	Denies   []*store.FirewallRule // the denies that close the port, one or several together
+	Family   string                // "IPv4" or "IPv6" when the other one stays open
+	Self     *store.FirewallRule   // the deny covering Who
+	Who      guardedSource
 	CallerIP string
+	// Unknown is that the port of SSH cannot be told: nothing is judged.
+	Unknown error
+}
+
+// key tells one lock from another: a port and whom it is closed to.
+func (e *lockoutError) key() string { return e.Port + " " + e.whom() }
+
+func (e *lockoutError) whom() string {
+	if e.Self != nil {
+		return e.Who.kind + " " + e.Who.name()
+	}
+	return "everyone " + e.Family
 }
 
 func (e *lockoutError) Error() string {
+	if e.Unknown != nil {
+		return fmt.Sprintf("%v; whether this change would shut you out of SSH cannot be told, so it is refused", e.Unknown)
+	}
 	if e.Self != nil {
-		return fmt.Sprintf("deny%s closes %s to your current address %s", ruleRef(e.Self), e.Port, e.CallerIP)
+		way := "first add an allow for this port with that source"
+		if e.Who.kind == guardTrusted {
+			way += ", or take it off the list (mp firewall untrust)"
+		}
+		src := ""
+		if e.Self.Source != e.Who.name() {
+			src = " from " + e.Self.Source
+		}
+		return fmt.Sprintf("deny%s%s closes %s to %s; %s", ruleRef(e.Self), src, e.Port, e.Who.words(), way)
 	}
 	hint := "with a source"
 	if net.ParseIP(e.CallerIP) != nil {
 		hint = fmt.Sprintf("with a source (such as your address %s)", e.CallerIP)
 	}
-	return fmt.Sprintf("deny%s without a source would close %s to everyone, including you; first add an allow for this port %s", ruleRef(e.Deny), e.Port, hint)
+	whom := "everyone, including you"
+	if e.Family != "" {
+		whom = "every " + e.Family + " address"
+	}
+	return fmt.Sprintf("%s would close %s to %s; first add an allow for this port %s", e.denies(), e.Port, whom, hint)
+}
+
+// denies names the rules that close the port to everyone.
+func (e *lockoutError) denies() string {
+	if len(e.Denies) == 1 {
+		if d := e.Denies[0]; d.Source != "" {
+			return fmt.Sprintf("deny%s from %s", ruleRef(d), d.Source)
+		}
+		return fmt.Sprintf("deny%s without a source", ruleRef(e.Denies[0]))
+	}
+	names := make([]string, 0, len(e.Denies))
+	for _, d := range e.Denies {
+		names = append(names, "deny"+ruleRef(d)+" from "+d.Source)
+	}
+	return strings.Join(names, " and ") + " together"
 }
 
 // onDelete words the same lockout for removing the rule that prevented it.
 func (e *lockoutError) onDelete(id int64) string {
 	if e.Self != nil {
+		return fmt.Sprintf("rule #%d lets %s in to %s: without it, deny%s from %s would close that port to it; first delete deny%s", id, e.Who.name(), e.Port, ruleRef(e.Self), e.Self.Source, ruleRef(e.Self))
+	}
+	if e.Unknown != nil {
 		return e.Error()
 	}
-	return fmt.Sprintf("rule #%d is the last allow with a source for %s: without it, deny%s would close that port to everyone, including you; first delete deny%s", id, e.Port, ruleRef(e.Deny), ruleRef(e.Deny))
+	refs := make([]string, 0, len(e.Denies))
+	for _, d := range e.Denies {
+		refs = append(refs, "deny"+ruleRef(d))
+	}
+	which, whom := strings.Join(refs, " and "), "everyone, including you"
+	if e.Family != "" {
+		whom = "every " + e.Family + " address"
+	}
+	return fmt.Sprintf("rule #%d is the last allow with a source for %s: without it, %s would close that port to %s; first delete %s", id, e.Port, which, whom, which)
 }
 
-func (s *Server) firewallLockout(rules []*store.FirewallRule, protected []int, callerIP string) *lockoutError {
+// firewallLocks lists every way the rules shut the administrator out of the
+// protected ports. The documented order stands: a deny without a source (or
+// from every address) is no lock once an allow with a source gets through it,
+// whoever that is for.
+func (s *Server) firewallLocks(rules []*store.FirewallRule, protected []int, who []guardedSource, callerIP string) []*lockoutError {
 	// What the table leaves out locks nobody out (and lets nobody in).
-	rules = liveRules(rules)
+	live := liveRules(rules)
+	var out []*lockoutError
 	for _, port := range protected {
-		var closedBy *store.FirewallRule
-		allows := 0
-		for _, r := range rules {
-			if !protoTCP(ruleProto(r)) || !portCovers(r.Port, port) {
+		on := rulesOn(live, port)
+		name := s.portName(port)
+		if len(on.allows) == 0 {
+			by4, by6 := on.closedBy(false), on.closedBy(true)
+			switch {
+			case by4 != nil && by6 != nil && by4[0] == by6[0]:
+				out = append(out, &lockoutError{Port: name, Denies: by4, CallerIP: callerIP})
+			case by4 != nil || by6 != nil:
+				if by4 != nil {
+					out = append(out, &lockoutError{Port: name, Denies: by4, Family: "IPv4", CallerIP: callerIP})
+				}
+				if by6 != nil {
+					out = append(out, &lockoutError{Port: name, Denies: by6, Family: "IPv6", CallerIP: callerIP})
+				}
+			}
+		}
+		for _, g := range who {
+			if on.letsIn(g.net) {
 				continue
 			}
-			switch {
-			case r.Kind == "deny" && r.Source == "":
-				if closedBy == nil {
-					closedBy = r
+			for _, d := range on.denies {
+				if n, ok := sourcePrefix(d.Source); ok && n.Bits() > 0 && g.heldBy(n) {
+					out = append(out, &lockoutError{Port: name, Self: d, Who: g, CallerIP: callerIP})
+					break
 				}
-			case r.Kind == "allow" && r.Source != "":
-				allows++
-			case r.Kind == "deny" && sourceHas(r.Source, callerIP):
-				return &lockoutError{Port: s.portName(port), Self: r, CallerIP: callerIP}
 			}
 		}
-		if closedBy != nil && allows == 0 {
-			return &lockoutError{Port: s.portName(port), Deny: closedBy, CallerIP: callerIP}
-		}
 	}
-	return nil
+	return out
 }
 
 // ruleRef names a stored rule by number; a rule that is only being proposed
@@ -422,16 +658,44 @@ func ruleRef(r *store.FirewallRule) string {
 	return fmt.Sprintf(" #%d", r.ID)
 }
 
-// firewallGuard refuses a change that turns a reachable server into an
-// unreachable one; a set that was already locked (say, by root over the
-// local socket) is left for the administrator to untangle.
-func (s *Server) firewallGuard(ctx context.Context, before, after []*store.FirewallRule) *lockoutError {
-	protected := s.firewallProtected(ctx)
-	ip := requestInfo(ctx).IP
-	if s.firewallLockout(before, protected, ip) != nil {
-		return nil //nolint:nilerr // уже запертый набор (root через локальный сокет) — не вина этого изменения
+// takesAccess reports whether a change of the rules can shut anybody out: a
+// deny more, or an allow less.
+func takesAccess(before, after []*store.FirewallRule) bool {
+	for _, r := range after {
+		if r.Kind == "deny" && !slices.Contains(before, r) {
+			return true
+		}
 	}
-	return s.firewallLockout(after, protected, ip)
+	for _, r := range before {
+		if r.Kind == "allow" && !slices.Contains(after, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// firewallGuard refuses a change that turns a reachable server into an
+// unreachable one. What was locked before — an older version guarded less —
+// is left for the administrator to untangle, and hides no new lock.
+func (s *Server) firewallGuard(ctx context.Context, before, after []*store.FirewallRule) *lockoutError {
+	if !takesAccess(before, after) {
+		return nil
+	}
+	protected, err := s.firewallProtected(ctx)
+	if err != nil {
+		return &lockoutError{Unknown: err}
+	}
+	who, ip := s.guardedSources(ctx), requestInfo(ctx).address()
+	had := map[string]bool{}
+	for _, l := range s.firewallLocks(before, protected, who, ip) {
+		had[l.key()] = true
+	}
+	for _, l := range s.firewallLocks(after, protected, who, ip) {
+		if !had[l.key()] {
+			return l
+		}
+	}
+	return nil
 }
 
 // firewallRulesCheck is the doctor's line on the stored rules: those the

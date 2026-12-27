@@ -41,3 +41,24 @@ func (c *Conn) JobQueued(ctx context.Context, unit string) (bool, error) {
 	}
 	return false, nil
 }
+
+// SocketListen is what a socket unit listens on (Listen=): the addresses of
+// its stream sockets, "[::]:22" or a path.
+func (c *Conn) SocketListen(ctx context.Context, unit string) ([]string, error) {
+	p, err := c.c.GetUnitTypePropertyContext(ctx, unit, "Socket", "Listen")
+	if err != nil {
+		return nil, fmt.Errorf("Listen of %s: %w", unit, err)
+	}
+	// a(ss): the kind of each socket and its address
+	list, _ := p.Value.Value().([][]any)
+	var out []string
+	for _, l := range list {
+		if len(l) != 2 || l[0] != "Stream" {
+			continue
+		}
+		if a, ok := l[1].(string); ok {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}

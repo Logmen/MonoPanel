@@ -433,6 +433,12 @@ func (c *Client) MailPolicyProbe(ctx context.Context) (*MailPolicyProbeResponse,
 	return &resp, c.call(ctx, "/v1/mailpolicy/probe", struct{}{}, &resp)
 }
 
+// SSHPorts asks which TCP ports sshd answers on.
+func (c *Client) SSHPorts(ctx context.Context) (*SSHPortsResponse, error) {
+	var resp SSHPortsResponse
+	return &resp, c.call(ctx, "/v1/ssh/ports", struct{}{}, &resp)
+}
+
 // PhpMyAdmin writes the panel's phpMyAdmin files and tickets, and sweeps
 // them (PhpMyAdminRequest).
 func (c *Client) PhpMyAdmin(ctx context.Context, req *PhpMyAdminRequest) (*PhpMyAdminResponse, error) {

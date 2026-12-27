@@ -223,7 +223,10 @@ func (s *Server) startMailPolicy(ctx context.Context, logf func(string, ...any))
 		if err := s.ensurePackages(ctx, nil, "nftables"); err != nil {
 			return fmt.Errorf("mail guard: nftables: %w", err)
 		}
-		for _, action := range []string{"enable", "start"} {
+		// A start does nothing to the guard that is active, whatever
+		// became of its table: a reload loads it again, and starts a guard
+		// that is not.
+		for _, action := range []string{"enable", "reload-or-restart"} {
 			if _, err := s.agent.Service(ctx, mailpolicy.GuardUnit, action); err != nil {
 				return fmt.Errorf("mail guard: %w", err)
 			}
@@ -280,6 +283,29 @@ func (s *Server) startMailPolicy(ctx context.Context, logf func(string, ...any))
 	}
 	logf("warning: the mail policy does not answer yet (%s): mail waits until it does; systemctl status %s %s", last, l.Socket, mailpolicy.Unit)
 	return nil
+}
+
+// keepMailGuard loads EL's mail guard again where its table is gone, at the
+// start of the API and once an hour: "nft flush ruleset", or a start of
+// nftables.service on a host that kept it off, empties nft's rules and leaves
+// the unit active. A guard that is not enabled is not this function's: the
+// mail server's configuration puts it in place, and an administrator who
+// disabled it is told by the doctor.
+func (s *Server) keepMailGuard(ctx context.Context) {
+	if s.mailPolicyListener().Network != "tcp" || !s.loadMailConfig(ctx).Installed {
+		return
+	}
+	if res, err := s.agent.MailPolicyProbe(ctx); err != nil || res.Guard != agent.GuardMissing {
+		return
+	}
+	if st, err := s.agent.Service(ctx, mailpolicy.GuardUnit, "status"); err != nil || st.Status.UnitFileState != "enabled" {
+		return
+	}
+	if _, err := s.agent.Service(ctx, mailpolicy.GuardUnit, "reload-or-restart"); err != nil {
+		s.log.Warn("mail guard: its table is gone and does not load", "err", err)
+		return
+	}
+	s.log.Warn("mail guard: its table was gone, and is loaded again")
 }
 
 // reviveMailPolicySocket binds the policy's listener anew where nothing
@@ -518,6 +544,12 @@ func (s *Server) mailPolicyCheck(ctx context.Context) *apitypes.Check {
 		default:
 			return fail("fail", u+" is "+st.Status.ActiveState+" ("+st.Status.SubState+"); "+hint)
 		}
+	}
+	switch guard := strings.TrimSuffix(mailpolicy.GuardUnit, ".service"); {
+	case res.Guard == agent.GuardMissing:
+		return fail("fail", "the table of "+guard+" is gone from nft's rules, though the unit is active: any local account can have opendkim sign any domain and reach the policy's port; systemctl reload "+guard)
+	case res.GuardError != "":
+		return fail("warn", "whether "+guard+" guards the milter ports cannot be told: "+res.GuardError)
 	}
 	if !res.OK && res.NoListener {
 		// The units run, yet nothing listens: on Debian and Ubuntu the
