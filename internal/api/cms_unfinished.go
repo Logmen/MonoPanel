@@ -262,12 +262,14 @@ func (s *Server) cmsSettle(ctx context.Context, jc *jobs.Context, site *store.Si
 	serves := strings.TrimPrefix(l.docroot, l.home+"/")
 	dir := cmp.Or(in.Docroot, serves)
 	if in.Closed() && strings.HasPrefix(dir+"/", serves+"/") {
-		entries, err := s.cmsFiles(ctx, owner, dir)
+		look, cancel := context.WithTimeout(ctx, s.homeLook)
+		defer cancel()
+		entries, err := s.cmsFiles(look, owner, dir)
 		if err != nil {
 			jc.Logf("the site stays closed to visitors: whether the files of an install of %s that did not finish are gone from %s is not known: %v", cmsName(in.CMS), path.Join(l.home, dir), err)
 			return
 		}
-		if len(entries) > 0 && !s.onlyPlaceholder(ctx, owner, dir, site.Domain, entries) {
+		if len(entries) > 0 && !s.onlyPlaceholder(look, owner, dir, site.Domain, entries) {
 			jc.Logf("the site stays closed to visitors: %s holds files of an install of %s that did not finish (remove them and apply the site again, or install with force)", path.Join(l.home, dir), cmsName(in.CMS))
 			return
 		}

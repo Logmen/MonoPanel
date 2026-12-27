@@ -93,6 +93,9 @@ type Server struct {
 	// cmsRetry is the pause between two tries to empty a docroot
 	// (cmsRetryEvery).
 	cmsRetry time.Duration
+	// homeLook is how long an apply waits for an account to look at files of
+	// its own (homeLookTime).
+	homeLook time.Duration
 	// fpmReexecMargin is how long past its process_control_timeout a
 	// reloaded php-fpm's master may take to execute its new binary and
 	// start on it, fpmReexecCap the longest the stack upgrade waits for
@@ -478,7 +481,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	// process_control_timeout (30 s, php_pools.go): only then do the new
 	// pools listen and the removed ones stop.
 	s.poolSocketWait, s.nginxWait, s.apacheWait = 40*time.Second, 15*time.Second, apacheWaitDefault
-	s.shareWait, s.cmsRetry = shareApplyWait, cmsRetryEvery
+	s.shareWait, s.cmsRetry, s.homeLook = shareApplyWait, cmsRetryEvery, homeLookTime
 	s.poolReleaseWait = poolReleaseWaitDefault
 	s.fpmReexecMargin, s.fpmReexecCap, s.fpmReexecSettle = fpmReexecMarginDefault, fpmReexecCapDefault, fpmReexecSettleDefault
 	s.poolListens, s.poolSocketUID = unixListening, socketUID

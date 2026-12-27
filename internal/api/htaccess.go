@@ -27,6 +27,12 @@ const staticFiles = "images, styles, scripts, fonts, video, archives, PDF, TXT a
 // htaccessDoctorTime bounds the doctor's look at every site's folders.
 const htaccessDoctorTime = 10 * time.Second
 
+// homeLookTime bounds what an apply of a site asks its account about files of
+// the account's own. An account can mount a file system in its home, and one
+// that never answers would hold the site, and at the first start of a version
+// every site that is applied after it.
+const homeLookTime = 10 * time.Second
+
 // htaccessClosed are the folders the .htaccess files of a site close, as
 // paths from its docroot ("/"): with a password, and for everyone or every
 // address but some (the answer of fsop htaccess).
@@ -47,6 +53,8 @@ func (s *Server) htaccessOpen(ctx context.Context, site *store.Site) (htaccessCl
 	if err != nil {
 		return out, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, s.homeLook)
+	defer cancel()
 	b, err := s.fsop(ctx, user, nil, "htaccess", s.layoutFor(site, user).docroot)
 	if err != nil {
 		return out, err
@@ -70,6 +78,8 @@ func (s *Server) closedShares(ctx context.Context, user *store.User, l *siteLayo
 	if l.site.Mode != store.ModeApache || l.site.Status == store.SiteSuspended || user.UnixUID == nil || len(rels) == 0 {
 		return out, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, s.homeLook)
+	defer cancel()
 	b, err := s.fsop(ctx, user, nil, append([]string{"htaccess", "--", l.docroot}, rels...)...)
 	if err == nil {
 		err = json.Unmarshal(b, &out)

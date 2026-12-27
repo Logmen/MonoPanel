@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"monopanel/internal/agent"
 	"monopanel/internal/store"
@@ -181,5 +182,47 @@ func TestSharedFolderBehindAHtaccess(t *testing.T) {
 	f.siteJob(http.MethodPost, "/sites/shop.example.com/apply", nil)
 	if c := f.doctorCheck("htaccess"); c != "" || asked != 0 || strings.Contains(block(), shut) {
 		t.Errorf("a site of php-fpm: asked %d times, the doctor %q\n%s", asked, c, block())
+	}
+}
+
+// An account can mount a file system of its own in its home, and one that
+// never answers: an apply waits for the account's look at its files no longer
+// than homeLook, and the sites after it get their turn.
+func TestAHomeThatDoesNotAnswer(t *testing.T) {
+	f := newApacheFixture(t)
+	for _, domain := range []string{"shop.example.com", "plain.example.com"} {
+		f.createSite(apacheSite(domain))
+	}
+	f.createSite(map[string]any{"domain": "cms.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	f.newGuest("guest")
+	f.call(http.MethodPost, "/users/guest/shares", map[string]any{"site": "shop.example.com", "path": "kaspy", "no_php": true}, http.StatusCreated, nil)
+	was := mustSite(t, f, "cms.example.com")
+	site := was.Clone()
+	site.CMSInstall = &store.CMSInstall{JobID: 9999, CMS: "wordpress", Docroot: "data/www/cms.example.com"}
+	if err := f.db.UpdateSiteChanges(f.ctx, was, site); err != nil {
+		t.Fatal(err)
+	}
+
+	f.s.homeLook = 50 * time.Millisecond
+	never := make(chan struct{})
+	t.Cleanup(func() { close(never) })
+	f.agent.SetBefore(func(p string, _ []byte) {
+		if p == "/v1/runas" {
+			<-never
+		}
+	})
+	for _, c := range []struct{ domain, status, log string }{
+		{"shop.example.com", store.JobFailed, ""},
+		{"plain.example.com", store.JobDone, "plain.example.com/ is live"},
+		{"cms.example.com", store.JobDone, "that did not finish are gone from /var/www/alex/data/www/cms.example.com is not known"},
+	} {
+		job, err := f.s.jobs.Enqueue(f.ctx, "site.apply", sitePayload{SiteID: mustSite(t, f, c.domain).ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		job = f.waitJob(job.ID)
+		if job.Status != c.status || !strings.Contains(job.Log+job.Message, c.log) || c.status == store.JobFailed && !strings.Contains(job.Error, "closes the site's shared folders (kaspy): ") {
+			t.Errorf("%s: %s %q\n%s", c.domain, job.Status, job.Error, job.Log)
+		}
 	}
 }
