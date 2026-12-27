@@ -716,6 +716,7 @@ func (s *Server) mailStatus(ctx context.Context) apitypes.MailStatus {
 	if !c.Installed {
 		out.TLS = ""
 	}
+	out.WebmailCookies = c.WebmailCookies
 	if c.Webmail != "" {
 		out.WebmailURL = "https://" + c.Webmail + "/"
 		if c.WebmailPort > 0 {

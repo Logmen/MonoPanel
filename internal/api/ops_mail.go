@@ -88,6 +88,9 @@ type mailConfig struct {
 	Webmail        string `json:"webmail,omitempty"`
 	WebmailPort    int    `json:"webmail_port,omitempty"`
 	WebmailVersion string `json:"webmail_version,omitempty"`
+	// WebmailCookies are the cookies the webmail's PHP gets besides
+	// Roundcube's own (webmail_cookies.go).
+	WebmailCookies []string `json:"webmail_cookies,omitempty"`
 	// WebmailServer is the server the webmail's config.inc.php names, as
 	// the webmail job wrote it: the mail server's name (its certificate
 	// checked) or localhost (webmailFollowsCertificate).
@@ -1050,7 +1053,8 @@ func (s *Server) applyWebmailPort(ctx context.Context, logf func(string, ...any)
 		s.webmailMoved(ctx)
 		return nil
 	}
-	c.Webmail = s.loadMailConfig(ctx).Webmail
+	cur := s.loadMailConfig(ctx)
+	c.Webmail, c.WebmailCookies = cur.Webmail, cur.WebmailCookies
 	if c.Webmail == "" {
 		return drop()
 	}
@@ -1114,15 +1118,17 @@ func (s *Server) applyWebmailPort(ctx context.Context, logf func(string, ...any)
 			ip = ips[0]
 		}
 	}
+	cookies := webmailCookieFilter(c, webmailPortCookies)
 	body, err := s.render.Render("mail/webmail.conf.tmpl", render.Webmail{
 		IP: ip, Port: c.WebmailPort, ServerName: c.Hostname, CertPath: certPath, KeyPath: keyPath,
 		Home: path.Clean(l.home), Docroot: l.docroot, LogDir: s.siteLogDir(owner.Login), Socket: s.poolNow(l), ClientMaxBodySize: site.ClientMaxBody,
+		Cookies: cookies,
 	})
 	if err != nil {
 		return err
 	}
 	// An override copied from an older version has that one's lines.
-	body = guardedRender(body, l.home)
+	body = cookies.Apply(guardedRender(body, l.home), "")
 	// Next to the logs of the site it lives in, made before nginx opens them.
 	logs, err := s.ensureSiteLogs(ctx, owner.Login, webmailLogNames...)
 	if err != nil {

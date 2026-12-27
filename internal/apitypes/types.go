@@ -1130,6 +1130,9 @@ type MailStatus struct {
 	Ports []MailPort `json:"ports,omitempty"`
 	// Warnings are things an administrator has to fix by hand.
 	Warnings []string `json:"warnings,omitempty"`
+	// WebmailCookies are the cookies the webmail's PHP gets besides
+	// Roundcube's own.
+	WebmailCookies []string `json:"webmail_cookies,omitempty"`
 }
 
 // MailPort is one mail listener. Managed says whether the panel's settings
@@ -1156,6 +1159,9 @@ type MailSettingsRequest struct {
 	// Listen: localhost only suits a host whose domains are all send-only;
 	// it is refused while mail is received here.
 	Listen string `json:"listen,omitempty" enum:"public,local" doc:"Where postfix and dovecot listen: public — every address; local — 127.0.0.1 and ::1 only, for a host whose domains are all send-only (refused while a domain receives mail here or a mailbox or alias exists)"`
+	// WebmailCookies: a browser sends the webmail the cookies of everything
+	// on its host name; its PHP gets Roundcube's own and these.
+	WebmailCookies *[]string `json:"webmail_cookies,omitempty" maxItems:"16" doc:"Cookies the webmail's PHP gets besides Roundcube's own, for plugins added by hand; an empty list clears them"`
 }
 
 // MailInstallRequest installs the mail stack.

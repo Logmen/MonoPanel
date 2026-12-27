@@ -529,6 +529,7 @@ type Webmail struct {
 	LogDir            string // the site owner's <log_dir>/sites/<login>
 	Socket            string
 	ClientMaxBodySize string
+	Cookies           CookieFilter // the cookies PHP gets
 }
 
 // PhpMyAdmin feeds the templates of phpmyadmin/: the nginx server block on

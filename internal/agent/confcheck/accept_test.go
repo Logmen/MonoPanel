@@ -118,11 +118,20 @@ func TestNginxContentPasses(t *testing.T) {
 	add("site of shop in apache mode", conf, renderT(t, "nginx/site.conf.tmpl", site("apache", func(s *render.Site) {
 		s.ApacheBackend, s.ApacheBackendConf, s.StaticByNginx = "127.100.3.234:81", "monopanel/apache/shop.conf", true
 	})))
+	// webmail_cookies.go: the webmail's site hands its PHP the webmail's own
+	// cookies alone, and its server block on its port too.
+	cookies := render.CookieFilter{Var: "monopanel_webmail_site_cookie", Names: []string{"roundcube_sessid", "roundcube_sessauth", "_pt"}}
+	add("webmail's site", conf, cookies.Apply(renderT(t, "nginx/site.conf.tmpl", site("fpm", tls)), ""))
+	add("webmail's site in apache mode", conf, cookies.Apply(renderT(t, "nginx/site.conf.tmpl", site("apache", func(s *render.Site) {
+		s.ApacheBackend, s.ApacheBackendConf, s.StaticByNginx = "127.100.3.234:81", "monopanel/apache/shop.conf", true
+	})), "monopanel/apache/shop.conf"))
+	cookies.Var = "monopanel_webmail_cookie"
 	// ops_mail.go applyWebmailPort
 	for _, ip := range []string{"127.0.0.1", "203.0.113.10"} {
 		add("webmail "+ip, "/etc/nginx/monopanel/http.d/monopanel-webmail.conf", renderT(t, "mail/webmail.conf.tmpl", render.Webmail{
 			IP: ip, Port: 2096, ServerName: "mail.example.com", CertPath: "/var/lib/monopanel/mail/tls.crt", KeyPath: "/var/lib/monopanel/mail/tls.key",
 			Home: "/var/www/alex", Docroot: "/var/www/alex/data/www/webmail.example.com", LogDir: "/var/log/monopanel/sites/alex", Socket: "/run/monopanel/php/webmail.example.com.sock", ClientMaxBodySize: "64m",
+			Cookies: cookies,
 		}))
 	}
 	// ops_migrate_import.go saveMigratedNginx: the old server's directives,

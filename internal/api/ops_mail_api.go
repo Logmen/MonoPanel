@@ -211,6 +211,13 @@ func (s *Server) registerMail() {
 				}
 			}
 		}
+		cookies, recooked := []string{}, false
+		if b.WebmailCookies != nil {
+			var err error
+			if cookies, err = webmailCookieNames(*b.WebmailCookies); err != nil {
+				return nil, huma.Error422UnprocessableEntity(err.Error())
+			}
+		}
 		renamed, since := false, time.Now()
 		// A change of the mail ports' set before the start-up refresh got
 		// to the adoption of an earlier version's openings in firewalld
@@ -250,6 +257,10 @@ func (s *Server) registerMail() {
 			if b.RBL != nil {
 				cur.RBL = rbl
 			}
+			if b.WebmailCookies != nil {
+				recooked = !slices.Equal(cur.WebmailCookies, cookies)
+				cur.WebmailCookies = cookies
+			}
 		})
 		if err != nil {
 			return nil, err
@@ -277,6 +288,13 @@ func (s *Server) registerMail() {
 			if c.ListenPending {
 				if err := s.mailListenMoved(ctx, c, s.mailLogf); err != nil {
 					return nil, huma.Error502BadGateway(err.Error())
+				}
+			}
+			// The block on the webmail's port has them already; its site's
+			// follows.
+			if recooked && c.Webmail != "" {
+				if err := s.applyWebmailSite(ctx, c.Webmail, p.Login); err != nil {
+					return nil, huma.Error502BadGateway("the cookies the webmail gets are saved, but its site was not queued to follow them: " + err.Error() + "; mp site apply " + c.Webmail + " does it")
 				}
 			}
 			if renamed && c.Webmail != "" {

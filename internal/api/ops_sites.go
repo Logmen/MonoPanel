@@ -1574,7 +1574,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	// The server block before, which goes back when nginx does not take this
 	// one on the reload (siteBlockNotTaken).
 	prev, prevErr := s.siteBlock(ctx, l.nginxConf)
-	prev = guardedBlock(prev, l.home, site.Backend)
+	prev = s.guardedSiteBlock(ctx, l, prev)
 	// A branch whose master runs without process_control_timeout yet —
 	// the move of the logs right after an upgrade applies every site this
 	// way — waits for the requests that run before its reload, which marks
@@ -1934,6 +1934,7 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 	} else {
 		out.nginx = guardedRender(out.nginx, l.home)
 	}
+	out.nginx = s.withWebmailCookies(ctx, site, login, out.nginx)
 	out.site = rs
 	return out, nil
 }

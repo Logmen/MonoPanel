@@ -53,7 +53,7 @@
   let boxForm = $state({ address: '', password: '', name: '', quota_mb: 1024 });
   let aliasForm = $state({ address: '', destinations: '' });
   let webmailForm = $state({ domain: '', user: '', php_version: '', port: 2096 });
-  let settings = $state({ hostname: '', max_size_mb: 50, send_limit: 0, pop3: true, dkim: true, port25: true, rbl: '', webmail_port: 0, local: false });
+  let settings = $state({ hostname: '', max_size_mb: 50, send_limit: 0, pop3: true, dkim: true, port25: true, rbl: '', webmail_port: 0, webmail_cookies: '', local: false });
   let showSettings = $state(false);
 
   const fail = (e: unknown) => { error = e instanceof ApiError ? e.text : String(e); notify(error, 'err'); };
@@ -96,7 +96,7 @@
         admin ? api('/users') : Promise.resolve([])
       ]);
       st = status;
-      settings = { hostname: st.hostname ?? '', max_size_mb: st.max_size_mb || 50, send_limit: st.send_limit ?? 0, pop3: !!st.pop3, dkim: !!st.dkim, port25: !!st.port25, rbl: (st.rbl ?? []).join(', '), webmail_port: st.webmail_port ?? 0, local: st.listen === 'local' };
+      settings = { hostname: st.hostname ?? '', max_size_mb: st.max_size_mb || 50, send_limit: st.send_limit ?? 0, pop3: !!st.pop3, dkim: !!st.dkim, port25: !!st.port25, rbl: (st.rbl ?? []).join(', '), webmail_port: st.webmail_port ?? 0, webmail_cookies: (st.webmail_cookies ?? []).join(', '), local: st.listen === 'local' };
       // Форма установки берёт то, что сервер уже помнит (POP3 по умолчанию
       // включён), — но один раз, чтобы перезагрузка не стёрла введённое.
       if (!st.installed && !installFilled) { install = { hostname: st.hostname ?? '', pop3: st.pop3 ?? true, local: st.listen === 'local' }; installFilled = true; }
@@ -138,7 +138,8 @@
     e.preventDefault(); error = '';
     try {
       const body: any = { hostname: settings.hostname, max_size_mb: Number(settings.max_size_mb), send_limit: Number(settings.send_limit) || 0, pop3: settings.pop3, dkim: settings.dkim, port25: settings.port25,
-        webmail_port: Number(settings.webmail_port) || 0, rbl: addressList(settings.rbl), listen: settings.local ? 'local' : 'public' };
+        webmail_port: Number(settings.webmail_port) || 0, rbl: addressList(settings.rbl), listen: settings.local ? 'local' : 'public',
+        webmail_cookies: addressList(settings.webmail_cookies) };
       st = await api('/mail/settings', { method: 'PUT', json: body });
       notify(t('mail.settingsSaved')); showSettings = false; await load();
     } catch (e) { fail(e); }
@@ -369,6 +370,8 @@
         <p class="text-xs text-muted mt-1">{t('mail.webmailPortHint')}</p></div>
       <div><label class="label" for="sl">{t('mail.sendLimit')}</label><input id="sl" class="input" type="number" min="0" max="1000000" bind:value={settings.send_limit} />
         <p class="text-xs text-muted mt-1">{t('mail.sendLimitHint')}</p></div>
+      <div><label class="label" for="sc">{t('mail.webmailCookies')}</label><input id="sc" class="input font-mono" bind:value={settings.webmail_cookies} />
+        <p class="text-xs text-muted mt-1">{t('mail.webmailCookiesHint')}</p></div>
       <label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={settings.pop3} /> POP3 (110/995)</label>
       <label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={settings.dkim} /> {t('mail.signDkim')}</label>
       <label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={settings.port25} /> {t('mail.port25')}</label>

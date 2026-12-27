@@ -471,10 +471,12 @@ func TestRefreshReloadRefusedLeavesLaterChanges(t *testing.T) {
 // this version's line at the first start.
 func TestFirstStartGuardsTheWebmail(t *testing.T) {
 	f := newSiteFixture(t)
-	f.createSite(map[string]any{"domain": "webmail.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	// The settings first: the webmail's site is written as this version has
+	// it, and the start has the block alone to bring up to date.
 	if err := f.s.saveMailConfig(f.ctx, mailConfig{Installed: true, Hostname: "mail.example.com", Webmail: "webmail.example.com", WebmailPort: 2096}); err != nil {
 		t.Fatal(err)
 	}
+	f.createSite(map[string]any{"domain": "webmail.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
 	conf := f.s.webmailConfPath()
 	old := "server {\n    root  /var/www/alex/data/www/webmail.example.com;\n    disable_symlinks if_not_owner from=$document_root;\n}\n"
 	f.hostFiles(map[string][]byte{conf: []byte(old)})

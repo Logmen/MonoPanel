@@ -227,6 +227,7 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	}
 	if extra := plugins[own:]; len(extra) > 0 {
 		jc.Logf("plugins added by hand stay on: %s", strings.Join(extra, ", "))
+		jc.Logf("one that keeps a cookie of its own gets it once the mail settings name it (mp mail settings --webmail-cookies)")
 	}
 	conf, err := s.render.Render("mail/roundcube.inc.php.tmpl", render.Roundcube{
 		DSN:         roundcubeDSN(db.name, db.password, inst.Socket, db.name),
@@ -306,14 +307,30 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	// is the run's. The removal of the webmail's site — of the one it moves
 	// from, too — takes the site out of them under the same lock
 	// (forgetWebmail).
+	former := c.Webmail
+	var cookies []string
 	c, err = s.changeMailConfig(ctx, func(cur *mailConfig) {
 		cur.Webmail, cur.WebmailVersion, cur.WebmailServer = site.Domain, roundcubeVersion, host
 		if p.Port != 0 {
 			cur.WebmailPort = p.Port
 		}
+		// An overridden template may name Roundcube's cookies otherwise.
+		cookies = addWebmailCookies(cur, configuredCookies(conf))
 	})
 	if err != nil {
 		return err
+	}
+	if len(cookies) > 0 {
+		jc.Logf("config.inc.php of the overridden template names cookies of its own, which the webmail gets as well (mp mail settings --webmail-cookies): %s", strings.Join(cookies, ", "))
+	}
+	if err := s.db.SetSetting(ctx, settingWebmailCookies, site.Domain); err != nil {
+		return err
+	}
+	if former != "" && former != site.Domain {
+		// Its server block hands on the webmail's cookies alone until then.
+		if err := s.applyWebmailSite(ctx, former, jc.RequestedBy); err != nil {
+			jc.Logf("warning: %s is not applied again as the ordinary site it is now: %v; mp site apply %s does it", former, err, former)
+		}
 	}
 	// Under the site's own lock key, site:<domain>, as every job of the site
 	// takes it: another apply or the delete of the site waits for this one.

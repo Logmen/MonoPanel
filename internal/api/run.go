@@ -347,6 +347,9 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// reloads nginx: without it the master refuses every configuration that
 	// has a QUIC listen, and an older panel may have left one on disk.
 	step(s.refreshSELinuxQUIC)
+	// Once: cookies the webmail's configuration names otherwise, before
+	// anything writes its server blocks, whose PHP gets the named ones alone.
+	step(s.webmailKeepsItsCookies)
 	// The sites' server blocks and the mail server for a host whose IPv6
 	// went off or came back since the last start, before anything checks
 	// nginx's configuration: where the kernel has no IPv6, every check fails

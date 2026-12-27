@@ -123,7 +123,13 @@ func (s *Server) unguarded(ctx context.Context, site *store.Site) (bool, error) 
 	}
 	l := s.layoutFor(site, user)
 	cur, err := s.siteBlock(ctx, l.nginxConf)
-	return err == nil && guardedBlock(cur, l.home, site.Backend) != cur, err
+	return err == nil && s.guardedSiteBlock(ctx, l, cur) != cur, err
+}
+
+// guardedSiteBlock is guardedBlock for the block of a site, with the cookies
+// its PHP gets where the site is the webmail's (withWebmailCookies).
+func (s *Server) guardedSiteBlock(ctx context.Context, l *siteLayout, block string) string {
+	return s.withWebmailCookies(ctx, l.site, l.user.Login, guardedBlock(block, l.home, l.site.Backend))
 }
 
 // guardSiteBlock writes the guards of this version into the server block of
@@ -149,7 +155,7 @@ func (s *Server) guardSiteBlock(ctx context.Context, id int64, reloads *siteRelo
 	if err != nil {
 		return false, err
 	}
-	block := guardedBlock(cur, l.home, site.Backend)
+	block := s.guardedSiteBlock(ctx, l, cur)
 	if block == cur {
 		return false, nil
 	}
@@ -177,23 +183,28 @@ func (s *Server) refreshWebmailGuards(ctx context.Context) {
 		s.log.Warn("webmail: its server block cannot be read; mp mail apply writes it as this version does", "file", conf, "err", err)
 		return
 	}
-	if !strings.Contains(cur, rootOnlySymlinks) {
+	c := s.loadMailConfig(ctx)
+	block := webmailCookieFilter(c, webmailPortCookies).Apply(cur, "")
+	if strings.Contains(cur, rootOnlySymlinks) {
+		site, err := s.db.GetSiteByDomain(ctx, c.Webmail)
+		if err != nil {
+			s.log.Warn("webmail: its server block is an older version's, and its site is not known; mp mail apply writes it again", "file", conf, "err", err)
+			return
+		}
+		owner, err := s.db.GetUserByID(ctx, site.UserID)
+		if err != nil {
+			return
+		}
+		block = guardedRender(block, s.homeOf(owner))
+	}
+	if block == cur {
 		return
 	}
-	site, err := s.db.GetSiteByDomain(ctx, s.loadMailConfig(ctx).Webmail)
-	if err != nil {
-		s.log.Warn("webmail: its server block is an older version's, and its site is not known; mp mail apply writes it again", "file", conf, "err", err)
-		return
-	}
-	owner, err := s.db.GetUserByID(ctx, site.UserID)
-	if err != nil {
-		return
-	}
-	if err := s.rewriteWebmailBlock(ctx, cur, guardedRender(cur, s.homeOf(owner))); err != nil {
+	if err := s.rewriteWebmailBlock(ctx, cur, block); err != nil {
 		s.log.Warn("webmail: its server block is not this version's; mp mail apply writes it again, and so does the next start", "err", err)
 		return
 	}
-	s.log.Info("webmail: nginx follows a symlink on the way to its site's root only to what the link's owner owns", "file", conf)
+	s.log.Info("webmail: the server block on its port guards the other accounts as this version does: nginx follows a symlink on the way to its site's root only to what the link's owner owns, and PHP gets the webmail's own cookies alone", "file", conf)
 }
 
 // rewriteWebmailBlock writes the webmail's server block with lines changed

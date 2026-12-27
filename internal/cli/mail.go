@@ -174,6 +174,8 @@ func mailCmd() *cobra.Command {
 	settings.Flags().IntVar(&webmailPort, "webmail-port", 0, T("порт для вебпочты на имени почтового сервера (0 — выключить)", "webmail port on the mail server's hostname (0 turns it off)"))
 	var sendLimit int
 	settings.Flags().IntVar(&sendLimit, "send-limit", 0, T("сколько получателей в час может быть у писем одного аккаунта — со всех его ящиков и сайтов вместе (0 — без ограничения)", "recipients per hour the mail of one account may have, over all its mailboxes and sites (0 — no limit)"))
+	var webmailCookies []string
+	settings.Flags().StringSliceVar(&webmailCookies, "webmail-cookies", nil, T("какие cookie вебпочта получает кроме двух своих — для плагинов, добавленных вручную (пустое значение очищает)", "cookies the webmail gets besides its own two, for plugins added by hand (an empty value clears them)"))
 	settingsRunE := settings.RunE
 	settings.RunE = func(cmd *cobra.Command, args []string) error {
 		if cmd.Flags().Changed("webmail-port") {
@@ -181,6 +183,9 @@ func mailCmd() *cobra.Command {
 		}
 		if cmd.Flags().Changed("send-limit") {
 			set.SendLimit = &sendLimit
+		}
+		if cmd.Flags().Changed("webmail-cookies") {
+			set.WebmailCookies = &webmailCookies
 		}
 		return settingsRunE(cmd, args)
 	}
@@ -227,6 +232,10 @@ func printMailSettings(st *apitypes.MailStatus) {
 	if st.WebmailPort > 0 {
 		webmail = strconv.Itoa(st.WebmailPort)
 	}
+	cookies := strings.Join(st.WebmailCookies, ", ")
+	if cookies == "" {
+		cookies = T("только Roundcube", "Roundcube's only")
+	}
 	listen := listenText(st.Listen)
 	if st.Listen == "local" {
 		listen += T(" — порты почты на 127.0.0.1 и ::1, в файрволе не открыты", " — mail ports on 127.0.0.1 and ::1, not opened in the firewall")
@@ -241,9 +250,10 @@ func printMailSettings(st *apitypes.MailStatus) {
 		{"--send-limit", sendLimitText(st.SendLimit)},
 		{"--rbl", rbl},
 		{"--webmail-port", webmail},
+		{"--webmail-cookies", cookies},
 	}
 	for _, r := range rows {
-		fmt.Printf("%-15s %s\n", r[0], r[1])
+		fmt.Printf("%-17s %s\n", r[0], r[1])
 	}
 }
 
