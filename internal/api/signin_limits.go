@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -24,9 +25,9 @@ const (
 	clientTries  = 8
 	clientWindow = time.Minute
 	// One account from places it is not known from, however many of them
-	// there are. Places its owner signed in from lately are outside of this
-	// count: wrong passwords from all over the world must not keep the owner
-	// out.
+	// there are. Places its owner signed in from lately and addresses the
+	// administrator trusts are outside of this count: wrong passwords from
+	// all over the world must not keep the owner out.
 	accountTries  = 20
 	accountWindow = 15 * time.Minute
 	// The current password given in one session, whatever addresses it comes
@@ -150,8 +151,10 @@ func clientOf(ctx context.Context) signInClient {
 func (c signInClient) root() bool { return c.uid == 0 }
 
 // knows says whether the account signed in from where the client is lately,
-// or is the client itself (its unix user on the local socket). For a login
-// there is no account for it asks the database all the same.
+// or is the client itself (its unix user on the local socket), or the
+// administrator trusts the address: that is how an owner in a new place gets
+// in while somebody keeps guessing. For a login there is no account for it
+// asks the database all the same.
 func (s *Server) knows(ctx context.Context, c signInClient, u *store.User) bool {
 	if c.uid >= 0 {
 		return c.root() || u != nil && u.UnixUID != nil && *u.UnixUID == c.uid
@@ -164,7 +167,15 @@ func (s *Server) knows(ctx context.Context, c signInClient, u *store.User) bool 
 	if err != nil && ctx.Err() == nil {
 		s.log.Warn("sign-ins: cannot look up the places an account signed in from", "err", err)
 	}
-	return known
+	return s.trusts(ctx) || known
+}
+
+// trusts says whether the request comes from an address the administrator
+// trusts (mp firewall trust), which nobody else's wrong passwords are to
+// close.
+func (s *Server) trusts(ctx context.Context) bool {
+	ip := plainAddr(requestInfo(ctx).IP)
+	return slices.ContainsFunc(s.fail2banTrusted(ctx), func(source string) bool { return sourceHas(source, ip) })
 }
 
 // tooMany is the answer to a try over a limit: 429 with the time to wait, in

@@ -19,6 +19,7 @@ import (
 
 	"github.com/pquerna/otp/totp"
 
+	"monopanel/internal/apitypes"
 	"monopanel/internal/auth"
 	"monopanel/internal/peercred"
 	"monopanel/internal/store"
@@ -209,6 +210,30 @@ func TestWrongPasswordsFromManyPlaces(t *testing.T) {
 	f.cookie = owner.Result().Cookies()[0]
 	f.call(http.MethodPatch, "/users/admin", map[string]any{"password": "admin-password-2", "current_password": "secret-password"}, http.StatusOK, nil)
 	f.signIn(elsewhere, "admin", "admin-password-2", "").wants(t, "after a new password", http.StatusOK, "")
+}
+
+// An owner in a new place gets in while somebody keeps guessing: the
+// administrator trusts the address. It is a client like any other there, and
+// the addresses around it stay closed.
+func TestSignInFromATrustedAddress(t *testing.T) {
+	f := newSiteFixture(t)
+	for i := range accountTries {
+		f.signIn(caller{addr: fmt.Sprintf("198.51.100.%d", i+1)}, "admin", "wrong-password", "").wants(t, "a wrong password", http.StatusUnauthorized, "")
+	}
+	var st apitypes.FirewallStatus
+	for _, source := range []string{"203.0.113.9", "192.0.2.0/24", "2001:db8:5::7"} {
+		f.call(http.MethodPost, "/firewall/trust", map[string]any{"ip": source}, http.StatusOK, &st)
+	}
+	for addr, want := range map[string]int{
+		"203.0.113.9": http.StatusOK, "::ffff:203.0.113.9": http.StatusOK, "192.0.2.200": http.StatusOK, "2001:db8:5::7": http.StatusOK,
+		"203.0.113.10": http.StatusTooManyRequests, "2001:db8:5:1::7": http.StatusTooManyRequests,
+	} {
+		f.signIn(caller{addr: addr}, "admin", "secret-password", "").wants(t, addr, want, "")
+	}
+	for range clientTries {
+		f.signIn(caller{addr: "192.0.2.201"}, "admin", "wrong-password", "").wants(t, "a wrong password from a trusted network", http.StatusUnauthorized, "")
+	}
+	f.signIn(caller{addr: "192.0.2.201"}, "admin", "secret-password", "").wants(t, "one more", http.StatusTooManyRequests, "too many login attempts")
 }
 
 // The right password of a suspended account signs nobody in, and the counts

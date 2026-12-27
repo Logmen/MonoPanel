@@ -556,7 +556,7 @@ type FirewallStatus struct {
 	Excepted []ExceptedDeny `json:"excepted" doc:"Deny rules with a source (bans among them) that allow rules with a source let a part of through: allows with a source are checked before every deny, so where their sources, ports and protocols overlap the deny's, that traffic still gets in"`
 	// Trusted is here as well as in Fail2ban: the list is kept while fail2ban
 	// is not installed and applies once it is, and fail2ban is absent then.
-	Trusted  []string        `json:"trusted" doc:"Addresses and networks fail2ban never bans (ignoreip), besides loopback; kept and shown also while fail2ban is not installed (mp firewall trust). A manual ban still blocks them"`
+	Trusted  []string        `json:"trusted" doc:"Addresses and networks fail2ban never bans (ignoreip), besides loopback; kept and shown also while fail2ban is not installed (mp firewall trust). A manual ban still blocks them. Wrong passwords from elsewhere do not close the sign-in to the panel from them"`
 	Fail2ban *Fail2banStatus `json:"fail2ban,omitempty"`
 	// Firewalld is there while firewalld runs: with the panel's table off it
 	// is what filters the host.

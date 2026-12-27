@@ -676,7 +676,7 @@ func (s *Server) registerFirewall() {
 
 	for _, action := range []string{"trust", "untrust"} {
 		action := action
-		summary := "Trust an address: fail2ban never bans it (ignoreip)"
+		summary := "Trust an address: fail2ban never bans it (ignoreip), other people's wrong passwords do not close the sign-in from it"
 		if action == "untrust" {
 			summary = "Stop trusting an address"
 		}

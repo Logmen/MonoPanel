@@ -63,7 +63,7 @@ func (s *Server) registerAuth() {
 				if first {
 					// The one entry about it, whoever's try was the first.
 					s.db.Audit(context.WithoutCancel(ctx), store.AuditEntry{Actor: login, Action: "auth.login", IP: info.IP, Result: "denied", Details: map[string]any{
-						"reason": "too many wrong passwords: closed to places the account is not known from", "closed_for": wait.Round(time.Second).String()}})
+						"reason": "too many wrong passwords: closed to places the account is not known from; mp firewall trust opens it to an address", "closed_for": wait.Round(time.Second).String()}})
 				}
 				return nil, tooMany("too many wrong passwords for this login", wait)
 			}

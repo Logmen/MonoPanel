@@ -375,8 +375,9 @@ around an explicit exception) can be banned or denied: its row in the table is m
 the allows that let their part through. An allow from every address (0.0.0.0/0, ::/0) needs
 a port, and a rule with a source and no port matches every protocol. fail2ban, if missing,
 is installed from here too. Under them are the trusted addresses: fail2ban does not ban those (a manual
-ban still blocks them) — the office and the administrators' addresses go there; the list
-is kept even before fail2ban is installed.
+ban still blocks them), and other people's wrong passwords do not close the panel's sign-in
+from them — the office and the administrators' addresses go there. The list is kept even
+before fail2ban is installed.
 
 ## Services
 
