@@ -36,8 +36,10 @@ export const jobs = frag({
     'jobs.durHour': '{h} h {m} min',
     'jobs.worker': 'Worker',
     'jobs.idempotency': 'Idempotency key',
+    'jobs.cancel': 'Cancel the job',
+    'jobs.cancelHint': 'It still waits in the queue and will not run. A site or an account whose removal is cancelled stays as it was; other settings the request saved stay saved.',
     'jobs.payload': 'Parameters',
-    'jobs.payloadHint': 'Passwords, tokens and secrets are not shown here: only the job itself reads them.'
+    'jobs.payloadHint': 'Passwords, tokens and secrets are not shown here: only the job itself reads them, and they are erased once it is over.'
   },
   ru: {
     'jobs.title': 'Задачи',
@@ -74,7 +76,9 @@ export const jobs = frag({
     'jobs.durHour': '{h} ч {m} мин',
     'jobs.worker': 'Исполнитель',
     'jobs.idempotency': 'Ключ идемпотентности',
+    'jobs.cancel': 'Отменить задачу',
+    'jobs.cancelHint': 'Она ещё ждёт в очереди и не запустится. Сайт или аккаунт, удаление которого отменено, останется как был; остальные сохранённые настройки останутся сохранёнными.',
     'jobs.payload': 'Параметры',
-    'jobs.payloadHint': 'Пароли, токены и секреты здесь не показываются: их читает только сама задача.'
+    'jobs.payloadHint': 'Пароли, токены и секреты здесь не показываются: их читает только сама задача, а когда она закончилась, они стираются.'
   }
 });

@@ -109,8 +109,11 @@ func followJob(cmd *cobra.Command, cl *client.Client, id int64) error {
 	if g.json {
 		return printJSON(job)
 	}
-	if job.Status == store.JobFailed {
+	switch job.Status {
+	case store.JobFailed:
 		return &exitError{code: 3, msg: fmt.Sprintf(T("задача #%d завершилась с ошибкой: %s", "job #%d failed: %s"), id, job.Error)}
+	case store.JobCancelled:
+		return &exitError{code: 3, msg: fmt.Sprintf(T("задача #%d не выполнена: %s", "job #%d was not carried out: %s"), id, job.Error)}
 	}
 	fmt.Fprintf(os.Stderr, T("задача #%d: %s\n", "job #%d: %s\n"), id, job.Status)
 	return nil
@@ -159,7 +162,7 @@ func userCmd() *cobra.Command {
 			if jerr != nil {
 				return jerr
 			}
-			if job.Status == store.JobFailed {
+			if job.Status == store.JobFailed || job.Status == store.JobCancelled {
 				return &exitError{code: 3, msg: job.Error}
 			}
 			return nil
@@ -289,7 +292,7 @@ func userCmd() *cobra.Command {
 			if jerr != nil {
 				return jerr
 			}
-			if job.Status == store.JobFailed {
+			if job.Status == store.JobFailed || job.Status == store.JobCancelled {
 				return &exitError{code: 3, msg: job.Error}
 			}
 			return nil
@@ -433,7 +436,29 @@ func jobCmd() *cobra.Command {
 		g.noWait = false
 		return followJob(cmd, cl, id)
 	}}
-	c.AddCommand(list, show, wait)
+	cancel := &cobra.Command{Use: "cancel <id>", Short: T("отменить задачу, которая ещё ждёт в очереди", "cancel a job that still waits in the queue"),
+		Long: T("Убирает задачу из очереди, пока она не началась: свою — любой аккаунт, чужую — администратор. Идущая задача не прерывается. Сайт или аккаунт, удаление которого отменено, получает прежний статус; остальное, что сохранил запрос, остаётся сохранённым, и сайт, чьё применение отменено, показывает, что его настройки не применены (mp site apply).",
+			"Takes a job out of the queue before it starts: your own, or anybody's as an administrator. A job that runs is not interrupted. A site or an account whose removal is cancelled gets its status back; whatever else the request saved stays saved, and a site whose apply is cancelled shows that its settings are not applied (mp site apply)."),
+		Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			cl, err := newClient()
+			if err != nil {
+				return err
+			}
+			id, err := strconv.ParseInt(args[0], 10, 64)
+			if err != nil {
+				return &exitError{code: 2, msg: T("id задачи должен быть числом", "job id must be a number")}
+			}
+			j, err := cl.CancelJob(cmd.Context(), id)
+			if err != nil {
+				return err
+			}
+			if g.json {
+				return printJSON(j)
+			}
+			fmt.Printf(T("задача #%d (%s) отменена\n", "job #%d (%s) cancelled\n"), j.ID, j.Type)
+			return nil
+		}}
+	c.AddCommand(list, show, wait, cancel)
 	return c
 }
 

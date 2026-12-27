@@ -435,7 +435,7 @@
         </div>
       </div>
       {#if updating}<p class="text-sm text-accent-ink mb-3">{updating}</p>{/if}
-      {#if updJob}<div class="mb-3"><JobLog jobId={updJob} onfinish={(s) => { if (s === 'failed') { updating = ''; loadUpdate(); } }} /></div>{/if}
+      {#if updJob}<div class="mb-3"><JobLog jobId={updJob} onfinish={(s) => { if (s !== 'done') { updating = ''; loadUpdate(); } }} /></div>{/if}
       {#if upd && !upd.settings?.repo}<p class="text-sm text-muted mb-3">{t('settings.updateRepoNone')}</p>{/if}
       {#if upd?.latest}
         <div class="p-3 rounded-lg border mb-3 {upd.available ? 'border-accent bg-accent-soft' : 'border-line'}">

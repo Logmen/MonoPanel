@@ -8,7 +8,7 @@ import (
 // Event is a job lifecycle notification delivered over SSE.
 type Event struct {
 	JobID    int64     `json:"job_id"`
-	Type     string    `json:"type"` // queued started progress log done failed
+	Type     string    `json:"type"` // queued started progress log done failed cancelled
 	Progress int       `json:"progress,omitempty"`
 	Message  string    `json:"message,omitempty"`
 	Line     string    `json:"line,omitempty"`

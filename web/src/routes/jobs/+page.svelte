@@ -74,6 +74,24 @@
     await tick();
     box?.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   }
+  // Отменить можно только ждущую в очереди (mp job cancel): идущую задачу API
+  // не прерывает и отвечает, что она уже началась.
+  let cancelling = $state(false);
+  let cancelError = $state('');
+  $effect(() => { openId; cancelError = ''; });
+  async function cancel() {
+    const id = openId;
+    cancelling = true;
+    cancelError = '';
+    try {
+      await api(`/jobs/${id}/cancel`, { method: 'POST' });
+    } catch (e) {
+      if (id === openId) cancelError = e instanceof ApiError ? e.text : String(e);
+    }
+    cancelling = false;
+    await loadDetail(id);
+    load();
+  }
   function openTyped(e: Event) {
     e.preventDefault();
     const n = Math.trunc(Number(idInput));
@@ -142,6 +160,11 @@
           {#if detail.worker}<dt class="text-muted">{t('jobs.worker')}</dt><dd class="font-mono break-all">{detail.worker}</dd>{/if}
           {#if detail.idempotency_key}<dt class="text-muted">{t('jobs.idempotency')}</dt><dd class="font-mono break-all">{detail.idempotency_key}</dd>{/if}
         </dl>
+        {#if detail.status === 'queued'}
+          <button class="btn btn-sm mt-3" disabled={cancelling} onclick={cancel}>{t('jobs.cancel')}</button>
+          <p class="text-[11px] text-muted mt-1">{t('jobs.cancelHint')}</p>
+        {/if}
+        {#if cancelError}<p class="text-danger text-xs mt-2">{cancelError}</p>{/if}
         <div class="label mt-4">{t('jobs.payload')}</div>
         <pre class="code max-h-64">{payload(detail.payload)}</pre>
         <p class="text-[11px] text-muted mt-1">{t('jobs.payloadHint')}</p>

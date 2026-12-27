@@ -225,11 +225,16 @@ type Server struct {
 	// restore's job across that check as it starts (jobBackupRestore).
 	// Whichever comes second finds the other — the mark, which nothing but
 	// the removal itself takes away (a removal broken off by a shutdown
-	// keeps it and runs again after the start), or the restore queued or
-	// running — and is refused. Held for those database steps alone, never across restic
+	// keeps it and runs again after the start), or the cancel of a removal
+	// that has not started (cancelJob, under this lock too), or the restore
+	// queued or running — and is refused. Held for those database steps alone, never across restic
 	// nor an agent call; no other lock here is taken under it, nor is it
 	// taken under one.
 	restoreMu sync.Mutex
+	// queueing counts, per account, the requests that are about to queue a
+	// job (queueLimit); under queueMu, a leaf.
+	queueMu  sync.Mutex
+	queueing map[string]int
 	// mailPolicyMu lets one write of the mail policy's file at a time
 	// render and write it (writeMailPolicy): the last written is the newest.
 	mailPolicyMu sync.Mutex
@@ -484,6 +489,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 		}
 	})
 	s.jobsPing, s.consoleCheck = 15*time.Second, time.Second
+	s.queueing = map[string]int{}
 	s.portStart = unprivilegedPortStart
 	s.restartDelay = 500 * time.Millisecond
 	s.activation = activation.Listeners
@@ -532,7 +538,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 		sub.Use(s.docsGate("/api/v1"))
 		mountDocs(sub, "/api/v1")
 		s.api = humachi.New(sub, hcfg)
-		s.api.UseMiddleware(s.authMiddleware)
+		s.api.UseMiddleware(s.authMiddleware, s.queueLimit)
 		s.registerSystem()
 		s.registerSELinux()
 		s.registerCMS()

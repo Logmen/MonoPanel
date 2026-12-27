@@ -247,7 +247,7 @@ func flagChoices(path, name, usage, def string) []string {
 	case "update settings --channel":
 		return []string{"stable", "beta"}
 	case "job list --status":
-		return []string{"queued", "running", "done", "failed"}
+		return []string{"queued", "running", "done", "failed", "cancelled"}
 	case "backup target add --schedule":
 		return []string{"daily"}
 	}

@@ -24,7 +24,7 @@
         status = j.status;
         error = j.error || '';
         lines = (j.log || '').split('\n').filter(Boolean);
-        if (j.status === 'done' || j.status === 'failed') onfinish?.(j.status);
+        if (j.status === 'done' || j.status === 'failed' || j.status === 'cancelled') onfinish?.(j.status);
       } else if (type === 'started') {
         // Задача, открытая ещё в очереди: снимок сказал queued, а начало работы
         // приходит отдельным событием.
@@ -38,10 +38,10 @@
         progress = 100;
         status = 'done';
         onfinish?.('done');
-      } else if (type === 'failed') {
-        status = 'failed';
+      } else if (type === 'failed' || type === 'cancelled') {
+        status = type;
         error = data.error;
-        onfinish?.('failed');
+        onfinish?.(type);
       }
     });
     return stop;
@@ -54,7 +54,7 @@
     <button class="text-muted hover:text-ink transition-colors" onclick={() => (open = !open)} aria-expanded={open}>{t('shell.jobLog.job', { id: jobId })} {open ? '▾' : '▸'}</button>
     <div class="flex-1 progress {status === 'running' ? 'running' : ''}"><i style="width:{Math.max(2, progress)}%"></i></div>
     <span class="tabular-nums w-9 text-right text-muted">{progress}%</span>
-    <span class={status === 'failed' ? 'tag tag-err' : status === 'done' ? 'tag tag-ok' : 'tag tag-accent'}>{#if status === 'running'}<span class="dot dot-live"></span>{/if}{status}</span>
+    <span class={status === 'failed' ? 'tag tag-err' : status === 'done' ? 'tag tag-ok' : status === 'cancelled' ? 'tag tag-muted' : 'tag tag-accent'}>{#if status === 'running'}<span class="dot dot-live"></span>{/if}{status}</span>
   </div>
   {#if message}<div class="text-muted mt-2">{message}</div>{/if}
   {#if open && (lines.length || error)}

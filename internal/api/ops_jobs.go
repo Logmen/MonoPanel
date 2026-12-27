@@ -1,12 +1,9 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -38,62 +35,30 @@ type (
 	JobSnapshot struct {
 		Job *store.Job `json:"job"`
 	}
-	QueuedEvent   jobs.Event
-	StartedEvent  jobs.Event
-	ProgressEvent jobs.Event
-	LogEvent      jobs.Event
-	DoneEvent     jobs.Event
-	FailedEvent   jobs.Event
-	PingEvent     struct {
+	QueuedEvent    jobs.Event
+	StartedEvent   jobs.Event
+	ProgressEvent  jobs.Event
+	LogEvent       jobs.Event
+	DoneEvent      jobs.Event
+	FailedEvent    jobs.Event
+	CancelledEvent jobs.Event
+	PingEvent      struct {
 		Time time.Time `json:"time"`
 	}
 )
 
 // redactJob hides the secrets some jobs carry in their payload (a new
 // account's password, a CMS admin password, the ssh password and the token of
-// a migration source): the job runner needs them, a reader of the job list
-// does not. Keys ending in "_enc" and the keys token, password and secret are
-// replaced at any depth.
+// a migration source): the job runner needs them until the job is over, when
+// they leave the payload for good (store.FinishJob), a reader of the job list
+// does not.
 func redactJob(j *store.Job) *store.Job {
 	if j == nil || len(j.Payload) == 0 {
 		return j
 	}
-	if !bytes.Contains(j.Payload, []byte(`_enc"`)) && !bytes.Contains(j.Payload, []byte(`"token"`)) &&
-		!bytes.Contains(j.Payload, []byte(`"password"`)) && !bytes.Contains(j.Payload, []byte(`"secret"`)) {
-		return j
-	}
-	var v any
-	if err := json.Unmarshal(j.Payload, &v); err != nil {
-		return j
-	}
-	redactEnc(v)
-	b, err := json.Marshal(v)
-	if err != nil {
-		return j
-	}
 	c := *j
-	c.Payload = b
+	c.Payload = store.RedactPayload(j.Payload)
 	return &c
-}
-
-func redactEnc(v any) {
-	switch t := v.(type) {
-	case map[string]any:
-		for k, val := range t {
-			if strings.HasSuffix(k, "_enc") || k == "token" || k == "password" || k == "secret" {
-				if sv, ok := val.(string); ok && sv == "" {
-					continue
-				}
-				t[k] = "[redacted]"
-				continue
-			}
-			redactEnc(val)
-		}
-	case []any:
-		for _, val := range t {
-			redactEnc(val)
-		}
-	}
 }
 
 func (s *Server) canSeeJob(ctx context.Context, j *store.Job) bool {
@@ -139,11 +104,22 @@ func (s *Server) registerJobs() {
 		return &jobOutput{Body: redactJob(j)}, nil
 	})
 
+	huma.Register(s.api, huma.Operation{
+		OperationID: "jobs-cancel", Method: http.MethodPost, Path: "/jobs/{id}/cancel", Summary: "Cancel a job that waits in the queue", Tags: []string{"jobs"}, Security: secured,
+		Description: "Takes a job out of the queue before it starts: for whoever asked for it, and for administrators. A job that runs or is over answers 409. A site or an account whose removal is cancelled gets its status back; what a request saved otherwise stays saved, and a site whose apply is cancelled shows that its settings are not applied.",
+	}, func(ctx context.Context, in *jobIDInput) (*jobOutput, error) {
+		j, err := s.cancelJob(ctx, in.ID)
+		if err != nil {
+			return nil, err
+		}
+		return &jobOutput{Body: redactJob(j)}, nil
+	})
+
 	sse.Register(s.api, huma.Operation{
 		OperationID: "jobs-events", Method: http.MethodGet, Path: "/jobs/{id}/events", Summary: "Stream job progress and log lines (SSE)", Tags: []string{"jobs"}, Security: secured,
 	}, map[string]any{
 		"snapshot": JobSnapshot{}, "queued": QueuedEvent{}, "started": StartedEvent{}, "progress": ProgressEvent{},
-		"log": LogEvent{}, "done": DoneEvent{}, "failed": FailedEvent{}, "ping": PingEvent{},
+		"log": LogEvent{}, "done": DoneEvent{}, "failed": FailedEvent{}, "cancelled": CancelledEvent{}, "ping": PingEvent{},
 	}, func(ctx context.Context, in *jobIDInput, send sse.Sender) {
 		j, ch, stop, err := s.jobs.Follow(ctx, in.ID, 512)
 		if err == nil {
@@ -189,13 +165,15 @@ func (s *Server) registerJobs() {
 					v = DoneEvent(e)
 				case "failed":
 					v = FailedEvent(e)
+				case "cancelled":
+					v = CancelledEvent(e)
 				default:
 					continue
 				}
 				if err := send.Data(v); err != nil {
 					return
 				}
-				if e.Type == "done" || e.Type == "failed" {
+				if e.Type == "done" || e.Type == "failed" || e.Type == "cancelled" {
 					return
 				}
 			}

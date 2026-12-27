@@ -393,6 +393,41 @@ func (d *DB) MarkSiteDeleting(ctx context.Context, id int64) error {
 	return nil
 }
 
+// MarkSiteRemoval is MarkSiteDeleting that tells the status the site had:
+// what a removal cancelled in the queue puts back (UndoSiteRemoval).
+func (d *DB) MarkSiteRemoval(ctx context.Context, id int64) (was string, err error) {
+	return d.markRemoval(ctx, "sites", id, SiteDeleting)
+}
+
+// UndoSiteRemoval gives a site marked being removed the status it had
+// before; one no longer marked keeps the status it has.
+func (d *DB) UndoSiteRemoval(ctx context.Context, id int64, was string) error {
+	_, err := d.sql.ExecContext(ctx, `UPDATE sites SET status=?, updated_at=? WHERE id=? AND status=?`, was, now(), id, SiteDeleting)
+	return err
+}
+
+// markRemoval marks a row of the table being removed and returns the status
+// it had at that moment: a suspension that comes between the read and the
+// mark is read again, not lost.
+func (d *DB) markRemoval(ctx context.Context, table string, id int64, deleting string) (was string, err error) {
+	for {
+		err := d.sql.QueryRowContext(ctx, `SELECT status FROM `+table+` WHERE id=?`, id).Scan(&was)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		if err != nil {
+			return "", err
+		}
+		res, err := d.sql.ExecContext(ctx, `UPDATE `+table+` SET status=?, updated_at=? WHERE id=? AND status=?`, deleting, now(), id, was)
+		if err != nil {
+			return "", err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return was, nil
+		}
+	}
+}
+
 // SaveAppliedSite stores what a site.apply decided and nothing else: the
 // address it took for a site without one (unless one was set meanwhile), the
 // certificate it serves (withCert; unless the site's certificate changed from

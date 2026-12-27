@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go driver, keeps the binary CGO-free
@@ -38,11 +39,16 @@ var (
 type DB struct {
 	sql       *sql.DB
 	auditSink func(AuditEntry)
+	// denied counts the entries of refused requests this process wrote
+	// into the audit log (Audit).
+	denied atomic.Int64
 }
 
 // Open opens (creating if needed) the database and applies migrations.
 func Open(ctx context.Context, path string) (*DB, error) {
-	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)"
+	// secure_delete: what a statement removes or replaces is overwritten in
+	// the file, not left in its free space for whoever gets a copy of it.
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)&_pragma=secure_delete(ON)"
 	sqldb, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
@@ -64,6 +70,55 @@ func Open(ctx context.Context, path string) (*DB, error) {
 
 // Close closes the database.
 func (d *DB) Close() error { return d.sql.Close() }
+
+// Size is the size of the database file in bytes, its free pages included.
+func (d *DB) Size(ctx context.Context) (int64, error) {
+	var pages, size int64
+	if err := d.sql.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages); err != nil {
+		return 0, err
+	}
+	if err := d.sql.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&size); err != nil {
+		return 0, err
+	}
+	return pages * size, nil
+}
+
+// Rebuild writes the database anew without its free space, and with it goes
+// what older versions, which did not overwrite what they removed, left
+// there: rows deleted long ago, earlier states of rows changed since. Nobody
+// writes meanwhile — about a second for 200 MB on an SSD — and the disk has to
+// hold the database twice more while it lasts.
+func (d *DB) Rebuild(ctx context.Context) error {
+	if _, err := d.sql.ExecContext(ctx, `VACUUM`); err != nil {
+		return err
+	}
+	return d.Checkpoint(ctx)
+}
+
+// Checkpoint moves what the write-ahead log holds into the database file and
+// empties the log: until then it keeps earlier states of the pages, those a
+// statement has overwritten since included.
+func (d *DB) Checkpoint(ctx context.Context) error {
+	for try := 0; ; try++ {
+		// A checkpoint another connection is at is answered at once, not
+		// waited for.
+		var busy, frames, moved int
+		if err := d.sql.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &moved); err != nil {
+			return err
+		}
+		if busy == 0 {
+			return nil
+		}
+		if try == 20 {
+			return errors.New("the write-ahead log is in use")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
 
 // SQL exposes the raw handle for ad-hoc queries (diagnostics only).
 func (d *DB) SQL() *sql.DB { return d.sql }

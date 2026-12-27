@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -55,8 +56,68 @@ func scanJob(s scanner) (*Job, error) {
 	return &j, nil
 }
 
+// JobRedacted stands in a job's payload where a secret was.
+const JobRedacted = "[redacted]"
+
+// RedactPayload returns the payload of a job without the secrets it carries:
+// the value of every field named <…>_enc, token, password or secret, at any
+// depth, becomes JobRedacted. An empty one stays empty — it says that none
+// was given. A payload without such a field is returned as it is.
+func RedactPayload(p json.RawMessage) json.RawMessage {
+	if !bytes.Contains(p, []byte(`_enc"`)) && !bytes.Contains(p, []byte(`"token"`)) &&
+		!bytes.Contains(p, []byte(`"password"`)) && !bytes.Contains(p, []byte(`"secret"`)) {
+		return p
+	}
+	// Numbers as they are written: through a float64 a long one comes out
+	// as another.
+	dec := json.NewDecoder(bytes.NewReader(p))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return p
+	}
+	redactFields(v)
+	b, err := json.Marshal(v)
+	if err != nil {
+		return p
+	}
+	return b
+}
+
+func redactFields(v any) {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, val := range t {
+			if strings.HasSuffix(k, "_enc") || k == "token" || k == "password" || k == "secret" {
+				if sv, ok := val.(string); ok && sv == "" {
+					continue
+				}
+				t[k] = JobRedacted
+				continue
+			}
+			redactFields(val)
+		}
+	case []any:
+		for _, val := range t {
+			redactFields(val)
+		}
+	}
+}
+
+// lastQueued is the job queued last of those that wait under a lock key,
+// when it is for the very work of another: the same type, payload and
+// requester.
+const lastQueued = `FROM (SELECT * FROM jobs WHERE lock_key=? AND status=? ORDER BY id DESC LIMIT 1) WHERE type=? AND requested_by=? AND payload=?`
+
 // EnqueueJob inserts a queued job. With an idempotency key that already
-// exists, the existing job is loaded into j instead.
+// exists, the existing job is loaded into j instead. So is, for a job with a
+// lock key and no idempotency key, the job queued last under that lock key
+// when the same requester asked for the very same work: it reads what it
+// works on when it runs, and so does what this request asks for as well. One
+// that runs already may have read it before the request, and is never taken
+// for it. Nor is one with another job queued after it — a shell given, taken
+// away and given again ends as the last request has it — or another
+// requester's, which an ordinary account could not follow.
 func (d *DB) EnqueueJob(ctx context.Context, j *Job) error {
 	if len(j.Payload) == 0 {
 		j.Payload = json.RawMessage("{}")
@@ -71,31 +132,57 @@ func (d *DB) EnqueueJob(ctx context.Context, j *Job) error {
 			return err
 		}
 	}
-	ts := now()
-	err := d.sql.QueryRowContext(ctx, `INSERT INTO jobs(type, payload, status, requested_by, lock_key, idempotency_key, created_at) VALUES(?,?,?,?,?,?,?) RETURNING id`,
-		j.Type, string(j.Payload), JobQueued, j.RequestedBy, j.LockKey, nullStr(j.IdempotencyKey), ts).Scan(&j.ID)
-	if err != nil {
-		return err
+	same := []any{j.LockKey, JobQueued, j.Type, j.RequestedBy, string(j.Payload)}
+	merges := j.IdempotencyKey == "" && j.LockKey != ""
+	for {
+		ts := now()
+		// One statement: of two requests at once one inserts, and the other
+		// finds what it inserted.
+		err := d.sql.QueryRowContext(ctx, `INSERT INTO jobs(type, payload, status, requested_by, lock_key, idempotency_key, created_at)
+			SELECT ?,?,?,?,?,?,? WHERE NOT ? OR NOT EXISTS (SELECT 1 `+lastQueued+`) RETURNING id`,
+			append([]any{j.Type, string(j.Payload), JobQueued, j.RequestedBy, j.LockKey, nullStr(j.IdempotencyKey), ts, merges}, same...)...).Scan(&j.ID)
+		if err == nil {
+			j.Status = JobQueued
+			j.CreatedAt = Time(parseTime(ts))
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		queued, err := scanJob(d.sql.QueryRowContext(ctx, `SELECT `+jobCols+` `+lastQueued, same...))
+		if err == nil {
+			*j = *queued
+			return nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		// A worker took it between the two statements, or another job came
+		// after it: this request gets a job of its own.
 	}
-	j.Status = JobQueued
-	j.CreatedAt = Time(parseTime(ts))
-	return nil
 }
 
-// ClaimJob atomically takes the oldest queued job whose lock key is not held
-// by a running job and none of whose exclusive types runs: each of the
-// exclusive groups is job types of which no two run at the same time,
-// whatever their lock keys. A job held back that way stays queued, and the
-// jobs queued after it are claimed as before. It returns nil, nil when
-// nothing is runnable.
+// ClaimJob atomically takes a queued job whose lock key is not held by a
+// running job and none of whose exclusive types runs: each of the exclusive
+// groups is job types of which no two run at the same time, whatever their
+// lock keys. A job held back that way stays queued, and the jobs queued
+// after it are claimed as before.
+//
+// The requesters take turns: of those with a job that may run, the one whose
+// last job started longest ago is next, with its oldest one. Whoever queued
+// a hundred jobs has the others' wait for one of them, not for all. The jobs
+// of one lock key run in the order they were queued, whoever asked for them.
+//
+// It returns nil, nil when nothing is runnable.
 func (d *DB) ClaimJob(ctx context.Context, worker string, exclusive ...[]string) (*Job, error) {
 	return d.claimJob(ctx, worker, nil, 0, exclusive)
 }
 
 // ClaimSpareJob is ClaimJob for a spare worker, one kept for the other jobs
-// while jobs of the long types — those that may run for hours — hold every
-// other worker: it claims no job of the long types, and none at all while
-// fewer than busy of them run.
+// while jobs of the long types — those that may run for hours — or jobs of
+// one requester hold every other worker. It claims no job of the long types,
+// and none at all while fewer than busy of them run, unless busy jobs run
+// that one requester asked for: then it claims another requester's.
 func (d *DB) ClaimSpareJob(ctx context.Context, worker string, long []string, busy int, exclusive ...[]string) (*Job, error) {
 	if len(long) == 0 {
 		return nil, nil
@@ -112,7 +199,8 @@ func (d *DB) claimJob(ctx context.Context, worker string, long []string, busy in
 		in := strings.TrimSuffix(strings.Repeat("?,", len(long)), ",")
 		q += `
 			AND j.type NOT IN (` + in + `)
-			AND (SELECT COUNT(*) FROM jobs r WHERE r.status=? AND r.type IN (` + in + `)) >= ?`
+			AND ((SELECT COUNT(*) FROM jobs r WHERE r.status=? AND r.type IN (` + in + `)) >= ?
+				OR (SELECT COUNT(*) >= ? AND COUNT(DISTINCT r.requested_by)=1 AND MAX(r.requested_by)<>j.requested_by FROM jobs r WHERE r.status=?))`
 		for _, t := range long {
 			args = append(args, t)
 		}
@@ -120,25 +208,38 @@ func (d *DB) claimJob(ctx context.Context, worker string, long []string, busy in
 		for _, t := range long {
 			args = append(args, t)
 		}
-		args = append(args, busy)
+		args = append(args, busy, busy, JobRunning)
 	}
-	for _, types := range exclusive {
-		if len(types) == 0 {
-			continue
+	// held says that an exclusive group holds the job under the alias back.
+	held := func(alias string) string {
+		cond := []string{"0"}
+		for _, types := range exclusive {
+			if len(types) == 0 {
+				continue
+			}
+			in := strings.TrimSuffix(strings.Repeat("?,", len(types)), ",")
+			cond = append(cond, `(`+alias+`.type IN (`+in+`) AND EXISTS (SELECT 1 FROM jobs r WHERE r.status=? AND r.type IN (`+in+`)))`)
+			for _, t := range types {
+				args = append(args, t)
+			}
+			args = append(args, JobRunning)
+			for _, t := range types {
+				args = append(args, t)
+			}
 		}
-		in := strings.TrimSuffix(strings.Repeat("?,", len(types)), ",")
-		q += `
-			AND NOT (j.type IN (` + in + `) AND EXISTS (SELECT 1 FROM jobs r WHERE r.status=? AND r.type IN (` + in + `)))`
-		for _, t := range types {
-			args = append(args, t)
-		}
-		args = append(args, JobRunning)
-		for _, t := range types {
-			args = append(args, t)
-		}
+		return `(` + strings.Join(cond, " OR ") + `)`
 	}
 	q += `
-			ORDER BY j.id LIMIT 1
+			AND NOT ` + held("j")
+	args = append(args, JobQueued)
+	q += `
+			AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.status=? AND o.lock_key<>'' AND o.lock_key=j.lock_key AND o.id<j.id AND NOT ` + held("o") + `)`
+	// A start still to come — the clock was ahead when that job started, and
+	// was set right since — is no turn: its requester would be last until
+	// then.
+	args = append(args, now())
+	q += `
+			ORDER BY (SELECT s.started_at FROM jobs s WHERE s.requested_by=j.requested_by AND s.started_at<=? ORDER BY s.started_at DESC LIMIT 1), j.id LIMIT 1
 		) RETURNING ` + jobCols
 	j, err := scanJob(d.sql.QueryRowContext(ctx, q, args...))
 	if errors.Is(err, ErrNotFound) {
@@ -167,14 +268,152 @@ func (d *DB) JobLogContains(ctx context.Context, text string) bool {
 	return err == nil
 }
 
-// FinishJob marks a job done or failed.
+// FinishJob marks a job done or failed, and takes the secrets out of its
+// payload (RedactPayload): nothing runs it again. A job a shutdown cut off
+// is not finished — it runs again after the restart, and needs them.
 func (d *DB) FinishJob(ctx context.Context, id int64, status, errMsg string) error {
 	progress := 100
 	if status != JobDone {
 		progress = -1
 	}
-	_, err := d.sql.ExecContext(ctx, `UPDATE jobs SET status=?, error=?, finished_at=?, progress=CASE WHEN ?>=0 THEN ? ELSE progress END WHERE id=?`, status, errMsg, now(), progress, progress, id)
+	// The payload is written once, when the job is queued: nothing changes
+	// it between these two statements.
+	var payload string
+	if err := d.sql.QueryRowContext(ctx, `SELECT payload FROM jobs WHERE id=?`, id).Scan(&payload); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	_, err := d.sql.ExecContext(ctx, `UPDATE jobs SET status=?, error=?, finished_at=?, payload=?, progress=CASE WHEN ?>=0 THEN ? ELSE progress END WHERE id=?`,
+		status, errMsg, now(), string(RedactPayload(json.RawMessage(payload))), progress, progress, id)
 	return err
+}
+
+// OpenJobs are the jobs of a lock key that wait in the queue or run, in the
+// order they were queued.
+func (d *DB) OpenJobs(ctx context.Context, lockKey string) ([]*Job, error) {
+	rows, err := d.sql.QueryContext(ctx, `SELECT `+jobCols+` FROM jobs WHERE lock_key=? AND status IN (?,?) ORDER BY id`, lockKey, JobQueued, JobRunning)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// ErrJobNotQueued is returned for the cancel of a job that no longer waits
+// in the queue: it runs, or is over.
+var ErrJobNotQueued = errors.New("the job is not queued")
+
+// CancelJob takes a job out of the queue before a worker takes it: it never
+// runs, and why says who wanted that. The job is returned as it was queued,
+// its payload whole, for the caller to take back what its request wrote; the
+// row keeps it without its secrets, as that of a finished job. ErrJobNotQueued
+// when it runs or is over, with the job as it is then.
+func (d *DB) CancelJob(ctx context.Context, id int64, why string) (*Job, error) {
+	j, err := d.GetJob(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if j.Status != JobQueued {
+		return j, ErrJobNotQueued
+	}
+	ts := now()
+	res, err := d.sql.ExecContext(ctx, `UPDATE jobs SET status=?, error=?, finished_at=?, payload=? WHERE id=? AND status=?`,
+		JobCancelled, why, ts, string(RedactPayload(j.Payload)), id, JobQueued)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		// A worker took it meanwhile.
+		if j, err = d.GetJob(ctx, id); err != nil {
+			return nil, err
+		}
+		return j, ErrJobNotQueued
+	}
+	at := parseTime(ts)
+	j.Status, j.Error, j.FinishedAt = JobCancelled, why, &at
+	return j, nil
+}
+
+// CountQueuedJobs is how many jobs of a requester wait in the queue. The
+// unary plus has SQLite look through the queue, not through every job the
+// requester ever asked for.
+func (d *DB) CountQueuedJobs(ctx context.Context, requestedBy string) (int, error) {
+	var n int
+	err := d.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE status=? AND +requested_by=?`, JobQueued, requestedBy).Scan(&n)
+	return n, err
+}
+
+// PruneJobs removes up to limit jobs that ended before the given time, the
+// oldest first, and returns how many went. What waits or runs stays, and so
+// does the newest job whatever its age: SQLite gives the id after the highest
+// one to the next, and the audit log, links and the panel's own notes name
+// jobs by their ids.
+func (d *DB) PruneJobs(ctx context.Context, before time.Time, limit int) (int64, error) {
+	res, err := d.sql.ExecContext(ctx, `DELETE FROM jobs WHERE id IN (
+		SELECT id FROM jobs WHERE finished_at<? AND +status IN (?,?,?) AND id<(SELECT MAX(id) FROM jobs) ORDER BY finished_at LIMIT ?)`,
+		before.UTC().Format(timeFormat), JobDone, JobFailed, JobCancelled, limit)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// RedactEndedJobs takes the secrets out of the payloads of the jobs that
+// ended under a version that kept them there (FinishJob does it since), up
+// to limit jobs after the id given. It returns the id to go on from, 0 once
+// there is none left to look at.
+func (d *DB) RedactEndedJobs(ctx context.Context, after int64, limit int) (next int64, err error) {
+	rows, err := d.sql.QueryContext(ctx, `SELECT id, payload FROM jobs WHERE id>? AND status IN (?,?,?)
+		AND (payload LIKE '%_enc"%' OR payload LIKE '%"token"%' OR payload LIKE '%"password"%' OR payload LIKE '%"secret"%') ORDER BY id LIMIT ?`,
+		after, JobDone, JobFailed, JobCancelled, limit)
+	if err != nil {
+		return after, err
+	}
+	defer rows.Close()
+	clean := map[int64]string{}
+	n := 0
+	for rows.Next() {
+		var payload string
+		if err := rows.Scan(&next, &payload); err != nil {
+			return after, err
+		}
+		n++
+		if c := string(RedactPayload(json.RawMessage(payload))); c != payload {
+			clean[next] = c
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return after, err
+	}
+	rows.Close()
+	if len(clean) > 0 {
+		tx, err := d.sql.BeginTx(ctx, nil)
+		if err != nil {
+			return after, err
+		}
+		for id, payload := range clean {
+			if _, err := tx.ExecContext(ctx, `UPDATE jobs SET payload=? WHERE id=?`, payload, id); err != nil {
+				tx.Rollback() //nolint:errcheck // the first error is the one to report
+				return after, err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return after, err
+		}
+	}
+	if n < limit {
+		return 0, nil
+	}
+	return next, nil
 }
 
 // JobByIdempotencyKey returns the job an idempotency key was given to;

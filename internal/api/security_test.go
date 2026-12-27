@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"monopanel/internal/apitypes"
 	"monopanel/internal/auth"
+	"monopanel/internal/jobs"
 	"monopanel/internal/store"
 )
 
@@ -228,10 +230,19 @@ func TestPasswordChangeEndsSessions(t *testing.T) {
 	f.call(http.MethodGet, "/auth/me", nil, http.StatusUnauthorized, nil)
 }
 
-// Job payloads keep the encrypted secrets the runner needs; the job list and
-// the job page do not show them.
+// Job payloads keep the encrypted secrets the runner needs until the job is
+// over, and lose them then; the job list and the job page never show them.
 func TestJobPayloadSecretsAreHidden(t *testing.T) {
 	f := newSiteFixture(t)
+	goOn := make(chan struct{})
+	f.s.jobs.Register("user.provision", func(ctx context.Context, jc *jobs.Context) error {
+		select {
+		case <-goOn:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return f.s.jobUserProvision(ctx, jc)
+	})
 	f.call(http.MethodPost, "/users", map[string]any{"login": "carol", "password": "carol-password-1"}, http.StatusAccepted, nil)
 
 	var list []*store.Job
@@ -268,6 +279,15 @@ func TestJobPayloadSecretsAreHidden(t *testing.T) {
 	}
 	if !strings.Contains(string(stored.Payload), "password_enc") || strings.Contains(string(stored.Payload), "[redacted]") {
 		t.Fatalf("stored payload changed: %s", stored.Payload)
+	}
+	// It used it — the account has its password — and keeps it no longer.
+	close(goOn)
+	stored = f.waitJob(id)
+	if stored.Status != store.JobDone || !strings.Contains(stored.Log, "SFTP/SSH password set") {
+		t.Fatalf("the provision: %s\n%s", stored.Status, stored.Log)
+	}
+	if !strings.Contains(string(stored.Payload), `"password_enc":"[redacted]"`) || !strings.Contains(string(stored.Payload), `"login":"carol"`) {
+		t.Fatalf("stored payload of the finished job: %s", stored.Payload)
 	}
 }
 

@@ -284,6 +284,7 @@ func openJobs(m *model, a *area) screen {
 	s.acts = []*act{
 		{path: "job show", key: "o", args: []string{"id"}, quick: true},
 		{path: "job wait", key: "w", args: []string{"id"}, quick: true, when: running},
+		{path: "job cancel", key: "d", args: []string{"id"}, when: func(v map[string]string) bool { return v["status"] == store.JobQueued }},
 		{path: "job list", quick: true, flags: map[string]string{"limit": "limit", "status": "status"}},
 	}
 	// Enter follows a running job live and shows a finished one with its log.

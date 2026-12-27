@@ -58,6 +58,10 @@ type phpVersionInput struct {
 
 type phpPayload struct {
 	Version string `json:"version"`
+	// Was is the branch's status before its install or removal was asked
+	// for, empty for one that was not there: a job cancelled in the queue
+	// gives it back (undoCancelled).
+	Was string `json:"was,omitempty"`
 }
 
 func (s *Server) registerPHP() {
@@ -93,14 +97,18 @@ func (s *Server) registerPHP() {
 		if layout == nil {
 			return nil, huma.Error422UnprocessableEntity("no PHP package source for this OS")
 		}
-		if existing, err := s.db.GetPHPVersion(ctx, v); err == nil && existing.Status == store.PHPInstalled {
-			return nil, huma.Error409Conflict("PHP " + v + " is already installed")
+		var was string
+		if existing, err := s.db.GetPHPVersion(ctx, v); err == nil {
+			if existing.Status == store.PHPInstalled {
+				return nil, huma.Error409Conflict("PHP " + v + " is already installed")
+			}
+			was = phpStatusBefore(existing)
 		}
 		row := &store.PHPVersion{Version: v, Source: layout.Source, Status: store.PHPInstalling, FPMService: layout.FPMService, FPMBinary: layout.FPMBinary, CLIBinary: layout.CLIBinary, PoolDir: layout.PoolDir}
 		if err := s.db.UpsertPHPVersion(ctx, row); err != nil {
 			return nil, err
 		}
-		job, err := s.jobs.Enqueue(ctx, "php.install", phpPayload{Version: v}, jobs.WithLockKey("php"), jobs.WithRequestedBy(p.Login))
+		job, err := s.jobs.Enqueue(ctx, "php.install", phpPayload{Version: v, Was: was}, jobs.WithLockKey("php"), jobs.WithRequestedBy(p.Login))
 		if err != nil {
 			return nil, err
 		}
@@ -113,7 +121,8 @@ func (s *Server) registerPHP() {
 		Security: secured, Metadata: adminOnly, DefaultStatus: http.StatusAccepted,
 	}, func(ctx context.Context, in *phpVersionInput) (*jobRefOutput, error) {
 		p := principalFrom(ctx)
-		if _, err := s.db.GetPHPVersion(ctx, in.Version); errors.Is(err, store.ErrNotFound) {
+		existing, err := s.db.GetPHPVersion(ctx, in.Version)
+		if errors.Is(err, store.ErrNotFound) {
 			return nil, huma.Error404NotFound("PHP " + in.Version + " is not installed")
 		} else if err != nil {
 			return nil, err
@@ -125,13 +134,22 @@ func (s *Server) registerPHP() {
 			return nil, huma.Error409Conflict(fmt.Sprintf("phpMyAdmin runs on PHP %s: move it to another branch first (mp db phpmyadmin install --php <version>) or remove it", in.Version))
 		}
 		s.db.SetPHPStatus(ctx, in.Version, store.PHPRemoving, "") //nolint:errcheck // best effort; the caller reports the real failure
-		job, err := s.jobs.Enqueue(ctx, "php.remove", phpPayload{Version: in.Version}, jobs.WithLockKey("php"), jobs.WithRequestedBy(p.Login))
+		job, err := s.jobs.Enqueue(ctx, "php.remove", phpPayload{Version: in.Version, Was: phpStatusBefore(existing)}, jobs.WithLockKey("php"), jobs.WithRequestedBy(p.Login))
 		if err != nil {
 			return nil, err
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "php.remove", Target: in.Version, IP: requestInfo(ctx).IP})
 		return &jobRefOutput{Status: http.StatusAccepted, Body: apitypes.JobRef{JobID: job.ID}}, nil
 	})
+}
+
+// phpStatusBefore is the status of a branch a cancelled job gives back:
+// none while another job is about to change it, which says so itself.
+func phpStatusBefore(v *store.PHPVersion) string {
+	if v.Status == store.PHPInstalling || v.Status == store.PHPRemoving {
+		return ""
+	}
+	return v.Status
 }
 
 // phpRepoDistro is the setting value for an Ubuntu whose release
