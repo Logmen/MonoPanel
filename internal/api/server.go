@@ -257,7 +257,10 @@ type Server struct {
 	// ports the panel is about to move to, opened before config.yaml names
 	// them: nothing closes them meanwhile (holdPanelPort).
 	firewalldPortsMu sync.Mutex
-	firewalldComing  map[string]int
+	// trustedMu has one change of the trusted addresses at a time: each
+	// reads the list, writes another and may put the first back.
+	trustedMu       sync.Mutex
+	firewalldComing map[string]int
 	// guardMu lets one change of who connects to the shared services reach
 	// the agent at a time (applyLocalGuard).
 	guardMu sync.Mutex

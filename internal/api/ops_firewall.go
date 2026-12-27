@@ -751,6 +751,8 @@ func (s *Server) registerFirewall() {
 			if !ok {
 				return nil, huma.Error422UnprocessableEntity("ip must be an address or CIDR")
 			}
+			s.trustedMu.Lock()
+			defer s.trustedMu.Unlock()
 			list, kept := s.fail2banTrusted(ctx), []string{}
 			for _, t := range list {
 				if t != ip {
@@ -770,6 +772,14 @@ func (s *Server) registerFirewall() {
 				if err = s.applyFail2ban(ctx, false); err == nil && action == "trust" {
 					// A ban it already earned would outlive the trust.
 					s.agent.Tool(ctx, &agent.ToolRequest{Name: "fail2ban-client", Args: []string{"unban", ip}}) //nolint:errcheck // best effort
+				}
+			}
+			if err != nil {
+				// fail2ban goes on with the list it has, and so does the
+				// panel: its sign-in limits read the same one.
+				err = fmt.Errorf("the trusted list stays as it was: %w", err)
+				if berr := s.setFail2banTrusted(context.WithoutCancel(ctx), list); berr != nil {
+					err = fmt.Errorf("the change is stored but not in fail2ban: %w", errors.Join(err, berr))
 				}
 			}
 			s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "firewall." + action, Target: ip, IP: requestInfo(ctx).IP, Result: resultOf(err)})

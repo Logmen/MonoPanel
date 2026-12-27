@@ -109,6 +109,23 @@ func TestFail2banTrustedAddresses(t *testing.T) {
 	if jail, _ = f.agent.File(fail2banJailPath); !strings.Contains(jail, "ignoreip = 127.0.0.1/8 ::1 203.0.113.0/24\n") {
 		t.Fatalf("ignoreip after untrust:\n%s", jail)
 	}
+
+	// A change fail2ban does not take is no change: an address must not stay
+	// trusted for the panel's sign-in after an error, nor lose its trust.
+	f.agent.CheckFails = map[string]string{"/usr/bin/fail2ban-client": "ERROR  no such jail"}
+	for action, ip := range map[string]string{"trust": "192.0.2.44", "untrust": "203.0.113.0/24"} {
+		if status, raw := f.do(http.MethodPost, "/firewall/"+action, map[string]any{"ip": ip}); status != http.StatusBadGateway || !strings.Contains(string(raw), "the trusted list stays as it was") {
+			t.Errorf("%s with a fail2ban that takes nothing: %d %s", action, status, raw)
+		}
+		if got := strings.Join(f.s.fail2banTrusted(f.ctx), " "); got != "203.0.113.0/24" {
+			t.Errorf("trusted after a failed %s: %s", action, got)
+		}
+	}
+	f.agent.CheckFails = nil
+	f.call(http.MethodPost, "/firewall/trust", map[string]any{"ip": "192.0.2.44"}, http.StatusOK, &st)
+	if got := strings.Join(st.Fail2ban.Trusted, " "); got != "192.0.2.44 203.0.113.0/24" {
+		t.Errorf("trusted once fail2ban takes it again: %s", got)
+	}
 }
 
 // On EL the meta package drags in a sendmail provider (exim on a host without
