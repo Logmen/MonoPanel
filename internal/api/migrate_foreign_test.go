@@ -59,6 +59,9 @@ type fakeSSH struct {
 	conns, swapAt int
 	hostKeys      []ssh.Signer
 	swapTo        ssh.Signer
+	// rekey is after how many bytes the server renews the keys of a
+	// connection (0: never in a test).
+	rekey uint64
 }
 
 // newSigner makes a key pair of ed25519, a host's or a client's.
@@ -128,6 +131,7 @@ func (f *fakeSSH) config() *ssh.ServerConfig {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	cfg.RekeyThreshold = f.rekey
 	f.conns++
 	if f.swapAt > 0 && f.conns >= f.swapAt {
 		cfg.AddHostKey(f.swapTo)

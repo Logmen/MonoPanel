@@ -7,9 +7,11 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -342,6 +344,64 @@ func TestSSHHostKeyOfAnotherKind(t *testing.T) {
 			remote.mu.Unlock()
 			if conns != 1 || len(remote.sent()) != 0 {
 				t.Errorf("%d connections, %d passwords sent", conns, len(remote.sent()))
+			}
+		})
+	}
+}
+
+// turningKey is a host key that is another one from its second signature on:
+// a server that shows a different key when the keys of a connection are
+// renewed.
+type turningKey struct {
+	first, then ssh.Signer
+	signed      atomic.Bool
+}
+
+func (k *turningKey) now() ssh.Signer {
+	if k.signed.Load() {
+		return k.then
+	}
+	return k.first
+}
+
+func (k *turningKey) PublicKey() ssh.PublicKey { return k.now().PublicKey() }
+
+func (k *turningKey) Sign(rand io.Reader, data []byte) (*ssh.Signature, error) {
+	s := k.now()
+	k.signed.Store(true)
+	return s.Sign(rand, data)
+}
+
+// The confirmed key holds for as long as the connection does: a move of many
+// gigabytes renews its keys on the way, and the server proves itself each time.
+func TestSSHHostKeyHoldsForTheConnection(t *testing.T) {
+	first, _ := newSigner(t)
+	other, _ := newSigner(t)
+	for _, c := range []struct {
+		name string
+		then ssh.Signer
+		ends bool
+	}{{"the same key", first, false}, {"another key", other, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			remote := newFakeSSH(t, &turningKey{first: first, then: c.then})
+			remote.mu.Lock()
+			remote.rekey = 4096
+			remote.mu.Unlock()
+			remote.answers["hostname"] = "fp.example.net\n"
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			conn, err := dialSSH(ctx, "root@"+remote.addr, remote.password, "", ssh.FingerprintSHA256(first.PublicKey()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.close()
+			for range 200 { // far more than the 4096 bytes the keys last
+				if _, _, err = conn.exec(ctx, "hostname"); err != nil {
+					break
+				}
+			}
+			if (err != nil) != c.ends || ctx.Err() != nil {
+				t.Errorf("the connection ended with %v (%v), want an end: %v", err, ctx.Err(), c.ends)
 			}
 		})
 	}
