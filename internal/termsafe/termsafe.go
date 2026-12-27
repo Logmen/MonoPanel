@@ -3,23 +3,35 @@
 // hosting customers, from strangers at the sign-in form and from migration
 // sources; printed as they are, an escape sequence in them would move the
 // cursor, hide or fake output, retitle the window or write the clipboard
-// (OSC 52) of the administrator who reads them.
+// (OSC 52) of the administrator who reads them. A character that nobody sees
+// could turn the rest of the line around or make two names look the same.
 package termsafe
 
 import (
+	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
+// invisible tells the characters that show nothing themselves and change how
+// the text around them looks or compares: those that set its direction,
+// joiners, the separators of lines and paragraphs, blank fillers.
+func invisible(r rune) bool {
+	return r > 0x9f && unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Other_Default_Ignorable_Code_Point)
+}
+
 // Text drops every escape sequence (CSI, OSC up to BEL or ST, ESC and the
 // character after it, their C1 forms) and every control character but tab
-// and newline; tabs become four spaces, bytes that are not UTF-8 U+FFFD.
+// and newline; tabs become four spaces, bytes that are not UTF-8 U+FFFD. An
+// invisible character is written out, as \u202e: whoever reads the text sees
+// that it is there.
 func Text(s string) string {
 	if !utf8.ValidString(s) {
 		s = strings.ToValidUTF8(s, string(utf8.RuneError))
 	}
 	control := func(r rune) bool { return r < 0x20 || (r >= 0x7f && r <= 0x9f) }
-	if !strings.ContainsFunc(s, control) {
+	if !strings.ContainsFunc(s, func(r rune) bool { return control(r) || invisible(r) }) {
 		return s
 	}
 	rs := []rune(s)
@@ -60,6 +72,10 @@ func Text(s string) string {
 		case c == '\n':
 			b.WriteRune(c)
 		case control(c):
+		case invisible(c) && c > 0xffff:
+			fmt.Fprintf(&b, "\\U%08x", c)
+		case invisible(c):
+			fmt.Fprintf(&b, "\\u%04x", c)
 		default:
 			b.WriteRune(c)
 		}
