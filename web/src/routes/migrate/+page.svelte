@@ -74,6 +74,14 @@
   // each panel keeps its own and switching back and forth loses nothing.
   let src = $state({ panel: 'monopanel' as Panel, url: '', token: '', scope: '', insecure: false, ssh: '', password: '', key: '', fpScope: '', domain: '', as: '' });
   const foreign = $derived(src.panel !== 'monopanel');
+  // The ssh host keys a person has compared with what the server itself
+  // prints, by address: another address is another server, and what was
+  // confirmed for one says nothing about the other. The panel sends a
+  // password only to a confirmed key and answers with the key otherwise.
+  let hostKeys = $state<Record<string, string>>({});
+  let unconfirmed = $state<{ source: string; key: string; kind: string } | null>(null);
+  const hostKey = $derived(foreign ? (hostKeys[src.ssh.trim()] ?? '') : '');
+  const toConfirm = $derived(foreign && unconfirmed?.source === src.ssh.trim() ? unconfirmed : null);
   let showToken = $state(false);
   let keyName = $state('');
   let keyInput: HTMLInputElement | undefined = $state();
@@ -92,6 +100,7 @@
       r.source = src.ssh.trim();
       if (src.password) r.password = src.password;
       if (src.key.trim()) r.key = src.key;
+      if (hostKey) r.host_key = hostKey;
       if (src.panel === 'bitrixvm') {
         r.scope = 'user:bitrix';
         if (src.domain.trim()) r.domain = src.domain.trim().toLowerCase();
@@ -112,7 +121,7 @@
   const stale = $derived(!!plan && planKey !== reqKey);
   async function check(e?: Event) {
     e?.preventDefault();
-    planError = ''; listed = []; runError = '';
+    planError = ''; listed = []; runError = ''; unconfirmed = null;
     if (foreign && !src.password && !src.key.trim()) { planError = t('migrate.needSSH'); return; }
     const req = request();
     planning = true;
@@ -122,6 +131,12 @@
       runKey = '';
     } catch (e) {
       plan = null; planKey = '';
+      const key = e instanceof ApiError ? e.value('source.host_key') : '';
+      if (key) {
+        // Not an error but a question: nothing secret was sent yet.
+        unconfirmed = { source: String(req.source), key, kind: (e as ApiError).value('source.host_key_kind') };
+        return;
+      }
       planError = e instanceof ApiError ? e.text : String(e);
       // FASTPANEL answers with the accounts it has when none is named
       // ("…; the source has: a, b") or the named one is not there ("…; it
@@ -135,6 +150,8 @@
     } finally { planning = false; }
   }
   function pickAccount(login: string) { src.fpScope = 'user:' + login; check(); }
+  function confirmKey() { if (toConfirm) { hostKeys[toConfirm.source] = toConfirm.key; check(); } }
+  function forgetKey() { delete hostKeys[src.ssh.trim()]; }
   async function focusLogin() { await tick(); asInput?.scrollIntoView({ block: 'center', behavior: 'smooth' }); asInput?.focus(); }
 
   // The old panel shows a ready «mp migrate plan --source … --token … --scope …»
@@ -153,7 +170,11 @@
       if (source) src.url = source;
       src.token = flag('token') || src.token;
       if (/(?:^|\s)--insecure(?:\s|$)/.test(line)) src.insecure = true;
-    } else if (source) src.ssh = source;
+    } else if (source) {
+      src.ssh = source;
+      const key = /SHA256:[A-Za-z0-9+/]{43}/.exec(flag('host-key'))?.[0];
+      if (key) hostKeys[source] = key;
+    }
     const scope = flag('scope');
     if (scope && from === 'monopanel') src.scope = scope;
     else if (scope && from === 'fastpanel') src.fpScope = scope;
@@ -198,7 +219,9 @@
     runError = '';
     const req = request();
     try {
-      const r = await api<{ job_id: number }>('/migrate/run', { method: 'POST', json: req });
+      // The job deals with the server the plan was read from, also when it
+      // was read with a key and nobody was asked about the host key.
+      const r = await api<{ job_id: number }>('/migrate/run', { method: 'POST', json: p.host_key ? { ...req, host_key: p.host_key } : req });
       job = r.job_id;
       runKey = JSON.stringify(req);
       moved = { login: p.login, foreign: req.panel !== 'monopanel', status: 'running', sites: null };
@@ -310,6 +333,12 @@
             <label class="label" for="f-ssh">{t('migrate.ssh')}</label>
             <input id="f-ssh" class="input" bind:value={src.ssh} placeholder="root@old.example.com" required spellcheck="false" onpaste={pasted} />
             <div class="text-xs text-muted mt-1">{t('migrate.sshHint')}</div>
+            {#if hostKey}
+              <div class="text-xs text-muted mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span class="min-w-0 break-all">{t('migrate.hostKeyConfirmed')}: <span class="font-mono">{hostKey}</span></span>
+                <button type="button" class="btn btn-sm" onclick={forgetKey} disabled={planning}>{t('migrate.hostKeyForget')}</button>
+              </div>
+            {/if}
           </div>
           <div>
             <label class="label" for="f-pw">{t('migrate.password')}</label>
@@ -353,6 +382,18 @@
       </div>
       <div class="text-xs text-muted mt-1">{t('migrate.asHint')}</div>
 
+      {#if toConfirm}
+        <div class="mt-4 p-3 rounded-lg border border-warn/40 bg-warn-soft text-sm" role="alert">
+          <div class="font-medium">{t('migrate.hostKeyTitle', { source: toConfirm.source })}</div>
+          <div class="font-mono break-all select-all my-2">{toConfirm.key}{#if toConfirm.kind}<span class="text-muted select-none">{' (' + toConfirm.kind + ')'}</span>{/if}</div>
+          <div class="text-muted">{t('migrate.hostKeyCompare')}</div>
+          <code class="block text-xs font-mono mt-1 break-all select-all">ssh-keygen -lf /etc/ssh/ssh_host_{(toConfirm.kind || 'ed25519').toLowerCase()}_key.pub</code>
+          <div class="flex flex-wrap items-center gap-2 mt-3">
+            <button type="button" class="btn btn-primary" onclick={confirmKey} disabled={planning}>{t('migrate.hostKeyConfirm')}</button>
+            <button type="button" class="btn" onclick={() => (unconfirmed = null)}>{t('migrate.hostKeyReject')}</button>
+          </div>
+        </div>
+      {/if}
       {#if planError}
         <div class="mt-4 p-3 rounded-lg border border-danger/40 bg-danger-soft text-sm text-danger break-words whitespace-pre-wrap">{planError}</div>
         {#if src.panel === 'monopanel' && !src.insecure && /x509|certificate/i.test(planError)}<p class="text-xs text-muted mt-1">{t('migrate.certErrorHint')}</p>{/if}

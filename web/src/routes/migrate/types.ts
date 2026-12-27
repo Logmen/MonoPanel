@@ -67,6 +67,8 @@ export type Bundle = {
   notes?: string[] | null;
 };
 
-export type Plan = { bundle: Bundle; login: string; conflicts: Issue[] | null; warnings: Issue[] | null; ok: boolean };
+// host_key: the ssh host key the plan was read from (a source read over ssh);
+// the run is given it, so that the job deals with the same server.
+export type Plan = { bundle: Bundle; login: string; host_key?: string; conflicts: Issue[] | null; warnings: Issue[] | null; ok: boolean };
 
 export type Grant = { token: string; scope: string; expires_at: string; command: string };

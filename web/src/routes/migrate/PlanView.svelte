@@ -28,10 +28,10 @@
   const dbSize = (name: string, own: number) => b.sizes?.databases?.[name] ?? own ?? 0;
   const dbTotal = $derived(dbs.reduce((n, d) => n + dbSize(d.name, d.size_bytes), 0));
 
-  // The ssh adapters put the source's host key fingerprint among the notes:
-  // nothing can check it automatically, a person compares it with the server.
+  // The host key the plan was read from has a place of its own below: the ssh
+  // adapters repeat it among the notes, for clients that show only those.
   const fpPrefix = 'source ssh host key fingerprint: ';
-  const fingerprint = $derived((b.notes ?? []).find((n) => n.startsWith(fpPrefix))?.slice(fpPrefix.length) ?? '');
+  const fingerprint = $derived(plan.host_key ?? '');
   const notes = $derived((b.notes ?? []).filter((n) => !n.startsWith(fpPrefix)));
 
   const kinds: Record<string, MsgKey> = { user: 'migrate.kindUser', site: 'migrate.kindSite', database: 'migrate.kindDatabase', php: 'migrate.kindPhp', mail: 'migrate.kindMail', disk: 'migrate.kindDisk', cert: 'migrate.kindCert' };
