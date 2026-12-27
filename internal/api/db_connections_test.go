@@ -288,6 +288,20 @@ func TestMySQLConnectionsSetPastThePanel(t *testing.T) {
 	f.s.refreshDBConfig(f.ctx)
 	text, _ = lastDBConfig(t, f)
 	has("a restart is due", text, "164", "132")
+	// A limit that was lifted in the panel holds until that restart; taken for
+	// an administrator's it would come back by itself.
+	f, m = limitFixture(t, 0, same)
+	f.s.refreshDBConfig(f.ctx)
+	text, _ = lastDBConfig(t, f)
+	f.hostFiles(map[string][]byte{conf(f): []byte(text)})
+	f.agent.ModTime = map[string]time.Time{conf(f): time.Now().Add(-time.Minute)}
+	m.one = 25
+	f.s.refreshDBConfig(f.ctx)
+	text, _ = lastDBConfig(t, f)
+	has("a lifted limit, and a restart is due", text, "164", "132")
+	if m.one != 132 {
+		t.Errorf("a lifted limit: %d", m.one)
+	}
 	f, m = limitFixture(t, 0, same)
 	if err := f.s.saveDBOverrides(f.ctx, map[string]string{"max_connections": "60"}); err != nil {
 		t.Fatal(err)
