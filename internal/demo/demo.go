@@ -180,8 +180,11 @@ func Prepare(ctx context.Context, o Options) error {
 	if err != nil {
 		return err
 	}
-	cl := client.NewRemote("https://"+cfg.Web.Listen, token, true)
-	if err := waitReady(ctx, cl); err != nil {
+	cl, err := client.NewRemote("https://"+cfg.Web.Listen, token, true)
+	if err == nil {
+		err = waitReady(ctx, cl)
+	}
+	if err != nil {
 		run.stop()
 		return err
 	}

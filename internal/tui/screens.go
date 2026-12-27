@@ -97,6 +97,11 @@ func statusLines(st *apitypes.SystemStatus) []string {
 		}
 		out = append(out, T("Сервисы: ", "Services: ")+strings.Join(parts, " "))
 	}
+	if len(st.Panel.Users) == 0 {
+		// An account's own jobs: the server's counters are for administrators.
+		return append(out, fmt.Sprintf(T("Задачи: queued=%d running=%d done=%d failed=%d", "Jobs: queued=%d running=%d done=%d failed=%d"),
+			st.Panel.Jobs["queued"], st.Panel.Jobs["running"], st.Panel.Jobs["done"], st.Panel.Jobs["failed"]))
+	}
 	out = append(out, fmt.Sprintf(T("Аккаунты: admin=%d user=%d · задачи: queued=%d running=%d done=%d failed=%d", "Accounts: admin=%d user=%d · jobs: queued=%d running=%d done=%d failed=%d"),
 		st.Panel.Users["admin"], st.Panel.Users["user"], st.Panel.Jobs["queued"], st.Panel.Jobs["running"], st.Panel.Jobs["done"], st.Panel.Jobs["failed"]))
 	return out

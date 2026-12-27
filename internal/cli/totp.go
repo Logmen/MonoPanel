@@ -21,10 +21,12 @@ import (
 func totpCmd() *cobra.Command {
 	c := &cobra.Command{Use: "totp", Short: T("2FA своего аккаунта: коды из приложения при входе в веб-интерфейс", "2FA of your own account: codes from an app when signing in to the web interface"),
 		Long: T(`Двухфакторный вход своего аккаунта: при входе в веб-интерфейс, кроме пароля, нужен код из приложения
-(Google Authenticator, Aegis, 1Password …). Включение: mp totp setup, затем mp totp enable <код>.
+(Google Authenticator, Aegis, 1Password …). Включение: mp totp setup, затем mp totp enable <код>;
+через --server для setup и disable нужен пароль аккаунта.
 API-токены и mp на сервере кодов не спрашивают. У root на сервере аккаунта панели нет: 2FA другого аккаунта
 сбрасывает администратор — mp user totp-reset <логин>.`, `Two-factor sign-in of your own account: signing in to the web interface asks for a code from an app
-(Google Authenticator, Aegis, 1Password …) besides the password. To turn it on: mp totp setup, then mp totp enable <code>.
+(Google Authenticator, Aegis, 1Password …) besides the password. To turn it on: mp totp setup, then mp totp enable <code>;
+over --server, setup and disable need the account's password.
 API tokens and mp on the server never ask for codes. Root on the server has no panel account: an administrator
 resets another account's 2FA with mp user totp-reset <login>.`)}
 
@@ -56,14 +58,24 @@ resets another account's 2FA with mp user totp-reset <login>.`)}
 	}}
 
 	var forceQR bool
+	var setupPassword string
 	setup := &cobra.Command{Use: "setup", Short: T("новый секрет: QR-код и ключ для приложения (2FA включится после mp totp enable)", "a new secret: the QR code and key for the app (2FA turns on after mp totp enable)"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, me, err := totpAccount(cmd.Context())
 		if err != nil {
 			return err
 		}
-		res, err := cl.TOTPSetup(cmd.Context())
+		// Over the socket the system knows who asks: no password there.
+		if g.server != "" {
+			if err := accountPassword(cmd, me.Login, &setupPassword); err != nil {
+				return err
+			}
+		}
+		res, err := cl.TOTPSetup(cmd.Context(), setupPassword)
 		if err != nil {
 			var ae *client.APIError
+			if errors.As(err, &ae) && ae.Status == 403 && strings.Contains(ae.Detail, "(password)") {
+				return &exitError{code: 4, msg: T("неверный пароль", "wrong password")}
+			}
 			if errors.As(err, &ae) && ae.Status == 409 {
 				return &exitError{code: 2, msg: T("2FA уже включена: чтобы настроить её заново, сначала выключите её (mp totp disable спросит пароль)", "2FA is already on: to set it up anew, turn it off first (mp totp disable asks for the password)")}
 			}
@@ -84,6 +96,7 @@ resets another account's 2FA with mp user totp-reset <login>.`)}
 			"Scan the QR code (or enter the key) in the app and confirm with a code from it:\n  mp totp enable <code>\nUntil then 2FA stays off."))
 		return nil
 	}}
+	accountPasswordFlags(setup, &setupPassword, T("пароль аккаунта (нужен через --server)", "the account password (needed over --server)"))
 	setup.Flags().BoolVar(&forceQR, "qr", false, T("рисовать QR-код, даже когда вывод — не терминал", "draw the QR code even when the output is not a terminal"))
 
 	enable := &cobra.Command{Use: T("enable <код>", "enable <code>"), Short: T("подтвердить кодом из приложения и включить 2FA", "confirm with a code from the app and turn 2FA on"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -109,19 +122,13 @@ resets another account's 2FA with mp user totp-reset <login>.`)}
 		return nil
 	}}
 
-	var passwordStdin bool
+	var password string
 	disable := &cobra.Command{Use: "disable", Short: T("выключить 2FA (нужен пароль аккаунта)", "turn 2FA off (needs the account password)"), Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		cl, me, err := totpAccount(cmd.Context())
 		if err != nil {
 			return err
 		}
-		// The password is asked for on a terminal (without echo); anywhere
-		// else it comes only with --password-stdin, never from a stray stdin.
-		if !passwordStdin && !stdinIsTerminal() {
-			return &exitError{code: 2, msg: T("stdin — не терминал: передайте пароль через --password-stdin", "stdin is not a terminal: pass the password with --password-stdin")}
-		}
-		password, err := readSecret(cmd.Context(), "password-stdin", fmt.Sprintf(T("Пароль аккаунта %s: ", "Password of %s: "), me.Login))
-		if err != nil {
+		if err := accountPassword(cmd, me.Login, &password); err != nil {
 			return err
 		}
 		st, err := cl.TOTPDisable(cmd.Context(), password)
@@ -138,7 +145,7 @@ resets another account's 2FA with mp user totp-reset <login>.`)}
 		fmt.Printf(T("2FA аккаунта %s выключена\n", "2FA of %s is off\n"), me.Login)
 		return nil
 	}}
-	disable.Flags().BoolVar(&passwordStdin, "password-stdin", false, T("прочитать пароль аккаунта из stdin", "read the account password from stdin"))
+	accountPasswordFlags(disable, &password, T("пароль аккаунта", "the account password"))
 
 	c.AddCommand(status, setup, enable, disable)
 	return c
@@ -156,8 +163,8 @@ func totpAccount(ctx context.Context) (*client.Client, *apitypes.Principal, erro
 		return nil, nil, err
 	}
 	if me.UserID == 0 {
-		return nil, nil, &exitError{code: 2, msg: T("у root на сервере нет аккаунта панели, а 2FA — защита входа аккаунта в веб-интерфейс. Включите её от имени аккаунта: в веб-интерфейсе (Настройки) или этой же командой с его токеном (mp --server … --token …). Сбросить 2FA аккаунта: mp user totp-reset <логин>",
-			"root on the server has no panel account, and 2FA guards an account's sign-in to the web interface. Turn it on as the account: in the web interface (Settings) or with this command and the account's token (mp --server … --token …). To reset an account's 2FA: mp user totp-reset <login>")}
+		return nil, nil, &exitError{code: 2, msg: T("у root на сервере нет аккаунта панели, а 2FA — защита входа аккаунта в веб-интерфейс. Включите её от имени аккаунта: в веб-интерфейсе (Настройки) или этой же командой с его токеном (MP_TOKEN=… mp --server … totp setup). Сбросить 2FA аккаунта: mp user totp-reset <логин>",
+			"root on the server has no panel account, and 2FA guards an account's sign-in to the web interface. Turn it on as the account: in the web interface (Settings) or with this command and the account's token (MP_TOKEN=… mp --server … totp setup). To reset an account's 2FA: mp user totp-reset <login>")}
 	}
 	return cl, me, nil
 }

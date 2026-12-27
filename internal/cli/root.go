@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 
@@ -66,7 +67,7 @@ func Main(args []string) int {
 		fmt.Fprintln(os.Stderr, "error:", termsafe.Text(err.Error()))
 		if errors.Is(err, fs.ErrPermission) {
 			if panelSocketRefused(err) {
-				fmt.Fprintln(os.Stderr, T("сокет панели открыт root и аккаунтам с shell-доступом (группа monopanel-cli); остальным — --server и --token", "the panel socket is open to root and to accounts with shell access (group monopanel-cli); everyone else uses --server and --token"))
+				fmt.Fprintln(os.Stderr, T("сокет панели открыт root и аккаунтам с shell-доступом (группа monopanel-cli); остальным — --server с токеном в $MP_TOKEN", "the panel socket is open to root and to accounts with shell access (group monopanel-cli); everyone else uses --server with a token in $MP_TOKEN"))
 			}
 			return 4
 		}
@@ -100,6 +101,7 @@ func panelSocketRefused(err error) bool {
 var extraCommands []func() *cobra.Command
 
 func newRoot() *cobra.Command {
+	tokenFlagOnce = sync.Once{}
 	root := &cobra.Command{
 		Use:   "mp",
 		Short: T("MonoPanel — панель управления веб-сервером", "MonoPanel — a web hosting control panel"),
@@ -107,7 +109,7 @@ func newRoot() *cobra.Command {
 
 Без аргументов в терминале открывается TUI-меню. Команды работают через REST API панели — с теми же
 правами и проверками, что и веб-интерфейс: локально — через /run/monopanel/api.sock (root = администратор,
-аккаунт с shell-доступом — он сам), удалённо — через --server и --token ($MP_SERVER, $MP_TOKEN).
+аккаунт с shell-доступом — он сам), удалённо — через --server ($MP_SERVER) с токеном в $MP_TOKEN.
 
 Без API работают только help, completion и version, а от root на сервере — ещё setup (первичная
 настройка), config show --local и config set --local (восстановление, когда API не запускается) и
@@ -115,7 +117,7 @@ update trust (ключ подписи релизов: самой панели о
 
 Without arguments in a terminal it opens the TUI menu. Commands go through the panel's REST API, with the
 same rights and checks as the web interface: locally over /run/monopanel/api.sock (root = administrator,
-an account with shell access = that account), remotely with --server and --token ($MP_SERVER, $MP_TOKEN).
+an account with shell access = that account), remotely with --server ($MP_SERVER) and a token in $MP_TOKEN.
 
 Only help, completion and version work without the API, and, as root on the server, also setup (the
 initial setup), config show --local and config set --local (recovery when the API does not start) and
@@ -141,7 +143,7 @@ update trust (the release signing key, kept out of the panel's reach on purpose)
 	// No default from $MP_TOKEN here: cobra prints a flag's default in every
 	// --help, and the token would be on screen (and in the console's output).
 	// panelToken reads the variable when the flag is not given.
-	pf.StringVar(&g.token, "token", "", T("API-токен для --server ($MP_TOKEN)", "API token for --server ($MP_TOKEN)"))
+	pf.StringVar(&g.token, "token", "", T("API-токен для --server; надёжнее $MP_TOKEN: командную строку видят все аккаунты машины", "API token for --server; $MP_TOKEN is safer: every account of the machine sees the command line"))
 	pf.BoolVar(&g.insecure, "insecure", os.Getenv("MP_INSECURE") == "1", T("не проверять TLS-сертификат панели ($MP_INSECURE=1)", "do not verify the panel's TLS certificate ($MP_INSECURE=1)"))
 	pf.BoolVar(&g.json, "json", false, T("машинный вывод JSON", "machine-readable JSON output"))
 	pf.BoolVar(&g.noWait, "no-wait", false, T("не ждать завершения задач", "do not wait for jobs to finish"))
@@ -239,6 +241,21 @@ func noArguments(cmd *cobra.Command, args []string) error {
 
 func loadConfig() (config.Config, error) { return config.Load(g.config) }
 
+// tokenFlagOnce: a command may make more than one client.
+var tokenFlagOnce sync.Once
+
+// warnTokenFlag says what is wrong with a --token on the command line, which
+// goes on working: scripts have it.
+func warnTokenFlag() {
+	switch {
+	case g.token == "":
+	case g.server == "":
+		fmt.Fprintln(os.Stderr, T("внимание: --token относится к --server ($MP_SERVER); без него mp обращается к панели этой машины через сокет, и токен не используется", "warning: --token goes with --server ($MP_SERVER); without it mp asks the panel of this machine over its socket, and the token is not used"))
+	default:
+		fmt.Fprintln(os.Stderr, T("внимание: пока mp работает, --token виден всем аккаунтам этой машины (ps); передавайте токен в $MP_TOKEN", "warning: while mp runs, every account of this machine sees --token (ps); pass the token in $MP_TOKEN"))
+	}
+}
+
 // panelToken is the token for --server: the flag, else $MP_TOKEN.
 func panelToken() string {
 	if g.token != "" {
@@ -248,8 +265,16 @@ func panelToken() string {
 }
 
 func newClient() (*client.Client, error) {
+	tokenFlagOnce.Do(warnTokenFlag)
 	if g.server != "" {
-		return client.NewRemote(g.server, panelToken(), g.insecure), nil
+		cl, err := client.NewRemote(g.server, panelToken(), g.insecure)
+		if errors.Is(err, client.ErrCleartext) {
+			return nil, &exitError{code: 2, msg: fmt.Sprintf(T("%s: без TLS токен и пароли прочтёт любой, кто на пути к панели; нужен https:// (http:// — только для этой же машины: 127.0.0.1, localhost)", "%s: without TLS anybody on the way to the panel reads the token and the passwords; it takes https:// (http:// is for this very machine: 127.0.0.1, localhost)"), g.server)}
+		}
+		if err != nil {
+			return nil, &exitError{code: 2, msg: fmt.Sprintf(T("--server (или $MP_SERVER): %v", "--server (or $MP_SERVER): %v"), err)}
+		}
+		return cl, nil
 	}
 	sock, err := apiSocket()
 	if err != nil {

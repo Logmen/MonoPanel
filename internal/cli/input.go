@@ -12,6 +12,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
+
+	"monopanel/internal/client"
 )
 
 // Answers and secrets come from stdin. The TUI and scripts run commands with a
@@ -193,6 +195,50 @@ func shareStdin(cmd *cobra.Command, values, lists []string) error {
 		}
 	}
 	return nil
+}
+
+// accountPassword is the password of the account mp acts as, for what the API
+// does only with it: --password or --password-stdin, else asked for on a
+// terminal, without echo. Anywhere else a stray stdin is no password.
+func accountPassword(cmd *cobra.Command, login string, dst *string) error {
+	prompt := fmt.Sprintf(T("Пароль аккаунта %s: ", "Password of %s: "), login)
+	if err := secretFlag(cmd, "password-stdin", "password", prompt, dst); err != nil || *dst != "" {
+		return err
+	}
+	if !stdinIsTerminal() {
+		return &exitError{code: 2, msg: T("stdin — не терминал: передайте пароль через --password-stdin (в консоли веб-интерфейса — --password)", "stdin is not a terminal: pass the password with --password-stdin (in the web interface's console with --password)")}
+	}
+	var err error
+	*dst, err = readSecret(cmd.Context(), "password-stdin", prompt)
+	return err
+}
+
+// accountPasswordFlags are the flags accountPassword reads.
+func accountPasswordFlags(cmd *cobra.Command, dst *string, usage string) {
+	cmd.Flags().StringVar(dst, "password", "", usage)
+	cmd.Flags().Bool("password-stdin", false, T("прочитать пароль аккаунта из stdin", "read the account password from stdin"))
+}
+
+// currentPasswordFlags are the flags of a command that makes a token: the API
+// asks for the account's current password where a browser session asks, which
+// is the web console's case. mp with a token or over the socket needs none.
+func currentPasswordFlags(cmd *cobra.Command, dst *string) {
+	cmd.Flags().StringVar(dst, "current-password", "", T("текущий пароль аккаунта: нужен в консоли веб-интерфейса", "the account's current password: the web interface's console needs it"))
+	cmd.Flags().Bool("current-password-stdin", false, T("прочитать текущий пароль из stdin", "read the current password from stdin"))
+}
+
+// currentPassword reads what currentPasswordFlags define.
+func currentPassword(cmd *cobra.Command, dst *string) error {
+	return secretFlag(cmd, "current-password-stdin", "current-password", T("Текущий пароль: ", "Current password: "), dst)
+}
+
+// currentPasswordMissing names the flag when the API wants the password.
+func currentPasswordMissing(err error) error {
+	var ae *client.APIError
+	if errors.As(err, &ae) && ae.Status == 403 && strings.Contains(ae.Detail, "(current_password)") {
+		return &exitError{code: 4, msg: T("из сессии браузера токен выпускается только с текущим паролем аккаунта: --current-password <пароль>", "from a browser session a token is made only with the account's current password: --current-password <password>")}
+	}
+	return err
 }
 
 // secretFlag reads a secret from stdin when the command's --<stdinFlag> (e.g.

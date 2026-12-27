@@ -75,6 +75,12 @@ func statusCmd() *cobra.Command {
 			}
 			fmt.Println(T("Сервисы:  ", "Services: "), strings.Join(parts, " "))
 		}
+		if len(st.Panel.Users) == 0 {
+			// An account's own jobs: the server's counters are for administrators.
+			fmt.Printf(T("Задачи:    queued=%d running=%d done=%d failed=%d\n", "Jobs:      queued=%d running=%d done=%d failed=%d\n"),
+				st.Panel.Jobs["queued"], st.Panel.Jobs["running"], st.Panel.Jobs["done"], st.Panel.Jobs["failed"])
+			return nil
+		}
 		fmt.Printf(T("Аккаунты:  admin=%d user=%d · задачи: queued=%d running=%d done=%d failed=%d\n", "Accounts:  admin=%d user=%d · jobs: queued=%d running=%d done=%d failed=%d\n"),
 			st.Panel.Users["admin"], st.Panel.Users["user"], st.Panel.Jobs["queued"], st.Panel.Jobs["running"], st.Panel.Jobs["done"], st.Panel.Jobs["failed"])
 		return nil
@@ -165,6 +171,9 @@ func userCmd() *cobra.Command {
 			return nil
 		}
 		fmt.Printf(T("пользователь %s создан (id %d)\n", "user %s created (id %d)\n"), res.User.Login, res.User.ID)
+		if req.Password == "" {
+			fmt.Printf(T("пароля у него нет: ни в панель, ни по SFTP он не войдёт, пока его не зададут (mp user set %s --password-stdin или --generate)\n", "it has no password: it signs in neither to the panel nor over SFTP until one is set (mp user set %s --password-stdin or --generate)\n"), res.User.Login)
+		}
 		if shown != "" {
 			fmt.Printf(T("пароль: %s\n", "password: %s\n"), shown)
 		}
@@ -216,11 +225,16 @@ func userCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		if err := cl.TOTPReset(cmd.Context(), args[0]); err != nil {
+		st, err := cl.TOTPReset(cmd.Context(), args[0])
+		if err != nil {
 			return err
 		}
 		if g.json {
-			return printJSON(apitypes.TOTPStatus{Enabled: false})
+			return printJSON(st)
+		}
+		if st.WasOff {
+			fmt.Printf(T("у %s 2FA не была включена, сбрасывать нечего\n", "%s had no 2FA, nothing to reset\n"), args[0])
+			return nil
 		}
 		fmt.Printf(T("2FA аккаунта %s сброшена: вход снова только по паролю\n", "2FA of %s is reset: signing in takes only the password again\n"), args[0])
 		return nil
@@ -489,6 +503,14 @@ func commaList(s string) []string {
 	return out
 }
 
+// tokenEnd is when a token just made ends, nil when it does not.
+func tokenEnd(res *apitypes.CreateTokenResponse) *time.Time {
+	if res.Record == nil {
+		return nil
+	}
+	return res.Record.ExpiresAt
+}
+
 func tokenCmd() *cobra.Command {
 	c := &cobra.Command{Use: "token", Short: T("API-токены для скриптов и биллинга", "API tokens for scripts and billing")}
 	var req apitypes.CreateTokenRequest
@@ -499,9 +521,22 @@ func tokenCmd() *cobra.Command {
 			return err
 		}
 		req.Scopes = commaList(scopes)
+		if err := currentPassword(cmd, &req.CurrentPassword); err != nil {
+			return err
+		}
 		res, err := cl.CreateToken(cmd.Context(), req)
 		if err != nil {
-			return err
+			return currentPasswordMissing(err)
+		}
+		// A script takes the token from stdout: what there is to say about
+		// it goes to stderr.
+		if end := tokenEnd(res); end != nil && (req.ExpiresInDays == 0 || end.Before(time.Now().Add(time.Duration(req.ExpiresInDays)*24*time.Hour-time.Hour))) {
+			fmt.Fprintf(os.Stderr, T("токен действует до %s: дольше токена, с которым вызвана mp, он жить не может\n", "the token is good until %s: it cannot outlive the token mp was called with\n"), end.Local().Format("2006-01-02 15:04"))
+		}
+		if req.User != "" {
+			if u, err := cl.GetUser(cmd.Context(), req.User); err == nil && u.Status == store.UserSuspended {
+				fmt.Fprintf(os.Stderr, T("аккаунт %s заблокирован: токен заработает, когда его разблокируют (mp user set %s --status active)\n", "the account %s is suspended: the token works once it is active again (mp user set %s --status active)\n"), u.Login, u.Login)
+			}
 		}
 		if g.json {
 			return printJSON(res)
@@ -509,6 +544,7 @@ func tokenCmd() *cobra.Command {
 		fmt.Println(res.Token)
 		return nil
 	}}
+	currentPasswordFlags(create, &req.CurrentPassword)
 	create.Flags().StringVar(&req.Name, "name", "cli", T("название токена", "token name"))
 	create.Flags().StringVar(&req.User, "user", "", T("аккаунт, от имени которого выпустить токен (чужой — только для администратора, обычная учётная запись может указать только себя; по сокету от root — единственный администратор)", "account to issue the token for (another one for administrators only, an ordinary account may name only itself; as root over the socket, defaults to the only administrator)"))
 	create.Flags().StringVar(&scopes, "scopes", "", T("scope через запятую; migrate:user:<логин> ограничивает токен переездом и требует --expires от 1 до 7 (проще mp migrate grant), остальные — пометки", "comma-separated scopes; migrate:user:<login> limits the token to a migration and needs --expires of 1 to 7 (mp migrate grant is simpler), any other is just a label"))
