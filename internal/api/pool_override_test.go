@@ -1,6 +1,7 @@
 package api
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -43,8 +44,21 @@ func TestPMAPoolOfAnOverrideThatCatchesWorkersOutput(t *testing.T) {
 	src := builtin(t, f.s.render, "phpmyadmin/pool.conf.tmpl")
 	f.override("phpmyadmin/pool.conf.tmpl", strings.Replace(src, "catch_workers_output = no", "catch_workers_output = yes", 1))
 	f.pmaInstalled(map[string]any{})
-	pool, ok := f.agent.File("/etc/php/8.4/fpm/pool.d/" + phpmyadmin.Pool + ".conf")
+	const file = "/etc/php/8.4/fpm/pool.d/" + phpmyadmin.Pool + ".conf"
+	pool, ok := f.agent.File(file)
 	if !ok || !strings.Contains(pool, "\ncatch_workers_output = no\n") || len(catchingPools(pool)) > 0 {
 		t.Errorf("the pool:\n%s", pool)
+	}
+
+	// One an older panel wrote from it changes at the first start, once.
+	old := regexp.MustCompile(`(?m)^php_admin_flag\[fastcgi\.logging\].*\n`).ReplaceAllString(pool, "")
+	old = strings.Replace(old, "catch_workers_output = no", "catch_workers_output = yes", 1)
+	f.agent.Reset() // what is written wins over ReadFile
+	f.agent.ReadFile = map[string]string{file: old}
+	from := len(f.agent.ConfigSets())
+	f.s.refreshPHPMyAdmin(f.ctx)
+	f.s.refreshPHPMyAdmin(f.ctx)
+	if sets := f.agent.ConfigSets()[from:]; len(sets) != 1 || len(sets[0].Files) != 1 || len(catchingPools(sets[0].Files[0].Content)) > 0 {
+		t.Errorf("at the start, %d times: %+v", len(sets), sets)
 	}
 }

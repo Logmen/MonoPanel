@@ -967,7 +967,9 @@ func (s *Server) refreshPHPMyAdmin(ctx context.Context) {
 
 // pmaQuietPool keeps PHP's messages in the pool of the installed phpMyAdmin
 // out of nginx's error log (render.QuietPool), once: a pool that has the
-// line is not written, nor one that is not there.
+// line is not written, nor one that is not there. A pool of an override that
+// has catch_workers_output on gets it off as well: the agent writes no such
+// pool (render.PoolOutputOff).
 func (s *Server) pmaQuietPool(ctx context.Context, php string) error {
 	layout := phpLayout(s, php)
 	if layout == nil {
@@ -978,7 +980,7 @@ func (s *Server) pmaQuietPool(ctx context.Context, php string) error {
 	if err != nil {
 		return err
 	}
-	quiet := render.QuietPool(cur.Content)
+	quiet := render.PoolOutputOff(render.QuietPool(cur.Content))
 	if quiet == cur.Content {
 		return nil
 	}
