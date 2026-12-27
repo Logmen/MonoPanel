@@ -539,7 +539,15 @@ func TestMySQLRefusals(t *testing.T) {
 		{"galera notify", mysqlEL, "[mysqld]\nloose-wsrep-notify-cmd = /var/www/alex/x\n", []string{"wsrep"}},
 		{"include with a tab", mysqlConf, "!include\t/var/lib/monopanel/x.cnf\n", []string{"/var/lib/monopanel/x.cnf"}},
 		{"include after blanks", mysqlConf, "!  includedir /tmp/\n", []string{"/tmp"}},
+		{"another root", mysqlConf, "[mysqld]\nchroot = /var/www/alex/r\n", []string{"\"chroot\""}},
+		{"another root, short", mysqlEL, "[mysqld]\nloose-chro=/var/www/alex/r\n", []string{"loose-chro"}},
+		{"messages of another directory", mysqlConf, "[mysqld]\nlanguage = /var/www/alex/m\n", []string{"language"}},
+		{"key migration", mysqlConf, "[mysqld]\nkeyring-migration-source = keyring_file.so\nkeyring-migration-destination = x.so\n", []string{"line 2", "keyring-migration-source"}},
+		{"general log file, short", mysqlConf, "[mysqld]\ngeneral_log_f = /etc/cron.d/x\n", []string{"general_log_f"}},
 	})
+	// Options of their own, not short for general_log_file and
+	// lc_messages_dir.
+	pass(t, mysqlConf, "[mysqld]\ngeneral_log = 1\nloose-general-log = ON\nlc_messages = en_US\nlog_error_verbosity = 2\n")
 	// remove_end_comment cuts a "#" outside quotes before the name is read.
 	pass(t, mysqlConf, "[mysqld]\nuser = mysql # the server's own\nmax_connections = 200 # tuned\n!includedir /etc/mysql/conf.d/\n")
 }

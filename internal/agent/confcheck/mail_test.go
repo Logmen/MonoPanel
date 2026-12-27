@@ -404,7 +404,20 @@ func TestOpenDKIMRefusals(t *testing.T) {
 		{"long line", conf, ok + "Syslog yes " + strings.Repeat(" ", 1100) + "UserID root\n", []string{"line 2", "bytes"}},
 		{"include", conf, ok + "Include /var/www/alex/opendkim.conf\n", []string{"Include"}},
 		{"user after a comment sign", conf, "UserID root # opendkim\n", []string{"UserID root"}},
+		{"list elsewhere", conf, ok + "InternalHosts /var/www/alex/hosts\n", []string{"line 2", "InternalHosts", "/etc/opendkim"}},
+		{"list elsewhere, typed", conf, ok + "SigningTable refile:/etc/shadow\n", []string{"SigningTable"}},
+		{"database elsewhere", conf, ok + "KeyTable MDB:/var/www/alex/keys\n", []string{"KeyTable"}},
+		{"database elsewhere, by its name", conf, ok + "Domain /var/www/alex/x.db\n", []string{"Domain"}},
+		{"list climbing out", conf, ok + "ExternalIgnoreList file:/etc/opendkim/../shadow\n", []string{"ExternalIgnoreList"}},
+		{"list of a relative path", conf, ok + "OversignHeaders file:x\n", []string{"OversignHeaders"}},
 	})
+	for _, set := range []string{
+		"KeyTable /etc/opendkim/KeyTable", "KeyTable file:/etc/dkimkeys/table", "SigningTable refile:/etc/opendkim/SigningTable",
+		"InternalHosts 127.0.0.1, ::1, 10.0.0.0/8, mail.example.com", "InternalHosts csl:127.0.0.1", "Domain example.com", "OversignHeaders From",
+		"KeyFile /etc/dkimkeys/mail.private",
+	} {
+		pass(t, conf, ok+set+"\n")
+	}
 	// opendkim cuts every line at its first "#".
 	pass(t, conf, "UserID opendkim # the package's account\nSocket local:/run/opendkim/opendkim.sock\n")
 }

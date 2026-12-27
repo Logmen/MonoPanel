@@ -23,31 +23,44 @@ func isMySQL(p string) bool { return underAny(p, mysqlDirs...) || p == "/etc/my.
 // mysqlDenied are server options that load code, run SQL or a program at
 // start, or move what root's start scripts create and chown.
 var mysqlDenied = map[string]string{
-	"plugin_load":        "mysqld loads the plugin's shared object",
-	"plugin_load_add":    "mysqld loads the plugin's shared object",
-	"early_plugin_load":  "mysqld loads the plugin's shared object",
-	"plugin_dir":         "plugins load from the directory it names",
-	"init_file":          "mysqld runs the file's SQL at start",
-	"init_connect":       "mysqld runs the SQL for every connection",
-	"init_replica":       "mysqld runs the SQL",
-	"init_slave":         "mysqld runs the SQL",
-	"malloc_lib":         "mysqld_safe preloads the library as root",
-	"ledir":              "mysqld_safe runs the server binary from there as root",
-	"mysqld":             "mysqld_safe runs the binary it names as root",
-	"basedir":            "the server's programs and plugins come from there",
-	"lc_messages_dir":    "the panel never sets it",
-	"character_sets_dir": "the panel never sets it",
-	"datadir":            "root's start scripts create and chown what is in the data directory",
-	"socket":             "root's start scripts create its directory",
-	"pid_file":           "root's start scripts create its directory",
-	"tmpdir":             "the panel never sets it",
-	"secure_file_priv":   "it opens the server's file reads and writes",
-	"grant_tables":       "skip-grant-tables lets anybody in as MySQL's root",
-	"log_error":          "root's start scripts create the log",
-	"general_log_file":   "the panel never sets it",
-	"keyring_file_data":  "the panel never sets it",
-	"user":               "",
+	"plugin_load":       "mysqld loads the plugin's shared object",
+	"plugin_load_add":   "mysqld loads the plugin's shared object",
+	"early_plugin_load": "mysqld loads the plugin's shared object",
+	"plugin_dir":        "plugins load from the directory it names",
+	"init_file":         "mysqld runs the file's SQL at start",
+	"init_connect":      "mysqld runs the SQL for every connection",
+	"init_replica":      "mysqld runs the SQL",
+	"init_slave":        "mysqld runs the SQL",
+	"malloc_lib":        "mysqld_safe preloads the library as root",
+	"ledir":             "mysqld_safe runs the server binary from there as root",
+	"mysqld":            "mysqld_safe runs the binary it names as root",
+	"basedir":           "the server's programs and plugins come from there",
+	// mysqld changes its root while it reads the options, --validate-config
+	// included, and looks its user up in there: the account database and the
+	// libraries that read it would be the directory's.
+	"chroot":          "root, checking the configuration, would go on in the directory it names",
+	"lc_messages_dir": "the panel never sets it",
+	"language":        "the panel never sets it",
+	// A migration of keys instead of a server: mysqld loads the two
+	// libraries, moves the keys and ends.
+	"keyring_migration_source":      "mysqld loads the library and moves its keys instead of serving",
+	"keyring_migration_destination": "mysqld loads the library and moves its keys instead of serving",
+	"character_sets_dir":            "the panel never sets it",
+	"datadir":                       "root's start scripts create and chown what is in the data directory",
+	"socket":                        "root's start scripts create its directory",
+	"pid_file":                      "root's start scripts create its directory",
+	"tmpdir":                        "the panel never sets it",
+	"secure_file_priv":              "it opens the server's file reads and writes",
+	"grant_tables":                  "skip-grant-tables lets anybody in as MySQL's root",
+	"log_error":                     "root's start scripts create the log",
+	"general_log_file":              "the panel never sets it",
+	"keyring_file_data":             "the panel never sets it",
+	"user":                          "",
 }
+
+// mysqlWhole are options of their own whose names begin one of
+// mysqlDenied: a name written in full is never short for a longer one.
+var mysqlWhole = map[string]bool{"general_log": true, "lc_messages": true}
 
 // mysqlPrefixes are the prefixes my_getopt takes off an option name.
 var mysqlPrefixes = []string{"loose_", "skip_", "enable_", "disable_", "maximum_"}
@@ -182,7 +195,7 @@ func mysqlOption(key, val string) error {
 		for d, why := range mysqlDenied {
 			// An unambiguous prefix of an option is the option to older
 			// servers' option parsers.
-			if n == d || (len(n) >= 2 && strings.HasPrefix(d, n)) {
+			if n == d || (len(n) >= 2 && !mysqlWhole[n] && strings.HasPrefix(d, n)) {
 				if d == "user" {
 					if n == "user" && strings.Trim(val, `"'`) == "mysql" {
 						continue
