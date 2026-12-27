@@ -47,6 +47,9 @@ func TestAptRefusals(t *testing.T) {
 		{"pin of any origin", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin \"\"\nPin-Priority: 900\n", []string{"Pin"}},
 		{"pin with more criteria", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: release o=nginx, a=stable\nPin-Priority: 900\n", []string{"o=nginx, a=stable"}},
 		{"second pin of the distribution", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin nginx.org\nPin-Priority: 900\n\nPackage: *\nPin: release o=Debian\nPin-Priority: 500\n", []string{"o=Debian", "line 6"}},
+		{"pin of nothing", "/etc/apt/preferences.d/99nginx", "Package: *\nPin:\nPin-Priority: 900\n", []string{"line 2"}},
+		{"pin of no host", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin\nPin-Priority: 900\n", []string{"line 2"}},
+		{"pin of a host and another", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin nginx.org deb.debian.org\nPin-Priority: 900\n", []string{"nginx.org deb.debian.org"}},
 		{"continued pin", "/etc/apt/preferences.d/99nginx", "Package: *\nPin: origin nginx.org\n , release a=x\nPin-Priority: 900\n", nil},
 		// The other files are the distribution's and the administrator's: one
 		// written anew takes its updates away.

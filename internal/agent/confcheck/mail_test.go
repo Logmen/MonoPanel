@@ -148,8 +148,9 @@ func TestPostfixRefusals(t *testing.T) {
 		{"sasl name walks up", mainCf, "smtpd_sasl_type = cyrus\nsmtpd_sasl_path = ../../var/lib/monopanel/x\n", []string{"smtpd_sasl_path"}},
 		{"sasl name by reference", mainCf, "smtp_sasl_path = $x\n", []string{"smtp_sasl_path"}},
 		{"log moved elsewhere", mainCf, "maillog_file_rotate_suffix = /../../etc/cron.d/x\n", []string{"maillog_file_rotate_suffix"}},
-		// Accounts a filter may not run as; polkitd not even though the
-		// master.cf in place has it.
+		{"log moved elsewhere by a word", mainCf, "maillog_file_rotate_suffix = x/../../../etc/cron.d/x\n", []string{"maillog_file_rotate_suffix", "moves the log"}},
+		// Accounts and groups a filter may not run with, though the master.cf
+		// in place has polkitd and opendkim's group.
 		{"pipe as polkit", masterCf, "x unix - n n - - pipe user=polkitd argv=/bin/id\n", []string{"user=polkitd", "what others may ask of root"}},
 		{"pipe as a systemd service", masterCf, "x unix - n n - - pipe user=systemd-resolve argv=/bin/id\n", []string{"user=systemd-resolve", "systemd"}},
 		{"pipe as phpMyAdmin", masterCf, "x unix - n n - - pipe user=monopanel-pma argv=/bin/id\n", []string{"user=monopanel-pma"}},
@@ -157,6 +158,7 @@ func TestPostfixRefusals(t *testing.T) {
 		{"spawn as another system account", masterCf, "x unix - n n - 0 spawn user=mailfilter argv=/bin/id\n", []string{"user=mailfilter"}},
 		{"pipe with another account's group", masterCf, "x unix - n n - - pipe user=vmail:mailfilter argv=/bin/id\n", []string{"user=vmail:mailfilter", "is not in"}},
 		{"pipe with the host keys' group", masterCf, "x unix - n n - - pipe user=vmail:ssh_keys argv=/bin/id\n", []string{"ssh_keys"}},
+		{"pipe with the group of the DKIM keys", masterCf, "x unix - n n - - pipe user=debian-spamd:opendkim argv=/bin/id\n", []string{"group opendkim", "DKIM keys"}},
 		{"pipe as a filter with another group", masterCf, "x unix - n n - - pipe user=debian-spamd:postfix argv=/bin/id\n", []string{"user=debian-spamd:postfix"}},
 	})
 	// The panel's tables and caches, ${data_directory} included.
