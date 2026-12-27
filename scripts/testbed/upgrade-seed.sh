@@ -414,9 +414,14 @@ if [ "$(mp mail status --json </dev/null 2>/dev/null | pj 'int(bool(d.get("insta
 	step "webmail $wm in $own" mp mail webmail "$wm" --user "$own"
 	wm_db=$(mp db list --json </dev/null 2>/dev/null | pj '[(x.get("database") or x).get("name", "") for x in d if (x.get("database") or x).get("name", "").endswith("_roundcube")][0]')
 	jar=$(mktemp) page=$(mktemp)
-	rc() { curl -s -m 60 --resolve "$wm:80:127.0.0.1" -b "$jar" -c "$jar" "$@"; }
-	rc -o "$page" "http://$wm/?_task=login"
-	token=$(sed -n 's/.*name="_token" value="\([^"]*\)".*/\1/p' "$page" | head -1)
+	rc() { curl -s -m 60 --resolve "$wm:80:$(hostname -I | cut -d' ' -f1)" -b "$jar" -c "$jar" "$@"; }
+	# the site is applied by a job that follows the installation
+	token=""
+	for _ in $(seq 60); do
+		rc -o "$page" "http://$wm/?_task=login" && token=$(sed -n 's/.*name="_token" value="\([^"]*\)".*/\1/p' "$page" | head -1) && [ -n "$token" ] && break
+		sleep 2
+	done
+	[ -n "$token" ] || { echo "the webmail of $from does not show its sign-in form at http://$wm/" >&2; exit 1; }
 	head -c -1 /root/tbup-webmail | rc -o "$page" -w '%{http_code} %{redirect_url}\n' "http://$wm/?_task=login" --data-urlencode "_token=$token" \
 		--data-urlencode "_task=login" --data-urlencode "_action=login" --data-urlencode "_user=$wm_box" --data-urlencode "_pass@-" >"$out"
 	if ! grep -q '^302 .*_task=mail' "$out"; then
