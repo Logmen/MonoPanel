@@ -47,12 +47,12 @@ var bracedVarRe = regexp.MustCompile(`\$\{\w+\}`)
 const rootOnlySymlinks = "disable_symlinks if_not_owner from=$document_root;"
 
 // guardedRender is a server block as a template rendered it — an override's
-// may be a copy of an older version's — with the symlinks and the upload
-// rules as this version writes them. What it passes to stays: the renderer
+// may be a copy of an older version's — with the symlinks, the upload rules
+// and the panel's cookie on its ports as this version writes them. What it passes to stays: the renderer
 // lets no other backend than a well-formed one in.
 func guardedRender(block, home string) string {
 	block = strings.ReplaceAll(block, rootOnlySymlinks, "disable_symlinks if_not_owner from="+path.Clean(home)+";")
-	return uploadRuleRe.ReplaceAllString(block, "${1}(?s)${2}")
+	return hidesSession(uploadRuleRe.ReplaceAllString(block, "${1}(?s)${2}"))
 }
 
 // guardedBlock is a server block an older version may have written, with

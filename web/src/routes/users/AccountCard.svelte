@@ -19,7 +19,7 @@
     error = ''; busy = true;
     try { await api(`/users/${user.login}`, { method: 'PATCH', json: { email: email.trim() } }); email = null; notify(t('users.emailSaved', { login: user.login })); await onchanged?.(); } catch (e) { fail(e); } finally { busy = false; }
   }
-  async function resetTotp() { error = ''; try { await api(`/users/${user.login}/totp/reset`, { method: 'POST' }); notify(t('users.totpResetDone', { login: user.login })); } catch (e) { fail(e); } }
+  async function resetTotp() { error = ''; try { const st: any = await api(`/users/${user.login}/totp/reset`, { method: 'POST' }); notify(t(st.was_off ? 'users.totpWasOff' : 'users.totpResetDone', { login: user.login })); } catch (e) { fail(e); } }
   const askTotp = (): Ask => ({ title: t('users.askTotpTitle', { login: user.login }), note: t('users.askTotpNote'), action: t('users.askTotpAction'), danger: true, run: resetTotp });
   const access = $derived(user.unix_uid == null ? t('users.noUnix') : user.shell ? 'SSH shell' : 'SFTP-only');
 </script>

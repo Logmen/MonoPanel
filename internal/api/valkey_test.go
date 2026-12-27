@@ -318,7 +318,7 @@ func TestMigrationBringsValkeyInstances(t *testing.T) {
 		var grant struct {
 			Token string `json:"token"`
 		}
-		source.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1}, http.StatusCreated, &grant)
+		source.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1, "current_password": "secret-password"}, http.StatusCreated, &grant)
 		var ref struct {
 			JobID int64 `json:"job_id"`
 		}

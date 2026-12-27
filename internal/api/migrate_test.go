@@ -33,7 +33,7 @@ func TestMigrationMovesAccountBetweenPanels(t *testing.T) {
 		Token string `json:"token"`
 		Scope string `json:"scope"`
 	}
-	source.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1}, http.StatusCreated, &grant)
+	source.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1, "current_password": "secret-password"}, http.StatusCreated, &grant)
 	if grant.Token == "" || grant.Scope != "user:alex" {
 		t.Fatalf("токен не выдан: %+v", grant)
 	}

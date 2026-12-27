@@ -105,7 +105,7 @@
     {/if}
     <div class="kpi rise" style="--i:3"><div class="label">{t('dashboard.panel')}</div><div class="kpi-v" title={'v' + status.panel.version}>v{status.panel.version}</div>
       <div class="text-xs text-muted">{t('dashboard.panelUp', { up: up(status.panel.uptime_seconds || 0), schema: status.panel.schema_version })}</div>
-      <div class="text-xs text-muted">{t('dashboard.jobsLabel')} {#each jobCounts as [k, v], i}{#if i}{' · '}{/if}<a class="hover:text-accent-ink transition-colors {k === 'failed' && v ? 'text-danger' : ''}" href="/jobs?status={k}">{jobLabel(k)} {v}</a>{:else}{t('common.none')}{/each} · {t('dashboard.accounts', { admins: status.panel.users.admin || 0, users: status.panel.users.user || 0 })}</div>
+      <div class="text-xs text-muted">{t('dashboard.jobsLabel')} {#each jobCounts as [k, v], i}{#if i}{' · '}{/if}<a class="hover:text-accent-ink transition-colors {k === 'failed' && v ? 'text-danger' : ''}" href="/jobs?status={k}">{jobLabel(k)} {v}</a>{:else}{t('common.none')}{/each}{#if admin}{' · '}{t('dashboard.accounts', { admins: status.panel.users?.admin || 0, users: status.panel.users?.user || 0 })}{/if}</div>
     </div>
   </div>
   <div class="card mb-4 rise" style="--i:4">

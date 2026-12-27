@@ -161,7 +161,8 @@ it gets fixed.
   (auth_socket) cannot sign in there. The panel never learns the database users'
   passwords. A ticket is readable by the pool user alone, works once within 60
   seconds and is kept out of nginx's access log. Browsers send cookies regardless of
-  the port, so the panel's session cookie (mp_session) also reaches
+  the port, so the panel's session cookie (__Host-mp_session; mp_session on
+  sessions from before it was renamed) also reaches
   https://<panel>:<phpMyAdmin port>/ — and the webmail's port when the mail server's
   name is the panel's; nginx hands the PHP behind both ports the Cookie header
   without it (other cookies pass, and a request carrying it twice gets no cookie at
@@ -173,8 +174,12 @@ it gets fixed.
   in scope.
 - **Authentication.** Session handling (a password change ends the account's
   other browser sessions, a suspension all of them), Bearer tokens, TOTP (setting
-  it up anew takes switching it off with the password first), the login rate
-  limiter, the Origin check that stands in for CSRF tokens. A suspension closes the
+  it up anew takes switching it off with the password first), the limits on
+  trying passwords and one-time codes (one client, one account, a closed code
+  step), the Origin check that stands in for CSRF tokens. The local socket takes
+  root and accounts with a shell; a site or an app service of such an account that
+  drives the panel over it — other than through what the account itself starts, a
+  cron job, a key in ~/.ssh or a systemd --user unit — is in scope. A suspension closes the
   panel alone — sign-in, sessions, API tokens and the local socket; in 0.9.0 it
   does not close SFTP/SSH, a known limitation the next release lifts.
 - **Generated configuration.** Values that reach nginx, Apache, php-fpm, cron or

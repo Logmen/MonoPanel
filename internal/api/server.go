@@ -5,10 +5,12 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"os/user"
 	"path"
 	"path/filepath"
 	"strings"
@@ -24,6 +26,7 @@ import (
 
 	"monopanel/internal/acme"
 	"monopanel/internal/agent"
+	"monopanel/internal/auth"
 	"monopanel/internal/buildinfo"
 	"monopanel/internal/config"
 	"monopanel/internal/jobs"
@@ -64,7 +67,21 @@ type Server struct {
 	api     huma.API
 	router  chi.Router
 	started time.Time
-	limiter *loginLimiter
+	// limiter holds back a client's sign-ins, accountLimit the wrong
+	// passwords of an account from places it is not known from,
+	// strangerLimit those of logins there is no account for — apart, so that
+	// made-up logins do not push an account's count out — and againLimit
+	// those of whoever is signed in (confirmPassword).
+	limiter, accountLimit, strangerLimit, againLimit *loginLimiter
+	// refusalNotes bounds what refusals that cost the caller nothing write
+	// into the audit log: calls of an account's sites to the local socket,
+	// changes sent without the current password.
+	refusalNotes *loginLimiter
+	// passwords runs argon2, a few at a time.
+	passwords *auth.Checker
+	// denials is where the lines fail2ban reads go (logDenied): stderr, the
+	// journal of the unit.
+	denials io.Writer
 	// mailProofLimit bounds the DNS lookups an account may ask for by adding
 	// mail domains (proveMailDomain).
 	mailProofLimit *loginLimiter
@@ -301,6 +318,10 @@ type Server struct {
 	// fail2banOwn are the host's own addresses the jails were last written
 	// with (followFail2banAddrs).
 	fail2banOwn atomic.Pointer[[]string]
+	// unixAccount finds a unix user of the host and says whether the host
+	// has a user or a group of the name (loginTaken); nil asks the host. The
+	// demo answers itself.
+	unixAccount func(name string) (u *user.User, taken bool)
 	// lookup resolves a name in public DNS; tests answer themselves.
 	lookup func(ctx context.Context, name string) ([]string, error)
 	// acmeProbe, acmeIssue and acmeRegister are the ACME client's HTTP-01
@@ -421,6 +442,11 @@ func (s *Server) SetHostIPv6s(fn func() []string) { s.hostIPv6s = fn }
 // whose pretend server has it whatever the container has).
 func (s *Server) SetIPv6(fn func() bool) { s.ipv6 = fn }
 
+// SetUnixAccounts overrides the lookup of the host's unix users and groups a
+// new account's login must not be one of. Intended for the demo, whose
+// pretend server has accounts of its own.
+func (s *Server) SetUnixAccounts(fn func(name string) (u *user.User, taken bool)) { s.unixAccount = fn }
+
 // SetLookup overrides the public DNS lookup. Intended for tests.
 func (s *Server) SetLookup(fn func(ctx context.Context, name string) ([]string, error)) {
 	s.lookup = fn
@@ -479,7 +505,9 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{cfg: cfg, db: db, agent: ag, jobs: runner, profile: profile, render: render.New(cfg.TemplatesDir), log: log, started: time.Now(), limiter: newLoginLimiter(8, time.Minute), mailProofLimit: newLoginLimiter(mailProofTries, time.Minute), doctorCheckLimit: 20 * time.Second,
+	s := &Server{cfg: cfg, db: db, agent: ag, jobs: runner, profile: profile, render: render.New(cfg.TemplatesDir), log: log, started: time.Now(), mailProofLimit: newLoginLimiter(mailProofTries, time.Minute), doctorCheckLimit: 20 * time.Second,
+		limiter: newLoginLimiter(clientTries, clientWindow), accountLimit: newLoginLimiter(accountTries, accountWindow), strangerLimit: newLoginLimiter(accountTries, accountWindow), againLimit: newLoginLimiter(againTries, accountWindow),
+		refusalNotes: newLoginLimiter(10, time.Minute), passwords: auth.NewChecker(passwordSlots, passwordCrowd, passwordWait), denials: os.Stderr,
 		appSettle: 1500 * time.Millisecond, appSettlePoll: 250 * time.Millisecond}
 	if cfg.Log.AuditFile != "" {
 		db.SetAuditSink(s.auditFile(cfg.Log.AuditFile))
@@ -554,11 +582,12 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	hcfg.Servers = []*huma.Server{{URL: "/api/v1"}}
 	hcfg.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		"bearer":  {Type: "http", Scheme: "bearer", Description: "API token: mp token create"},
-		"session": {Type: "apiKey", In: "cookie", Name: sessionCookieName, Description: "Browser session"},
+		"session": {Type: "apiKey", In: "cookie", Name: sessionCookieSecureName, Description: "Browser session (" + sessionCookieName + " where the panel answers plain HTTP)"},
 	}
 	// Страница документации своя: huma тянет её скрипт с unpkg.com, а она
 	// живёт на origin панели, рядом с сессией администратора.
 	hcfg.DocsPath = ""
+	hcfg.Transformers = append(hcfg.Transformers, withoutRequestValues)
 	r.Route("/api/v1", func(sub chi.Router) {
 		sub.Use(s.docsGate("/api/v1"))
 		mountDocs(sub, "/api/v1")
@@ -738,6 +767,11 @@ func securityHeaders(csp string) func(http.Handler) http.Handler {
 			}
 			if !strings.HasPrefix(r.URL.Path, "/api/") {
 				h.Set("Content-Security-Policy", csp)
+			} else {
+				// Files, settings and names of whoever is signed in: not
+				// for the browser's disk, nor for a cache on the way. What
+				// may be kept says so itself (the API reference's assets).
+				h.Set("Cache-Control", "no-store")
 			}
 			next.ServeHTTP(w, r)
 		})

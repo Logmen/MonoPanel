@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os/user"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"monopanel/internal/apitypes"
 	"monopanel/internal/auth"
 	"monopanel/internal/jobs"
+	"monopanel/internal/peercred"
 	"monopanel/internal/store"
 )
 
@@ -60,7 +62,7 @@ func TestMigrationScopeIsForAdministrators(t *testing.T) {
 		f.call(http.MethodPost, "/tokens", map[string]any{"name": "esc", "scopes": []string{scope}}, http.StatusForbidden, nil)
 	}
 	// Labels stay free-form.
-	f.call(http.MethodPost, "/tokens", map[string]any{"name": "label", "scopes": []string{"billing"}}, http.StatusCreated, nil)
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "label", "scopes": []string{"billing"}, "current_password": "alex-password"}, http.StatusCreated, nil)
 
 	// A token forged before the fix (written straight into the table) opens
 	// nothing: the handlers want the administrator role, whatever the scope.
@@ -107,7 +109,7 @@ func TestMigrationScopeIsForAdministrators(t *testing.T) {
 	var created struct {
 		Token string `json:"token"`
 	}
-	f.call(http.MethodPost, "/tokens", map[string]any{"name": "own-move", "scopes": []string{"migrate:user:bob"}, "expires_in_days": 7}, http.StatusCreated, &created)
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "own-move", "scopes": []string{"migrate:user:bob"}, "expires_in_days": 7, "current_password": "secret-password"}, http.StatusCreated, &created)
 	if got := f.bearerGet(created.Token, "/migrate/plan?scope=user:bob"); got != http.StatusOK {
 		t.Fatalf("administrator's scoped token: %d", got)
 	}
@@ -117,7 +119,7 @@ func TestMigrationScopeIsForAdministrators(t *testing.T) {
 	var grant struct {
 		Token string `json:"token"`
 	}
-	f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:bob", "hours": 1}, http.StatusCreated, &grant)
+	f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:bob", "hours": 1, "current_password": "secret-password"}, http.StatusCreated, &grant)
 	if got := f.bearerGet(grant.Token, "/migrate/state?scope=user:bob"); got != http.StatusOK {
 		t.Fatalf("grant token: %d", got)
 	}
@@ -144,7 +146,7 @@ func TestMigrationStreamsAreAudited(t *testing.T) {
 	var grant struct {
 		Token string `json:"token"`
 	}
-	f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1}, http.StatusCreated, &grant)
+	f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1, "current_password": "secret-password"}, http.StatusCreated, &grant)
 	if got := f.bearerGet(grant.Token, "/migrate/files?scope=user:alex&part=home"); got != http.StatusOK {
 		t.Fatalf("files stream: %d", got)
 	}
@@ -167,7 +169,7 @@ func TestTOTPSetupDoesNotDisable(t *testing.T) {
 	var setup struct {
 		Secret string `json:"secret"`
 	}
-	f.call(http.MethodPost, "/auth/totp/setup", nil, http.StatusOK, &setup)
+	f.call(http.MethodPost, "/auth/totp/setup", map[string]any{"password": "alex-password"}, http.StatusOK, &setup)
 	code, err := totp.GenerateCode(setup.Secret, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +188,76 @@ func TestTOTPSetupDoesNotDisable(t *testing.T) {
 	// The documented way still works: disable with the password, then set up.
 	f.call(http.MethodPost, "/auth/totp/disable", map[string]any{"password": "wrong"}, http.StatusUnauthorized, nil)
 	f.call(http.MethodPost, "/auth/totp/disable", map[string]any{"password": "alex-password"}, http.StatusOK, nil)
-	f.call(http.MethodPost, "/auth/totp/setup", nil, http.StatusOK, nil)
+	f.call(http.MethodPost, "/auth/totp/setup", map[string]any{"password": "alex-password"}, http.StatusOK, nil)
+}
+
+// Whoever sets 2FA up has its codes, and with them the sign-in: over a
+// session and with a token it takes the current password. Over the local
+// socket the system has authenticated the account.
+func TestTOTPSetupNeedsThePassword(t *testing.T) {
+	f := newSiteFixture(t)
+	alex := f.alexWithPassword()
+	in := f.signIn(caller{addr: "192.0.2.50"}, "alex", "alex-password", "")
+	in.wants(t, "alex signs in", http.StatusOK, "")
+	if err := f.db.CreateAPIToken(f.ctx, &store.APIToken{UserID: alex.ID, Name: "script", Hash: auth.HashToken("script")}); err != nil {
+		t.Fatal(err)
+	}
+	secret := func() string {
+		t.Helper()
+		enc, on, err := f.db.TOTP(f.ctx, alex.ID)
+		if err != nil || on {
+			t.Fatalf("2FA on: %v, %v", on, err)
+		}
+		return enc
+	}
+	const path, refusal = "/auth/totp/setup", "setting 2FA up needs your current password (password)"
+	for what, c := range map[string]caller{
+		"a session": {addr: "192.0.2.51", cookie: in.Result().Cookies()[0]},
+		"a token":   {addr: "192.0.2.52", token: "script"},
+	} {
+		before := secret()
+		f.as(c, http.MethodPost, path, nil).wants(t, what+" without a body", http.StatusForbidden, refusal)
+		f.as(c, http.MethodPost, path, map[string]any{}).wants(t, what+" without a password", http.StatusForbidden, refusal)
+		f.as(c, http.MethodPost, path, map[string]any{"password": "a-guess"}).wants(t, what+" with a wrong one", http.StatusForbidden, refusal)
+		if secret() != before {
+			t.Fatalf("%s: a refused setup left a secret", what)
+		}
+		f.as(c, http.MethodPost, path, map[string]any{"password": "alex-password"}).wants(t, what, http.StatusOK, "")
+		if after := secret(); after == "" || after == before {
+			t.Fatalf("%s: no new secret", what)
+		}
+	}
+	if n, last := f.denied("totp.setup"); n != 6 || last.Actor != "alex" {
+		t.Errorf("%d refusals noted, the last %+v", n, last)
+	}
+	before := secret()
+	shell := caller{peer: &peercred.Cred{UID: uint32(*alex.UnixUID), PID: 1}}
+	f.as(shell, http.MethodPost, path, nil).wants(t, "alex on the server", http.StatusOK, "")
+	if secret() == before {
+		t.Error("alex on the server: no new secret")
+	}
+
+	// An account without a password signs in nowhere yet: there is nothing
+	// for 2FA to guard.
+	if _, err := f.db.SQL().ExecContext(f.ctx, `UPDATE users SET password_hash = NULL WHERE id = ?`, alex.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.as(caller{addr: "192.0.2.52", token: "script"}, http.MethodPost, path, map[string]any{"password": "x"}).wants(t, "without a password at all", http.StatusUnprocessableEntity, "set it first")
+}
+
+// The scheme of an Authorization header may be written in any case.
+func TestBearerSchemeInAnyCase(t *testing.T) {
+	f := newSiteFixture(t)
+	alex := f.alexWithPassword()
+	if err := f.db.CreateAPIToken(f.ctx, &store.APIToken{UserID: alex.ID, Name: "script", Hash: auth.HashToken("script")}); err != nil {
+		t.Fatal(err)
+	}
+	for header, status := range map[string]int{
+		"Bearer script": http.StatusOK, "bearer script": http.StatusOK, "BEARER  script ": http.StatusOK,
+		"Basic script": http.StatusUnauthorized, "Bearerscript": http.StatusUnauthorized, "script": http.StatusUnauthorized, "Bearer": http.StatusUnauthorized, "Bearer ": http.StatusUnauthorized,
+	} {
+		f.as(caller{addr: "192.0.2.52", header: map[string]string{"Authorization": header}}, http.MethodGet, "/auth/me", nil).wants(t, header, status, "")
+	}
 }
 
 // A new password ends the account's other browser sessions; the session that
@@ -325,6 +396,73 @@ func TestUsersCreateRefusesReservedLogins(t *testing.T) {
 	f.call(http.MethodPost, "/users", map[string]any{"login": "carol", "password": "Made-Up-Pass-1"}, http.StatusAccepted, nil)
 }
 
+// A name that a service's own unix account has, or gets when the service is
+// installed, is no login either: the installer would take the hosting account
+// for it. So is a unix user or group somebody made on this server. The one an
+// earlier panel left, with the home this panel would give it, may be taken on
+// again, and a login the panel has says so.
+func TestUsersCreateRefusesNamesOfServices(t *testing.T) {
+	f := newSiteFixture(t)
+	fakeUnixAccounts(t, "bob", "staff2", "carol")
+	prev := lookupSystemUser
+	t.Cleanup(func() { lookupSystemUser = prev })
+	lookupSystemUser = func(name string) (*user.User, error) {
+		home, ok := map[string]string{"bob": "/home/bob", "carol": f.s.cfg.WWWRoot + "/carol", "alex": f.s.cfg.WWWRoot + "/alex"}[name]
+		if !ok {
+			return nil, user.UnknownUserError(name)
+		}
+		return &user.User{Username: name, Uid: "2001", Gid: "2001", HomeDir: home}, nil
+	}
+	for _, c := range []struct {
+		login string
+		want  int
+		why   string
+	}{
+		{"vmail", http.StatusUnprocessableEntity, "the panel's services use"},
+		{"postfix", http.StatusUnprocessableEntity, "the panel's services use"},
+		{"mysql", http.StatusUnprocessableEntity, "the panel's services use"},
+		{"valkey", http.StatusUnprocessableEntity, "the panel's services use"},
+		{"nobody", http.StatusUnprocessableEntity, "the panel's services use"},
+		{"monopanel-pma", http.StatusUnprocessableEntity, "the panel's services use"},
+		{f.s.cfg.CLIGroup, http.StatusUnprocessableEntity, "the panel's services use"},
+		{"bob", http.StatusUnprocessableEntity, "is not a panel account"},
+		{"staff2", http.StatusUnprocessableEntity, "is not a panel account"}, // a group
+		{"alex", http.StatusConflict, "already exists"},
+		{"carol", http.StatusAccepted, ""},
+		{"dave", http.StatusAccepted, ""},
+	} {
+		status, body := f.do(http.MethodPost, "/users", map[string]any{"login": c.login, "password": "Made-Up-Pass-1"})
+		if status != c.want || !strings.Contains(string(body), c.why) {
+			t.Errorf("%s: %d %s", c.login, status, body)
+		}
+	}
+	if users, _ := f.db.ListUsers(f.ctx); len(users) != 4 { // admin, alex, carol, dave
+		t.Errorf("%d accounts", len(users))
+	}
+}
+
+// An account of a service's name made before such a login was refused: the
+// doctor says what it means. An administrator of the name has no unix user
+// for a service to run as.
+func TestDoctorNamesAccountsOfServices(t *testing.T) {
+	f := newSiteFixture(t)
+	if got := f.doctorCheck("account names"); got != "" {
+		t.Fatalf("without one: %q", got)
+	}
+	uid := 2002
+	for _, u := range []*store.User{
+		{Login: "mysql", Role: store.RoleAdmin, Status: store.UserActive},
+		{Login: "vmail", Role: store.RoleUser, Status: store.UserActive, UnixUID: &uid},
+	} {
+		if err := f.db.CreateUser(f.ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.doctorCheck("account names"); !strings.HasPrefix(got, "warn: vmail: the name of a system account") || !strings.HasSuffix(got, "mp user rm vmail") {
+		t.Fatalf("%q", got)
+	}
+}
+
 // An ordinary account keeps to its own names: the panel's hostname and its
 // mail server's (a site there would receive the administrators' panel cookie,
 // which does not keep to a port), and nothing that is, or lies under, a site
@@ -380,7 +518,7 @@ func TestMigrationScopeSpellings(t *testing.T) {
 	f := newSiteFixture(t)
 	for _, sc := range []string{" migrate:user:alex", "MIGRATE:user:alex", "Migrate:User:alex "} {
 		var res apitypes.CreateTokenResponse
-		f.call(http.MethodPost, "/tokens", map[string]any{"name": "m", "scopes": []string{sc}, "expires_in_days": 1}, http.StatusCreated, &res)
+		f.call(http.MethodPost, "/tokens", map[string]any{"name": "m", "scopes": []string{sc}, "expires_in_days": 1, "current_password": "secret-password"}, http.StatusCreated, &res)
 		if got := res.Record.Scopes; len(got) != 1 || !strings.HasPrefix(got[0], "migrate:") {
 			t.Errorf("%q stored as %q", sc, got)
 		}
@@ -493,4 +631,34 @@ func TestOwnPasswordNeedsTheCurrentOne(t *testing.T) {
 	// An administrator's reset of another account needs no current password.
 	f.login()
 	f.call(http.MethodPatch, "/users/alex", map[string]any{"password": "reset-by-admin-1"}, http.StatusOK, nil)
+}
+
+// New passwords keep to one rule (auth.CheckPassword), whoever sets them and
+// whichever way: the account itself, an administrator, root on the server.
+// One that is set already goes on signing in.
+func TestNewPasswordsAreNotTheFirstGuess(t *testing.T) {
+	f := newSiteFixture(t)
+	alex := f.alexWithPassword()
+	weak, err := auth.HashPassword("12345678")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.SetUserPassword(f.ctx, alex.ID, weak); err != nil {
+		t.Fatal(err)
+	}
+	a := f.signIn(caller{addr: "198.51.100.7"}, "alex", "12345678", "")
+	a.wants(t, "a password from before the rule", http.StatusOK, "")
+	own := caller{addr: "198.51.100.7", cookie: a.Result().Cookies()[0]}
+	admin := caller{addr: "198.51.100.8", cookie: f.cookie}
+	root := caller{peer: &peercred.Cred{UID: 0}}
+	for _, bad := range []string{"alexalex", "87654321", "        ", "aaaaaaaa", "short"} {
+		for what, c := range map[string]caller{"alex": own, "an administrator": admin, "root": root} {
+			f.as(c, http.MethodPatch, "/users/alex", map[string]any{"password": bad, "current_password": "12345678"}).
+				wants(t, what+" sets "+bad, http.StatusUnprocessableEntity, "")
+		}
+		f.as(admin, http.MethodPost, "/users", map[string]any{"login": "alexal", "password": strings.ReplaceAll(bad, "alexalex", "alexalalexal")}).
+			wants(t, "a new account with "+bad, http.StatusUnprocessableEntity, "")
+	}
+	f.as(own, http.MethodPatch, "/users/alex", map[string]any{"password": "alexalex", "current_password": "12345678"}).wants(t, "the reason", http.StatusUnprocessableEntity, "the password is the login; choose another one")
+	f.as(own, http.MethodPatch, "/users/alex", map[string]any{"password": "a-new-password", "current_password": "12345678"}).wants(t, "a password of its own", http.StatusOK, "")
 }

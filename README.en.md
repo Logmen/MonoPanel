@@ -91,16 +91,16 @@ mp mail webmail webmail.example.com --user alex --port 2096   # Roundcube
 
 # move an account in from another MonoPanel server
 mp migrate grant user:alex                        # on the old server
-mp migrate plan --source https://old:8443 --token … --scope user:alex
-mp migrate run  --source https://old:8443 --token … --scope user:alex
+mp migrate plan --source https://old:8443 --scope user:alex --token-stdin   # asks for the token
+mp migrate run  --source https://old:8443 --scope user:alex --token-stdin
 # … or from BitrixVM and FASTPANEL: over ssh, the source is only read
 mp migrate run --from bitrixvm  --source root@old.example.com --domain shop.example.com
 mp migrate run --from fastpanel --source root@old.example.com --scope user:shop
 mp                              # terminal menu: the web UI's areas, every action a form of an mp command
 ```
 
-Remotely: `mp --server https://host:8443 --token <token> status`
-(mint one with `mp token create`); the terminal menu opens the same way — `mp --server … --token …`.
+Remotely: `MP_TOKEN=<token> mp --server https://host:8443 status`
+(mint one with `mp token create`); the terminal menu opens the same way — `MP_TOKEN=… mp --server …`.
 
 ## What it does
 
@@ -243,7 +243,7 @@ Under each heading are that area's `mp` commands.
 
 - The nftables table `inet monopanel` with a drop policy; SSH, 80, 443 and the panel port are always open, the mail, webmail and phpMyAdmin ports while those are installed (`mp firewall status` names them all); the `monopanel-firewall` unit. A rule is applied before it is stored: a table `nft -c` refuses is rolled back by the agent, and nothing changes. A port is 1–65535 (`N-M` with N ≤ M), and a rule needs a port or a source.
 - Allows with a source are checked before denies: `deny --port 8443` + `allow --port 8443 --source <VPN>` limits the panel to the VPN. A deny that would lock you out (SSH or the panel with no per-source allow, or your own current address) is refused, as is a ban or a deny of an address that an allow with a source lets in whole anyway; where it lets a part in, `mp firewall status` names that allow.
-- fail2ban jails for sshd, nginx, the panel itself and, with the mail server, sign-ins to mailboxes. The nginx jails read every site's own logs (the list follows the sites), not only the shared log. Trusted addresses (`mp firewall trust <ip|network>`) go to `ignoreip`. Your own settings live in `/etc/fail2ban/jail.d/zz-local.local`, which the panel never touches.
+- fail2ban jails for sshd, nginx, the panel itself and, with the mail server, sign-ins to mailboxes. The nginx jails read every site's own logs (the list follows the sites), not only the shared log. Trusted addresses (`mp firewall trust <ip|network>`) go to `ignoreip`, and other people's wrong passwords do not close the panel's sign-in from them. Your own settings live in `/etc/fail2ban/jail.d/zz-local.local`, which the panel never touches.
 - Trusted proxies for nginx `real_ip` (Cloudflare ranges built in), so allow-lists and logs see the visitor rather than the proxy.
 - The kernel modules sctp, dccp, rds and tipc never load: hosting needs none of these protocols, and any local account has the kernel load a protocol's module by opening a socket of it. The rule is the package's `/usr/lib/modprobe.d/monopanel.conf` (without the package, `mp setup` writes `/etc/modprobe.d/monopanel.conf`); a file of that name in `/etc/modprobe.d` replaces it, which is how a module is allowed to load again. `mp doctor` names a module that is loaded already.
 
@@ -269,7 +269,7 @@ Under each heading are that area's `mp` commands.
 
 ### TUI menu
 
-`mp` without arguments in a terminal — on the server or remotely (`mp --server … --token …`)
+`mp` without arguments in a terminal — on the server or remotely (`MP_TOKEN=… mp --server …`)
 
 - The areas are those of the web UI navigation; each has its screens and every command of its `mp` groups. An ordinary account gets the same menus the web UI shows it.
 - Every action is an `mp` command: its form is built from the command's arguments and flags, the `mp …` line is shown while the form is filled in, and that very line runs — as a child process, with its output streamed. Secrets are masked in the line and go to the command through stdin.
@@ -1012,10 +1012,12 @@ a domain or database that already exists here, a missing PHP branch
 account, read-only, with a lifetime:
 
 ```bash
-mp migrate grant user:alex                                             # on the old server
-mp migrate plan --source https://old:8443 --token … --scope user:alex   # on the new one: dry run
-mp migrate run  --source https://old:8443 --token … --scope user:alex   # on the new one: move
+mp migrate grant user:alex                                                  # on the old server
+mp migrate plan --source https://old:8443 --scope user:alex --token-stdin   # on the new one: dry run
+mp migrate run  --source https://old:8443 --scope user:alex --token-stdin   # on the new one: move
 ```
+
+Both commands ask for the token themselves, and read it from stdin in a script.
 
 **From BitrixVM / bitrix-env 7–9.** Needs root ssh to the old server: a key
 (`--key`, default `~/.ssh/id_ed25519` of whoever runs `mp`) or a password

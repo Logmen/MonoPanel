@@ -26,20 +26,24 @@ func migrateCmd() *cobra.Command {
 			return err
 		}
 		grant.Scope = args[0]
+		if err := currentPassword(cmd, &grant.CurrentPassword); err != nil {
+			return err
+		}
 		res, err := cl.MigrateGrant(cmd.Context(), grant)
 		if err != nil {
-			return err
+			return currentPasswordMissing(err)
 		}
 		if g.json {
 			return printJSON(res)
 		}
 		fmt.Printf(T("токен на %s действует до %s (показывается один раз):\n\n%s\n\n", "token for %s, valid until %s (shown only once):\n\n%s\n\n"), res.Scope, res.ExpiresAt.Format("2006-01-02 15:04"), res.Token)
-		fmt.Println(T("на принимающей панели:", "on the target panel:"))
+		fmt.Println(T("на принимающей панели (токен она спросит сама):", "on the target panel (it asks for the token itself):"))
 		fmt.Println(" ", res.Command)
 		fmt.Println(T("\nТокен пускает только на чтение этого аккаунта и никуда больше.", "\nThe token grants read-only access to this account and nothing else."))
 		return nil
 	}}
 	grantCmd.Flags().IntVar(&grant.Hours, "hours", 24, T("срок жизни токена в часах", "token lifetime in hours"))
+	currentPasswordFlags(grantCmd, &grant.CurrentPassword)
 
 	var src apitypes.MigrationSourceRequest
 	var passwordStdin, tokenStdin bool
@@ -67,10 +71,13 @@ func migrateCmd() *cobra.Command {
 		if err := secretFlag(cmd, "token-stdin", "token", T("Токен источника: ", "Source token: "), &src.Token); err != nil {
 			return err
 		}
+		if cmd.Flags().Changed("token") {
+			fmt.Fprintln(os.Stderr, T("внимание: пока mp работает, --token виден всем аккаунтам этой машины (ps), а он открывает переносимый аккаунт целиком; передавайте его через --token-stdin", "warning: while mp runs, every account of this machine sees --token (ps), and it opens the whole account being moved; pass it with --token-stdin"))
+		}
 		switch src.Panel {
 		case "", "monopanel":
 			if src.Token == "" || src.Scope == "" {
-				return &exitError{code: 2, msg: T("для переезда с MonoPanel нужны --token и --scope", "a move from MonoPanel needs --token and --scope")}
+				return &exitError{code: 2, msg: T("для переезда с MonoPanel нужны токен (--token-stdin) и --scope", "a move from MonoPanel needs the token (--token-stdin) and --scope")}
 			}
 			if hostKey != "" {
 				return &exitError{code: 2, msg: T("--host-key — для источников, которые читаются по ssh (--from fastpanel или bitrixvm); MonoPanel узнают по сертификату", "--host-key is for sources read over ssh (--from fastpanel or bitrixvm); a MonoPanel is known by its certificate")}

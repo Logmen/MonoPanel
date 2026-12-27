@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -39,14 +40,45 @@ func NewUnix(socket string) *Client {
 	return &Client{base: "http://monopanel/api/v1", http: &http.Client{Transport: tr}}
 }
 
-// NewRemote connects to https://host:port with a Bearer token.
-func NewRemote(server, token string, insecure bool) *Client {
-	server = strings.TrimRight(server, "/")
+// ErrCleartext is an address that everything would go to unencrypted, the
+// token and the passwords in the requests included.
+var ErrCleartext = errors.New("not encrypted")
+
+// NewRemote connects to https://host:port with a Bearer token. Plain HTTP is
+// for a panel behind something on this very machine: anywhere else whoever is
+// on the way would read the token.
+func NewRemote(server, token string, insecure bool) (*Client, error) {
 	if !strings.Contains(server, "://") {
 		server = "https://" + server
 	}
+	u, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+	if u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
+		return nil, fmt.Errorf("the address %q is not https://host:port", server)
+	}
+	if cleartext(u) {
+		return nil, fmt.Errorf("%s: %w", server, ErrCleartext)
+	}
 	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure, MinVersion: tls.VersionTLS12}} //nolint:gosec // opt-in flag
-	return &Client{base: server + "/api/v1", http: &http.Client{Transport: tr}, token: token}
+	return &Client{base: strings.TrimRight(server, "/") + "/api/v1", http: &http.Client{Transport: tr, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		// The token would follow a redirect to another port of the host.
+		if cleartext(req.URL) {
+			return fmt.Errorf("the panel sends to %s://%s: %w", req.URL.Scheme, req.URL.Host, ErrCleartext)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}}, token: token}, nil
+}
+
+// cleartext tells an address that is not encrypted on its way to another
+// machine.
+func cleartext(u *url.URL) bool {
+	host := strings.ToLower(u.Hostname())
+	return u.Scheme != "https" && host != "localhost" && !net.ParseIP(host).IsLoopback()
 }
 
 // APIError is an RFC 9457 problem returned by the API.
@@ -770,10 +802,11 @@ func (c *Client) BackupRestore(ctx context.Context, req apitypes.RestoreRequest)
 	return &out, c.do(ctx, http.MethodPost, "/backups/restore", req, &out)
 }
 
-// TOTPSetup starts 2FA enrolment.
-func (c *Client) TOTPSetup(ctx context.Context) (*apitypes.TOTPSetup, error) {
+// TOTPSetup starts 2FA enrolment; over the network with the account's
+// password.
+func (c *Client) TOTPSetup(ctx context.Context, password string) (*apitypes.TOTPSetup, error) {
 	var out apitypes.TOTPSetup
-	return &out, c.do(ctx, http.MethodPost, "/auth/totp/setup", struct{}{}, &out)
+	return &out, c.do(ctx, http.MethodPost, "/auth/totp/setup", apitypes.TOTPSetupRequest{Password: password}, &out)
 }
 
 // TOTPEnable confirms enrolment.
@@ -795,8 +828,9 @@ func (c *Client) TOTPDisable(ctx context.Context, password string) (*apitypes.TO
 }
 
 // TOTPReset removes a user's 2FA (admin).
-func (c *Client) TOTPReset(ctx context.Context, login string) error {
-	return c.do(ctx, http.MethodPost, "/users/"+login+"/totp/reset", struct{}{}, nil)
+func (c *Client) TOTPReset(ctx context.Context, login string) (*apitypes.TOTPStatus, error) {
+	var out apitypes.TOTPStatus
+	return &out, c.do(ctx, http.MethodPost, "/users/"+login+"/totp/reset", struct{}{}, &out)
 }
 
 // Webhooks lists subscribers.

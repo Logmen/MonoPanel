@@ -50,7 +50,7 @@ func TestMigrationLeavesSharedFolders(t *testing.T) {
 		var grant struct {
 			Token string `json:"token"`
 		}
-		f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:" + c.login}, http.StatusCreated, &grant)
+		f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:" + c.login, "current_password": "secret-password"}, http.StatusCreated, &grant)
 		if got := f.bearerGet(grant.Token, "/migrate/files?scope=user:"+c.login+"&part=home"); got != http.StatusOK {
 			t.Fatalf("%s: %d", c.login, got)
 		}

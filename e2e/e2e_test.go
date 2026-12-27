@@ -116,7 +116,7 @@ func (c *client) login(login, password string) {
 		c.t.Fatalf("login as %s: %d %s", login, res.StatusCode, raw)
 	}
 	for _, ck := range res.Cookies() {
-		if ck.Name == "mp_session" {
+		if ck.Name == "__Host-mp_session" && ck.Value != "" {
 			c.cookie = ck
 		}
 	}
@@ -613,6 +613,10 @@ func TestOwnPasswordNeedsCurrent(t *testing.T) {
 		} `json:"record"`
 	}
 	status, raw := sess.do(http.MethodPost, "/tokens", map[string]any{"name": "e2e-password"})
+	if status != http.StatusForbidden || !strings.Contains(string(raw), "current_password") {
+		t.Errorf("a token over a session without the password: %d %s, want 403 naming current_password", status, problem(raw))
+	}
+	status, raw = sess.do(http.MethodPost, "/tokens", map[string]any{"name": "e2e-password", "current_password": pw2})
 	if status != http.StatusCreated {
 		t.Fatalf("token for %s: %d %s", login, status, problem(raw))
 	}

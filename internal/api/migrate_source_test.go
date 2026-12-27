@@ -30,7 +30,7 @@ func TestMigrationPlanHasNoAppValues(t *testing.T) {
 	var grant struct {
 		Token string `json:"token"`
 	}
-	source.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1}, http.StatusCreated, &grant)
+	source.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1, "current_password": "secret-password"}, http.StatusCreated, &grant)
 
 	status, raw := source.do(http.MethodGet, "/migrate/plan?scope=user:alex", nil)
 	if status != http.StatusOK || strings.Contains(string(raw), "Made-Up-Secret") {

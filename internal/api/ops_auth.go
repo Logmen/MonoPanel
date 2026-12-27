@@ -21,12 +21,12 @@ type loginInput struct {
 }
 
 type loginOutput struct {
-	SetCookie http.Cookie `header:"Set-Cookie"`
+	SetCookie []http.Cookie `header:"Set-Cookie"`
 	Body      apitypes.LoginResponse
 }
 
 type logoutOutput struct {
-	SetCookie http.Cookie `header:"Set-Cookie"`
+	SetCookie []http.Cookie `header:"Set-Cookie"`
 }
 
 type meOutput struct {
@@ -37,27 +37,53 @@ func (s *Server) registerAuth() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "auth-login", Method: http.MethodPost, Path: "/auth/login", Summary: "Log in with login and password", Tags: []string{"auth"},
 	}, func(ctx context.Context, in *loginInput) (*loginOutput, error) {
-		info := requestInfo(ctx)
-		if !s.limiter.allow(info.IP) {
-			return nil, huma.Error429TooManyRequests("too many login attempts; try again in a minute")
+		info, c := requestInfo(ctx), clientOf(ctx)
+		if !c.root() {
+			if wait, _ := s.limiter.take(c.key); wait > 0 {
+				return nil, tooMany("too many login attempts", wait)
+			}
 		}
+		// A login there is no account for goes the whole way an account goes
+		// — the look at the places it is known from, the count of wrong
+		// passwords, argon2 — and gets the same answers after the same time.
 		u, err := s.db.GetUserByLogin(ctx, in.Body.Login)
 		if err != nil || u.PasswordHash == "" {
-			auth.VerifyPassword(in.Body.Password, "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") //nolint:errcheck // dummy verification equalises the timing of a wrong login
-			// What a stranger typed, kept printable: the audit log is read on
-			// terminals too (mp audit, the TUI).
-			typed := termsafe.Line(in.Body.Login)
-			if r := []rune(typed); len(r) > 64 {
-				typed = string(r[:64]) + "…"
-			}
-			s.db.Audit(ctx, store.AuditEntry{Actor: typed, Action: "auth.login", IP: info.IP, Result: "denied"})
-			s.log.Warn("login denied", "login", typed, "ip", info.IP)
-			return nil, huma.Error401Unauthorized("invalid login or password")
+			u = nil
 		}
-		ok, err := auth.VerifyPassword(in.Body.Password, u.PasswordHash)
-		if err != nil || !ok || u.Status != store.UserActive {
-			s.db.Audit(ctx, store.AuditEntry{Actor: u.Login, Action: "auth.login", IP: info.IP, Result: "denied"})
-			s.log.Warn("login denied", "login", u.Login, "ip", info.IP)
+		// What a stranger typed, kept printable: the audit log is read on
+		// terminals too (mp audit, the TUI).
+		login := termsafe.Line(in.Body.Login)
+		stored, count, counted := strangerHash, s.strangerLimit, auth.HashToken(in.Body.Login)
+		if u != nil {
+			login, stored, count, counted = u.Login, u.PasswordHash, s.accountLimit, u.Login
+		}
+		known := s.knows(ctx, c, u)
+		if !known {
+			if wait, first := count.take(counted); wait > 0 {
+				if first {
+					// The one entry about it, whoever's try was the first.
+					s.db.Audit(context.WithoutCancel(ctx), store.AuditEntry{Actor: login, Action: "auth.login", IP: info.IP, Result: "denied", Details: map[string]any{
+						"reason": "too many wrong passwords: closed to places the account is not known from; mp firewall trust opens it to an address", "closed_for": wait.Round(time.Second).String()}})
+				}
+				return nil, tooMany("too many wrong passwords for this login", wait)
+			}
+		}
+		ok, err := s.passwords.Verify(ctx, known, in.Body.Password, stored)
+		busy := notChecked(err)
+		// The right password of an account that signs nobody in, a suspended
+		// one, is as wrong as any other: a count that stands still for it
+		// would tell it from them.
+		ok = ok && u != nil && u.Status == store.UserActive
+		if !known && (ok || busy != nil) {
+			count.giveBack(counted)
+		}
+		if busy != nil {
+			return nil, busy
+		}
+		if err != nil || !ok {
+			// Whoever does not wait for the answer is noted too.
+			s.db.Audit(context.WithoutCancel(ctx), store.AuditEntry{Actor: login, Action: "auth.login", IP: info.IP, Result: "denied"})
+			s.logDenied(login, info.IP, "")
 			return nil, huma.Error401Unauthorized("invalid login or password")
 		}
 		verified := store.SignIn{PasswordHash: u.PasswordHash}
@@ -70,21 +96,15 @@ func (s *Server) registerAuth() {
 			if in.Body.Code == "" {
 				return nil, huma.Error401Unauthorized("totp_required")
 			}
-			if err := s.verifyTOTP(ctx, u.ID, secretEnc, in.Body.Code); err != nil {
-				reason, detail := "totp", "invalid one-time code"
-				if errors.Is(err, errTOTPReused) {
-					reason, detail = "totp reused", err.Error()
-				}
-				s.db.Audit(ctx, store.AuditEntry{Actor: u.Login, Action: "auth.totp", IP: info.IP, Result: "denied", Details: map[string]any{"reason": reason}})
-				s.log.Warn("login denied", "login", u.Login, "ip", info.IP, "reason", reason)
-				return nil, huma.Error401Unauthorized(detail)
+			if err := s.signInCode(ctx, c, known, u, secretEnc, in.Body.Code); err != nil {
+				return nil, err
 			}
 		}
 		id, err := auth.NewToken(32)
 		if err != nil {
 			return nil, err
 		}
-		sess := &store.Session{ID: id, UserID: u.ID, ExpiresAt: time.Now().Add(sessionTTL), IP: info.IP, UA: info.UA}
+		sess := &store.Session{ID: auth.HashToken(id), UserID: u.ID, ExpiresAt: time.Now().Add(sessionTTL), IP: info.IP, UA: info.UA}
 		if s.beforeSession != nil {
 			s.beforeSession()
 		}
@@ -94,14 +114,19 @@ func (s *Server) registerAuth() {
 			// sessions there were, which this one would have outlived; with 2FA
 			// on, a password alone signs nobody in.
 			s.db.Audit(ctx, store.AuditEntry{Actor: u.Login, Action: "auth.login", IP: info.IP, Result: "denied", Details: map[string]any{"reason": "the account changed during the sign-in"}})
-			s.log.Warn("login denied", "login", u.Login, "ip", info.IP, "reason", "the account changed during the sign-in")
+			s.logDenied(u.Login, info.IP, "the account changed during the sign-in")
 			return nil, huma.Error401Unauthorized("invalid login or password")
 		} else if err != nil {
 			return nil, err
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: u.Login, Action: "auth.login", IP: info.IP})
 		s.log.Info("login", "login", u.Login, "ip", info.IP)
-		out := &loginOutput{SetCookie: sessionCookie(id, sess.ExpiresAt, info.TLS)}
+		if c.uid < 0 {
+			if err := s.db.RememberSignIn(ctx, u.ID, c.key); err != nil {
+				s.log.Warn("sign-ins: cannot note where an account signed in from", "login", u.Login, "err", err)
+			}
+		}
+		out := &loginOutput{SetCookie: sessionCookies(id, sess.ExpiresAt, info.TLS)}
 		out.Body.Principal = apitypes.Principal{UserID: u.ID, Login: u.Login, Role: u.Role, Via: "session"}
 		out.Body.User = u
 		return out, nil
@@ -114,7 +139,7 @@ func (s *Server) registerAuth() {
 		if p.SessionID != "" {
 			s.db.DeleteSession(ctx, p.SessionID) //nolint:errcheck // logout proceeds even if the row is already gone
 		}
-		return &logoutOutput{SetCookie: sessionCookie("", time.Unix(0, 0), requestInfo(ctx).TLS)}, nil
+		return &logoutOutput{SetCookie: sessionCookies("", time.Unix(0, 0), requestInfo(ctx).TLS)}, nil
 	})
 
 	huma.Register(s.api, huma.Operation{
@@ -124,10 +149,38 @@ func (s *Server) registerAuth() {
 	})
 }
 
-func sessionCookie(value string, expires time.Time, secure bool) http.Cookie {
-	c := http.Cookie{Name: sessionCookieName, Value: value, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, Expires: expires}
-	if value == "" {
-		c.MaxAge = -1
+// signInCode checks the one-time code of a sign-in whose password was right.
+// Every try is counted before the code is looked at (TryTOTP), and past a few
+// wrong ones the step closes for a growing time, whatever addresses they come
+// from. Places the account is known from (knows) close apart from the rest:
+// somebody else who has the password is who the code is for, and must not
+// keep the owner out with it. The error is the answer.
+func (s *Server) signInCode(ctx context.Context, c signInClient, known bool, u *store.User, secretEnc, code string) error {
+	info := requestInfo(ctx)
+	var closes time.Duration
+	if !c.root() {
+		wait, next, err := s.db.TryTOTP(ctx, u.ID, known, time.Now())
+		if err != nil {
+			return err
+		}
+		if wait > 0 {
+			return tooMany("too many wrong one-time codes", wait)
+		}
+		closes = next
 	}
-	return c
+	err := s.verifyTOTP(ctx, u.ID, secretEnc, code)
+	if err == nil {
+		return s.db.PassTOTP(ctx, u.ID, known)
+	}
+	reason, detail := "totp", "invalid one-time code"
+	if errors.Is(err, errTOTPReused) {
+		reason, detail = "totp reused", err.Error()
+	}
+	details := map[string]any{"reason": reason}
+	if closes > 0 {
+		details["closed_for"] = closes.String()
+	}
+	s.db.Audit(ctx, store.AuditEntry{Actor: u.Login, Action: "auth.totp", IP: info.IP, Result: "denied", Details: details})
+	s.logDenied(u.Login, info.IP, reason)
+	return huma.Error401Unauthorized(detail)
 }

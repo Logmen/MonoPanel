@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"monopanel/internal/auth"
+	"monopanel/internal/peercred"
 	"monopanel/internal/store"
 )
 
@@ -21,7 +23,7 @@ func TestTokenForAnotherAccount(t *testing.T) {
 		Token  string          `json:"token"`
 		Record *store.APIToken `json:"record"`
 	}
-	f.call(http.MethodPost, "/tokens", map[string]any{"name": "for-alex", "user": "alex"}, http.StatusCreated, &created)
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "for-alex", "user": "alex", "current_password": "secret-password"}, http.StatusCreated, &created)
 	owner, err := f.db.GetUserByLogin(f.ctx, "alex")
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +62,7 @@ func TestTokenForAnotherAccount(t *testing.T) {
 	var again struct {
 		Record *store.APIToken `json:"record"`
 	}
-	f.call(http.MethodPost, "/tokens", map[string]any{"name": "for-alex-2", "user": "alex"}, http.StatusCreated, &again)
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "for-alex-2", "user": "alex", "current_password": "secret-password"}, http.StatusCreated, &again)
 	if again.Record.ID <= created.Record.ID {
 		t.Fatalf("token id %d given again", again.Record.ID)
 	}
@@ -84,7 +86,7 @@ func TestTokenUserCannotActForOthers(t *testing.T) {
 	f.call(http.MethodPost, "/tokens", map[string]any{"name": "escalate", "user": "admin"}, http.StatusForbidden, nil)
 
 	var created struct{ Record *store.APIToken }
-	f.call(http.MethodPost, "/tokens", map[string]any{"name": "mine"}, http.StatusCreated, &created)
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "mine", "current_password": "alex-password"}, http.StatusCreated, &created)
 	if created.Record.UserID != owner.ID {
 		t.Fatalf("own token stored for user %d, want %d", created.Record.UserID, owner.ID)
 	}
@@ -138,12 +140,12 @@ func TestMigrationTokenNeedsATerm(t *testing.T) {
 		Token  string          `json:"token"`
 		Record *store.APIToken `json:"record"`
 	}
-	f.call(http.MethodPost, "/tokens", map[string]any{"name": "move", "scopes": []string{"migrate:user:alex"}, "expires_in_days": 7}, http.StatusCreated, &move)
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "move", "scopes": []string{"migrate:user:alex"}, "expires_in_days": 7, "current_password": "secret-password"}, http.StatusCreated, &move)
 	if got := f.bearerGet(move.Token, "/migrate/plan?scope=user:alex"); got != http.StatusOK {
 		t.Errorf("a token with a term: %d", got)
 	}
 	// Any other token does without a term, as before.
-	f.call(http.MethodPost, "/tokens", map[string]any{"name": "plain", "scopes": []string{"billing"}}, http.StatusCreated, &plain)
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "plain", "scopes": []string{"billing"}, "current_password": "secret-password"}, http.StatusCreated, &plain)
 	entries, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Action: "token.create", Limit: 10})
 	if len(entries) != 2 {
 		t.Fatalf("audit: %+v", entries)
@@ -175,7 +177,7 @@ func TestAccountRemovalRevokesItsGrants(t *testing.T) {
 		var g struct {
 			Token string `json:"token"`
 		}
-		f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:" + login, "hours": 168}, http.StatusCreated, &g)
+		f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:" + login, "hours": 168, "current_password": "secret-password"}, http.StatusCreated, &g)
 		if got := f.bearerGet(g.Token, "/migrate/plan?scope=user:"+login); got != http.StatusOK {
 			t.Fatalf("grant for %s: %d", login, got)
 		}
@@ -211,5 +213,172 @@ func TestAccountRemovalRevokesItsGrants(t *testing.T) {
 	entries, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Action: "token.revoke", Limit: 10})
 	if len(entries) != 1 || entries[0].Actor != "system" || entries[0].Target != "migration bob" || entries[0].Details["reason"] != "the account bob was deleted" {
 		t.Errorf("audit: %+v", entries)
+	}
+}
+
+// A token made with a token ends with it at the latest: what expires is not
+// to be made anew for good by whoever holds it. One without an end puts no
+// bound.
+func TestTokenMadeWithATokenEndsWithIt(t *testing.T) {
+	f := newSiteFixture(t)
+	admin, err := f.db.GetUserByLogin(f.ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := time.Now().Add(30 * time.Hour).UTC().Truncate(time.Second)
+	stored := func(name string, exp *time.Time) string {
+		plain := "made-up " + name
+		if err := f.db.CreateAPIToken(f.ctx, &store.APIToken{UserID: admin.ID, Name: name, Hash: auth.HashToken(plain), ExpiresAt: exp}); err != nil {
+			t.Fatal(err)
+		}
+		return plain
+	}
+	short, forGood := stored("short", &end), stored("for good", nil)
+	mint := func(token string, body map[string]any) *time.Time {
+		t.Helper()
+		var out struct {
+			Record *store.APIToken `json:"record"`
+		}
+		a := f.as(caller{addr: "198.51.100.7", token: token}, http.MethodPost, "/tokens", body)
+		a.wants(t, "a token", http.StatusCreated, "")
+		if err := json.Unmarshal(a.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		kept, err := f.db.GetAPIToken(f.ctx, out.Record.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (kept.ExpiresAt == nil) != (out.Record.ExpiresAt == nil) || kept.ExpiresAt != nil && !kept.ExpiresAt.Equal(*out.Record.ExpiresAt) {
+			t.Fatalf("stored to end %v, answered %v", kept.ExpiresAt, out.Record.ExpiresAt)
+		}
+		return kept.ExpiresAt
+	}
+	for name, body := range map[string]map[string]any{
+		"without a term":        {"name": "a"},
+		"with a longer term":    {"name": "b", "expires_in_days": 365},
+		"for another account":   {"name": "c", "user": "alex"},
+		"for a move":            {"name": "d", "scopes": []string{"migrate:user:alex"}, "expires_in_days": 7},
+		"with a password given": {"name": "e", "current_password": "secret-password"},
+	} {
+		if got := mint(short, body); got == nil || !got.Equal(end) {
+			t.Errorf("%s: ends %v, want %v", name, got, end)
+		}
+	}
+	if got := mint(short, map[string]any{"name": "f", "expires_in_days": 1}); got == nil || !got.Before(end) {
+		t.Errorf("a shorter term: ends %v", got)
+	}
+	if got := mint(forGood, map[string]any{"name": "g"}); got != nil {
+		t.Errorf("made with a token without an end: ends %v", got)
+	}
+
+	var grant struct {
+		ExpiresAt time.Time `json:"expires_at"`
+	}
+	a := f.as(caller{addr: "198.51.100.7", token: short}, http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 168})
+	a.wants(t, "a grant", http.StatusCreated, "")
+	if err := json.Unmarshal(a.Body.Bytes(), &grant); err != nil || !grant.ExpiresAt.Equal(end) {
+		t.Errorf("a grant made with the token ends %v (%v), want %v", grant.ExpiresAt, err, end)
+	}
+}
+
+// A browser session gives the current password for a token, a command typed
+// in the web console among them; over the local socket nothing is asked, and
+// an API token is no session.
+func TestTokenFromASessionNeedsThePassword(t *testing.T) {
+	waitingConsole(t)
+	f := newSiteFixture(t)
+	f.s.consoleCheck = 20 * time.Millisecond
+	inConsole := f.startConsole("").token
+	var script struct {
+		Token  string          `json:"token"`
+		Record *store.APIToken `json:"record"`
+	}
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "script", "expires_in_days": 2, "current_password": "secret-password"}, http.StatusCreated, &script)
+	ofScript := f.startConsole(script.Token).token
+	const refusal = "needs your current password (current_password)"
+	for _, c := range []struct {
+		what  string
+		from  caller
+		asked bool
+		ends  *time.Time
+	}{
+		{"a session", caller{addr: "198.51.100.7", cookie: f.cookie}, true, nil},
+		{"a console command", caller{addr: "198.51.100.8", token: inConsole}, true, nil},
+		{"a console command of a token", caller{addr: "198.51.100.9", token: ofScript}, false, script.Record.ExpiresAt},
+		{"a token", caller{addr: "198.51.100.10", token: script.Token}, false, script.Record.ExpiresAt},
+		{"root on the server", caller{peer: &peercred.Cred{UID: 0, PID: 1}}, false, nil},
+	} {
+		for _, path := range []string{"/tokens", "/migrate/grant"} {
+			body := func(password string) map[string]any {
+				b := map[string]any{"name": "x", "user": "admin"}
+				if path == "/migrate/grant" {
+					b = map[string]any{"scope": "user:alex", "hours": 168}
+				}
+				if password != "" {
+					b["current_password"] = password
+				}
+				return b
+			}
+			before, _ := f.newestToken()
+			if c.asked {
+				f.as(c.from, http.MethodPost, path, body("")).wants(t, c.what+" without a password, "+path, http.StatusForbidden, refusal)
+				f.as(c.from, http.MethodPost, path, body("wrong-password")).wants(t, c.what+" with a wrong one, "+path, http.StatusForbidden, refusal)
+				if after, _ := f.newestToken(); after != before {
+					t.Fatalf("%s: a refused token was stored", c.what)
+				}
+				f.as(c.from, http.MethodPost, path, body("secret-password")).wants(t, c.what+", "+path, http.StatusCreated, "")
+			} else {
+				f.as(c.from, http.MethodPost, path, body("")).wants(t, c.what+", "+path, http.StatusCreated, "")
+			}
+			after, newest := f.newestToken()
+			if after != before+1 {
+				t.Fatalf("%s, %s: %d tokens, were %d", c.what, path, after, before)
+			}
+			// A session and the console of one bound nothing: the console's
+			// own token is for half an hour.
+			switch {
+			case c.ends != nil && (newest.ExpiresAt == nil || newest.ExpiresAt.After(c.ends.Add(time.Second))):
+				t.Errorf("%s, %s: ends %v, the token used ends %v", c.what, path, newest.ExpiresAt, c.ends)
+			case c.ends == nil && path == "/tokens" && newest.ExpiresAt != nil,
+				c.ends == nil && path != "/tokens" && newest.ExpiresAt.Before(time.Now().Add(167*time.Hour)):
+				t.Errorf("%s, %s: ends %v", c.what, path, newest.ExpiresAt)
+			}
+		}
+	}
+	for action, want := range map[string]int{"token.create": 4, "migrate.grant": 4} {
+		if n, last := f.denied(action); n != want || last.Actor != "admin" || last.Details["reason"] != "current password" {
+			t.Errorf("%s: %d refusals noted, the last %+v", action, n, last)
+		}
+	}
+}
+
+// newestToken counts the API tokens and returns the one made last.
+func (f *siteFixture) newestToken() (n int, last *store.APIToken) {
+	f.t.Helper()
+	var id int64
+	if err := f.db.SQL().QueryRowContext(f.ctx, `SELECT count(*), max(id) FROM api_tokens`).Scan(&n, &id); err != nil {
+		f.t.Fatal(err)
+	}
+	last, err := f.db.GetAPIToken(f.ctx, id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return n, last
+}
+
+// A token's name is one that shows: the lists of every account's tokens are
+// read by administrators.
+func TestTokenNamesShow(t *testing.T) {
+	f := newSiteFixture(t)
+	for name, want := range map[string]int{
+		"deploy \u2014 ночной": http.StatusCreated,
+		"two\nlines":           http.StatusUnprocessableEntity,
+		"red\x1b[31m":          http.StatusUnprocessableEntity,
+		"turned\u202e":         http.StatusUnprocessableEntity,
+		"admin\u200b":          http.StatusUnprocessableEntity,
+	} {
+		if status, body := f.do(http.MethodPost, "/tokens", map[string]any{"name": name, "current_password": "secret-password"}); status != want {
+			t.Errorf("%q: %d %s", name, status, body)
+		}
 	}
 }

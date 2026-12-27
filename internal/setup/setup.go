@@ -4,6 +4,7 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -372,6 +373,24 @@ func resetPassword(ctx context.Context, db *store.DB, id int64, password string)
 	return err
 }
 
+// defaultAdmin is the administrator's login when none is given.
+const defaultAdmin = "admin"
+
+// newPasswordRefused checks the password the setup is to give the
+// administrator (auth.CheckPassword). The one the account has already is not
+// a new one: a script that runs the setup again with it goes on working.
+func newPasswordRefused(existing *store.User, login, password string) error {
+	if password == "" {
+		return nil
+	}
+	if existing != nil {
+		if same, err := auth.VerifyPassword(password, existing.PasswordHash); err == nil && same {
+			return nil
+		}
+	}
+	return auth.CheckPassword(login, password)
+}
+
 // Run performs the setup.
 func Run(ctx context.Context, opts Options, out io.Writer) (*Result, error) {
 	if os.Geteuid() != 0 {
@@ -403,6 +422,13 @@ func Run(ctx context.Context, opts Options, out io.Writer) (*Result, error) {
 		}
 	}
 	res := &Result{ConfigPath: cfg.Path(), DBPath: cfg.DBPath()}
+	// On a new server the administrator's password is looked at before
+	// anything is made; where the account may be there already, in its turn.
+	if _, err := os.Lstat(cfg.DBPath()); errors.Is(err, os.ErrNotExist) && opts.AdminPassword != "" {
+		if err := auth.CheckPassword(cmp.Or(opts.AdminLogin, defaultAdmin), opts.AdminPassword); err != nil {
+			return nil, err
+		}
+	}
 
 	step(T("группы и служебный пользователь: %s, %s, %s", "groups and the service user: %s, %s, %s"), cfg.ServiceGroup, cfg.WebGroup, cfg.CLIGroup)
 	for _, g := range []string{cfg.ServiceGroup, cfg.WebGroup, cfg.CLIGroup} {
@@ -538,11 +564,17 @@ func Run(ctx context.Context, opts Options, out io.Writer) (*Result, error) {
 	}
 	login := opts.AdminLogin
 	if login == "" {
-		login = "admin"
+		login = defaultAdmin
 	}
 	res.AdminLogin = login
 	password := opts.AdminPassword
 	existing, err := db.GetUserByLogin(ctx, login)
+	if err == nil || errors.Is(err, store.ErrNotFound) {
+		if refused := newPasswordRefused(existing, login, password); refused != nil {
+			db.Close() //nolint:errcheck // cleanup
+			return nil, refused
+		}
+	}
 	switch {
 	case err == nil:
 		if password != "" {

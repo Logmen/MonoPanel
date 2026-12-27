@@ -432,6 +432,15 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	if sb := ping.Sandbox; sb != nil {
 		add(resticSandboxCheck(sb))
 	}
+	if _, ok := procStatus(1); !ok {
+		add(check("local socket", "warn", "the server hides its processes from the panel (/proc is mounted with hidepid), which cannot tell an account on SSH from the account's site then: mp on the server works for root only. Let the panel see them: mount -o remount,gid=$(getent group monopanel | cut -d: -f3) /proc, and the same gid= in /etc/fstab"))
+	}
+	for _, c := range s.sessionCookieChecks(actx) {
+		add(c)
+	}
+	if c := s.serviceNamesCheck(actx); c != nil {
+		add(*c)
+	}
 
 	web := s.profile.Web()
 	units := []string{web.NginxService}

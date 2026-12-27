@@ -97,6 +97,8 @@ type CreateTokenRequest struct {
 	User          string   `json:"user,omitempty" pattern:"^[a-z_][a-z0-9_-]{0,31}$" doc:"Account the token acts as; another account for administrators only (an ordinary account may name only itself). Root on the local socket has no account of its own: without this the single administrator is used."`
 	Scopes        []string `json:"scopes,omitempty"`
 	ExpiresInDays int      `json:"expires_in_days,omitempty" minimum:"0" maximum:"3650"`
+	// CurrentPassword guards what outlives a browser session.
+	CurrentPassword string `json:"current_password,omitempty" maxLength:"1024" doc:"Your current password: required when a browser session makes the token, a command in the web console included; not over the local socket and not with an API token"`
 }
 
 // CreateTokenResponse returns the plaintext token exactly once.
@@ -554,7 +556,7 @@ type FirewallStatus struct {
 	Excepted []ExceptedDeny `json:"excepted" doc:"Deny rules with a source (bans among them) that allow rules with a source let a part of through: allows with a source are checked before every deny, so where their sources, ports and protocols overlap the deny's, that traffic still gets in"`
 	// Trusted is here as well as in Fail2ban: the list is kept while fail2ban
 	// is not installed and applies once it is, and fail2ban is absent then.
-	Trusted  []string        `json:"trusted" doc:"Addresses and networks fail2ban never bans (ignoreip), besides loopback; kept and shown also while fail2ban is not installed (mp firewall trust). A manual ban still blocks them"`
+	Trusted  []string        `json:"trusted" doc:"Addresses and networks fail2ban never bans (ignoreip), besides loopback; kept and shown also while fail2ban is not installed (mp firewall trust). A manual ban still blocks them. Wrong passwords from elsewhere do not close the sign-in to the panel from them"`
 	Fail2ban *Fail2banStatus `json:"fail2ban,omitempty"`
 	// Firewalld is there while firewalld runs: with the panel's table off it
 	// is what filters the host.
@@ -732,6 +734,11 @@ type TOTPSetup struct {
 	URL    string `json:"url" doc:"otpauth:// URL for authenticator apps (render as QR)"`
 }
 
+// TOTPSetupRequest starts setting 2FA up.
+type TOTPSetupRequest struct {
+	Password string `json:"password,omitempty" maxLength:"1024" doc:"Your current password: required over a browser session or an API token (not over the local socket, where the system already knows who you are)"`
+}
+
 // TOTPCode confirms a code.
 type TOTPCode struct {
 	Code string `json:"code" minLength:"6" maxLength:"8"`
@@ -745,6 +752,7 @@ type TOTPDisable struct {
 // TOTPStatus reports whether 2FA is on.
 type TOTPStatus struct {
 	Enabled bool `json:"enabled"`
+	WasOff  bool `json:"was_off,omitempty" doc:"Answer to a reset: the account had no 2FA, nothing changed"`
 }
 
 // Webhook is a subscriber.
@@ -1363,6 +1371,8 @@ type MigrationSizes struct {
 type MigrationGrantRequest struct {
 	Scope string `json:"scope" doc:"user:<login>"`
 	Hours int    `json:"hours,omitempty" minimum:"1" maximum:"168" doc:"Token lifetime in hours, 24 by default"`
+	// CurrentPassword is asked for as for any other token (CreateTokenRequest).
+	CurrentPassword string `json:"current_password,omitempty" maxLength:"1024" doc:"Your current password: required when a browser session asks, a command in the web console included; not over the local socket and not with an API token"`
 }
 
 // MigrationGrantResponse is shown once: the token is stored hashed.
@@ -1370,7 +1380,7 @@ type MigrationGrantResponse struct {
 	Token     string    `json:"token"`
 	Scope     string    `json:"scope"`
 	ExpiresAt time.Time `json:"expires_at"`
-	Command   string    `json:"command" doc:"Ready-to-run command for the target panel"`
+	Command   string    `json:"command" doc:"Command for the target panel; it asks for the token (or reads it from stdin)"`
 }
 
 // The refusal to send a password to a source whose ssh host key nobody has

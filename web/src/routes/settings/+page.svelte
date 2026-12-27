@@ -14,10 +14,12 @@
   let setup = $state<any>(null);
   let qr = $state('');
   let code = $state('');
-  let totpOff = $state(false);
+  // Both ways 2FA asks for the account's password first: a session left open
+  // must not be enough to turn it off, nor to put a secret of its own there.
+  let totpAsk = $state<'' | 'on' | 'off'>('');
   let totpPw = $state('');
   let tokens = $state<any[]>([]);
-  let tokenForm = $state<{ name: string; scopes: string; expires: number } | null>(null);
+  let tokenForm = $state<{ name: string; scopes: string; expires: number; password: string } | null>(null);
   let newToken = $state<any>(null);
   let hooks = $state<any[]>([]);
   let hook = $state({ url: '', events: 'job.failed,cert.issue.*', secret: '' });
@@ -42,6 +44,8 @@
   let error = $state('');
   let ask = $state<Ask | null>(null);
   const admin = $derived(auth.me?.role === 'admin');
+  // A token outlives the session it was made in, so the API wants the password for one.
+  const bySession = $derived(auth.me?.via === 'session');
   const errText = (e: unknown) => (e instanceof ApiError ? e.text : String(e));
   const fail = (e: unknown) => { error = errText(e); notify(error, 'err'); };
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -63,18 +67,20 @@
   onMount(load);
 
   /* ── 2FA ─────────────────────────────────────────────────────────────── */
-  async function startTotp() { error = ''; try { setup = await api('/auth/totp/setup', { method: 'POST' }); qr = await QRCode.toDataURL(setup.url, { width: 180, margin: 1 }); } catch (e) { fail(e); } }
+  function askTotp(way: '' | 'on' | 'off') { totpPw = ''; totpAsk = way; }
+  async function startTotp(e: Event) { e.preventDefault(); error = ''; try { setup = await api('/auth/totp/setup', { method: 'POST', json: { password: totpPw } }); askTotp(''); qr = await QRCode.toDataURL(setup.url, { width: 180, margin: 1 }); } catch (e) { fail(e); } }
   async function enableTotp(e: Event) { e.preventDefault(); error = ''; try { await api('/auth/totp/enable', { method: 'POST', json: { code: code.trim() } }); setup = null; code = ''; notify(t('settings.totpEnabled')); await loadTotp(); } catch (e) { fail(e); } }
   // Пароль — в маскированном поле окна, а не в window.prompt(): prompt показывает его открытым текстом.
-  async function disableTotp(e: Event) { e.preventDefault(); error = ''; try { await api('/auth/totp/disable', { method: 'POST', json: { password: totpPw } }); totpOff = false; totpPw = ''; notify(t('settings.totpDisabled')); await loadTotp(); } catch (e) { fail(e); } }
+  async function disableTotp(e: Event) { e.preventDefault(); error = ''; try { await api('/auth/totp/disable', { method: 'POST', json: { password: totpPw } }); askTotp(''); notify(t('settings.totpDisabled')); await loadTotp(); } catch (e) { fail(e); } }
 
   /* ── API tokens (own; tokens of another account live on the Users page) ── */
-  function toggleTokenForm() { tokenForm = tokenForm ? null : { name: 'api', scopes: '', expires: 0 }; }
+  function toggleTokenForm() { tokenForm = tokenForm ? null : { name: 'api', scopes: '', expires: 0, password: '' }; }
   async function createToken(e: Event) {
     e.preventDefault(); if (!tokenForm) return; error = '';
     const body: Record<string, unknown> = { name: tokenForm.name.trim() };
     const scopes = commaList(tokenForm.scopes); if (scopes.length) body.scopes = scopes;
     if (Number(tokenForm.expires) > 0) body.expires_in_days = Number(tokenForm.expires);
+    if (bySession) body.current_password = tokenForm.password;
     try { newToken = await api('/tokens', { method: 'POST', json: body }); tokenForm = null; await loadTokens(); } catch (e) { fail(e); }
   }
   const expired = (tk: any) => !!tk.expires_at && new Date(tk.expires_at).getTime() < Date.now();
@@ -347,7 +353,7 @@
   </div>
   <div class="card rise" style="--i:2">
     <div class="font-medium mb-2">{t('settings.totpTitle')}</div>
-    {#if totp?.enabled}<p class="text-sm mb-3"><span class="tag tag-ok"><Icon name="check" size={11} /> {t('settings.totpOn')}</span></p><button class="btn btn-danger btn-sm" onclick={() => { totpPw = ''; totpOff = true; }}>{t('settings.totpTurnOff')}</button>
+    {#if totp?.enabled}<p class="text-sm mb-3"><span class="tag tag-ok"><Icon name="check" size={11} /> {t('settings.totpOn')}</span></p><button class="btn btn-danger btn-sm" onclick={() => askTotp('off')}>{t('settings.totpTurnOff')}</button>
     {:else if setup}
       <p class="text-sm text-muted mb-2">{t('settings.totpScan')}</p>
       {#if qr}<img src={qr} alt="QR" class="mb-2 rounded-md border border-line" />{/if}
@@ -355,7 +361,7 @@
       <div class="text-xs font-mono mb-1 break-all select-all">{setup.secret}</div>
       <div class="text-[11px] font-mono text-muted mb-3 break-all select-all">{setup.url}</div>
       <form class="flex gap-2" onsubmit={enableTotp}><input class="input w-32 font-mono" bind:value={code} placeholder="123456" inputmode="numeric" autocomplete="one-time-code" aria-label={t('settings.totpCode')} required /><button class="btn btn-primary">{t('settings.totpConfirm')}</button></form>
-    {:else}<button class="btn" onclick={startTotp}><Icon name="lock" size={14} /> {t('settings.totpSetup')}</button>{/if}
+    {:else}<button class="btn" onclick={() => askTotp('on')}><Icon name="lock" size={14} /> {t('settings.totpSetup')}</button>{/if}
   </div>
   <div class="card rise" style="--i:3">
     <div class="flex justify-between items-center mb-2"><span class="font-medium">{t('settings.tokensTitle')}</span><button class="btn btn-sm {tokenForm ? 'btn-primary' : ''}" onclick={toggleTokenForm}><Icon name="plus" size={13} /> {t('settings.tokenCreate')}</button></div>
@@ -364,6 +370,7 @@
         <div><label class="label" for="tn">{t('settings.tokenName')}</label><input id="tn" class="input" bind:value={tokenForm.name} maxlength="64" required /></div>
         <div><label class="label" for="tx">{t('settings.tokenExpiresIn')}</label><input id="tx" class="input" type="number" min="0" max="3650" bind:value={tokenForm.expires} /></div>
         <div class="col-span-2"><label class="label" for="ts">{t('settings.tokenScopes')}</label><input id="ts" class="input font-mono" bind:value={tokenForm.scopes} placeholder="billing, monitoring" /></div>
+        {#if bySession}<div class="col-span-2"><label class="label" for="tp">{t('common.yourPassword')}</label><input id="tp" class="input" type="password" autocomplete="current-password" bind:value={tokenForm.password} required /></div>{/if}
         <p class="col-span-2 text-xs text-muted m-0">{t('settings.tokenFormHint')}</p>
         <div class="col-span-2 flex justify-end gap-2"><button type="button" class="btn" onclick={() => (tokenForm = null)}>{t('common.cancel')}</button><button class="btn btn-primary">{t('common.create')}</button></div>
       </form>
@@ -381,7 +388,7 @@
       {/each}
       {#if !tokens.length}<li class="py-2 text-xs text-muted">{t('settings.tokenEmpty')}</li>{/if}
     </ul>
-    <p class="text-xs text-muted mt-2 font-mono">mp --server https://{location.host} --token … status</p>
+    <p class="text-xs text-muted mt-2 font-mono">MP_TOKEN=… mp --server https://{location.host} status</p>
   </div>
   {#if admin}
     {#if pcfg}
@@ -564,11 +571,11 @@
 </div>
 
 <Confirm bind:ask />
-<Modal open={totpOff} title={t('settings.totpOffTitle')} onclose={() => { totpOff = false; totpPw = ''; }}>
-  <p class="text-muted">{t('settings.totpOffNote')}</p>
-  <form id="totp-off" onsubmit={disableTotp}><label class="label" for="tpw">{t('settings.totpPassword')}</label><input id="tpw" class="input" type="password" autocomplete="current-password" bind:value={totpPw} required /></form>
+<Modal open={!!totpAsk} title={t(totpAsk === 'on' ? 'settings.totpOnTitle' : 'settings.totpOffTitle')} onclose={() => askTotp('')}>
+  <p class="text-muted">{t(totpAsk === 'on' ? 'settings.totpOnNote' : 'settings.totpOffNote')}</p>
+  <form id="totp-ask" onsubmit={totpAsk === 'on' ? startTotp : disableTotp}><label class="label" for="tpw">{t('settings.totpPassword')}</label><input id="tpw" class="input" type="password" autocomplete="current-password" bind:value={totpPw} required /></form>
   {#snippet footer()}
-    <button class="btn" onclick={() => { totpOff = false; totpPw = ''; }}>{t('common.cancel')}</button>
-    <button class="btn btn-danger" form="totp-off" disabled={!totpPw}>{t('settings.totpTurnOff')}</button>
+    <button class="btn" onclick={() => askTotp('')}>{t('common.cancel')}</button>
+    <button class="btn {totpAsk === 'on' ? 'btn-primary' : 'btn-danger'}" form="totp-ask" disabled={!totpPw}>{t(totpAsk === 'on' ? 'settings.totpNext' : 'settings.totpTurnOff')}</button>
   {/snippet}
 </Modal>

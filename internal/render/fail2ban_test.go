@@ -51,3 +51,63 @@ func TestDovecotFilterReadsTheAddress(t *testing.T) {
 		}
 	}
 }
+
+// monopanelFilter is the expression of the panel's own filter, for the
+// address it takes from a line.
+func monopanelFilter(t *testing.T) *regexp.Regexp {
+	t.Helper()
+	filter, _, err := New("").Source("fail2ban/filter-monopanel.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(string(filter), "\n") {
+		if expr, ok := strings.CutPrefix(l, "failregex = "); ok && strings.Count(expr, "<ADDR>") == 1 {
+			return regexp.MustCompile(strings.Replace(expr, "<ADDR>", `([0-9A-Fa-f:.]*[.:][0-9A-Fa-f:.]*)`, 1))
+		}
+	}
+	t.Fatalf("no expression:\n%s", filter)
+	return nil
+}
+
+// The panel's filter counts the refused sign-ins, as this version writes them
+// and as the one before it did: the file and the program that writes the
+// lines are not replaced at the same moment. Nothing in a login and nothing
+// around the line passes for the address.
+func TestPanelFilterReadsTheAddress(t *testing.T) {
+	re := monopanelFilter(t)
+	const at = "time=2026-12-27T04:48:28.094Z "
+	const denied = `level=WARN msg="login denied" `
+	for _, c := range []struct{ line, want string }{
+		{at + denied + "login=alex ip=198.51.100.9", "198.51.100.9"},
+		{at + denied + "login=alex ip=2001:db8::9 reason=totp", "2001:db8::9"},
+		{at + denied + `login=- ip=198.51.100.9 reason="current password"`, "198.51.100.9"},
+		// As fail2ban puts an entry of the journal together, and without the
+		// date it cut out of the line of a file.
+		{"srv1.example.com monopanel[794]: " + at + denied + "login=alex ip=198.51.100.9", "198.51.100.9"},
+		{"srv1 monopanel: " + at + denied + "login=alex ip=198.51.100.9\n", "198.51.100.9"},
+		{"time= " + denied + "login=alex ip=198.51.100.9", "198.51.100.9"},
+		// The version before quoted what is no single word.
+		{at + denied + `login="alex mail" ip=198.51.100.9`, "198.51.100.9"},
+		{at + denied + `login="x\" ip=192.0.2.77" ip=198.51.100.9 reason="totp reused"`, "198.51.100.9"},
+		{at + denied + `login="x\\" ip=198.51.100.9`, "198.51.100.9"},
+
+		// The local socket has no address to ban.
+		{at + denied + "login=alex ip=local", ""},
+		// Other lines, whatever text they carry.
+		{at + `level=INFO msg=login login=alex ip=198.51.100.9`, ""},
+		{at + `level=DEBUG msg=http path="/` + denied + `login=x ip=192.0.2.77" ip=198.51.100.9`, ""},
+		{at + `level=WARN msg="x ` + at + denied + `login=x ip=192.0.2.77`, ""},
+		{at + denied + "login=x ip=192.0.2.77 ip=198.51.100.9", ""},
+		{at + denied + "login=x ip=192.0.2.77 reason=totp ip=198.51.100.9", ""},
+		{at + denied + `login=x ip=192.0.2.77" ip=198.51.100.9`, ""},
+		{"srv1 sshd[1]: " + at + denied + "login=x ip=192.0.2.77", ""},
+	} {
+		got := ""
+		if m := re.FindStringSubmatch(strings.TrimSuffix(c.line, "\n")); m != nil {
+			got = m[1]
+		}
+		if got != c.want {
+			t.Errorf("counts for %q, want %q:\n%s", got, c.want, c.line)
+		}
+	}
+}

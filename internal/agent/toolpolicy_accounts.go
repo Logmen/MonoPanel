@@ -221,8 +221,15 @@ func (s *Server) checkEnsureSystemUser(req *EnsureUnixUserRequest, existing *use
 		}
 	}
 	if existing != nil {
-		if uid, _ := strconv.Atoi(existing.Uid); uid == 0 {
+		uid, _ := strconv.Atoi(existing.Uid)
+		if uid == 0 {
 			return notAllowed("the account "+login, "it is root's")
+		}
+		// A hosting account of the name would become the service's own user:
+		// vmail owns everybody's mail. One an administrator made for the
+		// service by hand, whatever its uid, lives elsewhere and stays.
+		if uid >= loginUIDMin() && below(filepath.Clean(existing.HomeDir), s.cfg.WWWRoot) {
+			return notAllowed("the hosting account "+login+" as the system account of that name", "move its sites to an account of another name and remove it first")
 		}
 	}
 	return nil

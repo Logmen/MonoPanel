@@ -81,8 +81,8 @@ mp mail webmail webmail.example.com --user alex --port 2096   # Roundcube
 
 # переезд аккаунта с другого сервера с MonoPanel
 mp migrate grant user:alex                        # на старом сервере
-mp migrate plan --source https://old:8443 --token … --scope user:alex
-mp migrate run  --source https://old:8443 --token … --scope user:alex
+mp migrate plan --source https://old:8443 --scope user:alex --token-stdin   # спросит токен
+mp migrate run  --source https://old:8443 --scope user:alex --token-stdin
 # … или с BitrixVM и FASTPANEL: по ssh, источник только читается
 mp migrate run --from bitrixvm  --source root@old.example.com --domain shop.example.com
 mp migrate run --from fastpanel --source root@old.example.com --scope user:shop
@@ -90,8 +90,8 @@ mp migrate run --from fastpanel --source root@old.example.com --scope user:shop
 mp                              # TUI-меню: разделы как в Web UI, любое действие — формой команды mp
 ```
 
-Удалённо: `mp --server https://host:8443 --token <token> status`
-(токен: `mp token create`); так же открывается и TUI — `mp --server … --token …`.
+Удалённо: `MP_TOKEN=<token> mp --server https://host:8443 status`
+(токен: `mp token create`); так же открывается и TUI — `MP_TOKEN=… mp --server …`.
 
 ## Что умеет
 
@@ -233,7 +233,7 @@ mp                              # TUI-меню: разделы как в Web UI,
 
 - nftables `inet monopanel` с policy drop; SSH, 80, 443 и порт панели открыты всегда, порты почты, webmail и phpMyAdmin — пока они установлены (`mp firewall status` называет все); юнит `monopanel-firewall`. Правило применяется до того, как сохраняется: таблицу, которую не примет `nft -c`, агент откатывает, и не меняется ничего. Порт — 1–65535 (`N-M` с N ≤ M), у правила должен быть порт или источник.
 - Allow с источником проверяются раньше deny: `deny --port 8443` + `allow --port 8443 --source <VPN>` ограничивает панель адресами VPN. Deny, который запер бы вас самих (SSH или панель без allow с источником, ваш текущий адрес), панель отклоняет, как и бан или deny адреса, который allow с источником всё равно пропускает целиком; если пропускает часть, `mp firewall status` называет такой allow.
-- fail2ban с jail'ами sshd, nginx, панели и — с почтовым сервером — входа в ящики. Jail'ы nginx читают логи каждого сайта (список обновляется вместе с сайтами), а не только общий лог. Доверенные адреса (`mp firewall trust <ip|сеть>`) попадают в `ignoreip`. Свои настройки — в `/etc/fail2ban/jail.d/zz-local.local`, панель этот файл не трогает.
+- fail2ban с jail'ами sshd, nginx, панели и — с почтовым сервером — входа в ящики. Jail'ы nginx читают логи каждого сайта (список обновляется вместе с сайтами), а не только общий лог. Доверенные адреса (`mp firewall trust <ip|сеть>`) попадают в `ignoreip`, а вход в панель с них не закрывают чужие неверные пароли. Свои настройки — в `/etc/fail2ban/jail.d/zz-local.local`, панель этот файл не трогает.
 - Доверенные прокси для nginx `real_ip` (сети Cloudflare встроены): allow-list и логи видят адрес клиента, а не прокси.
 - Модули ядра sctp, dccp, rds и tipc не загружаются: хостингу эти протоколы не нужны, а модуль протокола загружает любой локальный аккаунт, открыв его сокет. Правило — `/usr/lib/modprobe.d/monopanel.conf` из пакета (без пакета `mp setup` пишет `/etc/modprobe.d/monopanel.conf`); файл с тем же именем в `/etc/modprobe.d` его заменяет — так модуль разрешают снова. Уже загруженный модуль `mp doctor` называет.
 
@@ -259,7 +259,7 @@ mp                              # TUI-меню: разделы как в Web UI,
 
 ### TUI-меню
 
-`mp` без аргументов в терминале — на сервере или удалённо (`mp --server … --token …`)
+`mp` без аргументов в терминале — на сервере или удалённо (`MP_TOKEN=… mp --server …`)
 
 - Разделы — как в навигации Web UI; в каждом — его экраны и все команды его групп `mp`. Обычному аккаунту меню показывает то же, что ему показывает Web UI.
 - Любое действие — команда `mp`: форма собирается из её аргументов и флагов, строка `mp …` видна, пока форма заполняется, и выполняется именно она — дочерним процессом, с выводом по мере появления. Секреты в строке скрыты и уходят команде через stdin.
@@ -978,10 +978,12 @@ env-файлом запускаются через `monopanel app-exec`, кот�
 аккаунт, только на чтение, со сроком жизни:
 
 ```bash
-mp migrate grant user:alex                                             # на старом сервере
-mp migrate plan --source https://old:8443 --token … --scope user:alex   # на новом: разбор
-mp migrate run  --source https://old:8443 --token … --scope user:alex   # на новом: перенос
+mp migrate grant user:alex                                                  # на старом сервере
+mp migrate plan --source https://old:8443 --scope user:alex --token-stdin   # на новом: разбор
+mp migrate run  --source https://old:8443 --scope user:alex --token-stdin   # на новом: перенос
 ```
+
+Токен обе команды спрашивают сами, а в скрипте читают с stdin.
 
 **С BitrixVM / bitrix-env 7–9.** Нужен ssh на старый сервер под root: ключом
 (`--key`, по умолчанию `~/.ssh/id_ed25519` того, кто запускает `mp`) или паролем

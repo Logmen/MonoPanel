@@ -73,7 +73,7 @@ func sourceWithDatabase(t *testing.T) (*siteFixture, string) {
 	var grant struct {
 		Token string `json:"token"`
 	}
-	f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1}, http.StatusCreated, &grant)
+	f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1, "current_password": "secret-password"}, http.StatusCreated, &grant)
 	return f, grant.Token
 }
 

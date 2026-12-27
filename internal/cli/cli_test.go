@@ -137,13 +137,18 @@ func (c fakeCall) body(t *testing.T) map[string]any {
 // terminal (as under the TUI), and returns what it printed on stdout.
 func mp(t *testing.T, stdinText string, args ...string) (string, error) {
 	t.Helper()
-	stdout, _, err := mpAt(t, false, stdinText, args...)
+	stdout, _, err := mpBoth(t, stdinText, args...)
 	return stdout, err
+}
+
+// mpBoth is mp with what the command said on stderr.
+func mpBoth(t *testing.T, stdinText string, args ...string) (stdout, stderr string, runErr error) {
+	return mpAt(t, false, stdinText, args...)
 }
 
 // mpAt is mp with or without a person at a terminal; it returns what the
 // command wrote to stderr too, where questions are asked.
-func mpAt(t *testing.T, terminal bool, stdinText string, args ...string) (string, string, error) {
+func mpAt(t *testing.T, terminal bool, stdinText string, args ...string) (stdout, stderr string, runErr error) {
 	t.Helper()
 	outR, outW, err := os.Pipe()
 	if err != nil {
@@ -162,10 +167,10 @@ func mpAt(t *testing.T, terminal bool, stdinText string, args ...string) (string
 	out, errOut := make(chan string), make(chan string)
 	go func() { b, _ := io.ReadAll(outR); out <- string(b) }()
 	go func() { b, _ := io.ReadAll(errR); errOut <- string(b) }()
-	runErr := execute(context.Background(), newRoot(), args)
+	runErr = execute(context.Background(), newRoot(), args)
 	outW.Close()
 	errW.Close()
-	stdout, stderr := <-out, <-errOut
+	stdout, stderr = <-out, <-errOut
 	if testing.Verbose() && stderr != "" {
 		t.Logf("stderr of mp %s:\n%s", strings.Join(args, " "), stderr)
 	}
@@ -206,14 +211,20 @@ func TestTOTPSelfService(t *testing.T) {
 	if err != nil || !strings.Contains(out, "2FA of alex: off") {
 		t.Fatalf("status: %v %q", err, out)
 	}
-	out, err = mp(t, "", "totp", "setup")
+	// With a token the panel wants the account's password for a new secret.
+	if _, err = mp(t, "", "totp", "setup"); exitCode(err) != 2 || !strings.Contains(err.Error(), "--password-stdin") {
+		t.Fatalf("setup without a terminal: %v", err)
+	}
+	f.none(t, "POST", "/auth/totp/setup")
+	out, err = mp(t, "s3cret pass\n", "totp", "setup", "--password-stdin")
+	wantBody(t, f.call(t, "POST", "/auth/totp/setup"), map[string]any{"password": "s3cret pass"})
 	if err != nil || !strings.Contains(out, "JBSWY3DPEHPK3PXP") || !strings.Contains(out, url) || !strings.Contains(out, "mp totp enable") {
 		t.Fatalf("setup: %v %q", err, out)
 	}
 	if strings.Contains(out, "\x1b[") {
 		t.Error("setup drew a QR code although stdout is not a terminal")
 	}
-	if out, err = mp(t, "", "totp", "setup", "--qr"); err != nil || !strings.Contains(out, "\x1b[40;97m") {
+	if out, err = mp(t, "", "totp", "setup", "--qr", "--password", "s3cret pass"); err != nil || !strings.Contains(out, "\x1b[40;97m") {
 		t.Fatalf("setup --qr: %v %q", err, out)
 	}
 	if _, err = mp(t, "", "totp", "enable", "123456"); err != nil {
@@ -241,7 +252,7 @@ func TestTOTPErrors(t *testing.T) {
 		"POST /auth/totp/setup":  {status: 409, body: map[string]any{"status": 409, "detail": "2FA is already on"}},
 		"POST /auth/totp/enable": {status: 401, body: map[string]any{"status": 401, "detail": "invalid code"}},
 	})
-	if _, err := mp(t, "", "totp", "setup"); exitCode(err) != 2 || !strings.Contains(err.Error(), "mp totp disable") {
+	if _, err := mp(t, "pw\n", "totp", "setup", "--password-stdin"); exitCode(err) != 2 || !strings.Contains(err.Error(), "mp totp disable") {
 		t.Errorf("setup with 2FA on: %v", err)
 	}
 	if _, err := mp(t, "", "totp", "enable", "000000"); exitCode(err) != 4 || !strings.Contains(err.Error(), "does not match") {

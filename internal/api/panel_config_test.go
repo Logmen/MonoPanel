@@ -522,7 +522,7 @@ func TestMigrateGrantNamesAReachableAddress(t *testing.T) {
 
 	f.s.cfg.Web.Hostname = "panel.example.org"
 	var grant apitypes.MigrationGrantResponse
-	f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex"}, http.StatusCreated, &grant)
+	f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "current_password": "secret-password"}, http.StatusCreated, &grant)
 	if !strings.Contains(grant.Command, "--source https://panel.example.org:8443 ") {
 		t.Fatalf("hint: %s", grant.Command)
 	}

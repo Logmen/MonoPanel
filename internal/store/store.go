@@ -50,6 +50,9 @@ type DB struct {
 
 // Open opens (creating if needed) the database and applies migrations.
 func Open(ctx context.Context, path string) (*DB, error) {
+	if err := registerFunctions(); err != nil {
+		return nil, err
+	}
 	// secure_delete: what a statement removes or replaces is overwritten in
 	// the file, not left in its free space for whoever gets a copy of it.
 	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)&_pragma=secure_delete(ON)"

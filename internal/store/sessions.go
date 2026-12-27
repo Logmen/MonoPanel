@@ -7,7 +7,8 @@ import (
 	"time"
 )
 
-// Session is a browser login.
+// Session is a browser login. Its ID is the hash of the cookie's value
+// (auth.HashToken): the value itself is with the browser alone.
 type Session struct {
 	ID        string
 	UserID    int64
@@ -15,6 +16,9 @@ type Session struct {
 	IP        string
 	UA        string
 	CreatedAt time.Time
+	// OldCookie marks a session that began before the cookie had its new
+	// name over HTTPS: its browser still sends the old one.
+	OldCookie bool
 }
 
 // CreateSession inserts a session.
@@ -61,15 +65,16 @@ func (d *DB) CreateSignInSession(ctx context.Context, s *Session, v SignIn) erro
 func (d *DB) GetSession(ctx context.Context, id string) (*Session, error) {
 	var s Session
 	var exp, created string
-	err := d.sql.QueryRowContext(ctx, `SELECT id, user_id, expires_at, ip, ua, created_at FROM sessions WHERE id=? AND expires_at > ?`, id, now()).
-		Scan(&s.ID, &s.UserID, &exp, &s.IP, &s.UA, &created)
+	var old int
+	err := d.sql.QueryRowContext(ctx, `SELECT id, user_id, expires_at, ip, ua, created_at, old_cookie FROM sessions WHERE id=? AND expires_at > ?`, id, now()).
+		Scan(&s.ID, &s.UserID, &exp, &s.IP, &s.UA, &created, &old)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
-	s.ExpiresAt, s.CreatedAt = parseTime(exp), parseTime(created)
+	s.ExpiresAt, s.CreatedAt, s.OldCookie = parseTime(exp), parseTime(created), old != 0
 	return &s, nil
 }
 

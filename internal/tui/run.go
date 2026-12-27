@@ -119,9 +119,11 @@ func (r execRunner) start(job runJob, env []string) (<-chan runEvent, func(), er
 }
 
 // terminal runs the command in the terminal itself and waits for Enter
-// before giving the screen back, so its output (a QR code) can be read.
+// before giving the screen back, so its output (a QR code) can be read. Enter
+// comes from the terminal: the command's stdin may be a password typed in the
+// form.
 func (r execRunner) terminal(job runJob, env []string) *exec.Cmd {
-	script := `"$0" "$@"; s=$?; printf '\n%s ' "$MP_TUI_PAUSE"; read -r _; exit $s`
+	script := `"$0" "$@"; s=$?; printf '\n%s ' "$MP_TUI_PAUSE"; read -r _ </dev/tty; exit $s`
 	c := exec.Command("/bin/sh", append([]string{"-c", script, r.exe}, job.argv...)...)
 	c.Env = append(env, "MP_TUI_PAUSE="+T("Нажмите Enter, чтобы вернуться в меню", "Press Enter to return to the menu"))
 	if job.stdin != "" {

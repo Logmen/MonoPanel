@@ -7,13 +7,14 @@ log_format monopanel_pma_signon '$remote_addr - $remote_user [$time_local] "$req
                                 '$status $body_bytes_sent "$http_referer" "$http_user_agent" $request_time';
 
 # Browsers send a host's cookies to every port of it: the panel's session
-# cookie (mp_session) would reach phpMyAdmin's PHP, which runs as another
-# user. PHP gets the Cookie header without it. Two of them (one a decoy the
-# page set with a longer path, sent first) leave PHP no cookie at all.
+# cookie (__Host-mp_session, and mp_session of the sessions from before that
+# name) would reach phpMyAdmin's PHP, which runs as another user. PHP gets
+# the Cookie header without it. Two of them (one a decoy the page set with a
+# longer path, sent first) leave PHP no cookie at all.
 map $http_cookie $monopanel_pma_cookie {
     default $http_cookie;
-    "~(?:^|;\s*)mp_session=.*;\s*mp_session=" "";
-    "~^(?<monopanel_pma_ck_a>.*?)(?:^|;\s*)mp_session=[^;]*(?<monopanel_pma_ck_b>.*)$" "$monopanel_pma_ck_a$monopanel_pma_ck_b";
+    "~(?:^|;\s*)(?:__Host-)?mp_session=.*;\s*(?:__Host-)?mp_session=" "";
+    "~^(?<monopanel_pma_ck_a>.*?)(?:^|;\s*)(?:__Host-)?mp_session=[^;]*(?<monopanel_pma_ck_b>.*)$" "$monopanel_pma_ck_a$monopanel_pma_ck_b";
 }
 
 server {

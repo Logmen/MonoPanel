@@ -26,6 +26,8 @@ import (
 
 	"monopanel/internal/acme"
 	"monopanel/internal/apitypes"
+	"monopanel/internal/mailpolicy"
+	"monopanel/internal/phpmyadmin"
 	"monopanel/internal/render"
 	"monopanel/internal/store"
 )
@@ -411,10 +413,10 @@ func lookupUnixName(name string) bool {
 
 // serviceLogins are the system accounts and groups the panel creates or takes
 // over when it installs a service, or that its own services run as. One that
-// does not exist yet is no less taken: an account imported under the name
-// would be adopted later by the installer of nginx (the web group with it),
-// of mail (every Maildir belongs to vmail, the DKIM keys to opendkim) or of
-// MySQL, with the password hash its source chose.
+// does not exist yet is no less taken: an account made or imported under the
+// name would be adopted later by the installer of nginx (the web group with
+// it), of mail (every Maildir belongs to vmail, the DKIM keys to opendkim) or
+// of MySQL, with its own password.
 func (s *Server) serviceLogins() map[string]bool {
 	web := s.profile.Web()
 	out := map[string]bool{
@@ -423,6 +425,7 @@ func (s *Server) serviceLogins() map[string]bool {
 		"sphinx": true, "sphinxsearch": true, "manticore": true, "redis": true, "valkey": true, "nobody": true,
 		web.NginxUser: true, web.ApacheUser: true, sftpGroup: true,
 		s.cfg.ServiceUser: true, s.cfg.ServiceGroup: true, s.cfg.WebGroup: true, s.cfg.CLIGroup: true,
+		mailpolicy.User: true, phpmyadmin.User: true,
 	}
 	delete(out, "")
 	return out
@@ -464,20 +467,11 @@ func (s *Server) vetAccount(ctx context.Context, v *migrateVet, req apitypes.Mig
 	// to whoever controls the source. The source's grant command names the
 	// login, so a service account that is not there yet is refused as well.
 	if loginOK {
-		_, err := s.db.GetUserByLogin(ctx, login)
-		switch {
-		case !errors.Is(err, store.ErrNotFound):
-		case s.serviceLogins()[login]:
-			v.account = true
-			v.conflicts = append(v.conflicts, issue("user", login, "the name of a system account or group the panel's services use: the import would hand it to the source", "take it under another login: --as <login>"))
-		case panelActors[login]:
-			// The panel signs its own jobs and audit entries so: the
-			// account would see them as its own.
-			v.account = true
-			v.conflicts = append(v.conflicts, issue("user", login, "a name the panel signs its own jobs and audit entries with", "take it under another login: --as <login>"))
-		case unixAccountExists(login):
-			v.account = true
-			v.conflicts = append(v.conflicts, issue("user", login, "a unix user or group with this name already exists on this server and is not a panel account: the import would take it over", "take it under another login: --as <login>"))
+		if _, err := s.db.GetUserByLogin(ctx, login); errors.Is(err, store.ErrNotFound) {
+			if why := s.loginTaken(login, false); why != "" {
+				v.account = true
+				v.conflicts = append(v.conflicts, issue("user", login, why+": the import would hand it to the source", "take it under another login: --as <login>"))
+			}
 		}
 	}
 	if u.Shell {

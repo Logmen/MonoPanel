@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"monopanel/internal/auth"
 )
 
 // before0031 takes api_tokens back to the schema before 0031. The upgrade
@@ -107,7 +109,7 @@ func TestMigrationConsoleTokens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, stmt := range slices.Concat([]string{`DELETE FROM schema_migrations WHERE version >= 31`}, before0031, before0032, []string{
+	for _, stmt := range slices.Concat([]string{`DELETE FROM schema_migrations WHERE version >= 31`}, before0031, before0032, before0033, []string{
 		`INSERT INTO users(id, login, role, created_at, updated_at) VALUES(7, 'admin', 'admin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO sessions(id, user_id, expires_at, created_at) VALUES('s1', 7, '2099-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO api_tokens(id, user_id, name, hash, scopes, created_at) VALUES(3, 7, 'billing', 'h3', '["billing"]', '2026-01-01T00:00:00Z')`,
@@ -139,10 +141,12 @@ func TestMigrationConsoleTokens(t *testing.T) {
 	if tok, err := db.GetAPITokenByHash(ctx, "h3"); err != nil || tok.ID != 3 || tok.Console || tok.SessionID != "" || tok.ParentID != 0 || !slices.Equal(tok.Scopes, []string{"billing"}) {
 		t.Fatalf("token after the upgrade: %+v %v", tok, err)
 	}
-	if _, err := db.GetSession(ctx, "s1"); err != nil {
+	// Its id is hashed since 0033.
+	sess, err := db.GetSession(ctx, auth.HashToken("s1"))
+	if err != nil {
 		t.Fatalf("session after the upgrade: %v", err)
 	}
-	next := &APIToken{UserID: 7, Name: "console", Hash: "h9", Console: true, SessionID: "s1"}
+	next := &APIToken{UserID: 7, Name: "console", Hash: "h9", Console: true, SessionID: sess.ID}
 	if err := db.CreateAPIToken(ctx, next); err != nil || next.ID <= 13 {
 		t.Fatalf("a console token after the upgrade: #%d %v", next.ID, err)
 	}

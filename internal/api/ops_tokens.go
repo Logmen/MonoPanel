@@ -13,6 +13,7 @@ import (
 	"monopanel/internal/apitypes"
 	"monopanel/internal/auth"
 	"monopanel/internal/store"
+	"monopanel/internal/termsafe"
 )
 
 type tokensOutput struct {
@@ -177,8 +178,59 @@ func (s *Server) tokenOwner(ctx context.Context, p *principal, login string) (*s
 		for _, u := range admins {
 			names = append(names, u.Login)
 		}
-		return nil, huma.Error422UnprocessableEntity("several administrators exist, name one with user: " + strings.Join(names, ", "))
+		return nil, huma.Error422UnprocessableEntity("several administrators exist, name the account (user; mp token … --user <login>): " + strings.Join(names, ", "))
 	}
+}
+
+// confirmForToken asks a browser session for the account's current password
+// before it makes a token, which goes on when the session has ended: a stolen
+// session must not turn into access that stays. A command in the web console
+// comes with a token of its own and acts for the session it was typed in.
+// Over the local socket nothing is asked: the system has authenticated the
+// caller. An API token is not asked either, but bounds what it makes
+// (callerTerm).
+func (s *Server) confirmForToken(ctx context.Context, p *principal, password, action, target string) error {
+	if p.Via != "session" && p.ConsoleSession == "" {
+		return nil
+	}
+	u, err := s.db.GetUserByID(ctx, p.UserID)
+	if err != nil {
+		return err
+	}
+	if err := s.confirmPassword(ctx, u, password, action, target); errors.Is(err, errWrongPassword) {
+		return huma.Error403Forbidden("making a token from a browser session needs your current password (current_password)")
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
+// callerTerm is when the API token a caller came with ends (nil: never, or it
+// was no token): none made with it goes on for longer. A console command that
+// was started with an API token is as good as that one.
+func (s *Server) callerTerm(ctx context.Context, p *principal) (*time.Time, error) {
+	if p.Via != "token" || p.ConsoleSession != "" {
+		return nil, nil
+	}
+	tok, err := s.db.GetAPIToken(ctx, p.TokenID)
+	if err == nil && tok.Console && tok.ParentID != 0 {
+		tok, err = s.db.GetAPIToken(ctx, tok.ParentID)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, huma.Error401Unauthorized("authentication required") // revoked meanwhile
+	}
+	if err != nil {
+		return nil, err
+	}
+	return tok.ExpiresAt, nil
+}
+
+// notAfter is the earlier of two ends, nil being none.
+func notAfter(t, end *time.Time) *time.Time {
+	if t == nil || end != nil && end.Before(*t) {
+		return end
+	}
+	return t
 }
 
 func (s *Server) registerTokens() {
@@ -202,17 +254,29 @@ func (s *Server) registerTokens() {
 
 	huma.Register(s.api, huma.Operation{
 		OperationID: "tokens-create", Method: http.MethodPost, Path: "/tokens", Summary: "Create an API token (shown once); administrators may issue one for another account with \"user\"", Tags: []string{"tokens"}, Security: secured, DefaultStatus: http.StatusCreated,
+		Description: "A browser session gives its account's current password (current_password). A token made with another token ends no later than that one: see expires_at in the answer.",
 	}, func(ctx context.Context, in *createTokenInput) (*createTokenOutput, error) {
 		p := principalFrom(ctx)
 		owner, err := s.tokenOwner(ctx, p, in.Body.User)
 		if err != nil {
 			return nil, err
 		}
+		// The lists show the name, to administrators too.
+		if termsafe.Line(in.Body.Name) != in.Body.Name {
+			return nil, huma.Error422UnprocessableEntity("the token's name has a line break or characters that do not show")
+		}
 		scopes := normalizeScopes(in.Body.Scopes)
 		if err := checkTokenScopes(scopes, owner); err != nil {
 			return nil, err
 		}
 		if err := checkMigrationTerm(scopes, in.Body.ExpiresInDays); err != nil {
+			return nil, err
+		}
+		term, err := s.callerTerm(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.confirmForToken(ctx, p, in.Body.CurrentPassword, "token.create", in.Body.Name); err != nil {
 			return nil, err
 		}
 		plain, err := auth.NewToken(32)
@@ -224,6 +288,7 @@ func (s *Server) registerTokens() {
 			t := time.Now().Add(time.Duration(in.Body.ExpiresInDays) * 24 * time.Hour)
 			rec.ExpiresAt = &t
 		}
+		rec.ExpiresAt = notAfter(rec.ExpiresAt, term)
 		if err := s.db.CreateAPIToken(ctx, rec); err != nil {
 			return nil, err
 		}

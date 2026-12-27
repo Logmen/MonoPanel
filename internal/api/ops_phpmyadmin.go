@@ -525,6 +525,7 @@ func (s *Server) pmaWriteServer(ctx context.Context, logf func(string, ...any), 
 	if err != nil {
 		return false, err
 	}
+	body = hidesSession(body) // an override copied from an older version
 	file := s.pmaNginxConf()
 	prev, err := s.readNginxFile(file)
 	if err != nil {

@@ -179,7 +179,7 @@ func TestConsoleStdinTwinsAreMPsFlags(t *testing.T) {
 	walk = func(c *cobra.Command) {
 		path := strings.TrimPrefix(c.CommandPath(), root.Name()+" ")
 		c.LocalNonPersistentFlags().VisitAll(func(f *pflag.Flag) {
-			if !strings.HasSuffix(f.Name, "-stdin") || path == "setup" || path == "totp disable" || path == "migrate plan" && f.Name == "password-stdin" || path == "migrate run" && f.Name == "password-stdin" {
+			if !strings.HasSuffix(f.Name, "-stdin") || path == "setup" || path == "migrate plan" && f.Name == "password-stdin" || path == "migrate run" && f.Name == "password-stdin" {
 				return
 			}
 			found := false

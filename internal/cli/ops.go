@@ -467,7 +467,7 @@ refused, so you cannot lock yourself out.`), RunE: func(cmd *cobra.Command, _ []
 	short := map[string]string{
 		"ban":     "ban" + T(" адреса", " an address"),
 		"unban":   "unban" + T(" адреса", " an address"),
-		"trust":   T("доверенный адрес или сеть: fail2ban их не банит (ignoreip)", "trust an address or a network: fail2ban never bans it (ignoreip)"),
+		"trust":   T("доверенный адрес или сеть: fail2ban их не банит (ignoreip), чужие неверные пароли не закрывают с них вход в панель", "trust an address or a network: fail2ban never bans it (ignoreip), other people's wrong passwords do not close the panel's sign-in from it"),
 		"untrust": T("убрать адрес из доверенных", "stop trusting an address"),
 	}
 	for _, action := range []string{"ban", "unban", "trust", "untrust"} {

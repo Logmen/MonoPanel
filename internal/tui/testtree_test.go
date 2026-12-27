@@ -298,7 +298,11 @@ func fakeAPI(t *testing.T, role string, routes map[string]any) *client.Client {
 		json.NewEncoder(w).Encode(v) //nolint:errcheck // test server
 	}))
 	t.Cleanup(srv.Close)
-	return client.NewRemote(srv.URL, "secret-token", false)
+	cl, err := client.NewRemote(srv.URL, "secret-token", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cl
 }
 
 // key builds a key press the way Bubble Tea delivers it.

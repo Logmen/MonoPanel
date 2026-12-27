@@ -465,7 +465,7 @@ func TestProvisionKeepsASuspension(t *testing.T) {
 	}
 	if alex.UnixUID != nil {
 		local := peercred.WithCred(f.ctx, &peercred.Cred{UID: uint32(*alex.UnixUID)})
-		if p := f.s.authenticateWith(local, "", func() string { return "" }); p != nil {
+		if p := f.s.authenticateWith(local, "", func() []*http.Cookie { return nil }); p != nil {
 			t.Errorf("the local socket lets the suspended alex in after the provision: %+v", p.Principal)
 		}
 	}
@@ -518,7 +518,7 @@ func TestMigrationKeepsASuspensionMadeDuringTheMove(t *testing.T) {
 	var grant struct {
 		Token string `json:"token"`
 	}
-	source.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1}, http.StatusCreated, &grant)
+	source.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1, "current_password": "secret-password"}, http.StatusCreated, &grant)
 	target := newSiteFixture(t)
 	suspended := make(chan sent, 1)
 	var once sync.Once

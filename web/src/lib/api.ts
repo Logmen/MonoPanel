@@ -6,13 +6,22 @@ export class ApiError extends Error {
   status: number;
   detail: string;
   errors?: ErrorDetail[];
-  constructor(status: number, detail: string, errors?: ErrorDetail[]) {
+  /** Seconds until the API takes another try (Retry-After); 0 when it names none. */
+  wait: number;
+  constructor(status: number, detail: string, errors?: ErrorDetail[], wait = 0) {
     super(detail);
     this.status = status;
     this.detail = detail;
     this.errors = errors;
+    this.wait = wait;
   }
   get text(): string {
+    // The limit on tries of a password or a code: who meets it is a person in
+    // front of a form, so it is said in the page's language.
+    if (this.status === 429 && this.wait > 0) return t('common.tooMany', { wait: waitText(this.wait) });
+    // The API names the field for a script that left the current password out;
+    // the forms always send it, so here it is a wrong one.
+    if ((this.status === 403 && /\((current_)?password\)$/.test(this.detail)) || (this.status === 401 && this.detail === 'invalid password')) return t('common.wrongPassword');
     if (this.errors?.length) return this.detail + ': ' + this.errors.map((e) => (e.location ? e.location.replace(/^body\./, '') + ' — ' : '') + e.message).join('; ');
     return this.detail;
   }
@@ -22,6 +31,15 @@ export class ApiError extends Error {
     return typeof v === 'string' ? v : '';
   }
 }
+
+// waitText is a wait rounded up to the unit people count it in, like the API's
+// own words for it.
+function waitText(sec: number): string {
+  if (sec > 5400) return tn('common.waitHours', Math.ceil(sec / 3600));
+  if (sec > 90) return tn('common.waitMinutes', Math.ceil(sec / 60));
+  return tn('common.waitSeconds', Math.ceil(sec));
+}
+const waitOf = (res: Response): number => Number(res.headers.get('Retry-After')) || 0;
 
 // safePath refuses a request path a name could have bent: the pages build
 // paths from stored names (a login, an app, a mailbox), and a "." or ".."
@@ -53,7 +71,7 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
   } catch {
     data = text;
   }
-  if (!res.ok) throw new ApiError(res.status, data?.detail || data?.title || res.statusText, data?.errors);
+  if (!res.ok) throw new ApiError(res.status, data?.detail || data?.title || res.statusText, data?.errors, waitOf(res));
   return data as T;
 }
 
@@ -62,7 +80,7 @@ async function fail(res: Response): Promise<never> {
   const text = await res.text();
   let data: any = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = null; }
-  throw new ApiError(res.status, data?.detail || data?.title || text || res.statusText, data?.errors);
+  throw new ApiError(res.status, data?.detail || data?.title || text || res.statusText, data?.errors, waitOf(res));
 }
 
 export async function apiText(path: string): Promise<string> {
