@@ -91,7 +91,7 @@ func (s *Server) linkMigratedDatabases(ctx context.Context, jc *jobs.Context, u 
 			continue
 		}
 		if err := s.linkMigratedDatabase(ctx, u, d.Name, domain); err != nil {
-			jc.Logf("database %s: not linked with site %s: %v", d.Name, domain, err)
+			jc.Logf("database %s: not linked with site %s: %v", d.Name, domain, cleanErr(err))
 			continue
 		}
 		jc.Logf("database %s goes with site %s: the site's size counts it", d.Name, domain)

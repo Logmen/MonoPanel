@@ -211,11 +211,32 @@ func toolOutput(s string) string {
 	return strings.Join(lines, " / ")
 }
 
+// said is what a tool of the source printed, as an error quotes it: one line,
+// and not all of it.
+func said(s string) string { return clip(toolOutput(s), 500) }
+
+// cleanErr is an error of the move as a single entry of the job log and of an
+// answer: what failed may quote the source, and nothing of the source starts
+// a line that would read as the panel's own. Its cause stays.
+func cleanErr(err error) error {
+	if err == nil || toolOutput(err.Error()) == err.Error() {
+		return err
+	}
+	return &lineError{err}
+}
+
+type lineError struct{ err error }
+
+func (e *lineError) Error() string { return toolOutput(e.err.Error()) }
+func (e *lineError) Unwrap() error { return e.err }
+
 // shown is a value of the source as a message quotes it: one line, short.
-func shown(s string) string {
-	s = cleanText(s, false)
-	if r := []rune(s); len(r) > 80 {
-		s = string(r[:79]) + "…"
+func shown(s string) string { return clip(cleanText(s, false), 80) }
+
+// clip cuts a text to so many characters, the last one a mark that it was.
+func clip(s string, most int) string {
+	if r := []rune(s); len(r) > most {
+		s = string(r[:most-1]) + "…"
 	}
 	return s
 }

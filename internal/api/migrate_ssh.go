@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -44,13 +46,60 @@ type sshConn struct {
 	client      *ssh.Client
 	target      sshTarget
 	fingerprint string
+	// printed counts what the commands of this connection put into memory,
+	// over names the first one that printed too much (exec).
+	printed atomic.Int64
+	over    atomic.Pointer[string]
 }
 
-// dialSSH connects with a private key (PEM) and/or a password. The host key
-// is not checked against anything — the panel has no known_hosts of its own
-// — but its fingerprint is kept and shown, so the administrator can compare
-// it with what the old server prints.
-func dialSSH(ctx context.Context, target, password, key string) (*sshConn, error) {
+// sshKeyKind is a kind of host key: as ssh-keygen names it, with the
+// algorithms a server proves one with.
+type sshKeyKind struct {
+	name  string
+	algos []string
+}
+
+// sshHostKeys are the kinds of host key asked of a source, in the order ssh
+// itself prefers them: the fingerprint shown is then the one ssh shows for the
+// same server. Host certificates are not asked for: a server that has one has
+// the plain key too, and that is what people compare.
+var sshHostKeys = []sshKeyKind{
+	{"ED25519", []string{ssh.KeyAlgoED25519}},
+	{"ECDSA", []string{ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521}},
+	{"RSA", []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}},
+}
+
+// sshHostKey is the host key a server answered with.
+type sshHostKey struct{ fingerprint, kind string }
+
+func (k sshHostKey) String() string { return k.fingerprint + " (" + k.kind + ")" }
+
+// hostKeyUnconfirmed: signing in needs the password, and nobody has confirmed
+// the key the server answered with. The password stayed here.
+type hostKeyUnconfirmed struct {
+	addr string
+	key  sshHostKey
+}
+
+func (e *hostKeyUnconfirmed) Error() string {
+	return fmt.Sprintf("the source %s answers with the ssh host key %s, which nobody has confirmed: the password was not sent. Compare it with what the old server itself prints (ssh-keygen -lf /etc/ssh/ssh_host_%s_key.pub) and repeat the request with it as host_key (mp: --host-key %s)",
+		e.addr, e.key, strings.ToLower(e.key.kind), e.key.fingerprint)
+}
+
+// errOtherHostKey: the server's key is not the confirmed one.
+var errOtherHostKey = errors.New("another ssh host key")
+
+// sshHandshakeTimeout is how long a server may take over the key exchange and
+// the sign-in; an old sshd looks the client's name up in DNS meanwhile.
+const sshHandshakeTimeout = 90 * time.Second
+
+// dialSSH connects with a private key (PEM) and/or a password. hostKey is the
+// fingerprint of the source's host key as an administrator confirmed it: a
+// server with another key is not signed in to. Without one a private key still
+// signs in, since it proves itself without leaving this server, and the
+// fingerprint is kept to be shown. A password would be given away to whoever
+// answers, so it is not sent: the error names the key to confirm.
+func dialSSH(ctx context.Context, target, password, key, hostKey string) (*sshConn, error) {
 	t, err := parseSSHTarget(target)
 	if err != nil {
 		return nil, err
@@ -63,7 +112,8 @@ func dialSSH(ctx context.Context, target, password, key string) (*sshConn, error
 		}
 		auth = append(auth, ssh.PublicKeys(signer))
 	}
-	if password != "" {
+	held := password != "" && hostKey == "" // the password stays here
+	if password != "" && !held {
 		auth = append(auth, ssh.Password(password), ssh.KeyboardInteractive(func(_, _ string, questions []string, _ []bool) ([]string, error) {
 			answers := make([]string, len(questions))
 			for i := range answers {
@@ -72,35 +122,94 @@ func dialSSH(ctx context.Context, target, password, key string) (*sshConn, error
 			return answers, nil
 		}))
 	}
-	if len(auth) == 0 {
+	if len(auth) == 0 && !held {
 		return nil, errors.New("ssh access needs a password or a private key")
 	}
-	c := &sshConn{target: t}
+	addr := net.JoinHostPort(t.host, t.port)
+	var other sshHostKey // the first key that was not the confirmed one
+	for kinds := sshHostKeys; ; {
+		c, met, err := t.dial(ctx, addr, auth, kinds, hostKey)
+		switch {
+		case err == nil:
+			return c, nil
+		case errors.Is(err, errOtherHostKey):
+			// A server has a key of each kind and answers with the first one
+			// asked for; the confirmed one may be another: ask for the rest.
+			if other.fingerprint == "" {
+				other = met
+			}
+			kinds = slices.DeleteFunc(slices.Clone(kinds), func(k sshKeyKind) bool { return k.name == met.kind })
+			if len(kinds) > 0 {
+				continue
+			}
+		case other.fingerprint != "" && met.fingerprint == "":
+			// It has no key of the kinds left.
+		case held && met.fingerprint != "" && (len(auth) == 0 || strings.Contains(err.Error(), "unable to authenticate")):
+			return nil, &hostKeyUnconfirmed{addr: addr, key: met}
+		case strings.Contains(err.Error(), "unable to authenticate"):
+			return nil, fmt.Errorf("the source %s rejected the password or key for %s", addr, t.user)
+		default:
+			return nil, err
+		}
+		return nil, fmt.Errorf("the source %s answers with the ssh host key %s, not with the confirmed %s, so nothing was sent to it: this is another server, something answers in its place, or the old server's keys were made anew — look at them on the old server itself (ssh-keygen -lf /etc/ssh/ssh_host_%s_key.pub) before confirming this one", addr, other, hostKey, strings.ToLower(other.kind))
+	}
+}
+
+// dial makes one connection that takes a host key of the given kinds: the one
+// with the fingerprint want, or any without one. met is the key the server
+// answered with, empty when it did not come to that. Without a way to sign in
+// it goes no further than that key.
+func (t sshTarget) dial(ctx context.Context, addr string, auth []ssh.AuthMethod, kinds []sshKeyKind, want string) (c *sshConn, met sshHostKey, err error) {
+	var algos []string
+	for _, k := range kinds {
+		algos = append(algos, k.algos...)
+	}
+	refused := errors.New("no way to sign in")
 	cfg := &ssh.ClientConfig{
-		User:    t.user,
-		Auth:    auth,
-		Timeout: 20 * time.Second,
+		User:              t.user,
+		Auth:              auth,
+		Timeout:           20 * time.Second,
+		HostKeyAlgorithms: algos,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
-			c.fingerprint = ssh.FingerprintSHA256(key)
-			return nil
+			got := ssh.FingerprintSHA256(key)
+			if met.fingerprint != "" {
+				// Asked again when the keys of a long connection are renewed.
+				if got != met.fingerprint {
+					return errOtherHostKey
+				}
+				return nil
+			}
+			met = sshHostKey{fingerprint: got}
+			for _, k := range kinds {
+				if slices.Contains(k.algos, key.Type()) {
+					met.kind = k.name
+				}
+			}
+			switch {
+			case want != "" && got != want:
+				refused = errOtherHostKey
+			case len(auth) > 0:
+				refused = nil
+			}
+			return refused
 		},
 	}
-	addr := net.JoinHostPort(t.host, t.port)
 	d := net.Dialer{Timeout: cfg.Timeout}
 	raw, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("the source %s is unreachable: %w", addr, err)
+		return nil, met, fmt.Errorf("the source %s is unreachable: %w", addr, err)
 	}
+	raw.SetDeadline(time.Now().Add(sshHandshakeTimeout)) //nolint:errcheck // a TCP connection takes one; without it the handshake only has no end of its own
 	conn, chans, reqs, err := ssh.NewClientConn(raw, addr, cfg)
 	if err != nil {
 		raw.Close() //nolint:errcheck // соединение и так не состоялось
-		if strings.Contains(err.Error(), "unable to authenticate") {
-			return nil, fmt.Errorf("the source %s rejected the password or key for %s", addr, t.user)
+		if met.fingerprint != "" && refused != nil {
+			return nil, met, refused
 		}
-		return nil, fmt.Errorf("ssh %s: %w", addr, err)
+		return nil, met, fmt.Errorf("ssh %s: %s", addr, said(err.Error()))
 	}
-	c.client = ssh.NewClient(conn, chans, reqs)
-	return c, nil
+	raw.SetDeadline(time.Time{}) //nolint:errcheck // as above
+	return &sshConn{client: ssh.NewClient(conn, chans, reqs), target: t, fingerprint: met.fingerprint}, met, nil
 }
 
 func (c *sshConn) close() {
@@ -109,43 +218,103 @@ func (c *sshConn) close() {
 	}
 }
 
+// What the commands of a source may print into this panel's memory: one of
+// them, and all of a connection together, since the adapters keep what they
+// read (names, rules, certificates) until the move is over. Configuration
+// files and lists are far below both; what is large goes to a file (fetchDB)
+// or through a stream. Variables, so a test need not send megabytes.
+var (
+	maxSSHOutput int64 = 16 << 20
+	maxSSHTotal  int64 = 128 << 20
+)
+
 // exec runs a command and returns stdout, its exit code and the transport
-// error, if any. Stderr rides along in the error text of a failed command.
+// error, if any. Stderr rides along in the error text of a failed command. A
+// command that prints more than it may is an error, and so is the state read
+// over this connection then (tooMuch).
 func (c *sshConn) exec(ctx context.Context, cmd string) (string, int, error) {
 	sess, err := c.client.NewSession()
 	if err != nil {
 		return "", -1, fmt.Errorf("ssh: %w", err)
 	}
 	defer sess.Close() //nolint:errcheck // сессия одноразовая
-	var stdout, stderr bytes.Buffer
-	sess.Stdout, sess.Stderr = &stdout, &limitedBuffer{max: 4096, buf: &stderr}
+	var stderr bytes.Buffer
+	stdout := &cappedOutput{room: min(maxSSHOutput, maxSSHTotal-c.printed.Load()), full: make(chan struct{})}
+	sess.Stdout, sess.Stderr = stdout, &limitedBuffer{max: 4096, buf: &stderr}
 	done := make(chan error, 1)
 	go func() { done <- sess.Run(cmd) }()
+	tooMuch := func() (string, int, error) {
+		what := firstWord(cmd)
+		c.over.CompareAndSwap(nil, &what)
+		return "", -1, c.tooMuch()
+	}
 	select {
 	case <-ctx.Done():
 		sess.Close() //nolint:errcheck // отмена: результат уже не нужен
 		return "", -1, ctx.Err()
+	case <-stdout.full:
+		// Nobody reads on: the command would wait for that forever.
+		sess.Close() //nolint:errcheck // остаток не нужен
+		return tooMuch()
 	case err = <-done:
 	}
+	select {
+	case <-stdout.full:
+		return tooMuch()
+	default:
+	}
+	c.printed.Add(int64(stdout.buf.Len()))
 	if err != nil {
 		var exit *ssh.ExitError
 		if errors.As(err, &exit) {
-			msg := strings.TrimSpace(stderr.String())
+			msg := said(stderr.String())
 			if msg == "" {
 				msg = fmt.Sprintf("exit code %d", exit.ExitStatus())
 			}
-			return stdout.String(), exit.ExitStatus(), errors.New(msg)
+			return stdout.buf.String(), exit.ExitStatus(), errors.New(msg)
 		}
-		return stdout.String(), -1, fmt.Errorf("ssh: %w", err)
+		return stdout.buf.String(), -1, fmt.Errorf("ssh: %w", err)
 	}
-	return stdout.String(), 0, nil
+	return stdout.buf.String(), 0, nil
+}
+
+// tooMuch is the error of a connection on which a command printed more than
+// it may. Most readers take a file they cannot read for one that is not there,
+// so whoever builds the account's state asks at the end: a state with holes in
+// it is none.
+func (c *sshConn) tooMuch() error {
+	what := c.over.Load()
+	if what == nil {
+		return nil
+	}
+	return fmt.Errorf("the source printed more than the panel takes (%s; %d MB for one command, %d MB in all): not an account's settings", *what, maxSSHOutput>>20, maxSSHTotal>>20)
+}
+
+// cappedOutput keeps what a command prints up to room; full is closed when it
+// prints more.
+type cappedOutput struct {
+	room int64
+	buf  bytes.Buffer
+	full chan struct{}
+	over bool
+}
+
+func (w *cappedOutput) Write(p []byte) (int, error) {
+	if w.over || int64(w.buf.Len()+len(p)) > w.room {
+		if !w.over {
+			w.over = true
+			close(w.full)
+		}
+		return 0, errors.New("too much output")
+	}
+	return w.buf.Write(p)
 }
 
 // readFile returns a file's content; a missing file is an error.
 func (c *sshConn) readFile(ctx context.Context, path string) (string, error) {
-	out, _, err := c.exec(ctx, "cat "+shq(path))
+	out, _, err := c.exec(ctx, "cat -- "+shq(path))
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", path, err)
+		return "", fmt.Errorf("%s: %w", shown(path), err)
 	}
 	return out, nil
 }
@@ -241,11 +410,11 @@ func (s *sshStream) outcome(werr error) error {
 	if werr == nil {
 		return nil
 	}
-	how := "ended without an exit status (" + werr.Error() + ")"
+	how := "ended without an exit status (" + said(werr.Error()) + ")"
 	var exit *ssh.ExitError
 	if errors.As(werr, &exit) {
 		if exit.Signal() != "" {
-			how = "was killed by the signal " + exit.Signal()
+			how = "was killed by the signal " + shown(exit.Signal())
 		} else if s.warn = s.tool == "tar" && exit.ExitStatus() == tarChanged; s.warn {
 			return nil
 		} else {

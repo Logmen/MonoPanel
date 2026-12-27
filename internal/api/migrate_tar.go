@@ -43,6 +43,12 @@ import (
 // A variable, so a test need not write gigabytes.
 var migrateTarHoleBudget int64 = 4 << 30
 
+// migrateTarLinkBudget is how much the filter keeps of the names of an
+// archive's symlinks: it remembers every one, since nothing may go through
+// them. A tree with a dozen node projects has some hundred thousand, tens of
+// megabytes. A variable, so a test need not make that many.
+var migrateTarLinkBudget = 128 << 20
+
 // What a source's archive that is not whole is called. Go's tar reader ends the
 // same way at the end mark (two zero blocks) and where the stream just stops
 // between two members, so the filter tells them apart (countingReader.ended).
@@ -133,6 +139,14 @@ func (st *migrateTarStats) copy(src io.Reader, dst io.Writer) error {
 	in := &countingReader{r: src}
 	tr, tw := tar.NewReader(in), tar.NewWriter(dst)
 	links := map[string]bool{} // symlinks seen so far: nothing goes through them
+	room := migrateTarLinkBudget
+	remember := func(link string) error {
+		if room -= len(link) + 64; room < 0 {
+			return fmt.Errorf("the source's archive: it has more symlinks than the panel keeps in mind (%d MiB of names, the last %s): move the directory that holds them by hand", migrateTarLinkBudget>>20, shown(link))
+		}
+		links[link] = true
+		return nil
+	}
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) && !in.ended {
@@ -183,12 +197,17 @@ func (st *migrateTarStats) copy(src io.Reader, dst io.Writer) error {
 				target = tarHomeLink(st.home, name, target)
 				if !tarTreeLink(name, target) {
 					st.drop(h.Name, "a symlink to "+shown(h.Linkname)+", outside the tree")
-					links[name] = true // what was meant to go through it stays out too
+					// What was meant to go through it stays out too.
+					if err := remember(name); err != nil {
+						return err
+					}
 					continue
 				}
 			}
 			out.Typeflag, out.Linkname = tar.TypeSymlink, target
-			links[name] = true
+			if err := remember(name); err != nil {
+				return err
+			}
 		case tar.TypeLink:
 			target, ok := tarMemberPath(h.Linkname)
 			if !ok || tarUnderLink(target, links) != "" {

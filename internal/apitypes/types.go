@@ -1354,6 +1354,15 @@ type MigrationGrantResponse struct {
 	Command   string    `json:"command" doc:"Ready-to-run command for the target panel"`
 }
 
+// The refusal to send a password to a source whose ssh host key nobody has
+// confirmed carries that key in the error details, under these locations: its
+// SHA256 fingerprint and its kind as ssh-keygen names it (ED25519). Repeating
+// the request with the fingerprint as host_key confirms it.
+const (
+	MigrationHostKey     = "source.host_key"
+	MigrationHostKeyKind = "source.host_key_kind"
+)
+
 // MigrationSourceRequest points the target panel at a source: another
 // MonoPanel over its API, or a foreign panel read over ssh.
 type MigrationSourceRequest struct {
@@ -1368,8 +1377,13 @@ type MigrationSourceRequest struct {
 	Insecure bool `json:"insecure,omitempty"`
 	// Доступ по ssh для чужих панелей: пароль root и/или приватный ключ PEM.
 	// В задачу они попадают зашифрованными и стираются вместе с ней.
-	Password string `json:"password,omitempty" doc:"SSH password (foreign panels)"`
+	Password string `json:"password,omitempty" doc:"SSH password (foreign panels); it goes only to a server whose key host_key confirms"`
 	Key      string `json:"key,omitempty" doc:"SSH private key in PEM (foreign panels)"`
+	// HostKey is the source's ssh host key as an administrator has confirmed
+	// it: every connection of the move takes this key and no other. The plan
+	// names the key it met (MigrationPlan.HostKey); a password needs one
+	// confirmed before anything is sent (MigrationHostKey).
+	HostKey string `json:"host_key,omitempty" pattern:"^(SHA256:[A-Za-z0-9+/]{43})?$" doc:"Foreign panels: SHA256 fingerprint of the source's ssh host key, as ssh-keygen -lf prints it there; every connection of the move accepts this key only. Required with password"`
 	// Domain даёт имя основному сайту BitrixVM: в его nginx стоит server_name _.
 	Domain string `json:"domain,omitempty" doc:"BitrixVM: domain of the main site if its nginx config has none"`
 }
@@ -1381,6 +1395,9 @@ type MigrationPlan struct {
 	Conflicts []MigrationIssue `json:"conflicts"`
 	Warnings  []MigrationIssue `json:"warnings"`
 	OK        bool             `json:"ok" doc:"The migration can start"`
+	// HostKey is the ssh host key the plan was read from: sent with the run
+	// (MigrationSourceRequest.HostKey), it ties the move to this server.
+	HostKey string `json:"host_key,omitempty" doc:"Foreign panels: SHA256 fingerprint of the ssh host key the source answered with; send it as host_key with the run"`
 }
 
 // MigrationIssue is one thing that blocks or complicates the move.

@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -35,21 +36,34 @@ type fakeSSH struct {
 	t        *testing.T
 	addr     string
 	password string
-	files    map[string]string
-	dirs     map[string]bool
-	links    map[string]bool
+	// fingerprint is that of its ssh host key (the first one it was given).
+	fingerprint string
+	// key is the public key root signs in with, besides the password.
+	key   ssh.PublicKey
+	files map[string]string
+	dirs  map[string]bool
+	links map[string]bool
 	// answers maps a command prefix to its stdout (exit 0).
 	answers map[string]string
 	// handler answers anything else; nil means "command not found".
 	handler func(cmd string) (string, int)
+	// stderr is what a command that fails says ("fake: exit N" when empty).
+	stderr string
 
 	mu   sync.Mutex
 	cmds []string
+	// passwords are the ones clients sent, right or wrong.
+	passwords []string
+	// conns counts the connections; from the number swapAt on (0: never) the
+	// server answers with the host key swapTo, as another machine would.
+	conns, swapAt int
+	hostKeys      []ssh.Signer
+	swapTo        ssh.Signer
 }
 
-func newFakeSSH(t *testing.T) *fakeSSH {
+// newSigner makes a key pair of ed25519, a host's or a client's.
+func newSigner(t *testing.T) (ssh.Signer, string) {
 	t.Helper()
-	f := &fakeSSH{t: t, password: "root-secret", files: map[string]string{}, dirs: map[string]bool{}, links: map[string]bool{}, answers: map[string]string{}}
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -58,13 +72,23 @@ func newFakeSSH(t *testing.T) *fakeSSH {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &ssh.ServerConfig{PasswordCallback: func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
-		if c.User() == "root" && string(pw) == f.password {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("denied")
-	}}
-	cfg.AddHostKey(signer)
+	block, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer, string(pem.EncodeToMemory(block))
+}
+
+// newFakeSSH starts a server with the given host keys, one of its own making
+// without any.
+func newFakeSSH(t *testing.T, hostKeys ...ssh.Signer) *fakeSSH {
+	t.Helper()
+	f := &fakeSSH{t: t, password: "root-secret", files: map[string]string{}, dirs: map[string]bool{}, links: map[string]bool{}, answers: map[string]string{}}
+	if len(hostKeys) == 0 {
+		signer, _ := newSigner(t)
+		hostKeys = append(hostKeys, signer)
+	}
+	f.hostKeys, f.fingerprint = hostKeys, ssh.FingerprintSHA256(hostKeys[0].PublicKey())
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -77,10 +101,60 @@ func newFakeSSH(t *testing.T) *fakeSSH {
 			if err != nil {
 				return
 			}
-			go f.serve(conn, cfg)
+			go f.serve(conn, f.config())
 		}
 	}()
 	return f
+}
+
+// config is what the server answers the next connection with.
+func (f *fakeSSH) config() *ssh.ServerConfig {
+	cfg := &ssh.ServerConfig{
+		PasswordCallback: func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
+			f.mu.Lock()
+			f.passwords = append(f.passwords, string(pw))
+			f.mu.Unlock()
+			if c.User() == "root" && string(pw) == f.password {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("denied")
+		},
+		PublicKeyCallback: func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			if c.User() == "root" && f.key != nil && bytes.Equal(key.Marshal(), f.key.Marshal()) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("denied")
+		},
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.conns++
+	if f.swapAt > 0 && f.conns >= f.swapAt {
+		cfg.AddHostKey(f.swapTo)
+		return cfg
+	}
+	for _, k := range f.hostKeys {
+		cfg.AddHostKey(k)
+	}
+	return cfg
+}
+
+// sent lists the passwords the server was given so far.
+func (f *fakeSSH) sent() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.passwords)
+}
+
+// dial signs in with the password, the host key confirmed.
+func (f *fakeSSH) dial(ctx context.Context) *sshConn {
+	f.t.Helper()
+	conn, err := dialSSH(ctx, "root@"+f.addr, f.password, "", f.fingerprint)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(conn.close)
+	return conn
 }
 
 func (f *fakeSSH) serve(nc net.Conn, cfg *ssh.ServerConfig) {
@@ -112,7 +186,11 @@ func (f *fakeSSH) serve(nc net.Conn, cfg *ssh.ServerConfig) {
 				out, code := f.run(payload.Command)
 				io.WriteString(channel, out) //nolint:errcheck // тест
 				if code != 0 {
-					io.WriteString(channel.Stderr(), "fake: exit "+fmt.Sprint(code)) //nolint:errcheck // тест
+					said := f.stderr
+					if said == "" {
+						said = "fake: exit " + fmt.Sprint(code)
+					}
+					io.WriteString(channel.Stderr(), said) //nolint:errcheck // тест
 				}
 				status := make([]byte, 4)
 				binary.BigEndian.PutUint32(status, uint32(code))
@@ -136,8 +214,8 @@ func (f *fakeSSH) run(cmd string) (string, int) {
 	f.cmds = append(f.cmds, cmd)
 	f.mu.Unlock()
 	switch {
-	case strings.HasPrefix(cmd, "cat "):
-		p := unq(strings.TrimPrefix(cmd, "cat "))
+	case strings.HasPrefix(cmd, "cat -- "):
+		p := unq(strings.TrimPrefix(cmd, "cat -- "))
 		if c, ok := f.files[p]; ok {
 			return c, 0
 		}
@@ -294,8 +372,8 @@ func mysqlAnswers(f *fakeSSH, size string) {
 			return "CREATE USER 'shop_u'@'localhost' IDENTIFIED WITH 'mysql_native_password' AS '*94BDCEBE19083CE2A1F959FD02F964C7AF4CFC29' REQUIRE NONE PASSWORD EXPIRE DEFAULT ACCOUNT UNLOCK\n", 0
 		case strings.HasPrefix(cmd, "mysqldump "):
 			return "-- dump\nCREATE DATABASE IF NOT EXISTS `sitemanager`;\nUSE `sitemanager`;\nCREATE TABLE t (id int);\n" + agenttest.DumpEnd, 0
-		case strings.HasPrefix(cmd, "du -sb "):
-			return "4096\t" + unq(strings.TrimSuffix(strings.TrimPrefix(cmd, "du -sb "), " 2>/dev/null")) + "\n", 0
+		case strings.HasPrefix(cmd, "du -sb -- "):
+			return "4096\t" + unq(strings.TrimSuffix(strings.TrimPrefix(cmd, "du -sb -- "), " 2>/dev/null")) + "\n", 0
 		}
 		return "", 127
 	}
@@ -563,7 +641,7 @@ func TestMigrationFromBitrixVM(t *testing.T) {
 		return nil
 	}
 
-	body := map[string]any{"panel": "bitrixvm", "source": "root@" + remote.addr, "password": remote.password}
+	body := map[string]any{"panel": "bitrixvm", "source": "root@" + remote.addr, "password": remote.password, "host_key": remote.fingerprint}
 	var noDomain struct {
 		Title  string `json:"title"`
 		Detail string `json:"detail"`
@@ -852,7 +930,7 @@ func TestMigrationFromFastpanel(t *testing.T) {
 		}
 		return nil
 	}
-	body := map[string]any{"panel": "fastpanel", "source": "root@" + remote.addr, "password": remote.password}
+	body := map[string]any{"panel": "fastpanel", "source": "root@" + remote.addr, "password": remote.password, "host_key": remote.fingerprint}
 	var noScope struct {
 		Detail string `json:"detail"`
 	}
@@ -926,7 +1004,7 @@ func TestMigrationFromFastpanel(t *testing.T) {
 	if !manualNote {
 		t.Errorf("нет заметки о ручных правках: %v", b.Notes)
 	}
-	if remote.command("cat '/var/www/httpd-cert/blog.example.com_2025.crt'") == "" {
+	if remote.command("cat -- '/var/www/httpd-cert/blog.example.com_2025.crt'") == "" {
 		t.Error("сертификат Let's Encrypt должен читаться с диска")
 	}
 	if len(b.Databases) != 1 || b.Databases[0].Name != "shop_db" || len(b.Databases[0].Users) != 1 || b.Databases[0].Users[0].Name != "shop_u" {
@@ -975,7 +1053,7 @@ func TestMigrationFromFastpanel(t *testing.T) {
 		t.Error("mysql_native_password должен включиться под старый хеш")
 	}
 	tarCmd := remote.command("tar -C '/var/www/shop/data'")
-	if !strings.Contains(tarCmd, "-cf - 'www'") || !strings.Contains(tarCmd, "data/www") {
+	if !strings.Contains(tarCmd, "-cf - -- 'www'") || !strings.Contains(tarCmd, "data/www") {
 		t.Errorf("tar: %s", tarCmd)
 	}
 	dbs, _ := target.db.ListDatabases(target.ctx, u.ID)
@@ -1005,7 +1083,12 @@ func TestFastpanelDatabaseSites(t *testing.T) {
 				t.Fatalf("%s: %v", stmt, err)
 			}
 		}
-		return (&fastpanelSource{db: db, sites: sites}).databaseSites(context.Background(), 7)
+		conn, err := db.Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		return (&fastpanelSource{db: conn, sites: sites}).databaseSites(t.Context(), 7)
 	}
 	got := read([]*fpSite{{id: 11, domain: "shop.example.com"}, {id: 12, domain: "blog.example.com"}},
 		`CREATE TABLE site (id INTEGER PRIMARY KEY, domain TEXT, owner_id INTEGER)`,
@@ -1046,13 +1129,8 @@ func TestSourceMySQLDown(t *testing.T) {
 		}
 		return "", 1
 	}
-	conn, err := dialSSH(context.Background(), "root@"+remote.addr, remote.password, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.close()
-	f := &foreignSource{conn: conn}
-	err = f.findMySQL(context.Background())
+	f := &foreignSource{conn: remote.dial(t.Context())}
+	err := f.findMySQL(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "MySQL on the source does not answer ("+down+")") || strings.Contains(err.Error(), ".my.cnf") {
 		t.Errorf("a source with MySQL down: %v", err)
 	}

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"monopanel/internal/acme"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/jobs"
@@ -48,6 +50,35 @@ func (f *foreignSource) fingerprintNote() string {
 	return "source ssh host key fingerprint: " + f.conn.fingerprint
 }
 
+// hostKey is the ssh host key the old server answered with.
+func (f *foreignSource) hostKey() string { return f.conn.fingerprint }
+
+// sourceHostKey is the ssh host key of a source read over ssh, "" for any
+// other.
+func sourceHostKey(src migrateSource) string {
+	if s, ok := src.(interface{ hostKey() string }); ok {
+		return s.hostKey()
+	}
+	return ""
+}
+
+// dialSource connects to a foreign panel's server for a request of the API. A
+// refusal to send the password carries the key to confirm in its details, for
+// the client to show and to send back as host_key.
+func dialSource(ctx context.Context, req apitypes.MigrationSourceRequest) (*sshConn, error) {
+	conn, err := dialSSH(ctx, req.Source, req.Password, req.Key, req.HostKey)
+	var held *hostKeyUnconfirmed
+	switch {
+	case errors.As(err, &held):
+		return nil, huma.Error422UnprocessableEntity(held.Error(),
+			&huma.ErrorDetail{Location: apitypes.MigrationHostKey, Message: "the fingerprint to confirm", Value: held.key.fingerprint},
+			&huma.ErrorDetail{Location: apitypes.MigrationHostKeyKind, Message: "the kind of the key", Value: held.key.kind})
+	case err != nil:
+		return nil, huma.Error502BadGateway(cleanErr(err).Error())
+	}
+	return conn, nil
+}
+
 // ------------------------------------------------------------- MySQL ----
 
 // findMySQL picks a mysql client invocation that authenticates on the old
@@ -71,7 +102,7 @@ func (f *foreignSource) clientError(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(out)
+	return said(out)
 }
 
 // sourceMySQLError names why the old server's MySQL took no queries. A
@@ -121,7 +152,7 @@ func (f *foreignSource) databaseRow(ctx context.Context, name string) (*store.Da
 		return nil, err
 	}
 	if len(rows) == 0 {
-		return nil, fmt.Errorf("no database %s on the source", name)
+		return nil, fmt.Errorf("no database %s on the source", shown(name))
 	}
 	if len(rows[0]) == 2 {
 		d.Charset, d.Collation = rows[0][0], rows[0][1]
@@ -155,7 +186,13 @@ func (f *foreignSource) dbAccounts(ctx context.Context, login string) ([]*store.
 // createUser returns the CREATE USER statement with the password hash, the
 // way SHOW CREATE USER prints it; plain says the password is known and the
 // statement is built from it instead — that works on any server.
+//
+// An account whose name or host the import refuses (vetDatabases) is not
+// asked about: its statement would go nowhere.
 func (f *foreignSource) createUser(ctx context.Context, acc *store.DBUser, plain string) string {
+	if !migrateDBUserRe.MatchString(acc.Name) || !migrateDBHostRe.MatchString(acc.Host) {
+		return ""
+	}
 	if plain != "" {
 		return fmt.Sprintf("CREATE USER IF NOT EXISTS %s IDENTIFIED BY %s", sqlAccount(acc.Name, acc.Host), sqlString(plain))
 	}
@@ -196,7 +233,7 @@ func (f *foreignSource) tarStream(ctx context.Context, dir string, members, tran
 	for _, t := range transforms {
 		cmd += " --transform=" + shq(t)
 	}
-	cmd += " -cf -"
+	cmd += " -cf - --"
 	for _, m := range members {
 		cmd += " " + shq(m)
 	}
@@ -317,7 +354,7 @@ func (f *foreignSource) settleDocRoots(ctx context.Context, jc *jobs.Context, u 
 			}
 			sql := fmt.Sprintf("UPDATE %s SET DOC_ROOT=%s WHERE LID=%s AND DOC_ROOT=%s;", table, sqlString(to), sqlString(lid), sqlString(root))
 			if _, err := f.s.mysqlExec(ctx, sql); err != nil {
-				jc.Logf("warning: database %s: b_lang.DOC_ROOT of site %s stays %s: %v", d.Name, lid, shown(root), err)
+				jc.Logf("warning: database %s: b_lang.DOC_ROOT of site %s stays %s: %v", d.Name, lid, shown(root), cleanErr(err))
 				continue
 			}
 			jc.Logf("database %s: b_lang.DOC_ROOT of site %s: %s → %s", d.Name, lid, shown(root), shown(to))
@@ -331,7 +368,7 @@ func (f *foreignSource) settleDocRoots(ctx context.Context, jc *jobs.Context, u 
 func (f *foreignSource) unixAccount(ctx context.Context, login string) (home, shell, hash string, err error) {
 	out, _, err := f.conn.exec(ctx, "getent passwd "+shq(login))
 	if err != nil {
-		return "", "", "", fmt.Errorf("no unix user %s on the source", login)
+		return "", "", "", fmt.Errorf("no unix user %s on the source", shown(login))
 	}
 	fields := strings.Split(strings.TrimSpace(out), ":")
 	if len(fields) >= 7 {
@@ -518,7 +555,7 @@ func cmsConfigs(siteRel string) []string {
 
 // duBytes sizes a directory on the old server.
 func (f *foreignSource) duBytes(ctx context.Context, dir string) int64 {
-	out, _, err := f.conn.exec(ctx, "du -sb "+shq(dir)+" 2>/dev/null")
+	out, _, err := f.conn.exec(ctx, "du -sb -- "+shq(dir)+" 2>/dev/null")
 	if err != nil {
 		return 0
 	}

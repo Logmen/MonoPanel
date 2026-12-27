@@ -733,7 +733,7 @@ func TestMigrationFromFastpanelRefusesBadValues(t *testing.T) {
 
 	target := newSiteFixture(t)
 	target.installDB()
-	body := map[string]any{"panel": "fastpanel", "source": "root@" + remote.addr, "password": remote.password, "scope": "user:shop"}
+	body := map[string]any{"panel": "fastpanel", "source": "root@" + remote.addr, "password": remote.password, "host_key": remote.fingerprint, "scope": "user:shop"}
 
 	// 1: the plan sees the poisoned server.
 	mu.Lock()
@@ -814,7 +814,7 @@ func TestMigrationFromBitrixVMRefusesBadValues(t *testing.T) {
 
 	target := newSiteFixture(t)
 	target.installDB()
-	body := map[string]any{"panel": "bitrixvm", "source": "root@" + remote.addr, "password": remote.password, "domain": "Main.Example.com."}
+	body := map[string]any{"panel": "bitrixvm", "source": "root@" + remote.addr, "password": remote.password, "host_key": remote.fingerprint, "domain": "Main.Example.com."}
 	var plan apitypes.MigrationPlan
 	target.call(http.MethodPost, "/migrate/plan", body, http.StatusOK, &plan)
 	if plan.OK {
