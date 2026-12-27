@@ -103,6 +103,22 @@ func TestFailedApplyKeepsTheSuspension(t *testing.T) {
 	}
 }
 
+// A site that serves a backend has no PHP to stop: while nginx does not take
+// the page, its visitors get to the backend, and the job says that.
+func TestSuspendedProxySiteWithoutItsPage(t *testing.T) {
+	f := newSiteFixture(t)
+	f.createSite(map[string]any{"domain": "app.example.com", "user": "alex", "mode": "proxy", "backend": "http://127.0.0.1:3000", "ssl": "none"})
+	f.refuseNginx(applying("app.example.com"))
+	var out apitypes.JobRef
+	f.call(http.MethodPost, "/sites/app.example.com/suspend", nil, http.StatusAccepted, &out)
+	if j := f.waitJob(out.JobID); j.Status != store.JobFailed || !strings.Contains(j.Error, "nginx sends the site's visitors to its backend until it is") || strings.Contains(j.Error, "PHP") {
+		t.Errorf("the apply nginx refused: %s %s", j.Status, j.Error)
+	}
+	if got := mustSite(t, f, "app.example.com"); got.Status != store.SiteSuspended {
+		t.Errorf("after the failure: %s %q", got.Status, got.LastError)
+	}
+}
+
 // The account of a suspended site cannot bring its names back by removing
 // the site or by taking a name off it; what else it changes goes in, a new
 // name included, and an administrator removes the site as before. A removal

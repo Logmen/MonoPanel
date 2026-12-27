@@ -66,6 +66,9 @@ func (s *Server) suspendedStubMissing(ctx context.Context, logf func(string, ...
 	if perr := s.dropAccountPools(ctx, logf, user, site.Domain, nil); perr != nil {
 		logf("warning: %v", perr)
 	}
+	if site.Mode == store.ModeProxy {
+		return fmt.Errorf("the page of a suspended site is not in place: nginx sends the site's visitors to its backend until it is (mp site apply %s once the cause is gone): %w", site.Domain, err)
+	}
 	return fmt.Errorf("the page of a suspended site is not in place: nginx serves the site's static files until it is (mp site apply %s once the cause is gone), its PHP is stopped: %w", site.Domain, err)
 }
 
