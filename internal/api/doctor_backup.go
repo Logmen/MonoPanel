@@ -66,7 +66,7 @@ func (s *Server) backupTargetRefusal(ctx context.Context, t *store.BackupTarget)
 	var whys, copies, set []string
 	first, note := "", ""
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
-		why := s.resticRefusal(ctx, resticVar(t, k, vars[k])...)
+		why := s.resticRefusal(ctx, resticVar(k, vars[k])...)
 		if why == "" {
 			continue
 		}
@@ -89,10 +89,11 @@ func (s *Server) backupTargetRefusal(ctx context.Context, t *store.BackupTarget)
 	return fmt.Sprintf("%s. To mend it,%s as root: %s%s", strings.Join(whys, "; "), first, strings.Join(commands, " && "), note)
 }
 
-// resticVar is the environment that asks the agent about one variable of a
-// target alone.
-func resticVar(t *store.BackupTarget, k, v string) []string {
-	return []string{"RESTIC_REPOSITORY=" + t.Repository, k + "=" + v}
+// resticVar is the environment that asks the agent about one variable alone:
+// the repository in it is one the rules take on any host. The target's own
+// may hold a password, and a refusal would quote it.
+func resticVar(k, v string) []string {
+	return []string{"RESTIC_REPOSITORY=rest:https://backup.example.com/", k + "=" + v}
 }
 
 // resticCertificates are the variables that name files with certificates, and
@@ -128,7 +129,7 @@ func (s *Server) moveCertificates(ctx context.Context, t *store.BackupTarget, k,
 	var m movedCertificates
 	taken := map[string]bool{}
 	for i, p := range files {
-		if s.resticRefusal(ctx, resticVar(t, k, p)...) == "" {
+		if s.resticRefusal(ctx, resticVar(k, p)...) == "" {
 			continue
 		}
 		name := path.Base(p)

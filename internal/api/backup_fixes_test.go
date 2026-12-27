@@ -190,6 +190,18 @@ func TestBackupTargetVariablesChange(t *testing.T) {
 	for _, env := range []map[string]string{{"RESTIC_PASSWORD": "x"}, {"RESTIC_REPOSITORY": "/srv/x"}, {"aws": "x"}, {"AWS_SESSION_TOKEN": "a\nb"}} {
 		change(http.StatusUnprocessableEntity, map[string]any{"env": env})
 	}
+	// Nor one the agent would not run restic with, whatever comes along.
+	f.agent.ToolRefuses = func(req agent.ToolRequest) string {
+		if slices.Contains(req.Env, "RESTIC_CACERT=/srv/open/ca.crt") {
+			return "RESTIC_CACERT is not allowed: copy it"
+		}
+		return ""
+	}
+	var problem struct{ Detail string }
+	f.call(http.MethodPatch, "/backups/targets/s3", map[string]any{"env": map[string]string{"RESTIC_CACERT": "/srv/open/ca.crt", "AWS_SESSION_TOKEN": ""}}, http.StatusUnprocessableEntity, &problem)
+	if problem.Detail != "RESTIC_CACERT is not allowed: copy it" {
+		t.Errorf("a certificate the agent does not take: %q", problem.Detail)
+	}
 	runsWith("AWS_ACCESS_KEY_ID=k", "AWS_SECRET_ACCESS_KEY=new=1", "AWS_SESSION_TOKEN=t")
 	change(http.StatusOK, map[string]any{"env": map[string]string{"AWS_ACCESS_KEY_ID": "", "AWS_SECRET_ACCESS_KEY": "", "AWS_SESSION_TOKEN": ""}})
 	runsWith()

@@ -131,8 +131,11 @@ func (s *Server) targetEnv(t *store.BackupTarget) (map[string]string, error) {
 }
 
 // changeTargetEnv sets the variables of change in a target's extra
-// environment, or removes one that is empty there. The rest stays.
-func (s *Server) changeTargetEnv(t *store.BackupTarget, change map[string]string) error {
+// environment, or removes one that is empty there. The rest stays. One the
+// agent would not run restic with is refused here: nobody would hear of it
+// before the next backup. A registration takes it, as it always did: a script
+// may put the certificate there afterwards.
+func (s *Server) changeTargetEnv(ctx context.Context, t *store.BackupTarget, change map[string]string) error {
 	if err := checkTargetEnv(change); err != nil {
 		return err
 	}
@@ -143,10 +146,15 @@ func (s *Server) changeTargetEnv(t *store.BackupTarget, change map[string]string
 	if err != nil {
 		return err
 	}
-	for k, v := range change {
-		if env[k] = v; v == "" {
+	for _, k := range slices.Sorted(maps.Keys(change)) {
+		if change[k] == "" {
 			delete(env, k)
+			continue
 		}
+		if why := s.resticRefusal(ctx, resticVar(k, change[k])...); why != "" {
+			return huma.Error422UnprocessableEntity(why)
+		}
+		env[k] = change[k]
 	}
 	t.EnvEnc, err = s.sealTargetEnv(env)
 	return err
@@ -350,7 +358,7 @@ func (s *Server) registerBackups() {
 			return nil, huma.Error422UnprocessableEntity(keepNothing)
 		}
 		if len(b.Env) > 0 {
-			if err := s.changeTargetEnv(t, b.Env); err != nil {
+			if err := s.changeTargetEnv(ctx, t, b.Env); err != nil {
 				return nil, err
 			}
 		}
