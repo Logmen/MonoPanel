@@ -68,7 +68,10 @@ type Server struct {
 	// mailProofLimit bounds the DNS lookups an account may ask for by adding
 	// mail domains (proveMailDomain).
 	mailProofLimit *loginLimiter
-	tls            *certHolder
+	// poolChanges bounds how often an account may have the php-fpm the
+	// accounts share reloaded (php_reload_limit.go).
+	poolChanges *poolChangeLimit
+	tls         *certHolder
 	// defaultWith is what the default servers nginx has were last written
 	// with, nil while not known (syncDefaultServers).
 	defaultWith atomic.Pointer[defaultInputs]
@@ -452,7 +455,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{cfg: cfg, db: db, agent: ag, jobs: runner, profile: profile, render: render.New(cfg.TemplatesDir), log: log, started: time.Now(), limiter: newLoginLimiter(8, time.Minute), mailProofLimit: newLoginLimiter(mailProofTries, time.Minute), doctorCheckLimit: 20 * time.Second,
+	s := &Server{cfg: cfg, db: db, agent: ag, jobs: runner, profile: profile, render: render.New(cfg.TemplatesDir), log: log, started: time.Now(), limiter: newLoginLimiter(8, time.Minute), mailProofLimit: newLoginLimiter(mailProofTries, time.Minute), poolChanges: newPoolChangeLimit(), doctorCheckLimit: 20 * time.Second,
 		appSettle: 1500 * time.Millisecond, appSettlePoll: 250 * time.Millisecond}
 	if cfg.Log.AuditFile != "" {
 		db.SetAuditSink(s.auditFile(cfg.Log.AuditFile))

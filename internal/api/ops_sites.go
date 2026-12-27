@@ -525,6 +525,9 @@ func (s *Server) registerSites() {
 				site.IP = ips[0]
 			}
 		}
+		if err := s.poolChange(ctx, p, owner, nil, site, 1); err != nil {
+			return nil, err
+		}
 		if err := s.db.CreateSite(ctx, site); err != nil {
 			if errors.Is(err, store.ErrExists) {
 				return nil, huma.Error409Conflict("site already exists")
@@ -767,6 +770,9 @@ func (s *Server) registerSites() {
 		if site.Status == store.SiteError {
 			site.Status = store.SitePending
 		}
+		if err := s.poolChange(ctx, p, owner, was, site, 1); err != nil {
+			return nil, err
+		}
 		if err := s.writeSiteChange(ctx, was, site); err != nil {
 			return nil, err
 		}
@@ -876,6 +882,9 @@ func (s *Server) registerSites() {
 			return nil, heldByAdmin(site)
 		} else if err != nil {
 			return nil, err
+		}
+		if err := s.poolRemoved(ctx, p, owner, site); err != nil {
+			s.log.Warn("the removal of a site is not counted with its account's PHP changes", "site", site.Domain, "err", err)
 		}
 		job, err := s.jobs.Enqueue(ctx, "site.delete", sitePayload{SiteID: site.ID, Domain: site.Domain, Purge: in.Purge}, jobs.WithLockKey("site:"+site.Domain), jobs.WithRequestedBy(p.Login))
 		if err != nil {
