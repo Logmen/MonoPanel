@@ -92,13 +92,29 @@ func (d *DB) Size(ctx context.Context) (used, free int64, err error) {
 
 // Rebuild writes the database anew without its free space, and with it goes
 // what older versions, which did not overwrite what they removed, left
-// there: rows deleted long ago, earlier states of rows changed since. Nobody
-// writes meanwhile — about a second for 200 MB on an SSD — and the disk has to
-// hold what is used twice more while it lasts. When ctx ends first, the
-// database is as it was.
-func (d *DB) Rebuild(ctx context.Context) error {
-	if _, err := d.sql.ExecContext(ctx, `VACUUM`); err != nil {
+// there: rows deleted long ago, earlier states of rows changed since. The disk
+// has to hold what is used twice more while it lasts. Nobody writes meanwhile
+// — about a second for 150 MB on a fast disk, seven for 800 —, and limit does
+// not bound all of it: SQLite makes a copy first, and once limit is over
+// that is given up and the database is as it was; writing the copy back, one to
+// three times as long, always runs to its end.
+func (d *DB) Rebuild(ctx context.Context, limit time.Duration) error {
+	schema := func() (v int64, err error) {
+		err = d.sql.QueryRowContext(ctx, `PRAGMA schema_version`).Scan(&v)
+		return v, err
+	}
+	was, err := schema()
+	if err != nil {
 		return err
+	}
+	vctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	if _, err := d.sql.ExecContext(vctx, `VACUUM`); err != nil {
+		// The driver answers with the end of vctx even when the copy was being
+		// written back by then. A database written anew counts one more.
+		if now, verr := schema(); verr != nil || now == was {
+			return err
+		}
 	}
 	return d.Checkpoint(ctx)
 }

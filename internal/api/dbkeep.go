@@ -20,8 +20,8 @@ import (
 // reason for the panel to start later.
 
 const (
-	// settingJobsRedacted is the id of the newest job there was when the
-	// jobs that ended before were last looked through for secrets.
+	// settingJobsRedacted is the id up to which every job was over when they
+	// were last looked through for secrets.
 	settingJobsRedacted = "jobs.redacted_to"
 	// settingDBRebuilt says what became of the free space older versions
 	// left: "free" once it is overwritten, "1" once the file is written anew.
@@ -39,12 +39,14 @@ const (
 	dbSoon = time.Minute
 )
 
-// dbRebuildWait is how long writing the file anew may take: everybody who
-// writes waits that long, and gives up after five seconds. dbPause is the
-// pause between two portions. Tests shorten them.
+// Everybody who writes waits while the file is written anew, and gives up
+// after five seconds: a file with more than dbRebuildMax in it is not, and the
+// first part of the work, the one that can be given up (store.Rebuild), gets
+// dbRebuildWait. dbPause is the pause between two portions. Tests change them.
 var (
-	dbRebuildWait = 3 * time.Second
-	dbPause       = 50 * time.Millisecond
+	dbRebuildMax  int64 = 256 << 20
+	dbRebuildWait       = time.Second
+	dbPause             = 50 * time.Millisecond
 )
 
 // dbKeepLoop runs the keeper at the start and every hour.
@@ -69,8 +71,8 @@ func (s *Server) dbKeepLoop(ctx context.Context) {
 func (s *Server) keepDB(ctx context.Context, now time.Time) bool {
 	s.rememberCRB(ctx)
 	s.redactOldJobs(ctx)
-	// The updater puts the version before this one back when this one does
-	// not answer: until it is sure, nothing that version could not read is
+	// The version before this one may come back (updateUnconfirmed): until
+	// it is sure that it does not, nothing that version could not read is
 	// written, and nothing is removed.
 	if s.updateUnconfirmed() {
 		return false
@@ -161,11 +163,12 @@ func (s *Server) rememberCRB(ctx context.Context) {
 
 // redactOldJobs takes the secrets out of the jobs that ended under a version
 // that kept them there. This version leaves none behind: only jobs that came
-// since the last look are looked at again.
+// or ended since the last look are looked at again — a job still open then may
+// have ended under the version before this one, put back by the updater.
 func (s *Server) redactOldJobs(ctx context.Context) {
 	v, _ := s.db.GetSetting(ctx, settingJobsRedacted)
 	next, _ := strconv.ParseInt(v, 10, 64)
-	last, err := s.db.LastJobID(ctx)
+	last, err := s.db.JobsOverTo(ctx)
 	if err != nil || last <= next {
 		return
 	}
@@ -217,10 +220,11 @@ func (s *Server) sealSecrets(ctx context.Context) {
 }
 
 // rebuildDB writes the file anew, once, in a moment when no job runs: before
-// 0.9.18 what was removed or replaced stayed in its free space. A disk
-// without the room, or one that takes longer than those who write can wait,
-// has the free pages overwritten in steps instead, and the next start of the
-// panel tries again. It returns false while it waits for the jobs.
+// 0.9.18 what was removed or replaced stayed in its free space. A file that
+// those who write cannot wait for, or a disk without the room, has the free
+// pages overwritten in steps instead, and the next start of the panel looks
+// again: the terms of the jobs and the audit log make a large one smaller. It
+// returns false while it waits for the jobs.
 func (s *Server) rebuildDB(ctx context.Context) bool {
 	state, _ := s.db.GetSetting(ctx, settingDBRebuilt)
 	if state == "1" || state == "free" && s.dbRebuildTried {
@@ -234,11 +238,9 @@ func (s *Server) rebuildDB(ctx context.Context) bool {
 		return true
 	}
 	s.dbRebuildTried = true
-	if s.roomFor(used) {
+	if used <= dbRebuildMax && s.roomFor(used) {
 		started := time.Now()
-		wctx, cancel := context.WithTimeout(ctx, dbRebuildWait)
-		err := s.db.Rebuild(wctx)
-		cancel()
+		err := s.db.Rebuild(ctx, dbRebuildWait)
 		if err == nil {
 			s.log.Info("panel database: written anew, without the free space of older versions", "bytes", used, "took", time.Since(started).Round(time.Millisecond))
 			s.db.SetSetting(ctx, settingDBRebuilt, "1") //nolint:errcheck // written anew once more at the next start

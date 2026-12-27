@@ -80,8 +80,13 @@ func (f *siteFixture) inPanelDB(texts ...string) (found []string) {
 // updating plays the updater at work on this version, or done with it.
 func (f *siteFixture) updating(status string) {
 	f.t.Helper()
+	f.updatingSince(status, time.Now())
+}
+
+func (f *siteFixture) updatingSince(status string, started time.Time) {
+	f.t.Helper()
 	dir := f.s.cfg.UpdatesDir()
-	b, _ := json.Marshal(updater.State{Status: status, From: "0.9.17", To: buildinfo.Version, Started: time.Now()})
+	b, _ := json.Marshal(updater.State{Status: status, From: "0.9.17", To: buildinfo.Version, Started: started})
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		f.t.Fatal(err)
 	}
@@ -223,12 +228,90 @@ func TestOldDatabaseIsPutInOrder(t *testing.T) {
 	}
 }
 
+// While the version before this one may be what runs at the next start,
+// nothing it could not read is written: the updater put its binary back after
+// a failed install and restarted nothing. The same build in place, or an
+// install that a reboot cut short long ago, holds nothing up.
+func TestDatabaseWaitsForTheVersionToStay(t *testing.T) {
+	dir := t.TempDir()
+	link, inPlace := filepath.Join(dir, "exe"), filepath.Join(dir, "monopanel")
+	write := func(p, build string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(build), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// As the kernel shows the file of a process once another took its place.
+	write(inPlace+" (deleted)", "this build")
+	if err := os.Symlink(inPlace+" (deleted)", link); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		inPlace string
+		status  string
+		started time.Duration
+		waits   bool
+	}{
+		"another build in place":           {"that build", updater.StatusFailed, 0, true},
+		"another size":                     {"the build before", updater.StatusFailed, 0, true},
+		"nothing in place":                 {"", updater.StatusFailed, 0, true},
+		"the same build":                   {"this build", updater.StatusFailed, 0, false},
+		"being installed":                  {"this build", updater.StatusInstalling, 40 * time.Minute, true},
+		"cut short in the middle, one day": {"this build", updater.StatusInstalling, 24 * time.Hour, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSiteFixture(t)
+			u, _ := f.db.GetUserByLogin(f.ctx, "alex")
+			if err := f.db.CreateApp(f.ctx, &store.App{UserID: u.ID, Name: "bot", Command: "/bin/bot", Env: []string{"KEY=clear-env-secret"}}); err != nil {
+				t.Fatal(err)
+			}
+			os.Remove(inPlace)
+			if c.inPlace != "" {
+				write(inPlace, c.inPlace)
+			}
+			f.s.selfExe = link
+			f.updatingSince(c.status, time.Now().Add(-c.started))
+			settled := f.s.keepDB(f.ctx, time.Now())
+			if clear := len(f.inPanelDB("clear-env-secret")) > 0; settled == c.waits || clear != c.waits {
+				t.Fatalf("settled %v, in the clear %v, want it to wait: %v", settled, clear, c.waits)
+			}
+		})
+	}
+}
+
+// A job that was open when the ended ones were looked through may end under
+// the version before this one, which keeps its secrets: it is looked at later.
+func TestJobsOpenAtTheFirstLookAreLookedAtLater(t *testing.T) {
+	f := newSiteFixture(t)
+	f.oldRows()
+	f.keepQueued("user:kate")
+	open := &store.Job{Type: "user.provision", LockKey: "user:kate", RequestedBy: "admin", Payload: json.RawMessage(`{"user_id":9,"password_enc":"v1:open-job-secret"}`)}
+	if err := f.db.EnqueueJob(f.ctx, open); err != nil {
+		t.Fatal(err)
+	}
+	f.updating(updater.StatusInstalling)
+	f.s.keepDB(f.ctx, time.Now())
+	left := func(secret string) int {
+		return f.count(`SELECT count(*) FROM jobs WHERE payload LIKE ?`, "%"+secret+"%")
+	}
+	if left("old-job-secret") != 0 || left("open-job-secret") != 1 {
+		t.Fatalf("the first look takes the secrets of the jobs that are over and of no other: %d and %d left", left("old-job-secret"), left("open-job-secret"))
+	}
+	if _, err := f.db.SQL().Exec(`UPDATE jobs SET status='done', finished_at=? WHERE status IN ('queued','running')`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if f.s.keepDB(f.ctx, time.Now()); left("open-job-secret") != 0 {
+		t.Fatal("a job that ended under the version before keeps its secret")
+	}
+}
+
 // A database that takes too long to be written anew has its free space
-// overwritten instead, and is written anew at a later start.
+// overwritten instead, and is written anew at a later start; so is one too
+// large to try.
 func TestSlowDatabaseIsOverwrittenInSteps(t *testing.T) {
-	was, pause := dbRebuildWait, dbPause
+	was, most, pause := dbRebuildWait, dbRebuildMax, dbPause
 	dbRebuildWait, dbPause = 0, 0
-	t.Cleanup(func() { dbRebuildWait, dbPause = was, pause })
+	t.Cleanup(func() { dbRebuildWait, dbRebuildMax, dbPause = was, most, pause })
 	f := newSiteFixture(t)
 	if _, err := f.db.SQL().Exec(`PRAGMA secure_delete=OFF`); err != nil {
 		t.Fatal(err)
@@ -242,7 +325,11 @@ func TestSlowDatabaseIsOverwrittenInSteps(t *testing.T) {
 	if f.s.keepDB(f.ctx, time.Now()); f.setting(settingDBRebuilt) != "free" {
 		t.Fatal("tried again by the same process")
 	}
-	f.s.dbRebuildTried = false // the next start
+	f.s.dbRebuildTried, dbRebuildMax = false, 10<<10 // the next start, of a database still large
+	if f.s.keepDB(f.ctx, time.Now()); f.setting(settingDBRebuilt) != "free" {
+		t.Fatalf("one too large to try: %q", f.setting(settingDBRebuilt))
+	}
+	f.s.dbRebuildTried, dbRebuildMax = false, most
 	if f.s.keepDB(f.ctx, time.Now()); f.setting(settingDBRebuilt) != "1" {
 		t.Fatalf("after the next start: %q", f.setting(settingDBRebuilt))
 	}

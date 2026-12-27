@@ -278,10 +278,10 @@ func (d *DB) FindInJobLogs(ctx context.Context, text string) (bool, error) {
 	return found, err
 }
 
-// LastJobID is the id of the newest job, 0 without any.
-func (d *DB) LastJobID(ctx context.Context) (int64, error) {
+// JobsOverTo is the id up to which every job is over, 0 without any.
+func (d *DB) JobsOverTo(ctx context.Context) (int64, error) {
 	var id int64
-	err := d.sql.QueryRowContext(ctx, `SELECT coalesce(MAX(id), 0) FROM jobs`).Scan(&id)
+	err := d.sql.QueryRowContext(ctx, `SELECT coalesce((SELECT MIN(id)-1 FROM jobs WHERE status IN (?,?)), (SELECT MAX(id) FROM jobs), 0)`, JobQueued, JobRunning).Scan(&id)
 	return id, err
 }
 

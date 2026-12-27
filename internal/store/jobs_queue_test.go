@@ -406,15 +406,13 @@ func TestRebuildLeavesNothingOfTheOld(t *testing.T) {
 		t.Fatalf("free pages before: %d %v", free, err)
 	}
 	// Cut off, it leaves the database as it was.
-	cut, cancel := context.WithTimeout(ctx, time.Microsecond)
-	if err := db.Rebuild(cut); err == nil {
+	if err := db.Rebuild(ctx, time.Microsecond); err == nil {
 		t.Fatal("a rebuild with no time left went through")
 	}
-	cancel()
 	if found := inDatabaseFiles(t, path, "left-behind-"); len(found) == 0 {
 		t.Fatal("a rebuild cut off changed the file")
 	}
-	if err := db.Rebuild(ctx); err != nil {
+	if err := db.Rebuild(ctx, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if found := inDatabaseFiles(t, path, "left-behind-"); len(found) > 0 {
@@ -426,6 +424,36 @@ func TestRebuildLeavesNothingOfTheOld(t *testing.T) {
 }
 
 // A database too large to be written anew at once has its free pages
+// Wherever the limit falls, a rebuild says what became of the database: given
+// up, it still has its free pages; past the point where it can be given up, it
+// is written anew, and that is no failure.
+func TestRebuildSaysWhatBecameOfTheDatabase(t *testing.T) {
+	ctx := context.Background()
+	db := openTest(t)
+	if _, err := db.sql.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4000)
+		INSERT INTO audit_log(ts, actor, action, details) SELECT '2026-01-01T00:00:00Z', 'alex', 'test', hex(randomblob(1500)) FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.sql.Exec(`DELETE FROM audit_log WHERE id%4=0`); err != nil {
+		t.Fatal(err)
+	}
+	for limit := time.Millisecond; ; limit += limit / 8 {
+		if limit > time.Minute {
+			t.Fatal("no limit was enough")
+		}
+		started := time.Now()
+		err := db.Rebuild(ctx, limit)
+		took := time.Since(started)
+		_, free, serr := db.Size(ctx)
+		if serr != nil || (err == nil) != (free == 0) {
+			t.Fatalf("with %v, after %v: %v, and %d bytes are free (%v)", limit, took, err, free, serr)
+		}
+		if err == nil {
+			return
+		}
+	}
+}
+
 // overwritten in steps, while others write; nothing of the work stays.
 func TestOverwriteFreeInSteps(t *testing.T) {
 	ctx := context.Background()

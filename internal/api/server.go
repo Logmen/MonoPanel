@@ -248,6 +248,9 @@ type Server struct {
 	// this version (moveMailPolicyAfterUpdate), every mailPolicyUpdateStep.
 	mailPolicyAwaitsUpdate atomic.Bool
 	mailPolicyUpdateStep   time.Duration
+	// selfExe is the link to the file this process runs (updateUnconfirmed);
+	// tests point it elsewhere.
+	selfExe string
 	// dbRebuildTried: this process tried to write the database anew
 	// (rebuildDB). The keeper's own goroutine alone reads and sets it.
 	dbRebuildTried bool
@@ -493,6 +496,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	})
 	s.jobsPing, s.consoleCheck = 15*time.Second, time.Second
 	s.queueing = map[string]int{}
+	s.selfExe = "/proc/self/exe"
 	s.portStart = unprivilegedPortStart
 	s.restartDelay = 500 * time.Millisecond
 	s.activation = activation.Listeners

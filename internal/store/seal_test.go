@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"monopanel/internal/secrets"
 )
@@ -90,7 +91,7 @@ func TestSecretsAreSealed(t *testing.T) {
 	if n, err := db.SealSecrets(ctx); n != 2 || err != nil {
 		t.Fatalf("sealed: %d %v", n, err)
 	}
-	if err := db.Rebuild(ctx); err != nil {
+	if err := db.Rebuild(ctx, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	reads("sealed")
