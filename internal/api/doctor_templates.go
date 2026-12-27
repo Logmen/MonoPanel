@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/render"
 )
@@ -35,11 +36,10 @@ func overrideFit(o render.Override) string {
 // failed for ever after an upgrade on an override of main.cf copied from
 // 0.8.12 — and is a failure, named with the field and the type. One copied
 // (mp config templates copy) from a built-in that has changed since keeps
-// what changed from the host: a warning. One of a php-fpm pool that switches
-// catch_workers_output on renders, but the agent writes no such pool: a
-// failure too. One without a base line may be anything an administrator
-// wrote; it says so in the summary, and is no warning of its own: it would be
-// one on every run, for ever.
+// what changed from the host: a warning. One that renders what the agent does
+// not write (overrideRefused) is a failure too. One without a base line may
+// be anything an administrator wrote; it says so in the summary, and is no
+// warning of its own: it would be one on every run, for ever.
 func (s *Server) templateChecks() []apitypes.Check {
 	list, unused, err := s.render.Overrides()
 	if err != nil {
@@ -55,9 +55,9 @@ func (s *Server) templateChecks() []apitypes.Check {
 		case len(o.Problems) > 0:
 			out = append(out, check("template "+o.Name, "fail", fmt.Sprintf("the override %s does not fit this version: %s — every render of it fails, and what it configures keeps the configuration it had; port it to this version's built-in (mp config templates diff %s) or remove it (mp config templates rm %s)",
 				o.Path, strings.Join(o.Problems, "; "), o.Name, o.Name)))
-		case overrideCatches(o):
-			out = append(out, check("template "+o.Name, "fail", fmt.Sprintf("the override %s switches catch_workers_output on, and the agent writes no pool that has it: a worker of such a pool can get root through the php-fpm master (CVE-2026-129291) — what it configures keeps the pool it has, and the next change of it fails; remove the line from the override",
-				o.Path)))
+		case overrideRefused(o) != "":
+			out = append(out, check("template "+o.Name, "fail", fmt.Sprintf("the override %s %s — what it configures keeps the file it has, and the next change of it fails; remove the line from the override",
+				o.Path, overrideRefused(o))))
 		case o.BaseChanged:
 			out = append(out, check("template "+o.Name, "warn", fmt.Sprintf("the override %s was copied from the built-in of %s, which has changed since: the change does not reach this host; mp config templates diff %s",
 				o.Path, o.Base.Version, o.Name)))
@@ -89,14 +89,44 @@ func (s *Server) templateChecks() []apitypes.Check {
 	return []apitypes.Check{check("templates", "ok", detail)}
 }
 
-// overrideCatches tells whether an override is a php-fpm pool's that
-// switches catch_workers_output on (confcheck refuses what it renders).
-func overrideCatches(o render.Override) bool {
-	if path.Base(o.Name) != "pool.conf.tmpl" {
-		return false
+// overrideRefused is what the agent would not write of an override that
+// fits, "" when nothing is known to be. It looks at the two templates people
+// add a line of their own to and whose lines stand by themselves: a php-fpm
+// pool, for catch_workers_output, and PHP's shared ini, for whatever
+// confcheck refuses there.
+func overrideRefused(o render.Override) string {
+	pool, ini := path.Base(o.Name) == "pool.conf.tmpl", o.Name == "php/monopanel.ini.tmpl"
+	if !pool && !ini {
+		return ""
 	}
 	src, err := os.ReadFile(o.Path)
-	return err == nil && len(catchingPools(string(src))) > 0
+	if err != nil {
+		return ""
+	}
+	if pool {
+		if len(catchingPools(string(src))) == 0 {
+			return ""
+		}
+		return "switches catch_workers_output on, and the agent writes no pool that has it: a worker of such a pool can get root through the php-fpm master (CVE-2026-129291)"
+	}
+	if err := confcheck.Check(overrideIni, []byte(plainLines(string(src)))); err != nil {
+		return "has a line the agent does not write: " + err.Error()
+	}
+	return ""
+}
+
+// overrideIni stands for the ini files PHP's shared template is rendered to.
+// It is none of them: what a file in place says already is not held against
+// it when it is written again.
+const overrideIni = "/etc/php/monopanel.ini"
+
+var templateActionRe = regexp.MustCompile(`(?s)[^\n]*\{\{.*?\}\}[^\n]*`)
+
+// plainLines is a template's text with the lines that have an action or a
+// comment of the template language in them left empty: the others are
+// rendered as they stand, and keep their numbers.
+func plainLines(src string) string {
+	return templateActionRe.ReplaceAllStringFunc(src, func(m string) string { return strings.Repeat("\n", strings.Count(m, "\n")) })
 }
 
 // overrideMisfit is the first of these templates (each one the panel

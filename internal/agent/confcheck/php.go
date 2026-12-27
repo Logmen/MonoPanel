@@ -2,6 +2,7 @@ package confcheck
 
 import (
 	"fmt"
+	"os"
 	"path"
 	"regexp"
 	"slices"
@@ -40,7 +41,7 @@ func checkPHP(c *checker, p string, content []byte) error {
 	}
 	switch {
 	case strings.HasSuffix(p, ".ini"):
-		return checkPHPIni(content)
+		return checkPHPIni(p, content)
 	case path.Base(p) == "php-fpm.conf":
 		return c.checkFPM(p, content, true)
 	case strings.HasSuffix(p, ".conf"):
@@ -394,9 +395,9 @@ func xdebugSetting(e iniEntry) error {
 		if v, ok := iniPlain(e.raw); ok && !slices.ContainsFunc(strings.Split(strings.ToLower(v), ","), func(m string) bool { return !xdebugModes[m] }) {
 			return nil
 		}
-		return notAllowed(fmt.Sprintf("PHP setting %q = %s", e.key, e.raw), "in the other modes than off, develop and coverage Xdebug runs what a debugger sends it, in root's PHP too, or writes files; a site's own debugging belongs to its pool")
+		return notAllowed(fmt.Sprintf("PHP setting %q = %s", e.key, e.raw), "in the other modes than off, develop and coverage Xdebug runs what a debugger sends it, in root's PHP too, or writes files; root sets it by hand, in an ini file of its own beside the panel's")
 	}
-	return notAllowed(fmt.Sprintf("PHP setting %q", e.key), "it steers Xdebug's debugger or its output files, for root's PHP too; a site's own debugging belongs to its pool")
+	return notAllowed(fmt.Sprintf("PHP setting %q", e.key), "it steers Xdebug's debugger or its output files, for root's PHP too; root sets it by hand, in an ini file of its own beside the panel's")
 }
 
 // phpRootKeySuffix explains why a key outside phpRootKeys is refused by its
@@ -439,17 +440,48 @@ func phpExtension(what, raw string) error {
 	return notAllowed(fmt.Sprintf("%s = %s", what, raw), "an extension is given by its bare name (or in the distribution's module directory); a path loads any shared object into a root PHP")
 }
 
-func checkPHPIni(content []byte) error {
+func checkPHPIni(p string, content []byte) error {
 	entries, err := parsePHPIni(content)
 	if err != nil {
 		return err
 	}
+	kept := phpSettingsInPlace(p, entries)
 	for _, e := range entries {
+		if kept && !e.loadsExtension() {
+			continue
+		}
 		if err := atLine(e.line, phpIniEntry(e)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// loadsExtension tells an extension= or zend_extension= line from a setting.
+func (e iniEntry) loadsExtension() bool {
+	return e.offset == "" && (e.base == "extension" || e.base == "zend_extension")
+}
+
+// phpSettingsInPlace tells whether the settings are those of the file that
+// is at p already, extension= lines aside. On EL the panel switches an
+// extension by commenting that line in or out in the extension's own ini and
+// writes the rest back as it found it: what root has set there, Xdebug's
+// debugger for one, is no reason to refuse the switch. It takes every one of
+// them, in their order: one left out, such as the host Xdebug connects to,
+// changes what the others do.
+func phpSettingsInPlace(p string, entries []iniEntry) bool {
+	b, err := os.ReadFile(path.Join(etcDir, strings.TrimPrefix(p, "/etc/")))
+	if err != nil {
+		return false
+	}
+	present, err := parsePHPIni(b)
+	if err != nil {
+		return false
+	}
+	return slices.EqualFunc(slices.DeleteFunc(slices.Clone(entries), iniEntry.loadsExtension), slices.DeleteFunc(present, iniEntry.loadsExtension),
+		func(a, b iniEntry) bool {
+			return a.section == b.section && a.key == b.key && a.hasEq == b.hasEq && a.raw == b.raw
+		})
 }
 
 func phpIniEntry(e iniEntry) error {

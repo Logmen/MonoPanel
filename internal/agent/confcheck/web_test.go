@@ -1,6 +1,8 @@
 package confcheck
 
 import (
+	"os"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -500,6 +502,37 @@ func TestPHPRefusals(t *testing.T) {
 	pass(t, phpFPM, "zend_extension=xdebug.so\nxdebug.mode = develop,coverage\nxdebug.max_nesting_level = 512\nxdebug.var_display_max_depth = 5\nxdebug.show_local_vars = 1\n")
 	pass(t, phpFPM, "xdebug.mode=off\nopcache.jit_debug = 0\nopcache.blacklist_filename =\nbrowscap = /usr/share/browscap/browscap.ini\nopcache.jit = off\n")
 	pass(t, phpFPM, "opcache.blacklist_filename = /etc/php/8.4/fpm/opcache.blacklist\nbrowscap = \"/etc/php/browscap.ini\"\nsp.configuration_file = /etc/php/8.4/sp*.rules\n")
+}
+
+// TestPHPSettingsInPlace: the ini of an extension is the distribution's file
+// with root's settings in it, and on EL the panel writes it whole to switch
+// the extension. The fixture is one with Xdebug's debugger set up by hand.
+func TestPHPSettingsInPlace(t *testing.T) {
+	const file = "/etc/opt/remi/php84/php.d/15-xdebug.ini"
+	b, err := os.ReadFile(path.Join(etcDir, strings.TrimPrefix(file, "/etc/")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := string(b)
+	const load, client = "zend_extension=xdebug.so\n", "xdebug.client_host = 192.0.2.10\n"
+	if strings.Count(on, load) != 1 || strings.Count(on, client) != 1 {
+		t.Fatalf("the fixture has changed: %q", on)
+	}
+	off := strings.Replace(on, load, "; zend_extension=xdebug.so ; switched off in MonoPanel\n", 1)
+	pass(t, file, on)
+	pass(t, file, off)
+	pass(t, file, strings.ReplaceAll(off, "\n;", "\n; more\n;"))
+	runRefusals(t, []refusal{
+		{"the same settings in another file", strings.Replace(file, "15-xdebug", "99-monopanel", 1), on, []string{"xdebug.mode"}},
+		{"in a file that is not there", strings.Replace(file, "php84", "php83", 1), on, []string{"xdebug.mode"}},
+		{"another debugger host", file, strings.Replace(on, client, "xdebug.client_host = 127.0.0.1\n", 1), []string{"xdebug.mode"}},
+		{"no debugger host", file, strings.Replace(on, client, "", 1), []string{"xdebug.mode"}},
+		{"one setting more", file, on + "auto_prepend_file = /tmp/x.php\n", []string{"xdebug.mode"}},
+		{"another order", file, strings.Replace(on, client, "", 1) + client, []string{"xdebug.mode"}},
+		{"a section in front", file, "[HOST=example.com]\n" + on, []string{"xdebug.mode"}},
+		{"another module", file, strings.Replace(on, load, "zend_extension=/tmp/xdebug.so\n", 1), []string{"/tmp/xdebug.so"}},
+		{"one module more", file, on + "extension=/tmp/x.so\n", []string{"/tmp/x.so"}},
+	})
 }
 
 const (

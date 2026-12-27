@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -152,6 +153,21 @@ func TestDoctorNamesAnOverrideTheAgentRefuses(t *testing.T) {
 		if err := os.Remove(p); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	// PHP's shared ini: root's own lines the agent takes, and one it does
+	// not. A line with an action in it is not read.
+	const name = "php/monopanel.ini.tmpl"
+	src := builtin(t, f.s.render, name)
+	line := strings.Count(src, "\n") + 3
+	fits := src + "{{/* on the\ndevelopment server */}}xdebug.mode = debug\nxdebug.mode = develop\nxdebug.max_nesting_level = 512\n{{ if .NoOpcache }}opcache.preload = /x.php{{ end }}\n"
+	f.override(name, fits)
+	if got := f.doctorCheck("templates"); !strings.HasPrefix(got, "ok: 1 override fits this version") {
+		t.Errorf("%s with lines the agent takes: %q", name, got)
+	}
+	p := f.override(name, strings.Replace(fits, "xdebug.mode = develop", "xdebug.mode = develop,debug", 1))
+	if got := f.doctorCheck("template " + name); !strings.HasPrefix(got, fmt.Sprintf("fail: the override %s has a line the agent does not write: line %d: PHP setting \"xdebug.mode\" = develop,debug is not allowed", p, line)) || !strings.Contains(got, "in an ini file of its own") {
+		t.Errorf("%s with the debugger: %q", name, got)
 	}
 }
 
