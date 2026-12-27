@@ -18,6 +18,7 @@ import (
 
 	"monopanel/internal/apitypes"
 	"monopanel/internal/auth"
+	"monopanel/internal/secrets"
 	"monopanel/internal/store"
 )
 
@@ -100,7 +101,8 @@ var consoleSwitches = map[string]bool{"--json": true, "--no-wait": true, "--inse
 // consoleSecretFlags carry passwords, tokens and credentials. The audit log
 // keeps the command line without their values: every administrator reads the
 // log, and the audit file may be shipped off the server. --cred and --env are
-// KEY=VALUE lists, their keys stay.
+// KEY=VALUE lists, their keys stay. web/src/lib/console.ts has the same list
+// for the history the browser keeps.
 var consoleSecretFlags = map[string]bool{"--password": true, "--current-password": true, "--admin-password": true, "--token": true, "--secret": true, "--eab-hmac-key": true, "--cred": true, "--env": true}
 
 // consoleStdinTwins are, per command, its secret flags and the -stdin twins
@@ -231,18 +233,27 @@ func consoleAuditLine(args []string) string {
 		}
 		return "[redacted]"
 	}
+	// An address may carry a password or a token of its own (--repo, --url).
+	plain := func(a string) string {
+		if flag, value, ok := strings.Cut(a, "="); ok && strings.HasPrefix(flag, "--") {
+			return flag + "=" + secrets.LogURL(value)
+		}
+		return secrets.LogURL(a)
+	}
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
-			out = append(out, args[i:]...)
+			for _, a := range args[i:] {
+				out = append(out, plain(a))
+			}
 			break
 		}
 		if flag, value, ok := strings.Cut(a, "="); ok && consoleSecretFlags[flag] {
 			out = append(out, flag+"="+hide(flag, value))
 			continue
 		}
-		out = append(out, a)
+		out = append(out, plain(a))
 		if consoleSecretFlags[a] && i+1 < len(args) {
 			i++
 			out = append(out, hide(a, args[i]))

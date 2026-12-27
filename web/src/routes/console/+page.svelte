@@ -4,6 +4,7 @@
   import { t, lang } from '$lib/i18n/index.svelte';
   import PageHead from '$lib/components/PageHead.svelte';
   import Icon from '$lib/components/Icon.svelte';
+  import { masked, remasked, split } from '$lib/console';
   // The console runs mp on the server with this account's rights and streams
   // the output; the same binary and the same commands as over ssh.
   let line = $state('');
@@ -14,34 +15,7 @@
   let pre: HTMLPreElement | undefined = $state();
   let ctrl: AbortController | null = null;
   const quick = ['doctor', 'status', 'site list', 'job list', 'cms list', 'selinux', 'db list', 'php list', 'stack list'];
-  onMount(() => { try { history = JSON.parse(localStorage.getItem('mp.console.history') || '[]'); } catch { /* fresh browser */ } });
-  // shell-like split: quotes group words, nothing else is interpreted
-  function split(s: string): string[] {
-    const out: string[] = []; let cur = ''; let q = ''; let has = false;
-    for (const ch of s) {
-      if (q) { if (ch === q) q = ''; else cur += ch; continue; }
-      if (ch === '"' || ch === "'") { q = ch; has = true; continue; }
-      if (/\s/.test(ch)) { if (cur || has) { out.push(cur); cur = ''; has = false; } continue; }
-      cur += ch;
-    }
-    if (cur || has) out.push(cur);
-    return out;
-  }
-  // Values of the secret flags never stay in the history (kept in the
-  // browser's storage) or in the echo: the panel passes them to the command on
-  // stdin and hides them in the audit log as well.
-  const secretFlags = ['--password', '--current-password', '--admin-password', '--token', '--secret', '--cred', '--env'];
-  function masked(args: string[]): string {
-    const out: string[] = [];
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i];
-      const eq = a.indexOf('=');
-      if (eq > 0 && secretFlags.includes(a.slice(0, eq))) { out.push(a.slice(0, eq) + '=[redacted]'); continue; }
-      out.push(/\s/.test(a) || a === '' ? JSON.stringify(a) : a);
-      if (secretFlags.includes(a) && i + 1 < args.length) { out.push('[redacted]'); i++; }
-    }
-    return out.join(' ');
-  }
+  onMount(() => { try { history = (JSON.parse(localStorage.getItem('mp.console.history') || '[]') as string[]).map(remasked); localStorage.setItem('mp.console.history', JSON.stringify(history)); } catch { /* fresh browser */ } });
   async function run(cmd?: string) {
     const raw = (cmd ?? line).trim().replace(/^mp\s+/, '');
     if (!raw || running) return;
