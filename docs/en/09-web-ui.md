@@ -567,7 +567,9 @@ site without getting the account. The panel's agent binds the folders, after a r
 the panel's start. The table shows whether a folder is mounted; one the agent refused to
 bind (its owner swapped it for a symlink, the guest or the owner is in a system group)
 shows as not mounted, with why: once that is fixed, "Fix files" on the site
-(`mp site fix`) or the panel's next start binds it ([10](10-shared-folders.md)).
+(`mp site fix`) or the panel's next start binds it ([10](10-shared-folders.md)). A folder
+with the "no PHP" box is mounted once the site is applied and nginx has the denial; until
+then it "waits for the site", and the PHP column says "not denied yet".
 
 ![The account's Valkey: instances for the cache and for PHP sessions](img/valkey.webp)
 

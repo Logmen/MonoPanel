@@ -355,8 +355,11 @@ func sharesScreen(m *model, login string) screen {
 		res := &result{info: []string{styleMuted.Render(T("Папка сайта другого аккаунта, доступная этому аккаунту по SFTP; выдаёт администратор.", "A folder of another account's site that this account reaches over SFTP; given by an administrator."))}}
 		for _, st := range list {
 			php := T("разрешён", "allowed")
-			if st.Share.NoPHP {
+			switch {
+			case st.Share.NoPHP && st.PHPDenied:
 				php = T("запрещён", "denied")
+			case st.Share.NoPHP:
+				php = T("ещё не запрещён", "not denied yet")
 			}
 			entryCell := ""
 			if st.Share.Entry {

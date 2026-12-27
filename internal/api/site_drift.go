@@ -524,9 +524,17 @@ func (s *Server) jobSitesRefresh(ctx context.Context, jc *jobs.Context) error {
 			if !slices.Contains(failed, name) {
 				failed = append(failed, name)
 			}
+			s.sharesNotApplied(ctx, id, err)
+			continue
 		case wrote:
 			jc.Logf("%s: not applied; the lines of its server block that guard the other accounts are this version's now (symlinks, folders without PHP, the backend)", name)
 		}
+		// Its shared folders that waited for the rule against PHP, once nginx
+		// has it.
+		reloads.after = append(reloads.after, settleStep{domain: name, run: func() error {
+			s.mountSiteShares(ctx, jc.Logf, id)
+			return nil
+		}})
 	}
 	links, _ := s.blockedRoots(ctx)
 	for _, l := range links {
@@ -588,6 +596,9 @@ func (s *Server) jobSitesRefresh(ctx context.Context, jc *jobs.Context) error {
 			}
 		}
 		if err != nil {
+			for _, id := range slices.Concat(p.SiteIDs, p.Guards) {
+				s.sharesNotApplied(ctx, id, err)
+			}
 			return fmt.Errorf("the sites' configuration is in place, but the reload failed: %w (mp site apply %s)", err, strings.Join(append(applied, failed...), " "))
 		}
 		jc.Logf("reloaded once for %d sites: %s", len(applied), strings.Join(res.Reloaded, ", "))

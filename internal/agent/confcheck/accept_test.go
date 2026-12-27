@@ -100,6 +100,23 @@ func TestNginxContentPasses(t *testing.T) {
 		s.IPv6, s.RedirectWWW, s.SecurityHeaders, s.RateLimit = "2001:db8::10", "to_root", true, 10
 		s.AllowFrom, s.NoPHPPaths = []string{"203.0.113.0/24", "2001:db8::1"}, []string{"upload/exchange", "kaspy"}
 	})))
+	// ops_sites.go renderSiteConfig: the folders another account writes to
+	// are served by nginx itself, in every mode with a root of its own.
+	for _, mode := range []string{"fpm", "static", "apache"} {
+		for _, preset := range []string{"", "wordpress", "joomla", "bitrix"} {
+			for _, withTLS := range []bool{false, true} {
+				s := site(mode, func(s *render.Site) {
+					s.Preset, s.NoPHPPaths = preset, []string{"upload/exchange", "kas.py"}
+					s.StaticByNginx = mode == "apache" && withTLS
+					if withTLS {
+						tls(s)
+					}
+				})
+				shared := []string{s.Docroot + "/upload/exchange", s.Docroot + "/kas.py"}
+				add(fmt.Sprintf("site with shared folders %s %s tls=%v", mode, preset, withTLS), conf, render.SharedFolders(renderT(t, "nginx/site.conf.tmpl", s), s.Home, shared))
+			}
+		}
+	}
 	add("site to_www proxy unix", conf, renderT(t, "nginx/site.conf.tmpl", site("proxy", func(s *render.Site) {
 		s.RedirectWWW, s.Backend = "to_www", "http://unix:/run/app.sock:"
 	})))
@@ -120,10 +137,12 @@ func TestNginxContentPasses(t *testing.T) {
 	})))
 	// ops_mail.go applyWebmailPort
 	for _, ip := range []string{"127.0.0.1", "203.0.113.10"} {
-		add("webmail "+ip, "/etc/nginx/monopanel/http.d/monopanel-webmail.conf", renderT(t, "mail/webmail.conf.tmpl", render.Webmail{
+		block := renderT(t, "mail/webmail.conf.tmpl", render.Webmail{
 			IP: ip, Port: 2096, ServerName: "mail.example.com", CertPath: "/var/lib/monopanel/mail/tls.crt", KeyPath: "/var/lib/monopanel/mail/tls.key",
 			Home: "/var/www/alex", Docroot: "/var/www/alex/data/www/webmail.example.com", LogDir: "/var/log/monopanel/sites/alex", Socket: "/run/monopanel/php/webmail.example.com.sock", ClientMaxBodySize: "64m",
-		}))
+		})
+		add("webmail "+ip, "/etc/nginx/monopanel/http.d/monopanel-webmail.conf", block)
+		add("webmail with a shared folder "+ip, "/etc/nginx/monopanel/http.d/monopanel-webmail.conf", render.SharedFolders(block, "/var/www/alex", []string{"/var/www/alex/data/www/webmail.example.com/kaspy"}))
 	}
 	// ops_migrate_import.go saveMigratedNginx: the old server's directives,
 	// kept where nothing includes them, whatever they say.
@@ -197,7 +216,13 @@ func TestApacheContentPasses(t *testing.T) {
 					s.NoPHPPaths = []string{"upload/kaspy"}
 				}
 			})
-			add(fmt.Sprintf("site %s tls=%v", a.login, withTLS), dir+"/sites/example.com.conf", renderT(t, "apache/site.conf.tmpl", s))
+			vhost := renderT(t, "apache/site.conf.tmpl", s)
+			add(fmt.Sprintf("site %s tls=%v", a.login, withTLS), dir+"/sites/example.com.conf", vhost)
+			if withTLS {
+				// an override of the template that has nothing about the folder
+				from, to := strings.Index(vhost, "    <Directory "+s.Docroot+"/upload/kaspy>"), strings.LastIndex(vhost, "</Directory>")+len("</Directory>\n")
+				add("site "+a.login+" of an override", dir+"/sites/example.com.conf", s.SharedVhost(vhost[:from]+vhost[to:]))
+			}
 		}
 		add("site README "+a.login, dir+"/sites/example.com.d/README", "Custom Apache directives for example.com (inside <VirtualHost>).\n")
 	}

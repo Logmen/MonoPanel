@@ -34,9 +34,9 @@
       const r: any = await api(`/users/${login}/shares`, { method: 'POST', json: body });
       if (r?.job_id) onjob?.(r.job_id);
       form = blank();
-      notify(t('users.shareAdded'));
+      notify(t(r?.mounted === false ? 'users.shareAddedLater' : 'users.shareAdded'));
       await reload();
-    } catch (e) { fail(e); }
+    } catch (e) { fail(e); const why = error; await reload(); error = why; }
   }
   async function entry(name: string, on: boolean) {
     error = '';
@@ -48,7 +48,7 @@
   }
   const askRm = (sh: any): Ask => ({
     title: t('users.askShareTitle', { name: sh.share.name, login }),
-    note: t('users.askShareNote', { folder: sh.share.domain + '/' + sh.share.path }),
+    note: t('users.askShareNote', { folder: sh.share.domain + '/' + sh.share.path }) + (sh.share.no_php ? ' ' + t('users.askSharePHP') : ''),
     danger: true, action: t('users.askShareAction'),
     run: () => rm(sh.share.name)
   });
@@ -73,8 +73,8 @@
           <td data-label={t('common.name')} class="font-mono">{sh.share.name}</td>
           <td data-label={t('users.shareInHome')} class="font-mono text-xs break-all">{sh.where || '—'}</td>
           <td data-label={t('users.shareFolder')} class="font-mono text-xs break-all">{sh.share.domain}/{sh.share.path} <span class="text-muted">({sh.share.owner_login})</span>{#if sh.target}<div class="text-muted">{sh.target}</div>{/if}</td>
-          <td data-label={t('users.colState')}><span class="tag {sh.mounted ? 'tag-ok' : 'tag-err'}">{sh.mounted ? t('users.shareMounted') : t('users.shareNotMounted')}</span>{#if sh.share.last_error}<div class="text-xs text-danger break-words mt-0.5">{sh.share.last_error}</div>{/if}</td>
-          <td data-label="PHP"><span class="tag {sh.share.no_php ? 'tag-ok' : 'tag-warn'}">{sh.share.no_php ? t('users.sharePHPDenied') : t('users.sharePHPAllowed')}</span></td>
+          <td data-label={t('users.colState')}><span class="tag {sh.mounted ? 'tag-ok' : sh.share.status === 'pending' ? 'tag-warn' : 'tag-err'}">{sh.mounted ? t('users.shareMounted') : sh.share.status === 'pending' ? t('users.shareWaiting') : t('users.shareNotMounted')}</span>{#if sh.share.last_error}<div class="text-xs text-danger break-words mt-0.5">{sh.share.last_error}</div>{/if}</td>
+          <td data-label="PHP"><span class="tag {!sh.share.no_php ? 'tag-warn' : sh.php_denied ? 'tag-ok' : 'tag-err'}">{!sh.share.no_php ? t('users.sharePHPAllowed') : sh.php_denied ? t('users.sharePHPDenied') : t('users.sharePHPOpen')}</span></td>
           <td data-label={t('users.shareEntryCol')}>{#if sh.share.entry}<span class="tag tag-ok">{t('users.shareEntryYes')}</span>{/if}</td>
           {#if admin}<td data-label=""><div class="row-actions"><button class="btn btn-sm {sh.share.entry ? 'btn-primary' : ''}" disabled={account.shell && !sh.share.entry} onclick={() => entry(sh.share.name, !sh.share.entry)} title={account.shell && !sh.share.entry ? t('users.shareEntryShell') : sh.share.entry ? t('users.shareEntryUnsetBtn') : t('users.shareEntrySetBtn')}>{t('users.shareEntry')}</button><button class="btn btn-danger btn-sm" onclick={() => (ask = askRm(sh))} title={t('users.delete')}><Icon name="trash" size={13} /></button></div></td>{/if}
         </tr>

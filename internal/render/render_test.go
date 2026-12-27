@@ -93,7 +93,7 @@ func TestGolden(t *testing.T) {
 		}(), []string{"<VirtualHost 127.100.3.233:81>", "ServerAlias www.example.com", "proxy:unix:/run/monopanel/php/example.com.sock|fcgi://localhost", "ProxyTimeout 150", "ErrorLog  /var/log/monopanel/sites/alex/example.com.apache.error.log", "CustomLog /var/log/monopanel/sites/alex/example.com.apache.access.log combined",
 			"        AllowOverride All\n", "IncludeOptional /etc/apache2/monopanel/accounts/alex/sites/example.com.d/*.conf",
 			// The shared folder: no .htaccess of the guest's read, no PHP from it.
-			"    <Directory /var/www/alex/data/www/example.com/upload/exchange>\n        AllowOverride None\n        Options +SymLinksIfOwnerMatch\n        <FilesMatch \"\\.(?:php|phtml|phar)$\">\n            Require all denied\n",
+			"    <Directory /var/www/alex/data/www/example.com/upload/exchange>\n        AllowOverride None\n        Require all denied\n    </Directory>\n",
 			// Inherits the rewrite rule that refuses what nginx did not send.
 			"\n    RewriteEngine On\n    DocumentRoot /var/www/alex/data/www/example.com\n"}},
 		{"apache-account.conf", "apache/account.conf.tmpl", exampleAccount(), []string{"ServerRoot /etc/apache2\n", "PidFile /run/monopanel-apache/alex/httpd.pid\n", "DefaultRuntimeDir /run/monopanel-apache/alex\n",

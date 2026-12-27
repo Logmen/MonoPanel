@@ -84,9 +84,12 @@ server {
 
     include monopanel/snippets/deny-dotfiles.conf;
     include {{ .IncludeDir }}/*.conf;
+{{- /* How nginx serves these folders besides — by itself, without following a
+        symlink in them — the panel writes into the block it rendered, an
+        override's too (internal/render/shared.go). */}}
 {{- range .NoPHPPaths }}
     # Shared folder: files land here from another account, PHP in it never runs
-    location ~ (?s)^/{{ . }}/.*\.(?:php|phtml|phar)(?:/|$) { return 403; }
+    {{ $.NoPHPRule . }}
 {{- end }}
 {{- if eq .Mode "apache" }}
 {{- if .StaticByNginx }}

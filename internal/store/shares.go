@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -21,12 +22,24 @@ type Share struct {
 	Path       string `json:"path"` // inside the site's docroot
 	Name       string `json:"name"` // folder name in the guest's home
 	NoPHP      bool   `json:"no_php"`
-	Entry      bool   `json:"entry"` // SFTP sign-in lands here instead of the chroot root
-	Status     string `json:"status,omitempty"`
+	Entry      bool   `json:"entry"`            // SFTP sign-in lands here instead of the chroot root
+	Status     string `json:"status,omitempty"` // ShareActive, ShareWaiting or ShareFailed
 	LastError  string `json:"last_error,omitempty"`
 	CreatedAt  Time   `json:"created_at"`
 	UpdatedAt  Time   `json:"updated_at"`
+	// Former are the folders, from the site's root, that were this share's
+	// before the site's docroot changed (NoPHP): the guest's files are there
+	// still.
+	Former []string `json:"-"`
 }
+
+// What a share's Status says. A share given without PHP waits until nginx
+// keeps PHP in the folder from running, and is mounted then.
+const (
+	ShareActive  = "active"
+	ShareWaiting = "pending"
+	ShareFailed  = "failed"
+)
 
 // MountUnit names the systemd mount unit for the guest-side path, the way
 // systemd-escape --path would: slashes become dashes, everything else
@@ -46,20 +59,23 @@ func MountUnit(where string) string {
 	return b.String() + ".mount"
 }
 
-const shareCols = `sh.id, sh.user_id, u.login, sh.site_id, s.domain, o.login, sh.path, sh.name, sh.no_php, sh.entry, sh.status, sh.last_error, sh.created_at, sh.updated_at`
+const shareCols = `sh.id, sh.user_id, u.login, sh.site_id, s.domain, o.login, sh.path, sh.name, sh.no_php, sh.entry, sh.status, sh.last_error, sh.created_at, sh.updated_at, sh.former`
 const shareFrom = ` FROM user_shares sh JOIN users u ON u.id = sh.user_id JOIN sites s ON s.id = sh.site_id JOIN users o ON o.id = s.user_id`
 
 func scanShare(sc scanner) (*Share, error) {
 	var sh Share
 	var noPHP, entry int
-	var created, updated string
-	if err := sc.Scan(&sh.ID, &sh.UserID, &sh.Login, &sh.SiteID, &sh.Domain, &sh.OwnerLogin, &sh.Path, &sh.Name, &noPHP, &entry, &sh.Status, &sh.LastError, &created, &updated); err != nil {
+	var created, updated, former string
+	if err := sc.Scan(&sh.ID, &sh.UserID, &sh.Login, &sh.SiteID, &sh.Domain, &sh.OwnerLogin, &sh.Path, &sh.Name, &noPHP, &entry, &sh.Status, &sh.LastError, &created, &updated, &former); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
 	sh.NoPHP, sh.Entry = noPHP != 0, entry != 0
+	if err := json.Unmarshal([]byte(former), &sh.Former); err != nil {
+		return nil, fmt.Errorf("the former folders of the shared folder %s of %s: %w", sh.Name, sh.Login, err)
+	}
 	sh.CreatedAt, sh.UpdatedAt = Time(parseTime(created)), Time(parseTime(updated))
 	return &sh, nil
 }
@@ -97,6 +113,38 @@ func (d *DB) CreateShare(ctx context.Context, sh *Share) error {
 
 func (d *DB) SetShareStatus(ctx context.Context, id int64, status, lastError string) error {
 	_, err := d.sql.ExecContext(ctx, `UPDATE user_shares SET status=?, last_error=?, updated_at=? WHERE id=?`, status, lastError, now(), id)
+	return err
+}
+
+// FailWaitingShares fails the shares of a site that wait to be mounted, with
+// why.
+func (d *DB) FailWaitingShares(ctx context.Context, siteID int64, why string) error {
+	_, err := d.sql.ExecContext(ctx, `UPDATE user_shares SET status=?, last_error=?, updated_at=? WHERE site_id=? AND status=?`, ShareFailed, why, now(), siteID, ShareWaiting)
+	return err
+}
+
+// formerFolders is how many former folders a share keeps, the newest: one
+// for each change of the docroot, which the site's account may ask for as
+// often as it likes.
+const formerFolders = 50
+
+// addFormer is the assignment that adds folder, an expression, to a share's
+// former folders.
+func addFormer(folder string) string {
+	return fmt.Sprintf(`former=json_insert(CASE WHEN json_array_length(former)>=%d THEN json_remove(former,'$[0]') ELSE former END, '$[#]', %s)`, formerFolders, folder)
+}
+
+// AddShareFormer notes a folder, from the site's root, that was the share's.
+func (d *DB) AddShareFormer(ctx context.Context, id int64, folder string) error {
+	_, err := d.sql.ExecContext(ctx, `UPDATE user_shares SET `+addFormer("?")+` WHERE id=? AND NOT EXISTS (SELECT 1 FROM json_each(user_shares.former) WHERE value=?)`, folder, id, folder)
+	return err
+}
+
+// keepShareFolders notes where the folders of a site's shares given without
+// PHP are, before its docroot changes and they are others.
+func keepShareFolders(ctx context.Context, tx *sql.Tx, siteID int64) error {
+	const folder = `(SELECT trim(sites.docroot || '/' || user_shares.path, '/') FROM sites WHERE sites.id=user_shares.site_id)`
+	_, err := tx.ExecContext(ctx, `UPDATE user_shares SET `+addFormer(folder)+` WHERE site_id=? AND no_php=1 AND NOT EXISTS (SELECT 1 FROM json_each(user_shares.former) WHERE value=`+folder+`)`, siteID)
 	return err
 }
 

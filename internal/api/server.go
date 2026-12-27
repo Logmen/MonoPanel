@@ -87,6 +87,9 @@ type Server struct {
 	// is what tests with a fake agent want.
 	poolSocketWait time.Duration
 	nginxWait      time.Duration
+	// shareWait is how long the request for a shared folder without PHP
+	// waits for the job that mounts it (shareApplyWait).
+	shareWait time.Duration
 	// fpmReexecMargin is how long past its process_control_timeout a
 	// reloaded php-fpm's master may take to execute its new binary and
 	// start on it, fpmReexecCap the longest the stack upgrade waits for
@@ -468,6 +471,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	// process_control_timeout (30 s, php_pools.go): only then do the new
 	// pools listen and the removed ones stop.
 	s.poolSocketWait, s.nginxWait, s.apacheWait = 40*time.Second, 15*time.Second, apacheWaitDefault
+	s.shareWait = shareApplyWait
 	s.poolReleaseWait = poolReleaseWaitDefault
 	s.fpmReexecMargin, s.fpmReexecCap, s.fpmReexecSettle = fpmReexecMarginDefault, fpmReexecCapDefault, fpmReexecSettleDefault
 	s.poolListens, s.poolSocketUID = unixListening, socketUID

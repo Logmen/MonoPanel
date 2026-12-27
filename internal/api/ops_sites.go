@@ -621,6 +621,11 @@ func (s *Server) registerSites() {
 			if d != "" && (!docrootRe.MatchString(d) || strings.Contains(d, "..")) {
 				return nil, huma.Error422UnprocessableEntity("invalid docroot")
 			}
+			if folder, err := s.docrootInShare(ctx, was, d); err != nil {
+				return nil, err
+			} else if folder != "" && d != was.Docroot {
+				return nil, huma.Error422UnprocessableEntity("docroot: another account writes to the folder " + folder + ", and PHP must not run from it: give the site a docroot outside of it, or take the shared folder away first")
+			}
 			site.Docroot = d
 		}
 		if b.IP != "" {
@@ -973,6 +978,7 @@ func (s *Server) siteFail(ctx context.Context, site *store.Site, err error) erro
 		return err
 	}
 	_ = s.db.SetSiteStatusFrom(context.WithoutCancel(ctx), site.ID, site.Status, store.SiteError, err.Error())
+	s.sharesNotApplied(ctx, site.ID, err)
 	return err
 }
 
@@ -1621,7 +1627,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	// The server block before, which goes back when nginx does not take this
 	// one on the reload (siteBlockNotTaken).
 	prev, prevErr := s.siteBlock(ctx, l.nginxConf)
-	prev = guardedBlock(prev, l.home, site.Backend)
+	prev = guardedBlock(prev, l.home, site.Backend, conf.folders)
 	// A branch whose master runs without process_control_timeout yet —
 	// the move of the logs right after an upgrade applies every site this
 	// way — waits for the requests that run before its reload, which marks
@@ -1761,6 +1767,8 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 				jc.Logf("warning: %v", err)
 			}
 		}
+		s.webmailShares(ctx, jc.Logf, l)
+		s.mountSiteShares(ctx, jc.Logf, site.ID)
 		return nil
 	}
 	if p.reloads != nil {
@@ -1905,6 +1913,9 @@ type siteConfig struct {
 	// refused is why the server block of a proxy site passes nothing on
 	// (backendRefused).
 	refused error
+	// folders are the site's folders PHP must not run from
+	// (siteSharedFolders).
+	folders []string
 }
 
 // renderSiteConfig renders a site's configuration as its apply writes it:
@@ -1953,13 +1964,20 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 			return nil, err
 		}
 	}
+	folders, err := s.siteSharedFolders(ctx, l)
+	if err != nil {
+		// Without the folders the block would lack the rules against PHP in
+		// them, and nothing would say so.
+		return nil, err
+	}
+	out.folders = folders
 	rs := render.Site{
 		Domain: site.Domain, Aliases: site.Aliases, Mode: site.Mode, IP: site.IP, TLS: tls, HTTP2: site.HTTP2, HTTP3: site.HTTP3 && tls,
 		RedirectHTTPS: site.RedirectHTTPS, RedirectWWW: site.RedirectWWW, Home: path.Clean(l.home), Docroot: l.docroot, LogDir: s.siteLogDir(login),
 		IncludeDir: "monopanel/sites/" + site.Domain + ".d", ClientMaxBodySize: strings.ToLower(site.ClientMaxBody), StaticByNginx: site.StaticByNginx,
 		FPMSocket: l.socket, ProxyTimeout: out.timeout + upstreamMargin, RequestTimeout: out.timeout + 2*upstreamMargin, Backend: site.Backend, AllowFrom: site.AllowFrom,
 		HSTS: tls && site.RedirectHTTPS, Preset: site.Preset, IPv6: s.siteIPv6(site), SecurityHeaders: site.SecurityHeaders, RateLimit: site.RateLimit,
-		NoPHPPaths: s.siteNoPHPPaths(ctx, site.ID),
+		NoPHPPaths: foldersBelow(l.docroot, folders),
 	}
 	if apache != nil {
 		rs.ApacheBackend, rs.ApacheBackendConf = apache.addr, s.nginxBackendInclude(login)
@@ -1973,16 +1991,15 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 	} else {
 		out.refused = backendRefused(site)
 	}
-	var err error
 	if out.nginx, err = s.renderSiteNginx(nginxTmpl, rs); err != nil {
 		return nil, err
 	}
 	// An override copied from an older version has that one's lines, and no
 	// answer of its own where the backend is left out.
 	if out.refused != nil {
-		out.nginx = guardedBlock(out.nginx, l.home, site.Backend)
+		out.nginx = guardedBlock(out.nginx, l.home, site.Backend, folders)
 	} else {
-		out.nginx = guardedRender(out.nginx, l.home)
+		out.nginx = guardedRender(out.nginx, l.home, folders)
 	}
 	out.site = rs
 	return out, nil

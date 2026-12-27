@@ -56,18 +56,18 @@ func TestGuardedBlock(t *testing.T) {
 		if old == block || preset != "" && strings.Contains(old, "(?s)") {
 			t.Fatalf("%q: not an older block:\n%s", preset, old)
 		}
-		if got := guardedBlock(old, "/var/www/alex/", ""); got != block {
+		if got := guardedBlock(old, "/var/www/alex/", "", nil); got != block {
 			t.Errorf("%q: the older block, its guards brought up to date, is not this version's:\n%s", preset, got)
 		}
-		if got := guardedBlock(block, "/var/www/alex", ""); got != block {
+		if got := guardedBlock(block, "/var/www/alex", "", nil); got != block {
 			t.Errorf("%q: this version's block changed", preset)
 		}
 	}
 	f.createSite(map[string]any{"domain": "app.example.com", "user": "alex", "mode": "proxy", "backend": "http://unix:/run/app.sock:", "ssl": "none"})
 	f.createSite(map[string]any{"domain": "httpd.example.com", "user": "alex", "mode": "apache", "php_version": "8.4", "ssl": "none"})
 	for _, d := range []string{"app.example.com", "httpd.example.com"} {
-		if block, _ := f.agent.File(siteBlockPath(d)); !strings.Contains(block, "proxy_pass http://") || guardedBlock(block, "/var/www/alex", "") != block {
-			t.Errorf("%s: a backend nginx is given goes:\n%s", d, guardedBlock(block, "/var/www/alex", ""))
+		if block, _ := f.agent.File(siteBlockPath(d)); !strings.Contains(block, "proxy_pass http://") || guardedBlock(block, "/var/www/alex", "", nil) != block {
+			t.Errorf("%s: a backend nginx is given goes:\n%s", d, guardedBlock(block, "/var/www/alex", "", nil))
 		}
 	}
 }

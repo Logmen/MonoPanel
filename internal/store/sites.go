@@ -398,12 +398,25 @@ func (d *DB) updateSiteChanges(ctx context.Context, was, s *Site, ownerStays boo
 		where += ` AND NOT EXISTS (SELECT 1 FROM users WHERE users.id=sites.user_id AND users.status=?)`
 		args = append(args, UserDeleting)
 	}
-	res, err := d.sql.ExecContext(ctx, `UPDATE sites SET `+strings.Join(set, ", ")+` WHERE `+where, args...)
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if was.Docroot != s.Docroot {
+		if err := keepShareFolders(ctx, tx, s.ID); err != nil {
+			return err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE sites SET `+strings.Join(set, ", ")+` WHERE `+where, args...)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n > 0 {
-		return nil
+		return tx.Commit()
+	}
+	if err := tx.Rollback(); err != nil {
+		return err
 	}
 	cur, err := d.GetSite(ctx, s.ID)
 	switch {

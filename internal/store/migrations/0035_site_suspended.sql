@@ -17,3 +17,8 @@ UPDATE sites SET suspended=1 WHERE status IN ('error','deleting') AND 'site.susp
         AND julianday(a.ts) >= julianday(sites.created_at)
     ORDER BY a.id DESC LIMIT 1);
 UPDATE sites SET status='suspended' WHERE suspended=1 AND status='error';
+-- A shared folder given without PHP lies below its site's docroot, and is
+-- another one once the docroot changes. former are the ones it was before,
+-- from the site's root (a JSON list): the guest's files are there still, and
+-- PHP in them stays denied (store/shares.go).
+ALTER TABLE user_shares ADD COLUMN former TEXT NOT NULL DEFAULT '[]';

@@ -343,6 +343,9 @@ func (s *Server) startupRefresh(ctx context.Context) {
 		}
 		f(ctx)
 	}
+	// The folders the guests of shared folders wrote to before their sites'
+	// docroots changed, before anything renders a site or binds a folder.
+	step(s.rememberSharedFolders)
 	// SELinux's label for udp/443 where sites have HTTP/3, before anything
 	// reloads nginx: without it the master refuses every configuration that
 	// has a QUIC listen, and an older panel may have left one on disk.

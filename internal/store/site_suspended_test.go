@@ -12,6 +12,7 @@ import (
 // of the earlier migrations run every later one again, this one too.
 var before0035 = []string{
 	`ALTER TABLE sites DROP COLUMN suspended`,
+	`ALTER TABLE user_shares DROP COLUMN former`,
 }
 
 // suspendedMark is the column as stored: scanSite does not tell a mark the

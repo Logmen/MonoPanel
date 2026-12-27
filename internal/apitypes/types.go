@@ -842,10 +842,11 @@ type ShareUpdate struct {
 type ShareStatus struct {
 	Share      *store.Share `json:"share"`
 	Mounted    bool         `json:"mounted"`
+	PHPDenied  bool         `json:"php_denied" doc:"nginx keeps PHP in the folder from running now, as no_php asks for: a folder given with no_php is mounted once it does"`
 	Where      string       `json:"where,omitempty" doc:"Path of the folder as the guest sees it, in its home"`
 	MountPoint string       `json:"mount_point,omitempty" doc:"Where the folder is mounted: the same path for an SFTP-only guest (its home is root's), <www_root>/.shares/<guest>/<name> for a guest with a shell, whose home holds a symlink to it"`
 	Target     string       `json:"target,omitempty" doc:"The site folder behind it"`
-	JobID      int64        `json:"job_id,omitempty" doc:"Site re-apply job when no_php changed the nginx config"`
+	JobID      int64        `json:"job_id,omitempty" doc:"Site re-apply job when no_php changed the nginx config: over once a new folder is answered as mounted, still going on where the answer is 202 and mounted is false"`
 }
 
 // AppRequest creates an app service: a systemd unit that runs a long-lived
