@@ -120,11 +120,18 @@ func (s *Server) authenticateWith(rctx context.Context, authorization string, co
 		}
 		if u, err := s.db.GetUserByUnixUID(rctx, int(cred.UID)); err == nil && u.Status == store.UserActive {
 			// The socket is limited to the CLI group, but a shell account's
-			// PHP runs with that account's groups too: a request that comes
-			// out of a web worker is the site, not its owner.
-			if fromWebWorker(int(cred.PID)) {
-				s.log.Warn("local API request from a web worker refused", "login", u.Login, "pid", cred.PID)
-				s.db.Audit(rctx, store.AuditEntry{Actor: u.Login, Action: "auth.peer", Result: "denied", Details: map[string]any{"reason": "web worker", "pid": cred.PID}})
+			// PHP and its apps run with that account's groups too: a request
+			// that comes out of one is the site, not its owner.
+			if kind := peerKindOf(rctx, cred); kind != peerOwner {
+				reason := "web worker"
+				if kind == peerUnseen {
+					reason = "the process cannot be looked at"
+				}
+				// A site can ask as often as it likes; the log needs a few.
+				if s.peerNotes.allow(u.Login) {
+					s.log.Warn("local API request refused", "login", u.Login, "pid", cred.PID, "reason", reason)
+					s.db.Audit(rctx, store.AuditEntry{Actor: u.Login, Action: "auth.peer", Result: "denied", Details: map[string]any{"reason": reason, "pid": cred.PID}})
+				}
 				return nil
 			}
 			return &principal{Principal: apitypes.Principal{UserID: u.ID, Login: u.Login, Role: u.Role, Via: "peercred"}}
@@ -193,6 +200,10 @@ func (s *Server) socketRefusal(ctx context.Context) string {
 		return ""
 	}
 	switch u.Status {
+	case store.UserActive:
+		if peerKindOf(ctx, cred) == peerUnseen {
+			return "the panel cannot see which program asks, so it takes it for a site's: the program ended too soon, or the server hides processes (/proc is mounted with hidepid)"
+		}
 	case store.UserSuspended:
 		return fmt.Sprintf("the account %s is suspended: the panel is closed to it until an administrator lifts the suspension (mp user set %s --status active)", u.Login, u.Login)
 	case store.UserDeleting:

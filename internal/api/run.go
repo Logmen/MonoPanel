@@ -109,7 +109,7 @@ func (s *Server) Serve(ctx context.Context, l *Listeners) error {
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	unixSrv := &http.Server{Handler: s.Handler(), ConnContext: peercred.ConnContext, ReadHeaderTimeout: 10 * time.Second}
+	unixSrv := &http.Server{Handler: s.Handler(), ConnContext: peerConnContext, ReadHeaderTimeout: 10 * time.Second}
 	tcp, sock := l.tcp, l.sock
 	s.listenAddr.Store(tcp.Addr())
 	s.listenV6Only.Store(v6Only(tcp))
