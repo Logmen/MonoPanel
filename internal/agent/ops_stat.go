@@ -160,21 +160,23 @@ func (e *StatEntry) look(dir int) error {
 // nginxSiteConfRe is a site's generated server block.
 var nginxSiteConfRe = regexp.MustCompile(`^/etc/nginx/monopanel/sites/[a-z0-9][a-z0-9.-]*\.conf$`)
 
-// readFile serves log tails: only regular files in the panel's log directory
-// (the site logs in <log_dir>/sites/<login>/ among them), well-known service
-// logs and the PHP configuration. Nothing in the accounts' homes: the site
-// logs left them because root must not open files there.
-func (s *Server) readFile(_ context.Context, req *ReadFileRequest) (*ReadFileResponse, error) {
-	p := filepath.Clean(req.Path)
-	logDir := filepath.Clean(s.cfg.LogDir)
-	inLogDir := strings.HasPrefix(p, logDir+"/")
-	allowed := inLogDir
-	// /var/log/mysqld.log is the EL server log, where the package leaves
-	// the temporary root password; the PHP configuration directories hold
-	// the extension ini files the panel switches on and off.
-	for _, pre := range []string{"/var/log/nginx/", "/var/log/apache2/", "/var/log/httpd/", "/var/log/mysql/", "/var/log/mysqld.log", "/var/log/php", "/etc/php/", "/etc/opt/remi/"} {
+// readTrees are the places /v1/file/read serves besides the panel's log
+// directory: the well-known service logs and the PHP configuration.
+// /var/log/mysqld.log is the EL server log, where the package leaves the
+// temporary root password; the PHP configuration directories hold the
+// extension ini files the panel switches on and off.
+var readTrees = []string{"/var/log/nginx/", "/var/log/apache2/", "/var/log/httpd/", "/var/log/mysql/", "/var/log/mysqld.log", "/var/log/php", "/etc/php/", "/etc/opt/remi/"}
+
+// CheckRead refuses a call of /v1/file/read for a path whose content the API
+// is not given; the agent's doubles hold their callers to it as well.
+func CheckRead(cfg config.Config, p string) error {
+	p = filepath.Clean(p)
+	if strings.HasPrefix(p, filepath.Clean(cfg.LogDir)+"/") {
+		return nil
+	}
+	for _, pre := range readTrees {
 		if strings.HasPrefix(p, pre) {
-			allowed = true
+			return nil
 		}
 	}
 	// The server blocks the panel renders for its sites (0644, the API
@@ -182,11 +184,22 @@ func (s *Server) readFile(_ context.Context, req *ReadFileRequest) (*ReadFileRes
 	// compares with what it would render now. Not the rest of
 	// /etc/nginx/monopanel: apache/<login>.conf holds an account's secret.
 	if nginxSiteConfRe.MatchString(p) {
-		allowed = true
+		return nil
 	}
-	if !allowed {
-		return nil, &Error{Status: http.StatusForbidden, Message: "not a readable log path: " + p}
+	return &Error{Status: http.StatusForbidden, Message: "not a readable log path: " + p}
+}
+
+// readFile serves log tails: only regular files in the panel's log directory
+// (the site logs in <log_dir>/sites/<login>/ among them) and in the other
+// places CheckRead lets through. Nothing in the accounts' homes: the site
+// logs left them because root must not open files there.
+func (s *Server) readFile(_ context.Context, req *ReadFileRequest) (*ReadFileResponse, error) {
+	p := filepath.Clean(req.Path)
+	if err := CheckRead(s.cfg, p); err != nil {
+		return nil, err
 	}
+	logDir := filepath.Clean(s.cfg.LogDir)
+	inLogDir := strings.HasPrefix(p, logDir+"/")
 	var f *os.File
 	var err error
 	if inLogDir {

@@ -162,13 +162,16 @@ func (s *Server) webmailOffAccount(ctx context.Context, jc *jobs.Context, u *sto
 	if err != nil {
 		return err
 	}
+	names := func(conf string) bool {
+		return strings.Contains(conf, s.homeOf(u)+"/") || strings.Contains(conf, s.siteLogDir(u.Login)+"/")
+	}
 	runs := func(files ...string) (bool, error) {
 		for _, file := range files {
 			if file == "" {
 				continue
 			}
 			conf, err := s.siteBlock(ctx, file)
-			if err != nil || strings.Contains(conf, s.homeOf(u)+"/") || strings.Contains(conf, s.siteLogDir(u.Login)+"/") {
+			if err != nil || names(conf) {
 				return err == nil, err
 			}
 		}
@@ -183,7 +186,9 @@ func (s *Server) webmailOffAccount(ctx context.Context, jc *jobs.Context, u *sto
 			return fmt.Errorf("the server still runs the webmail %s as %s: %w", site.Domain, u.Login, err)
 		}
 	}
-	if as, err := runs(s.webmailConfPath()); err != nil || !as {
+	// The block on the webmail's port is none of the sites': the agent does
+	// not read it out, and the API does itself.
+	if conf, err := s.readNginxFile(s.webmailConfPath()); err != nil || !names(conf) {
 		return err
 	}
 	return s.applyMail(ctx, jc.Logf)

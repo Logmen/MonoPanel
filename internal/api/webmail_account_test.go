@@ -1410,6 +1410,8 @@ func TestWebmailRunsAsItsAccountBeforeTheOldOneGoes(t *testing.T) {
 	if got := runsAs(); got != "alex true true" {
 		t.Fatalf("after the move that is not applied the webmail runs as %s", got)
 	}
+	port, _ := f.agent.File(f.s.webmailConfPath())
+	f.hostFiles(map[string][]byte{f.s.webmailConfPath(): []byte(port)})
 
 	// Nor does the account go while that cannot be changed.
 	remove := func() *store.Job {
@@ -1445,6 +1447,11 @@ func TestWebmailRunsAsItsAccountBeforeTheOldOneGoes(t *testing.T) {
 func TestRemovalOfAnAccountLeavesTheWebmailAlone(t *testing.T) {
 	f, _, home := newWebmailAccounts(t)
 	webmailDone(t, f, home, map[string]any{"domain": "webmail.example.com", "port": 2096})
+	port, ok := f.agent.File(f.s.webmailConfPath())
+	if !ok {
+		t.Fatal("the webmail has no block on its port")
+	}
+	f.hostFiles(map[string][]byte{f.s.webmailConfPath(): []byte(port)})
 	f.secondAccount("bob")
 	from := len(f.agent.Calls())
 	f.deleteUser("bob")

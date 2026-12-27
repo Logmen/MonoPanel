@@ -1364,6 +1364,9 @@ func (a *Agent) respond(path string, body []byte) any {
 	case "/v1/file/read":
 		var req agent.ReadFileRequest
 		json.Unmarshal(body, &req) //nolint:errcheck // test double
+		if err := agent.CheckRead(a.Config, req.Path); err != nil {
+			return err
+		}
 		c, ok := a.ReadFile[req.Path]
 		if f, wrote := a.files[req.Path]; wrote {
 			c, ok = f.Content, true
