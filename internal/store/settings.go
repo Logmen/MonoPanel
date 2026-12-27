@@ -67,7 +67,7 @@ func (d *DB) Audit(ctx context.Context, e AuditEntry) error {
 	if err == nil && e.Result == auditDenied && d.denied.Add(1)%auditDeniedEvery == 0 {
 		// The cap holds between the hourly passes too: each portion is
 		// more than what came since the last one.
-		_, _ = d.PruneDenied(ctx, AuditDeniedKept, 5*auditDeniedEvery)
+		_, _ = d.PruneDenied(ctx, e.Action, AuditDeniedKept, 5*auditDeniedEvery)
 	}
 	return err
 }
@@ -75,11 +75,13 @@ func (d *DB) Audit(ctx context.Context, e AuditEntry) error {
 const (
 	// auditDenied is the result of an entry for a request that was refused.
 	auditDenied = "denied"
-	// AuditDeniedKept is how many of those the database keeps, the newest
-	// ones. Anybody who reaches the panel's port can have one written — a
-	// sign-in with a wrong password — as often as the limiter of sign-ins
-	// lets each address; the file of the audit log has every one of them
-	// for as long as its rotation keeps it.
+	// AuditDeniedKept is how many of those the database keeps of each action,
+	// the newest ones. Anybody who reaches the panel's port can have one
+	// written — a sign-in with a wrong password — as often as the limiter of
+	// sign-ins lets each address; the file of the audit log has every one of
+	// them for as long as its rotation keeps it. Counted by action, they do
+	// not push out what a stranger cannot write: a second factor refused
+	// after the right password, a refused change of a password.
 	AuditDeniedKept = 20000
 	// auditDeniedEvery is how many of them come between two looks at the cap.
 	auditDeniedEvery = 100
@@ -98,16 +100,35 @@ func (d *DB) PruneAudit(ctx context.Context, before time.Time, limit int) (int64
 	return res.RowsAffected()
 }
 
-// PruneDenied removes up to limit entries of refused requests, the oldest
-// first, that have more than keep newer ones, and returns how many went.
-func (d *DB) PruneDenied(ctx context.Context, keep, limit int) (int64, error) {
+// PruneDenied removes up to limit entries of refused requests for an action,
+// the oldest first, that have more than keep newer ones of it, and returns
+// how many went.
+func (d *DB) PruneDenied(ctx context.Context, action string, keep, limit int) (int64, error) {
 	res, err := d.sql.ExecContext(ctx, `DELETE FROM audit_log WHERE id IN (
-		SELECT id FROM audit_log WHERE result='denied' AND id<=(SELECT id FROM audit_log WHERE result='denied' ORDER BY id DESC LIMIT 1 OFFSET ?)
-			AND id<(SELECT MAX(id) FROM audit_log) ORDER BY id LIMIT ?)`, keep, limit)
+		SELECT id FROM audit_log WHERE result='denied' AND action=? AND id<=(SELECT id FROM audit_log WHERE result='denied' AND action=? ORDER BY id DESC LIMIT 1 OFFSET ?)
+			AND id<(SELECT MAX(id) FROM audit_log) ORDER BY id LIMIT ?)`, action, action, keep, limit)
 	if err != nil {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// DeniedActions lists the actions the audit log has refused requests of.
+func (d *DB) DeniedActions(ctx context.Context) ([]string, error) {
+	rows, err := d.sql.QueryContext(ctx, `SELECT DISTINCT action FROM audit_log WHERE result='denied'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // AuditFilter narrows ListAudit: an empty field matches everything, Action

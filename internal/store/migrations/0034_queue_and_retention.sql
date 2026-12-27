@@ -11,5 +11,5 @@ CREATE INDEX IF NOT EXISTS audit_ts ON audit_log(ts);
 -- An account's page of the audit log is its own entries, newest first.
 CREATE INDEX IF NOT EXISTS audit_actor ON audit_log(actor, id);
 -- Of the refused requests — anybody can add a refused sign-in — only the
--- newest stay.
-CREATE INDEX IF NOT EXISTS audit_denied ON audit_log(id) WHERE result = 'denied';
+-- newest of each action stay.
+CREATE INDEX IF NOT EXISTS audit_denied ON audit_log(action, id) WHERE result = 'denied';

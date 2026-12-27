@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strconv"
 	"time"
@@ -121,13 +122,24 @@ func (s *Server) dropOld(ctx context.Context, now time.Time) {
 			s.log.Warn("panel database: old audit entries are not removed; the next hour tries again", "err", err)
 		}
 	}
-	denied, err := inPortions(ctx, func() (int64, error) { return s.db.PruneDenied(ctx, store.AuditDeniedKept, dbPortion) })
+	denied, err := s.dropDenied(ctx)
 	if err != nil && ctx.Err() == nil {
 		s.log.Warn("panel database: refused requests past their number are not removed from the audit log; the next hour tries again", "err", err)
 	}
 	if jobs+entries+denied > 0 {
 		s.log.Info("panel database: what served its term is removed", "jobs", jobs, "audit", entries, "audit_denied", denied, "jobs.keep_days", s.cfg.Jobs.KeepDays, "log.audit_keep_days", s.cfg.Log.AuditKeepDays)
 	}
+}
+
+// dropDenied removes the refused requests past their number, action by action.
+func (s *Server) dropDenied(ctx context.Context) (total int64, err error) {
+	actions, err := s.db.DeniedActions(ctx)
+	for _, action := range actions {
+		n, perr := inPortions(ctx, func() (int64, error) { return s.db.PruneDenied(ctx, action, store.AuditDeniedKept, dbPortion) })
+		total += n
+		err = errors.Join(err, perr)
+	}
+	return total, err
 }
 
 // auditSwept tells whether the audit log has given what the start of the

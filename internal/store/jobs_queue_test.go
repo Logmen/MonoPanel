@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -423,7 +424,6 @@ func TestRebuildLeavesNothingOfTheOld(t *testing.T) {
 	}
 }
 
-// A database too large to be written anew at once has its free pages
 // Wherever the limit falls, a rebuild says what became of the database: given
 // up, it still has its free pages; past the point where it can be given up, it
 // is written anew, and that is no failure.
@@ -454,6 +454,7 @@ func TestRebuildSaysWhatBecameOfTheDatabase(t *testing.T) {
 	}
 }
 
+// A database too large to be written anew at once has its free pages
 // overwritten in steps, while others write; nothing of the work stays.
 func TestOverwriteFreeInSteps(t *testing.T) {
 	ctx := context.Background()
@@ -564,8 +565,9 @@ func TestOldJobsAndEntriesGo(t *testing.T) {
 	}
 }
 
-// Refused requests cannot fill the database: the newest stay, and the other
-// entries are none of it.
+// Refused requests cannot fill the database: the newest of each action stay,
+// and the other entries are none of it. Whoever tries passwords does not push
+// out that a second factor was refused after the right one.
 func TestRefusedRequestsAreCapped(t *testing.T) {
 	ctx := context.Background()
 	db := openTest(t)
@@ -574,6 +576,9 @@ func TestRefusedRequestsAreCapped(t *testing.T) {
 	db.Audit(ctx, AuditEntry{Actor: "alex", Action: "auth.login"})
 	tx, err := db.sql.Begin()
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO audit_log(ts, actor, action, result) VALUES(?,'alex','auth.totp','denied')`, now()); err != nil {
 		t.Fatal(err)
 	}
 	for i := range AuditDeniedKept + 1200 {
@@ -585,7 +590,7 @@ func TestRefusedRequestsAreCapped(t *testing.T) {
 		t.Fatal(err)
 	}
 	denied := func() (n int) {
-		db.sql.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE result='denied'`).Scan(&n) //nolint:errcheck // compared by the callers
+		db.sql.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE result='denied' AND action='auth.login'`).Scan(&n) //nolint:errcheck // compared by the callers
 		return n
 	}
 	for range 3 * auditDeniedEvery {
@@ -600,10 +605,13 @@ func TestRefusedRequestsAreCapped(t *testing.T) {
 		t.Errorf("the file got %d entries", mirrored)
 	}
 	list, _ := db.ListAudit(ctx, AuditFilter{Actor: "alex"})
-	if len(list) != 1 {
-		t.Fatalf("the entry of a sign-in that went through is gone: %+v", list)
+	if len(list) != 2 {
+		t.Fatalf("the sign-in that went through and the second factor that was refused are not there both: %+v", list)
 	}
-	if n, err := db.PruneDenied(ctx, 10, 1000); n != 1000 || err != nil {
+	if actions, err := db.DeniedActions(ctx); err != nil || !slices.Equal(actions, []string{"auth.login", "auth.totp"}) {
+		t.Fatalf("%v %v", actions, err)
+	}
+	if n, err := db.PruneDenied(ctx, "auth.login", 10, 1000); n != 1000 || err != nil {
 		t.Fatalf("%d %v", n, err)
 	}
 	if list, _ := db.ListAudit(ctx, AuditFilter{Limit: 1}); list[0].Actor != "stranger" {
@@ -638,7 +646,8 @@ func TestQueriesUseTheIndexes(t *testing.T) {
 	}
 	for q, want := range map[string]string{
 		`SELECT id FROM audit_log WHERE 1=1 AND actor='alex' ORDER BY id DESC LIMIT 100`:                                           "audit_actor (actor=?)",
-		`SELECT id FROM audit_log WHERE result='denied' ORDER BY id DESC LIMIT 1 OFFSET 20000`:                                     "audit_denied",
+		`SELECT id FROM audit_log WHERE result='denied' AND action='auth.login' ORDER BY id DESC LIMIT 1 OFFSET 20000`:             "audit_denied (action=?)",
+		`SELECT DISTINCT action FROM audit_log WHERE result='denied'`:                                                              "audit_denied",
 		`SELECT id FROM audit_log WHERE ts<'2026' ORDER BY ts LIMIT 500`:                                                           "audit_ts (ts<?)",
 		`SELECT id FROM jobs WHERE finished_at<'2026' AND +status IN ('done','failed','cancelled') ORDER BY finished_at LIMIT 500`: "jobs_finished (finished_at<?)",
 		`SELECT s.started_at FROM jobs s WHERE s.requested_by='alex' AND s.started_at<='2026' ORDER BY s.started_at DESC LIMIT 1`:  "jobs_served (requested_by=? AND started_at<?)",
