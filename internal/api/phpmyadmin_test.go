@@ -390,6 +390,15 @@ func TestPMARemovalThatFails(t *testing.T) {
 	}
 
 	delete(f.agent.Fail, "/v1/paths/remove")
+
+	// The server block went, and nginx did not read its configuration again:
+	// the removal after it finds nothing to remove and has nginx read it.
+	f.agent.RestartFails = map[string]string{"nginx.service": "bind() to 0.0.0.0:80 failed"}
+	if job := f.pmaJob(http.MethodDelete, nil); job.Status != store.JobFailed || !strings.Contains(job.Log, "still served") || !status().Installed {
+		t.Fatalf("a removal nginx did not take: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	f.agent.RestartFails = nil
+	before := len(f.agent.ServiceActions())
 	var gone atomic.Bool
 	f.agent.SetBefore(func(p string, body []byte) {
 		if p == "/v1/paths/remove" && strings.Contains(string(body), f.s.pmaNginxConf()) {
@@ -400,6 +409,9 @@ func TestPMARemovalThatFails(t *testing.T) {
 	})
 	if job := f.pmaJob(http.MethodDelete, nil); job.Status != store.JobFailed || strings.Contains(job.Log, "still served") {
 		t.Fatalf("a removal that fails after nginx let go of it: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if acts := f.agent.ServiceActions()[before:]; !slices.Contains(acts, "nginx.service reload-or-restart") {
+		t.Errorf("nginx serves on what a failed removal took from the disk: %q", acts)
 	}
 	f.agent.SetBefore(nil)
 	delete(f.agent.Fail, "/v1/paths/remove")

@@ -625,8 +625,14 @@ func (s *Server) jobPMARemove(ctx context.Context, jc *jobs.Context) (err error)
 	}
 	jc.Progress(30, "nginx")
 	web := s.profile.Web()
-	if _, err := s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: []string{s.pmaNginxConf()}, Validate: [][]string{web.NginxCheckArgv}, Reload: []string{web.NginxService}}); err != nil {
+	rr, err := s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: []string{s.pmaNginxConf()}, Validate: [][]string{web.NginxCheckArgv}, Reload: []string{web.NginxService}})
+	if err != nil {
 		return err
+	}
+	if len(rr.Removed) == 0 {
+		if err := s.nginxReread(ctx); err != nil {
+			return err
+		}
 	}
 	served = false
 	jc.Progress(50, "php-fpm pool")

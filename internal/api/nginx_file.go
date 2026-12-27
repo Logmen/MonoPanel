@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -83,6 +84,19 @@ func (s *Server) writeNginxFile(ctx context.Context, file, content, origin strin
 		return false, err
 	}
 	return len(res.Written) > 0, nil
+}
+
+// nginxReread reloads nginx after a removal that found nothing to remove. An
+// earlier one may have taken the files and ended there — nginx -t refused
+// something else in the configuration, the reload failed —, and nginx serves
+// what is no longer on the disk until it reads its configuration again. The
+// removal has just passed nginx -t.
+func (s *Server) nginxReread(ctx context.Context) error {
+	unit := s.profile.Web().NginxService
+	if _, err := s.agent.Service(ctx, unit, "reload-or-restart"); err != nil {
+		return fmt.Errorf("%s: %w", unit, err)
+	}
+	return nil
 }
 
 // nginxChanged says whether a write of writeNginxFile that failed changed

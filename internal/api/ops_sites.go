@@ -2446,11 +2446,16 @@ func (s *Server) removeSiteConfig(ctx context.Context, jc *jobs.Context, site *s
 	// The agent names what it found to remove. Nothing is left when another
 	// removal of the site came first — its own site.delete before a
 	// user.delete that listed it — or when nothing was ever written: the
-	// site a webmail job made and then gave up on.
+	// site a webmail job made and then gave up on. Nor when a removal before
+	// this one failed after it took the files: nginx still serves the site
+	// then.
 	if len(rr.Removed) > 0 {
 		jc.Logf("%s: removed %s", site.Domain, strings.Join(rr.Removed, ", "))
 	} else {
 		jc.Logf("%s: no configuration left to remove", site.Domain)
+		if err := s.nginxReread(ctx); err != nil {
+			return err
+		}
 	}
 	var fpm []string
 	for _, r := range rr.Removed {

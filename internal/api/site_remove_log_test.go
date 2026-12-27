@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -78,6 +79,30 @@ func TestSiteRemovalLogSaysWhatWasThere(t *testing.T) {
 	log = removal("/users/alex?purge=true")
 	has(log, "e.example.com: no configuration left to remove", "e.example.com: no files to keep, /var/www/alex/data/www/e.example.com does not exist")
 	hasNot(log, "e.example.com: removed ", "e.example.com: files kept in")
+}
+
+// A removal that took a site's configuration from the disk and failed there —
+// nginx did not reload — leaves nginx serving the site. The next one finds
+// nothing to remove and has nginx read its configuration all the same.
+func TestSiteRemovalAfterOneThatFailed(t *testing.T) {
+	f := newSiteFixture(t)
+	f.createSite(map[string]any{"domain": "a.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	removal := func() *store.Job {
+		t.Helper()
+		var ref apitypes.JobRef
+		f.call(http.MethodDelete, "/sites/a.example.com", nil, http.StatusAccepted, &ref)
+		return f.waitJob(ref.JobID)
+	}
+	f.agent.RestartFails = map[string]string{"nginx.service": "bind() to 0.0.0.0:80 failed"}
+	if j := removal(); j.Status != store.JobFailed {
+		t.Fatalf("a removal nginx did not take: %s\n%s", j.Status, j.Log)
+	}
+	f.agent.RestartFails = nil
+	before := len(f.agent.ServiceActions())
+	j := removal()
+	if acts := f.agent.ServiceActions()[before:]; j.Status != store.JobDone || !strings.Contains(j.Log, "a.example.com: no configuration left to remove") || !slices.Contains(acts, "nginx.service reload-or-restart") {
+		t.Errorf("the removal after it: %s %s, services %q\n%s", j.Status, j.Error, acts, j.Log)
+	}
 }
 
 // The purge of an account removes the configuration of each of its sites
