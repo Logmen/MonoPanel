@@ -129,8 +129,7 @@ const settingFirewalldRetired = "firewall.firewalld_retired"
 // The EL fail2ban unit is PartOf=firewalld.service, so stopping firewalld
 // stops fail2ban too — and fail2ban lifts every ban on the way out. It
 // reports whether fail2ban was running then; the caller starts it again
-// (ozarign.kz, 13.10.2026: fail2ban stayed dead after an unban that enabled
-// the firewall).
+// (it stayed dead once after an unban that enabled the firewall).
 func (s *Server) firewalldRetire(ctx context.Context) (fail2banStopped bool, err error) {
 	if !s.firewalldRunning(ctx) {
 		return false, nil
