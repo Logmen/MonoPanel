@@ -251,6 +251,8 @@ func (s *Server) confirmPassword(ctx context.Context, u *store.User, password, a
 		}
 		// Nothing was tried without a password: no line for fail2ban.
 		s.logDenied(u.Login, info.IP, "current password")
+	} else if !s.refusalNotes.allow("no current password " + u.Login) {
+		return errWrongPassword // refused as often as asked, noted a few times
 	}
 	// Whoever tries passwords and does not wait for the answers is noted too.
 	s.db.Audit(context.WithoutCancel(ctx), store.AuditEntry{Actor: u.Login, Action: action, Target: target, IP: info.IP, Result: "denied", Details: map[string]any{"reason": "current password"}})

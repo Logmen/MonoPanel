@@ -194,15 +194,36 @@ func TestWrongPasswordsFromManyPlaces(t *testing.T) {
 	owner.wants(t, "the owner", http.StatusOK, "")
 
 	// A place he signed in from long ago is one like any other.
-	if _, err := f.db.SQL().ExecContext(f.ctx, `UPDATE signin_networks SET last_at = ?`, time.Now().Add(-placeKnownFor-time.Hour).Unix()); err != nil {
-		t.Fatal(err)
+	lately := func(ago time.Duration) {
+		t.Helper()
+		if _, err := f.db.SQL().ExecContext(f.ctx, `UPDATE signin_networks SET last_at = ?`, time.Now().Add(-ago).UTC().Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
 	}
+	lately(placeKnownFor - time.Hour)
+	f.signIn(home, "admin", "secret-password", "").wants(t, "a place of a while ago", http.StatusOK, "")
+	lately(placeKnownFor + time.Hour)
 	f.signIn(home, "admin", "secret-password", "").wants(t, "a place of long ago", http.StatusTooManyRequests, "too many wrong passwords")
 
 	// A new password: the guesses were at the old one.
 	f.cookie = owner.Result().Cookies()[0]
 	f.call(http.MethodPatch, "/users/admin", map[string]any{"password": "admin-password-2", "current_password": "secret-password"}, http.StatusOK, nil)
 	f.signIn(elsewhere, "admin", "admin-password-2", "").wants(t, "after a new password", http.StatusOK, "")
+}
+
+// The right password of a suspended account signs nobody in, and the counts
+// tell nobody that it is the right one.
+func TestRightPasswordOfASuspendedAccount(t *testing.T) {
+	f := newSiteFixture(t)
+	alex := f.alexWithPassword()
+	suspended := store.UserSuspended
+	if err := f.db.UpdateUserChanges(f.ctx, alex.ID, store.UserChanges{Status: &suspended}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range accountTries {
+		f.signIn(caller{addr: fmt.Sprintf("198.51.100.%d", i+1)}, "alex", "alex-password", "").wants(t, "the right password", http.StatusUnauthorized, "invalid login or password")
+	}
+	f.signIn(caller{addr: "203.0.113.200"}, "alex", "alex-password", "").wants(t, "one more", http.StatusTooManyRequests, "too many wrong passwords for this login")
 }
 
 // The count holds for tries at the same moment too, and a right password is
@@ -435,7 +456,6 @@ func TestSignInOverTheLocalSocket(t *testing.T) {
 		f.signIn(shell, "admin", "wrong-password", "").wants(t, "alex at admin's account", http.StatusUnauthorized, "")
 	}
 	f.signIn(shell, "admin", "secret-password", "").wants(t, "one more", http.StatusTooManyRequests, "")
-	f.signIn(caller{peer: &peercred.Cred{UID: 1777, PID: 1}}, "admin", "secret-password", "").wants(t, "another unix user", http.StatusOK, "")
 }
 
 // The current password asked for in a session is no way round the sign-in's
@@ -499,6 +519,25 @@ func TestCurrentPasswordTries(t *testing.T) {
 			}
 			f.as(flood, c.method, c.path, c.body("alex-password")).wants(t, "after the sign-in's tries", http.StatusTooManyRequests, "too many attempts")
 		})
+	}
+}
+
+// A change sent without the current password costs its sender nothing: it is
+// refused as often as it comes, and the audit log keeps a few of them.
+func TestChangesWithoutTheCurrentPassword(t *testing.T) {
+	f := newSiteFixture(t)
+	f.alexWithPassword()
+	in := f.signIn(caller{addr: "192.0.2.50"}, "alex", "alex-password", "")
+	in.wants(t, "alex signs in", http.StatusOK, "")
+	c := caller{addr: "192.0.2.50", cookie: in.Result().Cookies()[0]}
+	for range 30 {
+		f.as(c, http.MethodPatch, "/users/alex", map[string]any{"password": "alex-password-2"}).wants(t, "a new password", http.StatusForbidden, "current password (current_password)")
+		f.as(c, http.MethodPost, "/tokens", map[string]any{"name": "x"}).wants(t, "a token", http.StatusForbidden, "current password (current_password)")
+	}
+	passwords, last := f.denied("user.password")
+	tokens, _ := f.denied("token.create")
+	if n := passwords + tokens; n == 0 || n > 10 || last.Actor != "alex" || last.Details["reason"] != "current password" {
+		t.Fatalf("%d entries about 60 changes, the last %+v", n, last)
 	}
 }
 

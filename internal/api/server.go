@@ -73,9 +73,10 @@ type Server struct {
 	// made-up logins do not push an account's count out — and againLimit
 	// those of whoever is signed in (confirmPassword).
 	limiter, accountLimit, strangerLimit, againLimit *loginLimiter
-	// peerNotes bounds what refused calls of an account's sites to the local
-	// socket write into the audit log.
-	peerNotes *loginLimiter
+	// refusalNotes bounds what refusals that cost the caller nothing write
+	// into the audit log: calls of an account's sites to the local socket,
+	// changes sent without the current password.
+	refusalNotes *loginLimiter
 	// passwords runs argon2, a few at a time.
 	passwords *auth.Checker
 	// denials is where the lines fail2ban reads go (logDenied): stderr, the
@@ -479,7 +480,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	}
 	s := &Server{cfg: cfg, db: db, agent: ag, jobs: runner, profile: profile, render: render.New(cfg.TemplatesDir), log: log, started: time.Now(), mailProofLimit: newLoginLimiter(mailProofTries, time.Minute), doctorCheckLimit: 20 * time.Second,
 		limiter: newLoginLimiter(clientTries, clientWindow), accountLimit: newLoginLimiter(accountTries, accountWindow), strangerLimit: newLoginLimiter(accountTries, accountWindow), againLimit: newLoginLimiter(againTries, accountWindow),
-		peerNotes: newLoginLimiter(10, time.Minute), passwords: auth.NewChecker(passwordSlots, passwordCrowd, passwordWait), denials: os.Stderr,
+		refusalNotes: newLoginLimiter(10, time.Minute), passwords: auth.NewChecker(passwordSlots, passwordCrowd, passwordWait), denials: os.Stderr,
 		appSettle: 1500 * time.Millisecond, appSettlePoll: 250 * time.Millisecond}
 	if cfg.Log.AuditFile != "" {
 		db.SetAuditSink(s.auditFile(cfg.Log.AuditFile))

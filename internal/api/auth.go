@@ -128,7 +128,7 @@ func (s *Server) authenticateWith(rctx context.Context, authorization string, co
 					reason = "the process cannot be looked at"
 				}
 				// A site can ask as often as it likes; the log needs a few.
-				if s.peerNotes.allow(u.Login) {
+				if s.refusalNotes.allow(u.Login) {
 					s.log.Warn("local API request refused", "login", u.Login, "pid", cred.PID, "reason", reason)
 					s.db.Audit(rctx, store.AuditEntry{Actor: u.Login, Action: "auth.peer", Result: "denied", Details: map[string]any{"reason": reason, "pid": cred.PID}})
 				}

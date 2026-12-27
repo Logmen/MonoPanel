@@ -70,13 +70,17 @@ func (s *Server) registerAuth() {
 		}
 		ok, err := s.passwords.Verify(ctx, known, in.Body.Password, stored)
 		busy := notChecked(err)
+		// The right password of an account that signs nobody in, a suspended
+		// one, is as wrong as any other: a count that stands still for it
+		// would tell it from them.
+		ok = ok && u != nil && u.Status == store.UserActive
 		if !known && (ok || busy != nil) {
 			count.giveBack(counted)
 		}
 		if busy != nil {
 			return nil, busy
 		}
-		if err != nil || !ok || u == nil || u.Status != store.UserActive {
+		if err != nil || !ok {
 			// Whoever does not wait for the answer is noted too.
 			s.db.Audit(context.WithoutCancel(ctx), store.AuditEntry{Actor: login, Action: "auth.login", IP: info.IP, Result: "denied"})
 			s.logDenied(login, info.IP, "")
