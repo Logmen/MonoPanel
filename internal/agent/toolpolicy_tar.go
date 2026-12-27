@@ -39,7 +39,9 @@ func (s *Server) planTar(c *toolCall) (*toolPlan, error) {
 // handed to tar as a descriptor the agent opened without following a symlink.
 // A folder another account shares with this one is mounted inside its home
 // (sharebind.go), and a mount of the same file system stops no tar: the agent
-// leaves out every mount point it knows there, whatever the request excludes.
+// leaves out every shared folder it knows there, whatever the request
+// excludes. A mount of the administrator's own in a home — a disk for its
+// data, say — holds the account's files, and they go along.
 // --to-command, --checkpoint-action, -I, --rsh-command, --info-script, -f to
 // a file, -T, -P and the like are not among the options.
 func (s *Server) planTarCreate(c *toolCall) (*toolPlan, error) {
@@ -78,7 +80,7 @@ func (s *Server) planTarCreate(c *toolCall) (*toolPlan, error) {
 			return nil, err
 		}
 		for _, m := range g.mounts {
-			if below(m, dir) {
+			if below(m, dir) && s.knowsShareAt(m) {
 				args = append(args, "--exclude=./"+tarLiteral.Replace(strings.TrimPrefix(m, dir+"/")))
 			}
 		}

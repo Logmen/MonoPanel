@@ -336,18 +336,20 @@ func TestStreamOutTarFromThePinnedDirectory(t *testing.T) {
 
 // The archive of a home stops in front of the folders other accounts share
 // with it: they are mounted there, and their files belong to a site of
-// somebody else. The agent knows the mount points itself — from its records,
-// and from the units an older panel left — and a folder of the account's own
-// that merely looks like one goes along.
+// somebody else. The agent knows them itself — from its records, and from the
+// units an older panel left. A folder of the account's own that merely looks
+// like one goes along, and so does a disk the administrator mounted in the
+// home: what lies on it is the account's.
 func TestStreamOutTarLeavesSharedFoldersOut(t *testing.T) {
 	if _, err := resolveTool("tar"); err != nil {
 		t.Skip("no tar")
 	}
-	s := policyServer(t, debian13)
-	home := filepath.Join(s.cfg.WWWRoot, "guest")
+	h := newShareHost(t)
+	s, home := h.s, h.home
 	files := map[string]bool{ // in the home, and whether they belong to the archive
 		"data/www/index.php": true, "data/upload/own.jpg": true, "upload2/own.jpg": true, "uploads.txt": true,
 		"upload/theirs.jpg": false, "upload/deep/er/theirs.jpg": false, "legacy/theirs.jpg": false, "odd[1]/theirs.jpg": false, "odd1/own.jpg": true,
+		"disk/own.iso": true, "data/www/big/own.mp4": true,
 	}
 	for name := range files {
 		mkdirs(t, filepath.Dir(filepath.Join(home, name)))
@@ -355,16 +357,13 @@ func TestStreamOutTarLeavesSharedFoldersOut(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s.unitDir = filepath.Join(t.TempDir(), "units")
-	s.cfg.Agent.StateDir = filepath.Join(t.TempDir(), "agent")
-	mkdirs(t, s.unitDir, s.shareRecordDir())
-	for _, f := range []string{
-		filepath.Join(s.shareRecordDir(), shareRecordName(filepath.Join(home, "upload"))),
-		filepath.Join(s.shareRecordDir(), shareRecordName(filepath.Join(home, "odd[1]"))),
-		filepath.Join(s.shareRecordDir(), shareRecordName(filepath.Join(s.cfg.WWWRoot, "other", "data"))),
-		filepath.Join(s.unitDir, mountUnitName(filepath.Join(home, "legacy"))),
-	} {
-		if err := os.WriteFile(f, []byte("{}"), 0o600); err != nil {
+	for _, where := range []string{filepath.Join(home, "upload"), filepath.Join(home, "odd[1]"), filepath.Join(h.www, "other", "data")} {
+		h.placeShare(t, where)
+	}
+	h.placeUnit(t, filepath.Join(home, "legacy"))
+	for _, where := range []string{filepath.Join(home, "data"), filepath.Join(home, "data", "www", "big"), filepath.Join(home, "disk")} {
+		unit := "[Unit]\nDescription=The media of guest\n\n[Mount]\nWhat=/dev/disk/by-label/media\nWhere=" + where + "\nType=ext4\n\n[Install]\nWantedBy=multi-user.target\n"
+		if err := os.WriteFile(filepath.Join(s.unitDir, mountUnitName(where)), []byte(unit), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -384,11 +383,11 @@ func TestStreamOutTarLeavesSharedFoldersOut(t *testing.T) {
 	}
 	got := map[string]bool{}
 	for tr := tar.NewReader(bytes.NewReader(out)); ; {
-		h, err := tr.Next()
+		m, err := tr.Next()
 		if err != nil {
 			break
 		}
-		got[strings.TrimPrefix(h.Name, "./")] = true
+		got[strings.TrimPrefix(m.Name, "./")] = true
 	}
 	for name, want := range files {
 		if got[name] != want {
