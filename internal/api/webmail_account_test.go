@@ -1008,6 +1008,61 @@ func TestWebmailMovesIntoAnAccountOfItsOwn(t *testing.T) {
 	movedWebmail(t, f, my, was, old)
 }
 
+// What others have in the webmail's site: a guest's view of one of its
+// folders would go on showing the files left behind, and goes. A site of the
+// old account that is served by the webmail's certificate goes on with a copy
+// of its own; with no name for a copy the certificate stays that account's,
+// and the log says so.
+func TestWebmailMoveAndWhatOthersHaveInItsSite(t *testing.T) {
+	for name, taken := range map[string]bool{"a copy of the certificate": false, "no name for a copy": true} {
+		t.Run(name, func(t *testing.T) {
+			f, my, home := newWebmailAccounts(t)
+			movable(t, f, my, home)
+			f.secondAccount("bob")
+			f.call(http.MethodPost, "/users/bob/shares", map[string]any{"site": "webmail.example.com", "path": "images"}, http.StatusCreated, nil)
+			if _, ok := f.agent.Share("/var/www/bob/images"); !ok {
+				t.Fatal("bob does not see the folder")
+			}
+			alex := made(t, f, "alex")
+			cert := f.certOf(alex, store.CertKindACME, "webmail.example.com", "shop.example.com")
+			if taken {
+				f.certOf(alex, store.CertKindCustom, "shop.example.com")
+			}
+			shop, err := f.db.GetSiteByDomain(f.ctx, "shop.example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			shop.SSL, shop.CertificateID = "auto", &cert.ID
+			if err := f.db.UpdateSite(f.ctx, shop); err != nil {
+				t.Fatal(err)
+			}
+			_, job := webmailDone(t, f, home, map[string]any{"domain": "webmail.example.com", "own_account": true})
+			if _, ok := f.agent.Share("/var/www/bob/images"); ok {
+				t.Error("bob goes on seeing the old files")
+			}
+			own := made(t, f, "webmail")
+			if site, err := f.db.GetSiteByDomain(f.ctx, "webmail.example.com"); err != nil || site.UserID != own.ID {
+				t.Errorf("the webmail: %+v %v", site, err)
+			}
+			if shop, err = f.db.GetSite(f.ctx, shop.ID); err != nil || shop.CertificateID == nil {
+				t.Fatalf("the other site: %+v %v", shop, err)
+			}
+			serves, err := f.db.GetCertificate(f.ctx, *shop.CertificateID)
+			if err != nil || serves.UserID == nil || *serves.UserID != alex.ID || !slices.Contains(serves.Names, "shop.example.com") {
+				t.Errorf("the other site is served by %+v %v", serves, err)
+			}
+			cert, err = f.db.GetCertificate(f.ctx, cert.ID)
+			if err != nil || cert.UserID == nil {
+				t.Fatalf("the webmail's certificate: %+v %v", cert, err)
+			}
+			const warning = "warning: the certificate webmail.example.com stays alex's: "
+			if moved := *cert.UserID == own.ID; moved == taken || strings.Contains(job.Log, warning) != taken || (serves.ID == cert.ID) != taken {
+				t.Errorf("the webmail's certificate is moved: %v, the other site's is %d, the webmail's %d:\n%s", moved, serves.ID, cert.ID, job.Log)
+			}
+		})
+	}
+}
+
 // A run that stops leaves the webmail as it was until its tables have moved;
 // from then on any later run of the webmail's job goes on from there — the
 // panel queues one of its own when the mail server's certificate or name
