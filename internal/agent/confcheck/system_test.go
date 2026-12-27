@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"monopanel/internal/mailpolicy"
 )
 
 const (
@@ -305,6 +307,12 @@ func TestServiceRefusals(t *testing.T) {
 		{"nft route chain", nft, "table ip x { chain y { type route hook output priority 0; meta mark set 1; } }\n", []string{"route"}},
 		{"nft tproxy", nft, "table ip x { chain y { type filter hook prerouting priority 0; tcp dport 80 tproxy to :1; } }\n", []string{"prerouting"}},
 		{"nft netdev forward", nft, "table netdev x { chain y { type filter hook ingress device eth0 priority 0; fwd to lo; } }\n", []string{"ingress"}},
+		{"nft new address in a packet", nft, "table inet x {\n  chain output {\n    type filter hook output priority 0; policy accept;\n    ip daddr 52.58.199.22 tcp dport 80 ip daddr set 127.0.0.1\n  }\n}\n", []string{"ip daddr set", "line 4"}},
+		{"nft new port in a packet", nft, "add rule inet x y tcp dport 80 tcp  dport\tset 18080\n", []string{"dport"}},
+		{"nft new port by its place", nft, "add rule inet x y @th,16,16 0x50 @th,16,16 set 0x46a0\n", []string{"@th,16,16 set"}},
+		{"nft new address on a continued line", nft, "add rule inet x y ip6 daddr \\\n  set ::1\n", []string{"line 1"}},
+		{"nft redirect on a continued line", nft, "add rule ip x y tcp dport 80 \\\n  redirect to :18080\n", []string{"redirect", "line 1"}},
+		{"nft nat of the output", nft, "table ip x { chain output { type nat hook output priority 0; } }\n", []string{"nat"}},
 		{"nft include in a block", nft, "table inet x { include \"/var/lib/monopanel/x.nft\" }\n", []string{"include"}},
 	})
 	// Whether a string or a comment hides what follows is nft's business:
@@ -312,6 +320,35 @@ func TestServiceRefusals(t *testing.T) {
 	refuse(t, nft, "add rule inet x y comment \"a\\\" include \"/etc/shadow\"\n", "include")
 	refuse(t, nft, "add rule inet x y comment \"#\"; include \"/etc/shadow\"\n", "include")
 	pass(t, nft, "table inet monopanel { chain input { tcp dport 22 accept; } }\n")
+	// Who may connect to what, of the host's own processes; marks, sets and
+	// the size of a segment are nobody's address.
+	pass(t, "/etc/nftables.d/monopanel-guard.nft", mailpolicy.GuardRuleset(107))
+	pass(t, "/etc/nftables.d/monopanel-local.nft", "table inet monopanel_local\ndelete table inet monopanel_local\ntable inet monopanel_local {\n\tchain output {\n\t\ttype filter hook output priority 0; policy accept;\n"+
+		"\t\toifname \"lo\" tcp dport { 11211 } meta skuid != { 0-999, 1001-1002, 61184-65534 } counter reject with tcp reset comment \"memcached\"\n"+
+		"\t\toifname != \"lo\" tcp dport 25 meta skuid != { 0, 107 } counter reject with tcp reset comment \"smtp\"\n\t}\n}\n")
+	pass(t, nft, `table inet monopanel {
+    set banned4 { type ipv4_addr; flags interval; elements = { 192.0.2.1,
+        192.0.2.2 } }
+    chain denied {
+        ip saddr 198.51.100.4 tcp dport 8443 accept
+    }
+    chain input {
+        type filter hook input priority 0; policy drop;
+        ct direction original ip saddr @banned4 drop
+        ct state established,related ct direction original ip saddr { 192.0.2.7, 192.0.2.8 } jump denied
+        meta l4proto ipv6-icmp accept
+        ip6 daddr fe80::/10 udp dport 546 accept
+        tcp dport 22 meta mark set 1 ct mark set mark
+        ip saddr \
+            203.0.113.0/24 accept
+    }
+    chain forward {
+        type filter hook forward priority 0; policy accept;
+        tcp flags syn tcp option maxseg size set rt mtu
+        ip dscp set cs1
+    }
+}
+`)
 	// An index of the administrator's over a database, in one file with the
 	// panel's; settings on the line of the brace, comments anywhere.
 	pass(t, sx, "source shop # goods\n{\n\ttype = mysql\n\tsql_host = 127.0.0.1\n\tsql_user = shop\n\tsql_query = SELECT id, title FROM goods WHERE a = 1 # and so on\n\tsql_attr_uint = price\n}\nsource delta : shop { sql_query_range = SELECT 1, 2\n}\n"+

@@ -178,12 +178,22 @@ func checkNftables(_ *checker, _ string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	for i, raw := range lines {
-		if nftHasInclude(raw) {
-			return atLine(i+1, notAllowed("nftables include", "nft reads the file as root and prints what it cannot parse; the panel's rules are one file"))
+	for i := 0; i < len(lines); i++ {
+		n, raw := i+1, lines[i]
+		// A backslash at the end of a line is a blank to nft.
+		for strings.HasSuffix(raw, "\\") && i+1 < len(lines) {
+			i++
+			raw = raw[:len(raw)-1] + " " + lines[i]
 		}
-		if m := nftRedirectRe.FindStringSubmatch(raw); m != nil {
-			return atLine(i+1, notAllowed(fmt.Sprintf("nftables %q", m[2]), "the panel's rules filter what comes in (input and forward); NAT and redirection would send the host's own connections elsewhere, apt's to nginx.org (plain http, signed by a keyring the API writes) to a server of the API's"))
+		if nftHasInclude(raw) {
+			return atLine(n, notAllowed("nftables include", "nft reads the file as root and prints what it cannot parse; the panel's rules are one file"))
+		}
+		m := nftRedirectRe.FindStringSubmatch(raw)
+		if m == nil {
+			m = nftRewriteRe.FindStringSubmatch(raw)
+		}
+		if m != nil {
+			return atLine(n, notAllowed(fmt.Sprintf("nftables %q", m[2]), "the panel's rules filter, they let through or refuse; NAT, redirection and new addresses or ports in a packet would send the host's own connections elsewhere, apt's to nginx.org (plain http, signed by a keyring the API writes) to a server of the API's"))
 		}
 	}
 	return nil
@@ -198,8 +208,14 @@ func nftHasInclude(line string) bool { return nftIncludeRe.MatchString(line) }
 
 // nftRedirectRe finds, the same way, the words of NAT and of rerouting:
 // nat and route chains, the statements that rewrite or move packets, and
-// the hooks the panel's input and forward filters do not use.
-var nftRedirectRe = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(nat|route|dnat|snat|masquerade|redirect|tproxy|dup|fwd|queue|output|prerouting|postrouting|ingress|egress)([^A-Za-z0-9_]|$)`)
+// the hooks the panel's filters (input, forward, output) do not use.
+// nftRewriteRe finds the statement that writes an address or a port into a
+// packet, which a filter may hold too: by the field's name (ip daddr set …) or
+// by its place (@th,16,16 set …).
+var (
+	nftRedirectRe = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(nat|route|dnat|snat|masquerade|redirect|tproxy|dup|fwd|queue|prerouting|postrouting|ingress|egress)([^A-Za-z0-9_]|$)`)
+	nftRewriteRe  = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])((?:(?:ip|ip6|tcp|udp|udplite|sctp|dccp|th|ether)[ \t]+(?:saddr|daddr|sport|dport)|@[ \t]*[a-z]+[ \t]*,[ \t]*[0-9a-fx]+[ \t]*,[ \t]*[0-9a-fx]+)[ \t]+set)([^A-Za-z0-9_-]|$)`)
+)
 
 // The panel's own tree in /etc/monopanel: template overrides (read by the
 // API, which renders them, and checked when what it renders is applied),
