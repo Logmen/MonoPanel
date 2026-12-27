@@ -209,7 +209,7 @@ func TestSiteApplyRendersConfiguration(t *testing.T) {
 	if !ok {
 		t.Fatal("no php-fpm pool written")
 	}
-	for _, want := range []string{"[example.com]", "user  = alex", "pm = ondemand"} {
+	for _, want := range []string{"[example.com]", `user  = "alex"`, "pm = ondemand"} {
 		if !strings.Contains(pool, want) {
 			t.Errorf("pool missing %q", want)
 		}
