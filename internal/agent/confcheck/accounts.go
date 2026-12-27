@@ -26,9 +26,8 @@ type account struct {
 }
 
 type groupEnt struct {
-	name    string
-	gid     int
-	members []string
+	name string
+	gid  int
 }
 
 type accountDB struct {
@@ -36,11 +35,13 @@ type accountDB struct {
 	byUID  map[int]account
 	groups map[string]groupEnt
 	byGID  map[int]groupEnt
-	uidMin int
+	// memberOf are the groups that list an account, by its name.
+	memberOf map[string][]groupEnt
+	uidMin   int
 }
 
 func readAccounts() (*accountDB, error) {
-	db := &accountDB{users: map[string]account{}, byUID: map[int]account{}, groups: map[string]groupEnt{}, byGID: map[int]groupEnt{}, uidMin: 1000}
+	db := &accountDB{users: map[string]account{}, byUID: map[int]account{}, groups: map[string]groupEnt{}, byGID: map[int]groupEnt{}, memberOf: map[string][]groupEnt{}, uidMin: 1000}
 	pw, err := os.ReadFile(path.Join(etcDir, "passwd"))
 	if err != nil {
 		return nil, err
@@ -77,9 +78,10 @@ func readAccounts() (*accountDB, error) {
 			continue
 		}
 		g := groupEnt{name: f[0], gid: gid}
+		// A second line of a group counts as well: initgroups reads them all.
 		for _, m := range strings.Split(f[3], ",") {
 			if m = strings.TrimSpace(m); m != "" {
-				g.members = append(g.members, m)
+				db.memberOf[m] = append(db.memberOf[m], g)
 			}
 		}
 		if _, dup := db.groups[g.name]; !dup {
@@ -110,15 +112,11 @@ func (db *accountDB) groupsOf(a account) []string {
 	} else {
 		out = append(out, strconv.Itoa(a.gid))
 	}
-	for _, g := range db.groups {
-		for _, m := range g.members {
-			if m == a.name {
-				if g.gid == 0 {
-					out = append(out, "0")
-				} else {
-					out = append(out, g.name)
-				}
-			}
+	for _, g := range db.memberOf[a.name] {
+		if g.gid == 0 {
+			out = append(out, "0")
+		} else {
+			out = append(out, g.name)
 		}
 	}
 	return out

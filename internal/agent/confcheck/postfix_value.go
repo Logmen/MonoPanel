@@ -68,6 +68,7 @@ var postfixTexts = map[string]bool{
 	"syslog_name": true, "smtpd_reject_footer": true, "postscreen_reject_footer": true, "default_rbl_reply": true,
 	"undisclosed_recipients_header": true, "command_expansion_filter": true, "execution_directory_expansion_filter": true,
 	"forward_expansion_filter": true, "smtpd_expansion_filter": true, "recipient_delimiter": true,
+	"milter_macro_v": true, "milter_macro_daemon_name": true, "milter_macro_defaults": true,
 }
 
 // postfixHostNames are the parameters that may stand inside a longer word

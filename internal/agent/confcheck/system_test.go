@@ -98,16 +98,19 @@ func TestFail2banRefusals(t *testing.T) {
 		{"a filter of the package's", "/etc/fail2ban/filter.d/sshd.conf", "[Definition]\nfailregex = x\n", []string{"filter.d/sshd.conf", "carry its name"}},
 		{"a jail of the administrator's", "/etc/fail2ban/jail.d/zz-local.local", "[sshd]\nenabled = false\n", []string{"jail.d/zz-local.local", "carry its name"}},
 		{"the package's jails", "/etc/fail2ban/jail.conf", "[sshd]\nenabled = true\n", []string{"jail.conf"}},
-		// Logs where the API makes entries of its own, or where a wildcard
-		// stands for a directory.
+		// Logs where the API makes entries of its own, by name or by a
+		// wildcard in a directory's place.
 		{"logpath in the panel's log directory", jail, "[x]\nlogpath = /var/log/monopanel/x.log\n", []string{"/var/log/monopanel/x.log"}},
 		{"logpath the panel's log directory itself", jail, "[x]\nlogpath = /var/log/monopanel\n", []string{"logpath"}},
 		{"logpath with a doubled slash", jail, "[x]\nlogpath = /var/log//monopanel/x.log\n", []string{"/var/log//monopanel/x.log"}},
 		{"logpath with a dot", jail, "[x]\nlogpath = /var/log/./monopanel/x.log\n", []string{"/var/log/./monopanel/x.log"}},
 		{"logpath right in sites", jail, "[x]\nlogpath = /var/log/monopanel/sites/x.log\n", []string{"sites/x.log"}},
 		{"logpath below an account's logs", jail, "[x]\nlogpath = /var/log/monopanel/sites/alex/sub/x.log\n", []string{"sites/alex/sub/x.log"}},
-		{"logpath of any directory", jail, "[x]\nlogpath = /var/log/*/x.log\n", []string{"/var/log/*/x.log", "file name has a wildcard"}},
-		{"logpath of any account", jail, "[x]\nlogpath = /var/log/monopanel/sites/*/x.log\n", []string{"sites/*/x.log"}},
+		{"logpath of any directory", jail, "[x]\nlogpath = /var/log/*/x.log\n", []string{"/var/log/*/x.log", "no wildcard may match"}},
+		{"logpath of a directory by its length", jail, "[x]\nlogpath = /var/log/?????????/x.log\n", []string{"?????????"}},
+		{"logpath of every directory but one", jail, "[x]\nlogpath = /var/log/[!a]*/x.log\n", []string{"[!a]*"}},
+		{"logpath of any directory of the panel's logs", jail, "[x]\nlogpath = /var/log/monopanel/*/x.log\n", []string{"monopanel/*/x.log"}},
+		{"logpath below any account's logs", jail, "[x]\nlogpath = /var/log/monopanel/sites/*/*/x.log\n", []string{"sites/*/*/x.log"}},
 		{"logpath of a set of directories", jail, "[x]\nlogpath = /var/log/[m]onopanel/x.log\n", []string{"[m]onopanel"}},
 		{"logpath continued into the panel's logs", jail, "[x]\nlogpath = /var/log/nginx/error.log\n          /var/log/monopanel/x.log\n", []string{"/var/log/monopanel/x.log"}},
 	})
@@ -119,6 +122,8 @@ func TestFail2banRefusals(t *testing.T) {
 	pass(t, "/etc/fail2ban/jail.local", "[sshd]\nenabled = true\n")
 	pass(t, "/etc/fail2ban/filter.d/monopanel-own.local", "[Definition]\nfailregex = ^<HOST> x$\n")
 	pass(t, jail, "[nginx-http-auth]\nlogpath = /var/log/nginx/error.log\n          /var/log/monopanel/sites/alex/example.com.error.log tail\n          /var/log/monopanel/sites/shop/*.access.log\n          /var/log/httpd/*error_log\n")
+	// Every account's logs, and directories a wildcard finds beside the panel's.
+	pass(t, jail, "[apache-auth]\nlogpath = /var/log/monopanel/sites/*/*.error.log\n          /var/log/apache*/*error.log\n          /var/log/[!m]*/error.log\n          /var/log/*.log\n          /var/log/*\n")
 }
 
 func TestBootFilesRefusals(t *testing.T) {

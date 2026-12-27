@@ -356,8 +356,17 @@ func (c *checker) nginxDirective(p string, s ngxStmt) error {
 // nginxRunFileRe is a name of nginx's in /run.
 var nginxRunFileRe = regexp.MustCompile(`^nginx[A-Za-z0-9._-]*\.(pid|lock)$`)
 
-// nginxModSecurityFiles is what ModSecurity's inline rules open or run.
-var nginxModSecurityFiles = regexp.MustCompile(`(?i)include|exec:|file|sec(audit|debug)log|remoterules|(tmp|data|storage)dir|\.lua|geolookup`)
+// nginxModSecurityFiles is what ModSecurity's inline rules open or run: the
+// directives that take a path (its scanner wants a blank after them and
+// nothing before), the operators that read a list, a hash or a schema from a
+// file, and the exec action. Rules speak of files without opening any:
+// REQUEST_FILENAME, FILES_NAMES, SecRequestBodyNoFilesLimit.
+var nginxModSecurityFiles = regexp.MustCompile(`(?i)(include|secrulescript|secremoterules|secunicodemapfile|sec(auditlog2?|debuglog|guardianlog)|sec(geo|gsb)lookupdb|sec(auditlogstorage|upload|tmp|data|chroot)dir)[ \t]` +
+	`|exec:|@(inspectfile|ipmatchf|pmf|fuzzyhash|validatedtd|validateschema)`)
+
+// nginxModSecurityDirs hold ModSecurity's files on the distributions: root's,
+// and nothing in them is a secret.
+var nginxModSecurityDirs = []string{nginxDir, "/etc/modsecurity", "/etc/modsecurity.d", "/usr/share", "/usr/local/share"}
 
 // nginxModSecurity binds the rules of ModSecurity's module, which an
 // administrator may load beside the panel: the root master parses them, opens
@@ -368,7 +377,7 @@ func nginxModSecurity(what, name string, args []string) error {
 	case name == "modsecurity_rules" && len(args) == 1 && !nginxModSecurityFiles.MatchString(args[0]):
 		return nil
 	case name == "modsecurity_rules_file" && len(args) == 1:
-		if p, ok := absPath(args[0]); ok && plainPathRe.MatchString(p) && underAny(p, nginxDir, "/etc/modsecurity", "/usr/share/modsecurity-crs") {
+		if p, ok := absPath(args[0]); ok && plainPathRe.MatchString(p) && underAny(p, nginxModSecurityDirs...) {
 			return nil
 		}
 	}

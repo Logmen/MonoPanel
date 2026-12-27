@@ -74,6 +74,15 @@ func TestNginxRefusals(t *testing.T) {
 		{"modsecurity rules of a server", nginxCust, "modsecurity_rules_remote key https://rules.example/x;\n", []string{"modsecurity_rules_remote"}},
 		{"modsecurity inline include", nginxCust, "modsecurity_rules '\n  SecRuleEngine On\n  INCLUDE /etc/shadow\n';\n", []string{"modsecurity_rules"}},
 		{"modsecurity inline log", nginxCust, "modsecurity_rules \"SecAuditLog /etc/cron.d/x\";\n", []string{"SecAuditLog"}},
+		{"modsecurity inline include after a value", nginxCust, "modsecurity_rules 'SecRuleEngine OnInclude /etc/shadow';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline second log", nginxCust, "modsecurity_rules 'SecAuditLog2\t/etc/cron.d/x';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline storage", nginxCust, "modsecurity_rules 'SecAuditLogStorageDir \"/etc/cron.d\"';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline uploads", nginxCust, "modsecurity_rules 'SecUploadDir /etc/cron.d';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline database", nginxCust, "modsecurity_rules 'SecGsbLookupDb /etc/shadow';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline phrases", nginxCust, "modsecurity_rules 'SecRule ARGS \"@pmf /etc/shadow\" \"id:1,deny\"';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline addresses", nginxCust, "modsecurity_rules 'SecRule REMOTE_ADDR \"!@ipMatchF /etc/shadow\" \"id:1,deny\"';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline inspection", nginxCust, "modsecurity_rules 'SecRule FILES_TMPNAMES \"@inspectFile /var/www/alex/x\" \"id:1,deny\"';\n", []string{"modsecurity_rules"}},
+		{"modsecurity inline schema", nginxCust, "modsecurity_rules 'SecRule XML \"@validateDTD /etc/shadow\" \"id:1,deny\"';\n", []string{"modsecurity_rules"}},
 		{"modsecurity inline script", nginxCust, "modsecurity_rules 'SecRule ARGS x \"id:1,exec:/var/www/alex/x.lua\"';\n", []string{"modsecurity_rules"}},
 		{"temp path", nginxCust, "client_body_temp_path /etc/cron.d;\n", []string{"/etc/cron.d"}},
 		{"temp path in a home", nginxCust, "fastcgi_temp_path /var/www/alex/data/tmp 1 2;\n", []string{"/var/www/alex/data/tmp"}},
@@ -461,6 +470,8 @@ func TestPHPRefusals(t *testing.T) {
 		{"xdebug cloud", phpCLI, "xdebug.cloud_id = x\n", []string{"xdebug.cloud_id"}},
 		{"xdebug 2", phpCLI, "xdebug.remote_enable = 1\n", []string{"xdebug.remote_enable"}},
 		{"xdebug 2 trace", phpCLI, "xdebug.auto_trace = 1\n", []string{"xdebug.auto_trace"}},
+		{"xdebug 2 of a variable", phpCLI, "xdebug.remote_enable = ${X}\n", []string{"xdebug.remote_enable"}},
+		{"xdebug client off", phpFPM, "xdebug.client_host = off\n", []string{"xdebug.client_host"}},
 		{"xdebug output directory", phpCLI, "XDEBUG.output_dir = /etc/cron.d\n", []string{"XDEBUG.output_dir"}},
 		// Files the root master reads for everyone.
 		{"opcache blacklist", phpFPM, "opcache.blacklist_filename = /etc/shadow\n", []string{"opcache.blacklist_filename", "/etc/shadow"}},
@@ -493,13 +504,14 @@ func TestPHPRefusals(t *testing.T) {
 	pass(t, phpRemi, "zend_extension = /opt/remi/php84/root/usr/lib64/php/modules/opcache.so\n")
 	pass(t, phpFPM, "zend_extension=/usr/lib/php/20240924/opcache.so\nopcache.lockfile_path = /tmp\nlog_errors = On\nsession.cookie_path = /\n")
 	// Off, however it is written, and what goes with it.
-	for _, off := range []string{"no", "No", "off", "false", "0", "'no'", "\"0\"", "no ; it is the master's"} {
+	for _, off := range []string{"no", "No", "off", "false", "0", "'no'", "\"0\"", "no ; it is the master's", "", " ; not set"} {
 		pass(t, phpPool, goodPool+"catch_workers_output = "+off+"\ndecorate_workers_output = no\n")
 	}
 	pass(t, phpPool, goodPool+"php_admin_flag[fastcgi.logging] = off\nphp_admin_value[xdebug.mode] = debug\nphp_value[ xdebug.client_host ] = 127.0.0.1\nuser\t=\talex\n")
 	// Lines with # mean nothing to PHP, and what they say is nobody's.
 	pass(t, phpCLI, "# a comment of old\n#\tand one with a tab\n#include_path = /tmp\n# auto_prepend_file = /tmp/x\nmemory_limit\t= 256M\n#\tmax_input_time = 60\n")
 	pass(t, phpFPM, "zend_extension=xdebug.so\nxdebug.mode = develop,coverage\nxdebug.max_nesting_level = 512\nxdebug.var_display_max_depth = 5\nxdebug.show_local_vars = 1\n")
+	pass(t, phpFPM, "xdebug.remote_enable = 0\nxdebug.remote_autostart=Off\nxdebug.profiler_enable = no ; it fills the disk\nxdebug.auto_trace =\nxdebug.start_with_request = no\n")
 	pass(t, phpFPM, "xdebug.mode=off\nopcache.jit_debug = 0\nopcache.blacklist_filename =\nbrowscap = /usr/share/browscap/browscap.ini\nopcache.jit = off\n")
 	pass(t, phpFPM, "opcache.blacklist_filename = /etc/php/8.4/fpm/opcache.blacklist\nbrowscap = \"/etc/php/browscap.ini\"\nsp.configuration_file = /etc/php/8.4/sp*.rules\n")
 }

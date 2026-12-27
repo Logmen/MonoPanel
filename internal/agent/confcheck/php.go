@@ -249,7 +249,10 @@ func iniValue(raw string) string {
 
 // iniWords are the bare words the scanner turns into 1 or into nothing, in
 // any case: "user = yes" is the user with the uid 1.
-var iniWords = map[string]bool{"true": true, "on": true, "yes": true, "false": true, "off": true, "no": true, "none": true, "null": true}
+var (
+	iniWords = map[string]bool{"true": true, "on": true, "yes": true, "false": true, "off": true, "no": true, "none": true, "null": true}
+	iniOn    = map[string]bool{"true": true, "on": true, "yes": true}
+)
 
 // iniToken is a value that is one plain token, a name or a path: as iniPlain
 // reads it, and none of iniWords.
@@ -292,6 +295,16 @@ func iniPlain(raw string) (string, bool) {
 		return "", false
 	}
 	return v, true
+}
+
+// iniOff reports whether raw is one of the ways to write "off" in PHP's ini
+// syntax; a setting without a value is off too.
+func iniOff(raw string) bool {
+	if raw == "" || raw[0] == ';' {
+		return true
+	}
+	v, ok := iniPlain(raw)
+	return ok && (v == "0" || iniWords[strings.ToLower(v)] && !iniOn[strings.ToLower(v)])
 }
 
 // phpRootKeys are the ini settings through which a php.ini file runs code,
@@ -377,10 +390,13 @@ func phpReadFile(e iniEntry) error {
 }
 
 // xdebugPlainRe are the settings of Xdebug that change what it prints and
-// how much; xdebugModes the modes that do no more.
+// how much; xdebugModes the modes that do no more; xdebugSwitchRe what turns
+// its debugger, traces and profiles on, in Xdebug 2 one by one.
 var (
 	xdebugPlainRe = regexp.MustCompile(`^xdebug\.(var_display_max_(children|data|depth)|max_nesting_level|max_stack_frames|cli_color|show_[a-z_]+|force_display_errors|force_error_reporting|halt_level|scream|default_enable|overload_var_dump|coverage_enable|dump_(globals|once|undefined)|file_link_format|filename_format)$`)
 	xdebugModes   = map[string]bool{"off": true, "develop": true, "coverage": true}
+
+	xdebugSwitchRe = regexp.MustCompile(`^xdebug\.(remote_(enable|autostart|connect_back)|profiler_enable(_trigger)?|auto_trace|trace_enable_trigger|start_with_request|discover_client_host)$`)
 )
 
 // xdebugSetting allows those. With the others every PHP of the host that
@@ -389,6 +405,9 @@ var (
 // profiles where it is told.
 func xdebugSetting(e iniEntry) error {
 	if xdebugPlainRe.MatchString(e.base) {
+		return nil
+	}
+	if xdebugSwitchRe.MatchString(e.base) && iniOff(e.raw) {
 		return nil
 	}
 	if e.base == "xdebug.mode" {
@@ -732,7 +751,7 @@ func (c *checker) fpmPool(e iniEntry) error {
 		// Not even for an override that has had it on: what its workers
 		// print goes through the master, which is root. The doctor names
 		// such an override (templateChecks).
-		if t, ok := iniPlain(e.raw); !ok || !fpmOff[strings.ToLower(t)] {
+		if !iniOff(e.raw) {
 			return notAllowed(fmt.Sprintf("%s = %s", what, e.raw), "with it on a worker writes into the php-fpm master, which runs as root, and gets root through it where PHP has no fix for that (CVE-2026-129291); a pool has it off")
 		}
 	case "php_value", "php_admin_value", "php_flag", "php_admin_flag":
@@ -743,9 +762,6 @@ func (c *checker) fpmPool(e iniEntry) error {
 	}
 	return nil
 }
-
-// fpmOff are the ways to write "off" in a pool file.
-var fpmOff = map[string]bool{"no": true, "off": true, "false": true, "none": true, "null": true, "0": true}
 
 var fpmTCPRe = regexp.MustCompile(`^(?:(?:[0-9.]+|\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):)?[0-9]{1,5}$`)
 

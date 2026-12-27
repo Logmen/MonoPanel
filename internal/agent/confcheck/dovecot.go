@@ -155,7 +155,9 @@ func dcClassify(n int, line string) (dcLine, error) {
 		if end < 0 {
 			return l, unreadable(n, "unterminated section name")
 		}
-		name, rest = rest[1:1+end], strings.TrimLeft(rest[2+end:], " \t")
+		// The name ends at the first quote, escaped or not, and loses its
+		// backslashes then: "dove\adm" is doveadm.
+		name, rest = dcUnescape(rest[1:1+end]), strings.TrimLeft(rest[2+end:], " \t")
 	} else {
 		k := strings.IndexAny(rest, " \t")
 		if k < 0 {
@@ -170,24 +172,28 @@ func dcClassify(n int, line string) (dcLine, error) {
 	return l, nil
 }
 
-// dcUnquote is the quote removal of config_parse_line: str_unescape drops
-// the backslash before any character.
+// dcUnquote is the quote removal of config_parse_line.
 func dcUnquote(v string) string {
 	if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
-		s := v[1 : len(v)-1]
-		var b strings.Builder
-		for i := 0; i < len(s); i++ {
-			if s[i] == '\\' {
-				i++
-				if i >= len(s) {
-					break
-				}
-			}
-			b.WriteByte(s[i])
-		}
-		return b.String()
+		return dcUnescape(v[1 : len(v)-1])
 	}
 	return v
+}
+
+// dcUnescape is dovecot's str_unescape: it drops the backslash before any
+// character.
+func dcUnescape(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' {
+			i++
+			if i >= len(s) {
+				break
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 // dcFilterPrefixes are dovecot 2.4's setting prefixes of its filters:

@@ -180,6 +180,7 @@ func TestPostfixOverridesPass(t *testing.T) {
 		"under stress":    "smtpd_timeout = ${stress?{10}:{300}}s\nsmtpd_hard_error_limit = ${stress?{1}:{20}}\nsmtpd_junk_command_limit = ${stress?1}${stress:100}\nsmtpd_client_restrictions = ${stress?{reject}:{permit_mynetworks, $x}}\nmynetworks_style = ${{$compatibility_level} <level {2} ? {subnet} : {host}}\n",
 		"maps":            "proxy_read_maps = $local_recipient_maps $mydestination proxy:unix:passwd.byname proxy:$virtual_alias_maps\nvirtual_alias_maps = unionmap:{$x, hash:/etc/postfix/monopanel/aliases}\n",
 		"milters":         "smtpd_milters = { unix:/run/x.sock, default_action=accept }, inet:127.0.0.1:11332\nsmtpd_recipient_restrictions = check_policy_service unix:private/policy\n",
+		"milter macros":   "milter_macro_v = $mail_name $mail_version\nmilter_macro_daemon_name = ORIGINATING/$myhostname\nmilter_macro_defaults = auth_type=TLS, v=$mail_name\nmilter_connect_macros = j {daemon_name} v\n",
 		"ciphers":         "tls_high_cipherlist = aNULL:-aNULL:HIGH:@STRENGTH\nsmtpd_tls_mandatory_protocols = !SSLv2, !SSLv3\n",
 		"paths":           "bounce_template_file = $config_directory/bounce.cf\nsmtpd_sasl_path = /run/dovecot/auth-client\nmaillog_file_rotate_suffix = %Y%m%d-%H%M%S\ntls_random_source = dev:/dev/urandom\ntls_random_exchange_name = ${data_directory}/prng_exch\n",
 		"nothing there":   "relayhost =\nmydomain =\nsmtpd_sasl_path =\nbounce_template_file =\n",
@@ -342,6 +343,9 @@ func TestDovecotRefusals(t *testing.T) {
 		{"doveadm for the mail user", dovecot, dcHead + "service doveadm {\n  unix_listener doveadm-server {\n    user = vmail\n  }\n}\n", []string{"user = vmail", "doveadm's server runs as root"}},
 		{"doveadm for a group", dovecot, dcHead + "service doveadm {\n  unix_listener doveadm-server {\n    group = postfix\n    mode = 0660\n  }\n}\n", []string{"group = postfix"}},
 		{"doveadm among all listeners", dovecot, dcHead + "unix_listener_user = vmail\n", []string{"unix_listener_user"}},
+		// dovecot takes the backslashes out of a quoted name.
+		{"doveadm in quotes", dovecot, dcHead + "service \"dove\\adm\" {\n  unix_listener doveadm-server {\n    user = vmail\n  }\n}\n", []string{"user = vmail"}},
+		{"a listener in quotes", dovecot, dcHead + "service auth {\n  unix_listener \"\\/etc/x\" {\n  }\n}\n", []string{"\"/etc/x\""}},
 		// Groups by number and by another setting's name.
 		{"group by its number", dovecot, dcHead + "service auth {\n  extra_groups = 999\n}\n", []string{"group 999"}},
 		{"access group by its number", dovecot, dcHead + "mail_access_groups = vmail, 27\n", []string{"group 27"}},
@@ -373,6 +377,7 @@ func TestDovecotOverridesPass(t *testing.T) {
 		"replica":          "plugin {\n  mail_replica = tcp:backup.example.com\n}\n",
 		"config":           "service config {\n  unix_listener config {\n    user = vmail\n  }\n}\n",
 		"group by number":  "service auth {\n  extra_groups = 113\n}\n",
+		"names in quotes":  "service \"auth\" {\n  unix_listener \"auth-userdb\" {\n    user = vmail\n  }\n}\npassdb \"passwd-file\" {\n  passwd_file_path = /etc/dovecot/monopanel/users\n}\n",
 		// The panel closes the sockets dovecot opens to everybody.
 		"closed listeners": "service lmtp {\n  unix_listener lmtp {\n    mode = 0600\n  }\n}\nservice dns-client {\n  unix_listener dns-client {\n    mode = 0600\n    user = vmail\n  }\n}\n" +
 			"service imap-urlauth-login {\n  unix_listener imap-urlauth {\n    mode = 0600\n    user = vmail\n  }\n}\nservice indexer {\n  unix_listener indexer {\n    mode = 0600\n    user = vmail\n  }\n}\n",

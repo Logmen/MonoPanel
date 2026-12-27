@@ -179,7 +179,12 @@ modsecurity_rules '
   SecRuleEngine DetectionOnly
   SecRuleRemoveById 920350
   SecRule REQUEST_URI "@beginsWith /admin" "id:10,phase:1,deny"
+  SecRule REQUEST_FILENAME|FILES_NAMES|ARGS:profile "@endsWith .php" "id:11,phase:2,deny,msg:\'Inclusion of a remote file\'"
+  SecRequestBodyNoFilesLimit 131072
+  SecAuditLogParts ABIJDEFHZ
+  SecRule REMOTE_ADDR "@ipMatch 203.0.113.0/24" "id:12,phase:1,pass,nolog"
 ';
+modsecurity_rules_file /etc/modsecurity.d/crs.conf;
 ssl_certificate_key store:file:/etc/ssl/private/example.com.key;
 proxy_ssl_certificate_key "store:pkcs11:token=web%20keys;object=example?pin-source=file:/etc/pin";
 `)
