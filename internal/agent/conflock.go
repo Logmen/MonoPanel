@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // A check of a configuration reads the whole of it, not only the files of
@@ -98,6 +99,11 @@ func (l *confLocks) of(name string) chan struct{} {
 	return l.locks[name]
 }
 
+// confWaitTold is how long a call waits for a configuration before the log
+// says so: a check and a reload are done in seconds, and whoever looks why
+// the panel hangs finds the reason there.
+const confWaitTold = 15 * time.Second
+
 // lockConf takes the locks of the configurations confAreasOf names and
 // returns what releases them.
 func (s *Server) lockConf(ctx context.Context, paths []string, checks [][]string, units []string) (release func(), err error) {
@@ -109,10 +115,15 @@ func (s *Server) lockConf(ctx context.Context, paths []string, checks [][]string
 	}
 	for _, name := range confAreasOf(paths, checks, units) {
 		c := s.confLocks.of(name)
+		tell := time.AfterFunc(confWaitTold, func() {
+			s.log.Warn("a change of the configuration waits for another one, which is still being applied", "configuration", name, "waited", confWaitTold.String())
+		})
 		select {
 		case c <- struct{}{}:
+			tell.Stop()
 			held = append(held, c)
 		case <-ctx.Done():
+			tell.Stop()
 			release()
 			return nil, &Error{Status: http.StatusServiceUnavailable, Message: "another change of the same configuration was still being applied when the call ended", Output: ctx.Err().Error()}
 		}

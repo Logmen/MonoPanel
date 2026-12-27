@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"monopanel/internal/agent/confcheck"
@@ -224,6 +225,72 @@ func TestMySQLRestartHoldsUpNoSite(t *testing.T) {
 	if err := <-first; err != nil {
 		t.Error(err)
 	}
+}
+
+// A mail domain goes with its DKIM keys in one call, and its messages take
+// minutes: no change of the configuration waits for them, whichever of the two
+// the call names first.
+func TestRemovalLocksOnlyTheConfiguration(t *testing.T) {
+	s, _, allowed, _ := startLimitHost(t)
+	unlock, err := s.lockConf(t.Context(), []string{"/etc/nginx/nginx.conf"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	const keys = "/etc/opendkim/keys/a.test.invalid"
+	mail := filepath.Join(allowed, "a.test.invalid")
+	for _, paths := range [][]string{{mail, keys}, {keys, mail}} {
+		if err := os.MkdirAll(filepath.Join(mail, "box", "cur"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		if _, err := s.removePaths(ctx, &RemovePathsRequest{Paths: paths, Recursive: true}); agentStatus(err) != http.StatusServiceUnavailable {
+			t.Errorf("%q: the keys did not wait for the change under way: %v", paths, err)
+		}
+		if _, err := os.Stat(mail); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%q: the messages waited for the change under way: %v", paths, err)
+		}
+	}
+	// With a check or a reload the call is one change, and all of it waits.
+	if err := os.Mkdir(mail, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := s.removePaths(ctx, &RemovePathsRequest{Paths: []string{mail}, Recursive: true, Reload: []string{"nginx.service"}}); agentStatus(err) != http.StatusServiceUnavailable {
+		t.Errorf("a removal with a reload: %v", err)
+	}
+	if _, err := os.Stat(mail); err != nil {
+		t.Errorf("a removal with a reload began before its turn: %v", err)
+	}
+}
+
+// Whoever looks why a change takes so long finds it in the agent's log.
+func TestLongWaitForTheConfigurationIsTold(t *testing.T) {
+	s, _, _, logs := startLimitHost(t)
+	synctest.Test(t, func(t *testing.T) {
+		lock := func() func() {
+			unlock, err := s.lockConf(t.Context(), []string{"/etc/nginx/nginx.conf"}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return unlock
+		}
+		for _, wait := range []time.Duration{confWaitTold - time.Second, confWaitTold + time.Second} {
+			time.AfterFunc(wait, lock())
+			lock()()
+			synctest.Wait()
+			if told := strings.Contains(logs.String(), "waits for another one"); told != (wait > confWaitTold) {
+				t.Errorf("after %s the log says %q", wait, logs)
+			}
+		}
+		time.Sleep(confWaitTold) // nobody waits any more
+		synctest.Wait()
+		if n := strings.Count(logs.String(), "waits for another one"); n != 1 {
+			t.Errorf("told %d times", n)
+		}
+	})
 }
 
 // Every check the panel runs and every service that reads what it checks has
