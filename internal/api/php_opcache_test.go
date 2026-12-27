@@ -557,7 +557,7 @@ func TestPoolSocketIsNotTheAccounts(t *testing.T) {
 	f.createSite(map[string]any{"domain": "b.example.com", "user": "alex", "php_version": "8.4", "ssl": "none", "mode": "apache"})
 	const poolA, poolB = "/etc/php/8.4/fpm/pool.d/a.example.com.conf", "/etc/php/8.4/fpm/pool.d/b.example.com.conf"
 	const ownB = "/etc/php/8.4/fpm/monopanel/alex/pool.d/b.example.com.conf"
-	const roots, accounts = "\nlisten.owner = root\nlisten.group = monopanel-web\nlisten.mode  = 0660\n", "\nlisten.owner = alex\nlisten.group = monopanel-web\nlisten.mode  = 0660\n"
+	const roots, accounts = "\nlisten.owner = \"root\"\nlisten.group = monopanel-web\nlisten.mode  = 0660\n", "\nlisten.owner = \"alex\"\nlisten.group = monopanel-web\nlisten.mode  = 0660\n"
 	if got := f.iniNow(poolA); !strings.Contains(got, roots) {
 		t.Errorf("fpm mode:\n%s", got)
 	}

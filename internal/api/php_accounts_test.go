@@ -169,7 +169,7 @@ func TestApacheModeSiteHasItsAccountsOwnPHP(t *testing.T) {
 	}
 	sock := f.s.cfg.RunDir + "/php/a.example.com_8.4.sock"
 	pool, ok := f.agent.File(ownPool("8.4", "a.example.com"))
-	if !ok || !strings.Contains(pool, "\nuser  = alex\ngroup = alex\n") || !strings.Contains(pool, "\nlisten = "+sock+"\nlisten.owner = alex\n") {
+	if !ok || !strings.Contains(pool, "\nuser  = \"alex\"\ngroup = \"alex\"\n") || !strings.Contains(pool, "\nlisten = "+sock+"\nlisten.owner = \"alex\"\n") {
 		t.Fatalf("the pool:\n%s", pool)
 	}
 	main, _ := f.agent.File(own.FPMConf)
@@ -265,7 +265,7 @@ func TestModeSwitchMovesThePoolWithoutAGap(t *testing.T) {
 	from = len(f.agent.Calls())
 	f.updateSite("a.example.com", map[string]any{"mode": "fpm"})
 	pool, _ := f.agent.File(sharedPool("8.4", "a.example.com"))
-	if !strings.Contains(pool, "\nlisten = "+f.s.sharedPoolSocket("a.example.com")+"\nlisten.owner = root\n") {
+	if !strings.Contains(pool, "\nlisten = "+f.s.sharedPoolSocket("a.example.com")+"\nlisten.owner = \"root\"\n") {
 		t.Fatalf("the pool in the branch's php-fpm:\n%s", pool)
 	}
 	f.inOrder(from,

@@ -244,10 +244,10 @@ Upgrading from 0.8.19. Before 0.9.0 one `apache2.service` of the distribution se
 
 ```ini
 [example.com]
-user  = alex
-group = alex
+user  = "alex"                   ; in quotes: without them php-fpm reads a login such as on or none as a word of php.ini
+group = "alex"
 listen = /run/monopanel/php/example.com.sock
-listen.owner = root              ; alex in apache mode: the account's Apache opens the socket (below)
+listen.owner = "root"            ; alex in apache mode: the account's Apache opens the socket (below)
 listen.group = monopanel-web     ; nginx
 listen.mode  = 0660
 pm = ondemand                    ; ondemand (default) | dynamic | static

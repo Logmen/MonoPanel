@@ -68,3 +68,21 @@ func TestQuietPool(t *testing.T) {
 		}
 	}
 }
+
+// A login may be a word php.ini has for itself (on, no, none), which php-fpm
+// reads as 1 or as nothing: the pool names its account in quotes.
+func TestPoolNamesTheAccountInQuotes(t *testing.T) {
+	for _, login := range []string{"alex", "on", "none"} {
+		p := examplePool()
+		p.User, p.Group, p.ListenOwner = login, login, login
+		conf, err := New("").Render("php-fpm/pool.conf.tmpl", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range []string{"user  = ", "group = ", "listen.owner = "} {
+			if want := "\n" + line + `"` + login + `"` + "\n"; strings.Count(conf, want) != 1 {
+				t.Errorf("%s: no line %q:\n%s", login, strings.TrimSpace(want), conf)
+			}
+		}
+	}
+}

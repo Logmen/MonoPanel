@@ -244,10 +244,10 @@ RewriteRule ^ - [F]
 
 ```ini
 [example.com]
-user  = alex
-group = alex
+user  = "alex"                   ; в кавычках: логин on или none без них php-fpm читает как слово php.ini
+group = "alex"
 listen = /run/monopanel/php/example.com.sock
-listen.owner = root              ; в режиме apache — alex: сокет открывает Apache аккаунта (ниже)
+listen.owner = "root"            ; в режиме apache — alex: сокет открывает Apache аккаунта (ниже)
 listen.group = monopanel-web     ; nginx
 listen.mode  = 0660
 pm = ondemand                    ; ondemand (по умолчанию) | dynamic | static
