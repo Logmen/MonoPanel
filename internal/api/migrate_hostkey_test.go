@@ -209,7 +209,7 @@ func TestMigrateKeyLoginWithoutAHostKey(t *testing.T) {
 func TestMigrateHostKeyElsewhere(t *testing.T) {
 	remote := fastpanelRemote(t)
 	target := newSiteFixture(t)
-	payload, err := target.s.sealMigratePayload(apitypes.MigrationSourceRequest{Panel: "fastpanel", Source: "root@" + remote.addr, Password: remote.password, Scope: "user:shop"}, "shop", "")
+	payload, err := target.s.sealMigratePayload(target.ctx, apitypes.MigrationSourceRequest{Panel: "fastpanel", Source: "root@" + remote.addr, Password: remote.password, Scope: "user:shop"}, "shop", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestMigrateKeyLoginOfAnOlderJob(t *testing.T) {
 	remote.key = client.PublicKey()
 	target := newSiteFixture(t)
 	target.installDB()
-	payload, err := target.s.sealMigratePayload(apitypes.MigrationSourceRequest{Panel: "fastpanel", Source: "root@" + remote.addr, Key: pem, Scope: "user:shop"}, "shop", "")
+	payload, err := target.s.sealMigratePayload(target.ctx, apitypes.MigrationSourceRequest{Panel: "fastpanel", Source: "root@" + remote.addr, Key: pem, Scope: "user:shop"}, "shop", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -269,6 +269,34 @@ func TestFilterForm(t *testing.T) {
 	}
 }
 
+// A job that waits is offered its cancel; one that runs or is over, and the
+// one the API refuses, are not.
+func TestJobCancelIsOffered(t *testing.T) {
+	routes := apiRoutes()
+	routes["/api/v1/jobs"] = []map[string]any{
+		{"id": 10, "type": "user.provision", "status": "queued"},
+		{"id": 9, "type": "site.apply", "status": "queued"},
+		{"id": 8, "type": "site.fix", "status": "running"},
+		{"id": 7, "type": "site.fix", "status": "cancelled"},
+	}
+	m, fr := newTestModel(t, "admin", routes)
+	openArea(t, m, "Jobs")
+	s := m.top().(*listScreen)
+	for i, r := range s.visible() {
+		s.cursor = i
+		press(m, "d")
+		if offered := m.top() != s || m.overlay != nil; offered != (r.vals["id"] == "9") {
+			t.Errorf("#%s %s %s: the cancel is offered: %v", r.vals["id"], r.vals["type"], r.vals["status"], offered)
+		}
+		for m.top() != s || m.overlay != nil {
+			press(m, "esc")
+		}
+	}
+	if len(s.visible()) != 4 || len(fr.started()) != 0 {
+		t.Fatalf("%d jobs shown, %v started", len(s.visible()), fr.started())
+	}
+}
+
 func TestRoleMenus(t *testing.T) {
 	m, _ := newTestModel(t, "user", apiRoutes())
 	var labels []string

@@ -28,6 +28,8 @@ import (
 
 	"monopanel/internal/agent"
 	"monopanel/internal/config"
+	"monopanel/internal/secrets"
+	"monopanel/internal/store"
 )
 
 // fakeAPI stands in for the panel: it records every request and answers from
@@ -370,7 +372,7 @@ func TestFilesTouchRmPut(t *testing.T) {
 }
 
 func TestConfigThroughAPI(t *testing.T) {
-	pc := map[string]any{"path": "/etc/monopanel/config.yaml", "hostname": "panel.example.com", "listen": ":8443", "log_level": "info", "log_format": "text", "jobs_workers": 2,
+	pc := map[string]any{"path": "/etc/monopanel/config.yaml", "hostname": "panel.example.com", "listen": ":8443", "log_level": "info", "log_format": "text", "jobs_workers": 2, "jobs_keep_days": 0, "audit_keep_days": 365,
 		"data_dir": "/var/lib/monopanel", "templates_dir": "/etc/monopanel/templates", "key_pinned": true, "restart_pending": true}
 	f := newFakeAPI(t, map[string]fakeResp{
 		"GET /system/config":    {body: pc},
@@ -378,7 +380,8 @@ func TestConfigThroughAPI(t *testing.T) {
 		"GET /system/templates": {body: map[string]any{"dir": "/etc/monopanel/templates", "templates": []any{map[string]any{"name": "nginx/site.conf.tmpl"}, map[string]any{"name": "php/pool.conf.tmpl", "override": true, "path": "/etc/monopanel/templates/php/pool.conf.tmpl"}}}},
 	})
 	out, err := mp(t, "", "config", "show")
-	if err != nil || !strings.Contains(out, "panel.example.com") || !strings.Contains(out, ":8443") || !strings.Contains(out, "restart") {
+	if err != nil || !strings.Contains(out, "panel.example.com") || !strings.Contains(out, ":8443") || !strings.Contains(out, "restart") ||
+		!regexp.MustCompile(`jobs\.keep_days +0 \(for ever\)`).MatchString(out) || !regexp.MustCompile(`log\.audit_keep_days +365\n`).MatchString(out) {
 		t.Fatalf("show: %v %q", err, out)
 	}
 	for _, c := range []struct {
@@ -391,6 +394,8 @@ func TestConfigThroughAPI(t *testing.T) {
 		{[]string{"log.level", "DEBUG"}, map[string]any{"log_level": "debug"}},
 		{[]string{"log.format", "json"}, map[string]any{"log_format": "json"}},
 		{[]string{"jobs.workers", "4", "--restart"}, map[string]any{"jobs_workers": float64(4), "restart": true}},
+		{[]string{"jobs.keep_days", "0"}, map[string]any{"jobs_keep_days": float64(0)}},
+		{[]string{"log.audit_keep_days", "730"}, map[string]any{"audit_keep_days": float64(730)}},
 	} {
 		f = newFakeAPI(t, f.routes)
 		if _, err := mp(t, "", append([]string{"config", "set"}, c.args...)...); err != nil {
@@ -399,7 +404,7 @@ func TestConfigThroughAPI(t *testing.T) {
 		wantBody(t, f.call(t, "PUT", "/system/config"), c.want)
 	}
 	f = newFakeAPI(t, f.routes)
-	for _, args := range [][]string{{"update.public_key", "x"}, {"jobs.workers", "many"}} {
+	for _, args := range [][]string{{"update.public_key", "x"}, {"jobs.workers", "many"}, {"jobs.keep_days", "ever"}} {
 		if _, err := mp(t, "", append([]string{"config", "set"}, args...)...); exitCode(err) != 2 {
 			t.Errorf("set %v: %v, want a usage error", args, err)
 		}
@@ -507,6 +512,7 @@ func TestPanelValue(t *testing.T) {
 		{"log.level", "WARN", "warn", true}, {"log.level", "warning", "warn", true}, {"log.level", "verbose", "", false},
 		{"log.format", "json", "json", true}, {"log.format", "xml", "", false},
 		{"jobs.workers", "1", "1", true}, {"jobs.workers", " 08 ", "8", true}, {"jobs.workers", "64", "64", true}, {"jobs.workers", "0", "", false}, {"jobs.workers", "65", "", false},
+		{"jobs.keep_days", "0", "0", true}, {"jobs.keep_days", "90", "90", true}, {"jobs.keep_days", "29", "", false}, {"log.audit_keep_days", "4000", "", false},
 		{"update.public_key", "x", "", false},
 	} {
 		got, err := panelValue(c.key, c.val)
@@ -2261,4 +2267,80 @@ func TestMailSettingsShowAndListen(t *testing.T) {
 	if len(f.calls) != 0 {
 		t.Errorf("a refused --listen still sent %v", f.calls)
 	}
+}
+
+// monopanel db-unseal, before a version older than 0.9.18: as root only, it
+// has the secrets of the database in the clear, says how many, names what the
+// key does not open, and is content with a host that was never set up. The
+// probe answers any user.
+func TestDBUnseal(t *testing.T) {
+	ctx := context.Background()
+	euid := geteuid
+	t.Cleanup(func() { geteuid = euid })
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	key := filepath.Join(dir, "secret.key")
+	write := func(p, text string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(path, "data_dir: "+dir+"\nsecret_key_file: "+key+"\n")
+	write(key, strings.Repeat("k", 48))
+	geteuid = func() int { return 1000 }
+	if out, err := mp(t, "", "--config", path, "db-unseal", "--probe"); err != nil || out != "" {
+		t.Fatalf("the probe: %q %v", out, err)
+	}
+	if _, err := mp(t, "", "--config", path, "db-unseal"); exitCode(err) != 4 {
+		t.Fatalf("not root: %v", err)
+	}
+	geteuid = func() int { return 0 }
+	if out, err := mp(t, "", "--config", path, "db-unseal"); err != nil || out != "" {
+		t.Fatalf("no database: %q %v", out, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "panel.db")); err == nil {
+		t.Fatal("a database was made")
+	}
+
+	db, err := store.Open(ctx, filepath.Join(dir, "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := secrets.Open(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.UseKey(box)
+	u := &store.User{Login: "alex", Role: store.RoleUser, Status: store.UserActive}
+	if err := db.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SealSecrets(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateApp(ctx, &store.App{UserID: u.ID, Name: "bot", Command: "/bin/bot", Env: []string{"KEY=value"}}); err != nil {
+		t.Fatal(err)
+	}
+	env := func() (v string) {
+		t.Helper()
+		if err := db.SQL().QueryRow(`SELECT env FROM apps`).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if !strings.HasPrefix(env(), "v1:") {
+		t.Fatalf("the test needs a sealed value: %s", env())
+	}
+	write(key, strings.Repeat("z", 48))
+	if _, err := mp(t, "", "--config", path, "db-unseal"); err == nil || !strings.Contains(err.Error(), "app bot") || !strings.HasPrefix(env(), "v1:") {
+		t.Fatalf("with another key: %v", err)
+	}
+	write(key, strings.Repeat("k", 48))
+	// The panel runs meanwhile, with the database open.
+	out, err := mp(t, "", "--config", path, "db-unseal")
+	if err != nil || !strings.Contains(out, "in the clear now (1)") || env() != `["KEY=value"]` {
+		t.Fatalf("written back: %q %v, %s", out, err, env())
+	}
+	db.Close()
 }

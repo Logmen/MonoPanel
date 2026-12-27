@@ -95,6 +95,9 @@ type sitePayload struct {
 	// mail.apply writes the webmail's server block on its port, which
 	// passes PHP to that socket.
 	MailAfter bool `json:"mail_after,omitempty"`
+	// Was is the site's status before its site.delete was asked for: a
+	// removal cancelled in the queue gives it back (undoCancelled).
+	Was string `json:"was,omitempty"`
 	// reloads, when set, takes the servers' reloads of this apply to do
 	// them once with other sites' (jobSitesRefresh); never in a payload.
 	reloads *siteReloads
@@ -789,7 +792,7 @@ func (s *Server) registerSites() {
 				return nil, err
 			}
 			if action == "fix" {
-				job, err := s.jobs.Enqueue(ctx, "site.fix", sitePayload{SiteID: site.ID}, jobs.WithLockKey("site:"+site.Domain), jobs.WithRequestedBy(p.Login))
+				job, err := s.jobs.Enqueue(ctx, "site.fix", sitePayload{SiteID: site.ID, Domain: site.Domain}, jobs.WithLockKey("site:"+site.Domain), jobs.WithRequestedBy(p.Login))
 				if err != nil {
 					return nil, err
 				}
@@ -844,14 +847,22 @@ func (s *Server) registerSites() {
 		}
 		root := s.layoutFor(site, owner).siteRoot
 		// The status alone: a change made since the read stays
-		// (MarkSiteDeleting).
+		// (MarkSiteDeleting). Marked and queued in one: a cancel of an
+		// earlier removal of the site meanwhile would find neither
+		// (cancelJob).
+		var job *store.Job
 		if err := s.markRemoval(ctx, "the site", root, func() error {
-			return s.db.MarkSiteDeleting(ctx, site.ID)
+			key := "site:" + site.Domain
+			was, err := s.db.MarkSiteRemoval(ctx, site.ID)
+			if err != nil {
+				return err
+			}
+			if job, err = s.queuedRemoval(ctx, key, p.Login, in.Purge); job != nil || err != nil {
+				return err
+			}
+			job, err = s.jobs.Enqueue(ctx, "site.delete", sitePayload{SiteID: site.ID, Domain: site.Domain, Purge: in.Purge, Was: s.statusBefore(ctx, was, "site.delete", key)}, jobs.WithLockKey(key), jobs.WithRequestedBy(p.Login))
+			return err
 		}); err != nil {
-			return nil, err
-		}
-		job, err := s.jobs.Enqueue(ctx, "site.delete", sitePayload{SiteID: site.ID, Domain: site.Domain, Purge: in.Purge}, jobs.WithLockKey("site:"+site.Domain), jobs.WithRequestedBy(p.Login))
-		if err != nil {
 			return nil, err
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "site.delete", Target: site.Domain, IP: requestInfo(ctx).IP, Details: map[string]any{"purge": in.Purge}})
@@ -1186,6 +1197,12 @@ func (s *Server) jobSiteFix(ctx context.Context, jc *jobs.Context) error {
 		return err
 	}
 	site, err := s.db.GetSite(ctx, p.SiteID)
+	if siteGone(site, err, p.Domain) {
+		// The removal of its account need not wait for the account's own
+		// jobs: the queue serves whoever asked for it in their turn.
+		jc.Progress(100, "the site is gone: nothing to fix")
+		return nil
+	}
 	if err != nil {
 		return err
 	}

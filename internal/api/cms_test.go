@@ -22,10 +22,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"monopanel/internal/agent"
 	"monopanel/internal/apitypes"
+	"monopanel/internal/jobs"
 	"monopanel/internal/render"
 	"monopanel/internal/store"
 )
@@ -112,11 +114,23 @@ func cmsFixture(t *testing.T, sources map[string][]byte) *siteFixture {
 	return f
 }
 
+// installCMS installs a CMS and returns the job once it is over, with the
+// payload it ran with: the record keeps it without its passwords.
 func (f *siteFixture) installCMS(t *testing.T, domain string, body map[string]any) (apitypes.CMSInstallResult, *store.Job) {
 	t.Helper()
+	var ranWith atomic.Value
+	f.s.jobs.Register("site.cms", func(ctx context.Context, jc *jobs.Context) error {
+		ranWith.Store(slices.Clone(jc.Payload))
+		return f.s.jobSiteCMS(ctx, jc)
+	})
 	var res apitypes.CMSInstallResult
 	f.call(http.MethodPost, "/sites/"+domain+"/cms", body, http.StatusAccepted, &res)
-	return res, f.waitJob(res.JobID)
+	job := f.waitJob(res.JobID)
+	if strings.Contains(string(job.Payload), "password_enc\":\"v1:") {
+		t.Fatalf("the record of a finished install keeps its passwords: %s", job.Payload)
+	}
+	job.Payload = ranWith.Load().(json.RawMessage)
+	return res, job
 }
 
 // refuseCMS asks for an install the docroot refuses: files of the site's

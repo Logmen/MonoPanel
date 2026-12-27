@@ -249,11 +249,12 @@ Under each heading are that area's `mp` commands.
 
 ### Metrics, logs and diagnostics
 
-`mp status`, `mp metrics`, `mp site logs`, `mp logs <unit>`, `mp service`, `mp job list|show|wait`, `mp doctor`, `mp audit`
+`mp status`, `mp metrics`, `mp site logs`, `mp logs <unit>`, `mp service`, `mp job list|show|wait|cancel`, `mp doctor`, `mp audit`
 
 - A sampler every 10 s, stored as one point per minute for 30 days; site and journald log tails through the agent.
 - Services — the units of the panel and the stack (the agent, the web servers, the database server, every installed PHP branch and the php-fpm of the accounts with sites in apache mode, memcached, Sphinx and the accounts' Valkey instances) and any unit by name: state, start, stop, restart, `reload-or-restart`, autostart and the journal — `mp service`, `mp logs`, the Services page. Template instances (but the accounts' Apaches and php-fpm), targets, shells, the power units, runs of systemd-tmpfiles over every file and the panel's own runs (its self-update `monopanel-update`, the package manager `monopanel-pkg-*`) only report their state; a mount unit below the web root the panel never starts or enables. While the site log tree `/var/log/monopanel/sites` is not root's alone or not cleared, php-fpm, nginx and Apache are not started, restarted or reloaded, and no package is installed, upgraded or removed; while the socket directory `/run/monopanel/php` is not root's alone, the same holds for php-fpm and the packages. The agent refuses, saying why, and takes both trees over at its own start. The API stops or restarts the panel itself only after it has answered. Stopping `monopanel-api` leaves the port to its socket, and the next connection starts the API again (and the agent, should it be stopped too); to stop the panel completely: `systemctl stop monopanel-api.socket monopanel-api monopanel-agent`. A package upgrade does not start a panel stopped so, nor enable units that are disabled (but an install after the package's removal enables them, as a fresh one does); to keep the panel down across reboots: `systemctl disable --now monopanel-api.socket monopanel-api.service monopanel-agent.service`.
-- Long actions are jobs with a log: `mp job list|show|wait`, the Jobs page. An administrator sees every job, other accounts their own; passwords and tokens in a job's parameters are hidden in the answers.
+- Long actions are jobs with a log: `mp job list|show|wait|cancel`, the Jobs page. An administrator sees every job, other accounts their own; passwords and tokens in a job's parameters are hidden in the answers and erased from the database when it ends. The queue is shared: a hundred jobs of one account do not hold up the others, and a job that has not started can be cancelled.
+- Finished jobs are kept for 180 days, the audit log for 365: `mp config set jobs.keep_days`, `log.audit_keep_days` or Settings → Panel; 0 is for ever.
 - Site logs live in `/var/log/monopanel/sites/<login>/`, outside the home (nginx, Apache and php-fpm open them as root), and the account reads them through its group; they rotate weekly or at 100 MB: eight copies, compressed from the second one.
 - `mp doctor` checks services, configs, disk, certificates, DNS, jobs and drift of the generated files, and also whether the shared folders are mounted, whether restic starts in its sandbox, the vendor package updates that wait, loaded kernel modules and what the upgrade to 0.9.0 has not finished moving.
 - The audit log — who signed in and from where, who created tokens, who changed what: `mp audit`, the "Audit log" page, `GET /system/audit`; the same feed goes to `/var/log/monopanel/audit.log` as rotated JSON lines, and sign-ins and refusals to journald as well.
@@ -299,13 +300,14 @@ Under each heading are that area's `mp` commands.
 
 - The panel finds a new version in this repository's releases, downloads the package for its OS, verifies the ed25519 signature and installs it from a separate systemd unit. If the new version does not answer, the previous binary comes back; `mp update apply` installs that version once more, the automatic update does not retry it.
 - Only root on the server changes the key the signature is checked against (`mp update trust`): it never passes through the panel process — neither the API nor the console; the web UI shows it read-only.
-- The panel never installs a version older than the installed one; should going back be unavoidable, root does it by hand — see [Going back to an older version](#going-back-to-an-older-version): from 0.9.0 to an older version it takes steps afterwards, from 0.9.16 to an older one a command before it (the certificates' key types).
+- The token of a private repository is for that repository and its API address: a change of either removes it, and over http it is sent only to this very server (localhost).
+- The panel never installs a version older than the installed one; should going back be unavoidable, root does it by hand — see [Going back to an older version](#going-back-to-an-older-version): from 0.9.0 to an older version it takes steps afterwards, from 0.9.16 to an older one a command before it (the certificates' key types), from 0.9.18 to an older one on EL as well (the secrets in the panel's database).
 
 ### Panel settings
 
 `mp config show|set|templates`
 
-- The panel's name and address, the log level and format and the number of jobs that run at once (`web.hostname`, `web.listen`, `log.level`, `log.format`, `jobs.workers`) are changed through the API — `mp config set` or Settings → Panel in the web UI. A change takes effect once monopanel-api restarts, and `--restart` restarts it right away; the panel opens the new address's port in the firewall before anything is written. systemd holds the panel's port (`monopanel-api.socket`), so no other local process can take it while the API restarts; when `web.listen` changes, the socket moves with the restart.
+- The panel's name and address, the log level and format, the number of jobs that run at once and how long jobs and the audit log are kept (`web.hostname`, `web.listen`, `log.level`, `log.format`, `jobs.workers`, `jobs.keep_days`, `log.audit_keep_days`) are changed through the API — `mp config set` or Settings → Panel in the web UI. A change takes effect once monopanel-api restarts, and `--restart` restarts it right away; the panel opens the new address's port in the firewall before anything is written. systemd holds the panel's port (`monopanel-api.socket`), so no other local process can take it while the API restarts; when `web.listen` changes, the socket moves with the restart.
 - If the API does not come up (after a bad `web.listen`, say), root on the server edits the file directly: `mp config set --local`. With `web.listen` it moves the port's socket too, and `--restart` restarts the API with it. Editing `web.listen` in config.yaml by hand does not move the socket: run `mp setup` or `mp config set --local web.listen <address> --restart` afterwards.
 - `mp config templates` and the same page list the built-in configuration templates, which of them files in `templates_dir` override and whether the overrides fit this version. An override freezes the built-in template at the version it was copied from: start one with `mp config templates copy <template>` (the copy keeps the version it was copied from) and compare it after updates with `mp config templates diff <template>`. The panel's update checks the overrides with the new version's binary before the install and does not install it when one does not fit (`mp update apply --force-templates` installs anyway).
 
@@ -314,7 +316,7 @@ Under each heading are that area's `mp` commands.
 `mp token create|list|revoke`, `mp totp status|setup|enable|disable`, `mp user totp-reset`, `mp webhook add|list|test|rm`, `mp whoami`
 
 - A token belongs to an account; an administrator can mint one for another account (`--user`), and root on the local socket gets one for the single administrator with no flags.
-- TOTP 2FA with a QR code — in the web UI, the terminal menu and the terminal itself (`mp totp setup` draws the QR code); 2FA can be set up anew only after turning it off with the password. A code is good once: the same code does not sign in twice. Bearer tokens, webhooks signed with HMAC-SHA256 on job events.
+- TOTP 2FA with a QR code — in the web UI, the terminal menu and the terminal itself (`mp totp setup` draws the QR code); 2FA can be set up anew only after turning it off with the password. A code is good once: the same code does not sign in twice. Bearer tokens, webhooks signed with HMAC-SHA256 on job events; a webhook's address and secret are kept encrypted, and the panel follows no redirect.
 - A new password and a suspension end the account's browser sessions (except the one it changed its own password from); after a password change the API tokens keep working and are revoked separately. A suspension closes the panel only — signing in, the sessions, the API tokens and `mp` over the local socket —, while SFTP/SSH, sites, databases and cron keep working. `mp whoami` shows who you are to the panel: account, role, how you are authenticated, token and 2FA.
 
 ### Languages
@@ -851,6 +853,22 @@ the newer one: then the package's script says what breaks and what to do. After
 `apt remove` or `dnf remove` the script cannot know that an older version follows: it
 keeps the accounts' Apache template and the php-fpm socket directory's line all the same,
 but names only what stops — the steps below are needed then too.
+
+Going back to 0.9.17 or earlier: 0.9.18 keeps the variables of apps, the webhooks and the
+passwords in the addresses of backup repositories encrypted in the panel's database, while an
+older version reads them only in the clear. On Debian and Ubuntu the package's script writes
+them back by itself. On EL rpm does not tell the script which version follows, so do it as
+root before `dnf downgrade`:
+
+```sh
+monopanel db-unseal
+```
+
+Without it the older version sends no notifications, makes no backup to such a repository,
+and writes an app that has variables without them at its first change. The package's script
+says so when the command was forgotten: install 0.9.18 again, run it, and go back once more.
+The panel does not stop for it, and 0.9.18 encrypts everything again once it starts anew.
+Jobs and audit entries removed at the end of their terms do not come back.
 
 Going back to 0.9.16 or earlier with a sending limit set (`mp mail settings
 --send-limit`): the older version does not know this field of the mail policy file, and

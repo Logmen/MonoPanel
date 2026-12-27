@@ -186,6 +186,12 @@ func (c *Client) ListAudit(ctx context.Context, limit int, actor, action string)
 	return out, c.do(ctx, http.MethodGet, "/system/audit?"+q.Encode(), nil, &out)
 }
 
+// CancelJob takes a job that waits in the queue out of it.
+func (c *Client) CancelJob(ctx context.Context, id int64) (*store.Job, error) {
+	var j store.Job
+	return &j, c.do(ctx, http.MethodPost, fmt.Sprintf("/jobs/%d/cancel", id), nil, &j)
+}
+
 // GetJob returns a job with its log.
 func (c *Client) GetJob(ctx context.Context, id int64) (*store.Job, error) {
 	var j store.Job
@@ -297,6 +303,8 @@ func (c *Client) JobEvents(ctx context.Context, id int64, fn func(event string, 
 	return ctx.Err()
 }
 
+// finished tells whether a job of the status is over; the event that ends
+// one is named after the status it ends with.
 func finished(status string) bool {
 	return status == store.JobDone || status == store.JobFailed || status == store.JobCancelled
 }
@@ -327,7 +335,7 @@ func (c *Client) WaitJob(ctx context.Context, id int64, onEvent func(jobs.Event)
 			if onEvent != nil {
 				onEvent(e)
 			}
-			if ev == "done" || ev == "failed" {
+			if finished(ev) {
 				return false
 			}
 		}

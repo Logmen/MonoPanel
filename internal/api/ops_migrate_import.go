@@ -371,21 +371,30 @@ type migratePayload struct {
 	// Учётные данные ssh лежат в задаче только зашифрованными.
 	PasswordEnc string `json:"password_enc,omitempty"`
 	KeyEnc      string `json:"key_enc,omitempty"`
+	// Токен другой панели — тоже; в открытом виде он остаётся, только пока
+	// секреты базы ещё не шифруются (store.DB.Seal).
+	TokenEnc string `json:"token_enc,omitempty"`
 }
 
-// sealMigratePayload moves the ssh credentials of a foreign source into the
-// encrypted fields: the jobs table must never hold a root password in the open.
+// sealMigratePayload moves the credentials for the source — the ssh ones of a
+// foreign panel, the token of a MonoPanel — into the encrypted fields: the
+// jobs table must never hold a root password in the open.
 //
 // hostKey is the ssh host key the source answered the run with ("" for a
 // source of another kind). The job opens a connection of its own, hours later
 // when it waits for another one, and holds it to the same key. Where nobody
 // confirmed that key the private key alone has signed in: it is all the job
 // needs, and the password goes no further than here.
-func (s *Server) sealMigratePayload(req apitypes.MigrationSourceRequest, login, hostKey string) (migratePayload, error) {
+func (s *Server) sealMigratePayload(ctx context.Context, req apitypes.MigrationSourceRequest, login, hostKey string) (migratePayload, error) {
 	p := migratePayload{MigrationSourceRequest: req, Login: login}
 	if hostKey != "" && req.HostKey == "" {
 		p.HostKey, p.HostKeySeen = hostKey, true
 		req.Password, p.Password = "", ""
+	}
+	if enc, err := s.db.Seal(ctx, req.Token); err != nil {
+		return p, err
+	} else if enc != req.Token {
+		p.TokenEnc, p.Token = enc, ""
 	}
 	if req.Password == "" && req.Key == "" {
 		return p, nil
@@ -410,6 +419,11 @@ func (s *Server) sealMigratePayload(req apitypes.MigrationSourceRequest, login, 
 
 func (s *Server) unsealMigratePayload(p *migratePayload) error {
 	var err error
+	if p.TokenEnc != "" {
+		if p.Token, err = s.db.Unseal(p.TokenEnc); err != nil {
+			return err
+		}
+	}
 	if p.PasswordEnc != "" {
 		if p.Password, err = s.secrets.Decrypt(p.PasswordEnc); err != nil {
 			return err
@@ -463,7 +477,7 @@ func (s *Server) registerMigrateImport() {
 			}
 			return nil, huma.Error409Conflict("migration not started: " + first.Text)
 		}
-		payload, err := s.sealMigratePayload(in.Body, plan.Login, sourceHostKey(src))
+		payload, err := s.sealMigratePayload(ctx, in.Body, plan.Login, sourceHostKey(src))
 		if err != nil {
 			return nil, err
 		}

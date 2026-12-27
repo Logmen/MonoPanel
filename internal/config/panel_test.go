@@ -20,6 +20,9 @@ func TestNormalizePanelValue(t *testing.T) {
 		{KeyLogLevel, "debug", "debug"},
 		{KeyLogFormat, "JSON", "json"},
 		{KeyJobsWorkers, " 4 ", "4"},
+		{KeyJobsKeep, " 090 ", "90"},
+		{KeyJobsKeep, "0", "0"},
+		{KeyAuditKeep, "3650", "3650"},
 	}
 	for _, c := range good {
 		got, err := NormalizePanelValue(c.key, c.in)
@@ -48,6 +51,10 @@ func TestNormalizePanelValue(t *testing.T) {
 		{KeyJobsWorkers, "0"},
 		{KeyJobsWorkers, "65"},
 		{KeyJobsWorkers, "two"},
+		{KeyJobsKeep, "29"},
+		{KeyJobsKeep, "-1"},
+		{KeyAuditKeep, "3651"},
+		{KeyAuditKeep, "for ever"},
 		{"update.public_key", "AAAA"},
 		{"data_dir", "/tmp"},
 	}

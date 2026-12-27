@@ -322,8 +322,9 @@ applying sites, issuing certificates, backups. The list is filtered by status an
 many of the latest jobs to show (up to 500), and a job beyond it is opened by its number.
 A click opens the job's target, times, parameters and log — live while the job runs;
 passwords, tokens and secrets in the parameters are not shown. A failed job stays in the
-list with its error text. An administrator sees every job, an account the ones it
-started.
+list with its error text. A job that still waits is cancelled with the "Cancel the job"
+button in its details. An administrator sees every job, an account the ones it started.
+Finished jobs are kept for 180 days; the settings change the term.
 
 ## Audit log
 
@@ -601,24 +602,27 @@ Theme and language, two-factor authentication with a QR code for the authenticat
 password and set up anew only after that — and API tokens for the CLI and integrations:
 name, lifetime and labels. An administrator also has the "Panel" card: the panel's name
 (`web.hostname`), address and port (`web.listen`), how many jobs run at once
-(`jobs.workers`), and the log level and format (`log.level`, `log.format`) from
-`config.yaml`. They take effect when `monopanel-api` restarts, which can be done right
-away; if the panel's address changes, the page shows the new one beforehand, together
-with the command root runs to put the old value back. When the address changes, the
-restart also moves `monopanel-api.socket`, which holds the panel's port while the API
-restarts.
+(`jobs.workers`), for how many days finished jobs and the audit log are kept
+(`jobs.keep_days`, `log.audit_keep_days`; 0 is for ever), and the log level and format
+(`log.level`, `log.format`) from `config.yaml`. They take effect when `monopanel-api`
+restarts, which can be done right away; if the panel's address changes, the page shows the
+new one beforehand, together with the command root runs to put the old value back. When
+the address changes, the restart also moves `monopanel-api.socket`, which holds the
+panel's port while the API restarts.
 
 ![Settings: the panel update, webhooks, trusted proxies and the daily upgrade of the stack](img/settings-update.webp)
 
 Below are the panel update (check,
 install the new or any other version, repository, channel, token, schedule and automatic
-installation; the release signing key is changed only on the server, `mp update trust`;
+installation; the token stays with its repository and API address and goes when either
+changes; the release signing key is changed only on the server, `mp update trust`;
 when an install rolled back while the package database lists that version already, the
 card says that updating to it installs it once more — the panel does not retry it on its
 own; when a template override that does not fit the new version kept it from being
 installed, the card names the override and why and offers "Install anyway" — what that
 template configures then fails to apply until the override is ported),
-webhooks signed with HMAC-SHA256 with a test delivery, trusted proxies for the visitor's
+webhooks signed with HMAC-SHA256 with a test delivery (a password and a token in the
+address show as `***`), trusted proxies for the visitor's
 real address (Cloudflare's networks are built in), the "Daily upgrade of nginx, PHP and
 Apache" card (on or off, the hour in server time, when it runs next and how the last run
 ended: what was upgraded, or the error in one line, all of it in the job whose number is

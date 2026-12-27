@@ -24,7 +24,7 @@ import (
 	"monopanel/internal/updater"
 )
 
-// configKeys are the config.yaml settings mp config set changes: the same five
+// configKeys are the config.yaml settings mp config set changes: the same ones
 // PUT /system/config takes. The release key is not among them on purpose:
 // only `mp update trust` as root on the server changes it.
 var configKeys = config.PanelKeys()
@@ -116,13 +116,17 @@ func configSetCmd() *cobra.Command {
 	c := &cobra.Command{Use: T("set <ключ> <значение>", "set <key> <value>"), Short: T("изменить настройку панели в config.yaml", "change a panel setting in config.yaml"),
 		Long: T(`Ключи: web.hostname (имя панели; пустая строка — панель открывается по IP), web.listen (адрес
 HTTPS-порта, например :8443 или 203.0.113.10:8443), log.level (debug, info, warn, error), log.format
-(text, json), jobs.workers (сколько задач выполняется одновременно, 1–64).
+(text, json), log.audit_keep_days (сколько дней база хранит журнал аудита), jobs.workers (сколько
+задач выполняется одновременно, 1–64), jobs.keep_days (сколько дней хранятся закончившиеся задачи).
+Сроки хранения — от 30 до 3650 дней, 0 — бессрочно.
 
 Изменение проходит через API панели и вступает в силу после перезапуска monopanel-api — --restart
 перезапускает его сразу. --local пишет файл напрямую, без API: для восстановления, когда API не
 запускается (например, после неудачного web.listen); только от root на сервере.`, `Keys: web.hostname (the panel's name; an empty string means the panel is reached by IP), web.listen
 (the HTTPS address, e.g. :8443 or 203.0.113.10:8443), log.level (debug, info, warn, error), log.format
-(text, json), jobs.workers (how many jobs run at once, 1–64).
+(text, json), log.audit_keep_days (how many days the database keeps the audit log), jobs.workers (how
+many jobs run at once, 1–64), jobs.keep_days (how many days finished jobs are kept). The terms are
+30 to 3650 days, 0 is for ever.
 
 The change goes through the panel API and takes effect once monopanel-api restarts; --restart restarts
 it right away. --local writes the file directly, without the API: for recovery when the API does not
@@ -200,12 +204,19 @@ func panelConfigUpdate(key, val string) (apitypes.PanelConfigUpdate, error) {
 		u.LogLevel = &val
 	case "log.format":
 		u.LogFormat = &val
-	case "jobs.workers":
+	case config.KeyJobsWorkers, config.KeyJobsKeep, config.KeyAuditKeep:
 		n, err := strconv.Atoi(val)
 		if err != nil {
-			return u, &exitError{code: 2, msg: T("jobs.workers должен быть числом", "jobs.workers must be a number")}
+			return u, &exitError{code: 2, msg: fmt.Sprintf(T("%s должен быть числом", "%s must be a number"), key)}
 		}
-		u.JobsWorkers = &n
+		switch key {
+		case config.KeyJobsWorkers:
+			u.JobsWorkers = &n
+		case config.KeyJobsKeep:
+			u.JobsKeepDays = &n
+		default:
+			u.AuditKeepDays = &n
+		}
 	default:
 		return u, unknownConfigKey(key)
 	}
@@ -222,10 +233,22 @@ func configValue(pc *apitypes.PanelConfig, key string) string {
 		return pc.LogLevel
 	case "log.format":
 		return pc.LogFormat
-	case "jobs.workers":
+	case config.KeyJobsWorkers:
 		return strconv.Itoa(pc.JobsWorkers)
+	case config.KeyJobsKeep:
+		return strconv.Itoa(pc.JobsKeepDays)
+	case config.KeyAuditKeep:
+		return strconv.Itoa(pc.AuditKeepDays)
 	}
 	return ""
+}
+
+// keepText is a term of keeping in days, for people.
+func keepText(days int) string {
+	if days == 0 {
+		return T("0 (бессрочно)", "0 (for ever)")
+	}
+	return strconv.Itoa(days)
 }
 
 // auditFileText is log.audit_file for people: the file, or that there is
@@ -243,7 +266,8 @@ func printPanelConfig(pc *apitypes.PanelConfig) {
 	if host == "" {
 		host = T("(не задано: панель открывается по IP)", "(not set: the panel is reached by IP)")
 	}
-	table([]string{"KEY", "VALUE"}, [][]string{{"web.hostname", host}, {"web.listen", pc.Listen}, {"log.level", pc.LogLevel}, {"log.format", pc.LogFormat}, {"jobs.workers", strconv.Itoa(pc.JobsWorkers)}})
+	table([]string{"KEY", "VALUE"}, [][]string{{"web.hostname", host}, {"web.listen", pc.Listen}, {"log.level", pc.LogLevel}, {"log.format", pc.LogFormat},
+		{config.KeyAuditKeep, keepText(pc.AuditKeepDays)}, {config.KeyJobsWorkers, strconv.Itoa(pc.JobsWorkers)}, {config.KeyJobsKeep, keepText(pc.JobsKeepDays)}})
 	fmt.Printf(T("\nданные:   %s\nшаблоны:  %s (mp config templates)\n", "\ndata:      %s\ntemplates: %s (mp config templates)\n"), pc.DataDir, pc.TemplatesDir)
 	fmt.Println(T("аудит:   ", "audit:    "), auditFileText(pc.AuditFile))
 	if pc.KeyPinned {
@@ -566,6 +590,8 @@ func panelHint(key string) string {
 		return T("text или json", "text or json")
 	case config.KeyJobsWorkers:
 		return T("число от 1 до 64", "a number from 1 to 64")
+	case config.KeyJobsKeep, config.KeyAuditKeep:
+		return T("число дней от 30 до 3650 или 0 — хранить бессрочно", "a number of days from 30 to 3650, or 0 to keep them for ever")
 	}
 	return ""
 }
@@ -601,5 +627,6 @@ func restoreconFile(ctx context.Context, path string) {
 func panelConfigOf(cfg config.Config, restartPending bool) apitypes.PanelConfig {
 	_, source := updater.ReleaseKey(cfg.Update.PublicKey)
 	return apitypes.PanelConfig{Path: cfg.Path(), Hostname: cfg.Web.Hostname, Listen: cfg.Web.Listen, LogLevel: cfg.Log.Level, LogFormat: cfg.Log.Format, JobsWorkers: cfg.Jobs.Workers,
+		JobsKeepDays: cfg.Jobs.KeepDays, AuditKeepDays: cfg.Log.AuditKeepDays,
 		DataDir: cfg.DataDir, TemplatesDir: cfg.TemplatesDir, AuditFile: cfg.Log.AuditFile, KeyPinned: source != "", RestartPending: restartPending}
 }

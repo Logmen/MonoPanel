@@ -17,7 +17,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -48,6 +50,15 @@ const DefaultAPI = "https://api.github.com"
 // DefaultSite is GitHub's web host: a public repository's releases are
 // reachable there without the API and its anonymous rate limit.
 const DefaultSite = "https://github.com"
+
+// MaxPackageSize bounds a package on its way here and in the agent's copy of
+// it: a panel package is a few tens of megabytes. Without a bound a release
+// host that keeps sending would fill the disk the panel's database, and on
+// most servers everything else, is on.
+const MaxPackageSize = 512 << 20
+
+// maxDownload is MaxPackageSize; tests lower it.
+var maxDownload int64 = MaxPackageSize
 
 // Asset is one file attached to a release.
 type Asset struct {
@@ -138,6 +149,16 @@ func (c *Client) http() *http.Client {
 	}}
 }
 
+// TokenMayGo tells whether a token may be sent to an address: over TLS, or to
+// this very host. Over plain http everybody on the way would read it.
+func TokenMayGo(u *neturl.URL) bool {
+	if u.Scheme == "https" {
+		return true
+	}
+	ip := net.ParseIP(u.Hostname())
+	return strings.EqualFold(u.Hostname(), "localhost") || ip != nil && ip.IsLoopback()
+}
+
 // permanentError marks an answer that another attempt cannot change: a
 // missing repository or release, a refused token, an exhausted API quota.
 type permanentError struct{ err error }
@@ -225,10 +246,26 @@ func (c *Client) getURLOnce(ctx context.Context, url, accept string) (*http.Resp
 	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	if c.Token != "" {
+	withheld := ""
+	switch {
+	case c.Token != "" && TokenMayGo(req.URL):
 		req.Header.Set("Authorization", "Bearer "+c.Token)
+	case c.Token != "":
+		withheld = "; the token was not sent, because the API address is plain http: give the address with https:// and the token again (mp update settings --api https://… --token-stdin)"
 	}
-	res, err := c.http().Do(req)
+	hc := *c.http()
+	hc.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		// The client takes it off for another host, not for the same one
+		// without TLS.
+		if !TokenMayGo(next.URL) {
+			next.Header.Del("Authorization")
+		}
+		return nil
+	}
+	res, err := hc.Do(req)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -242,17 +279,17 @@ func (c *Client) getURLOnce(ctx context.Context, url, accept string) (*http.Resp
 		switch res.StatusCode {
 		case http.StatusNotFound:
 			// A private repository answers 404 for a wrong or missing token too.
-			return nil, permanent(fmt.Errorf("%s: not found (check the repository name and the token)", c.Repo))
+			return nil, permanent(fmt.Errorf("%s: not found (check the repository name and the token)%s", c.Repo, withheld))
 		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
 			if res.Header.Get("X-RateLimit-Remaining") == "0" || res.StatusCode == http.StatusTooManyRequests {
 				return nil, permanent(fmt.Errorf("%s: %w (%s)", c.Repo, ErrRateLimited, msg))
 			}
 			// A public repository answers 401 to a token that is no longer
 			// valid — the token is then the problem, not the access.
-			if c.Token != "" {
+			if c.Token != "" && withheld == "" {
 				return nil, permanent(fmt.Errorf("%s: access denied (%s); if the repository is public, drop the token: mp update settings --clear-token", c.Repo, res.Status))
 			}
-			return nil, permanent(fmt.Errorf("%s: access denied (%s)", c.Repo, res.Status))
+			return nil, permanent(fmt.Errorf("%s: access denied (%s)%s", c.Repo, res.Status, withheld))
 		}
 		err := fmt.Errorf("%s: %s: %s", c.Repo, res.Status, msg)
 		if res.StatusCode < 500 {
@@ -455,7 +492,8 @@ func (c *Client) Bytes(ctx context.Context, a Asset) ([]byte, error) {
 
 // SaveTo downloads an asset to path and returns its SHA-256. The file is
 // written next to its final name and renamed, so a half-finished download is
-// never handed to the package manager.
+// never handed to the package manager. A body larger than a package can be,
+// or than the release says this one is, is not read to its end.
 func (c *Client) SaveTo(ctx context.Context, a Asset, path string) (string, error) {
 	// A download that breaks off halfway starts over: the temporary file of
 	// the failed attempt is removed before the next one.
@@ -463,11 +501,24 @@ func (c *Client) SaveTo(ctx context.Context, a Asset, path string) (string, erro
 }
 
 func (c *Client) saveOnce(ctx context.Context, a Asset, path string) (string, error) {
+	limit := maxDownload
+	if a.Size > 0 && a.Size < limit {
+		limit = a.Size
+	}
+	tooLarge := func(size string) error {
+		return permanent(fmt.Errorf("%s is %s, and no more than %d bytes were expected: the download is given up", a.Name, size, limit))
+	}
+	if a.Size > limit {
+		return "", tooLarge(fmt.Sprintf("%d bytes", a.Size))
+	}
 	res, err := c.getAsset(ctx, a)
 	if err != nil {
 		return "", err
 	}
 	defer res.Body.Close()
+	if res.ContentLength > limit {
+		return "", tooLarge(fmt.Sprintf("%d bytes", res.ContentLength))
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", permanent(err)
 	}
@@ -477,7 +528,11 @@ func (c *Client) saveOnce(ctx context.Context, a Asset, path string) (string, er
 	}
 	defer os.Remove(tmp.Name())
 	sum := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, sum), res.Body); err != nil {
+	n, err := io.Copy(io.MultiWriter(tmp, sum), io.LimitReader(res.Body, limit+1))
+	if err == nil && n > limit {
+		err = tooLarge("larger than that")
+	}
+	if err != nil {
 		tmp.Close()
 		return "", err
 	}

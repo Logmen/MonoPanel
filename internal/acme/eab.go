@@ -80,7 +80,8 @@ func (m *Manager) eabAccountDir(directory, kid string) string {
 // when they are entered: a new account every time, because the CA does not
 // look at the keys again for one it knows. When it fails nothing changes. It
 // returns the account's URL.
-func (m *Manager) Register(directory, email string, eab EAB) (string, error) {
+func (m *Manager) Register(directory, email string, eab EAB) (_ string, err error) {
+	defer func() { err = newScrubber(nil, &eab).error(err) }()
 	dir := m.eabAccountDir(directory, eab.KID)
 	defer lockAccount(dir)()
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {

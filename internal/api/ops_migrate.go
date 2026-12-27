@@ -146,8 +146,12 @@ func (s *Server) buildMigrationBundle(ctx context.Context, u *store.User, withSe
 	if b.Apps, err = s.db.ListApps(ctx, u.ID); err != nil {
 		return nil, err
 	}
-	if !withSecrets {
-		for _, a := range b.Apps {
+	for _, a := range b.Apps {
+		if a.EnvErr() != nil {
+			// It must not arrive as an app without variables.
+			return nil, huma.Error409Conflict(appEnvUnreadable(a).Error())
+		}
+		if !withSecrets {
 			a.Env = envNames(a.Env)
 		}
 	}

@@ -217,6 +217,10 @@ func appEnvFile(env []string) string {
 // writeApp writes the app's unit and, with variables, its root-only
 // EnvironmentFile (a stale one goes); it tells whether anything changed.
 func (s *Server) writeApp(ctx context.Context, a *store.App) (bool, error) {
+	if err := a.EnvErr(); err != nil {
+		// Written without them, it would start as another program.
+		return false, appEnvUnreadable(a)
+	}
 	unit := a.Unit()
 	model := render.AppUnit{
 		Login: a.Login, Name: a.Name, Description: a.Description, Command: a.Command, WorkDir: a.WorkDir, EnvFile: a.EnvFile, Env: a.Env, Restart: a.Restart,
@@ -372,7 +376,16 @@ func (s *Server) refreshAppUnits(ctx context.Context) {
 	}
 }
 
+// appEnvUnreadable says that an app's variables cannot be read, and what
+// helps.
+func appEnvUnreadable(a *store.App) error {
+	return fmt.Errorf("the variables of the app %s cannot be read: %w; bring that key back, or give the app its variables again (mp app set %s --user %s --env NAME=value)", a.Name, a.EnvErr(), a.Name, a.Login)
+}
+
 func (s *Server) appStatus(ctx context.Context, a *store.App) *apitypes.AppStatus {
+	if a.EnvErr() != nil {
+		a.LastError = appEnvUnreadable(a).Error()
+	}
 	out := &apitypes.AppStatus{App: a}
 	if res, err := s.agent.Service(ctx, a.Unit(), "status"); err == nil {
 		st := res.Status
@@ -499,7 +512,10 @@ func (s *Server) registerApps() {
 			a.EnvFile = *b.EnvFile
 		}
 		if b.Env != nil {
-			a.Env = *b.Env
+			a.SetEnv(*b.Env)
+		}
+		if a.EnvErr() != nil {
+			return nil, huma.Error409Conflict(appEnvUnreadable(a).Error())
 		}
 		if b.Restart != "" {
 			a.Restart = b.Restart

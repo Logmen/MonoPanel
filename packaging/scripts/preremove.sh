@@ -42,9 +42,18 @@ maincf=/etc/postfix/main.cf
 # nofpm=1: the version that replaces this one is older than 0.9.17, the first
 # whose package has the templates of the accounts' own php-fpm (dpkg only:
 # they are for Apache mode, which EL has not).
+#
+# clear=1: it is older than 0.9.18 and reads the secrets in the panel's
+# database — the variables of apps, the webhooks, a password in the address of
+# a backup repository — only in the clear, while this version keeps them
+# encrypted. dpkg runs this with this version's binary still there, which
+# writes them back. rpm has the older one in place already, which knows no
+# such command and says so to the probe: there root runs it before the
+# downgrade, and what is left to do here is to say it.
 older=0
 removal=0
 nofpm=0
+clear=0
 case "${1:-}" in
 remove | purge | 0)
 	# The mail policy goes with the binary it runs, and postfix, told to
@@ -71,11 +80,27 @@ upgrade)
 	if [ -n "${2:-}" ] && dpkg --compare-versions "$2" lt 0.9.17~ >/dev/null 2>&1; then
 		nofpm=1
 	fi
+	if [ -n "${2:-}" ] && dpkg --compare-versions "$2" lt 0.9.18~ >/dev/null 2>&1; then
+		"$bin" db-unseal || clear=1
+	fi
 	;;
 [1-9]*)
 	"$bin" api-socket-sync --probe >/dev/null 2>&1 || older=1
+	"$bin" db-unseal --probe >/dev/null 2>&1 || clear=1
 	;;
 esac
+if [ "$clear" = 1 ]; then
+	{
+		echo "MonoPanel: the version being installed${2:+ ($2)} is older than 0.9.18 and does not read the"
+		echo "secrets this version keeps encrypted in the panel's database: the variables of apps, the"
+		echo "webhooks, and passwords in the addresses of backup repositories. Before an older version"
+		echo "comes, this one writes them back, as root:"
+		echo "  monopanel db-unseal"
+		echo "Unless that was done and went through, install 0.9.18 or later again, run it, and go back"
+		echo "then; until then, do not change an app that has variables: the older version would write it"
+		echo "without them."
+	} >&2
+fi
 # keep_template <unit>: 0 when a template of that name is in $units after it.
 copied=0
 keep_template() {

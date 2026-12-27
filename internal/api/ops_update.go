@@ -69,6 +69,15 @@ func (c updateConfig) repo() string {
 // repoBuiltIn reports that the repository comes from the build, not the settings.
 func (c updateConfig) repoBuiltIn() bool { return c.Repo == "" && c.repo() != "" }
 
+// server is the API the repository is asked at: the repository of a name
+// there has nothing to do with one of the same name at another.
+func (c updateConfig) server() string {
+	if c.API == "" {
+		return updater.DefaultAPI
+	}
+	return strings.TrimSuffix(c.API, "/")
+}
+
 func (c updateConfig) channel() string {
 	if c.Channel == updater.ChannelBeta {
 		return updater.ChannelBeta
@@ -217,6 +226,7 @@ func (s *Server) registerUpdate() {
 	}, func(ctx context.Context, in *updateSettingsInput) (*updateStatusOutput, error) {
 		p := principalFrom(ctx)
 		c := s.loadUpdateConfig(ctx)
+		repo, server := c.repo(), c.server()
 		if r := strings.TrimSpace(in.Body.Repo); r == "-" {
 			// Turning updates off resets the whole source, endpoint and token
 			// included: leaving them behind makes the next repository inherit
@@ -226,11 +236,6 @@ func (s *Server) registerUpdate() {
 			r = strings.TrimSuffix(strings.TrimPrefix(r, "https://github.com/"), ".git")
 			if !updater.ValidRepo(r) {
 				return nil, huma.Error422UnprocessableEntity("repository must be given as owner/name")
-			}
-			if r != c.repo() {
-				// A token belongs to the repository it was issued for and must
-				// not be sent to a different one.
-				c.Latest, c.CheckedAt, c.LastError, c.TokenEnc = nil, nil, "", ""
 			}
 			c.Repo, c.Disabled = r, false
 		}
@@ -243,6 +248,12 @@ func (s *Server) registerUpdate() {
 				return nil, huma.Error422UnprocessableEntity("API URL must be given as https://host/api/v3")
 			}
 			c.API = strings.TrimSuffix(a, "/")
+		}
+		if c.repo() != repo || !strings.EqualFold(c.server(), server) {
+			// A token belongs to the repository it was issued for, which is
+			// a name at a server, and must not be sent to a different one;
+			// what the last check found is that one's too.
+			c.Latest, c.CheckedAt, c.LastError, c.TokenEnc = nil, nil, "", ""
 		}
 		if in.Body.Channel != "" {
 			c.Channel = in.Body.Channel
@@ -259,6 +270,13 @@ func (s *Server) registerUpdate() {
 				return nil, huma.Error500InternalServerError("cannot encrypt the token")
 			}
 			c.TokenEnc = enc
+		}
+		// One stored before with such an address stays, and is not sent
+		// (updater.TokenMayGo): the next check says so.
+		if in.Body.Token != "" || in.Body.API != "" {
+			if u, err := url.Parse(c.server()); c.TokenEnc != "" && (err != nil || !updater.TokenMayGo(u)) {
+				return nil, huma.Error422UnprocessableEntity("the token would travel to " + c.server() + " in the clear: give the API address with https://, or no token")
+			}
 		}
 		if in.Body.CheckHours != nil {
 			h := *in.Body.CheckHours

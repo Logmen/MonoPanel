@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	neturl "net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -456,5 +458,118 @@ func TestInstallerKeepsStateAndBackupApart(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(state); len(entries) != 1 {
 		t.Fatalf("state dir holds %d entries, want state.json only", len(entries))
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// The token goes over TLS or to this host, and nowhere else: not to an API
+// whose address is plain http, and not along a redirect that leaves TLS.
+// Without it a private repository is not found, and the error says why.
+func TestTokenIsNotSentInTheClear(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"https://ghe.example.com/api/v3": true, "http://ghe.example.com/api/v3": false, "http://192.0.2.7:8080": false, "http://127.0.0.1.example.com": false,
+		"http://127.0.0.1:8098": true, "http://[::1]:8098/x": true, "http://localhost": true,
+	} {
+		u, err := neturl.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if TokenMayGo(u) != want {
+			t.Errorf("%s: %v", raw, TokenMayGo(u))
+		}
+	}
+	for _, c := range []struct {
+		api, to string
+		want    []string // "<url>: <Authorization>"
+	}{
+		{"http://ghe.example.com/api/v3", "", []string{"http://ghe.example.com: "}},
+		{"https://ghe.example.com/api/v3", "", []string{"https://ghe.example.com: Bearer the-token"}},
+		{"https://ghe.example.com/api/v3", "https://ghe.example.com/moved", []string{"https://ghe.example.com: Bearer the-token", "https://ghe.example.com: Bearer the-token"}},
+		{"https://ghe.example.com/api/v3", "http://ghe.example.com/moved", []string{"https://ghe.example.com: Bearer the-token", "http://ghe.example.com: "}},
+		{"https://ghe.example.com/api/v3", "https://other.example.org/moved", []string{"https://ghe.example.com: Bearer the-token", "https://other.example.org: "}},
+	} {
+		var got []string
+		cl := &Client{Repo: "acme/panel", Token: "the-token", API: c.api, HTTP: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			got = append(got, r.URL.Scheme+"://"+r.URL.Host+": "+r.Header.Get("Authorization"))
+			res := &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody, Request: r}
+			if c.to != "" && len(got) == 1 {
+				res.StatusCode = http.StatusFound
+				res.Header.Set("Location", c.to)
+			}
+			return res, nil
+		})}}
+		_, err := cl.Latest(context.Background(), ChannelStable)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s, redirected to %q: %q", c.api, c.to, got)
+		}
+		if err == nil || strings.Contains(err.Error(), "the token was not sent") != strings.HasPrefix(c.api, "http://") {
+			t.Errorf("%s: %v", c.api, err)
+		}
+	}
+}
+
+// A download ends where a package cannot go on: at the size the release
+// names, or at the largest a package may have. It is not tried again, and
+// nothing of it stays.
+func TestDownloadIsBounded(t *testing.T) {
+	was := maxDownload
+	maxDownload = 64 << 10
+	t.Cleanup(func() { maxDownload = was })
+	// The body is as long as the path says; "endless" goes on until nobody
+	// listens any more.
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		if n, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/declared/")); err == nil {
+			w.Header().Set("Content-Length", strconv.Itoa(n))
+			w.Write(make([]byte, 100)) //nolint:errcheck // test server
+			return
+		}
+		if n, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/")); err == nil {
+			w.Write(make([]byte, n)) //nolint:errcheck // test server
+			return
+		}
+		for {
+			if _, err := w.Write(make([]byte, 4<<10)); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c := &Client{Repo: "o/r", API: srv.URL, RetryDelay: time.Millisecond}
+	for what, tc := range map[string]struct {
+		size  int64
+		body  string
+		asked int
+	}{
+		"it does not end":                {0, "/endless", 1},
+		"it does not end, a size is set": {1000, "/endless", 1},
+		"more than the release says":     {1000, "/1001", 1},
+		"the answer declares too much":   {0, "/declared/8388608", 1},
+		"the release says more already":  {128 << 10, "/100", 0},
+	} {
+		dir := t.TempDir()
+		asked = 0
+		_, err := c.SaveTo(ctx, Asset{Name: "monopanel.deb", URL: srv.URL + tc.body, Size: tc.size}, filepath.Join(dir, "a.deb"))
+		if err == nil || !strings.Contains(err.Error(), "monopanel.deb is ") || !strings.Contains(err.Error(), "given up") {
+			t.Errorf("%s: %v", what, err)
+		}
+		if asked != tc.asked {
+			t.Errorf("%s: asked %d times", what, asked)
+		}
+		if left, _ := os.ReadDir(dir); len(left) > 0 {
+			t.Errorf("%s: %s stays", what, left[0].Name())
+		}
+	}
+	// One of exactly that size is a package like any other.
+	for _, a := range []Asset{{URL: srv.URL + "/1000", Size: 1000}, {URL: srv.URL + "/65536"}} {
+		if _, err := c.SaveTo(ctx, a, filepath.Join(t.TempDir(), "a.deb")); err != nil {
+			t.Error(err)
+		}
 	}
 }

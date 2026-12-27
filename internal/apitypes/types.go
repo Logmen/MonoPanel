@@ -1008,7 +1008,7 @@ type UpdateSettings struct {
 // UpdateSettingsRequest changes them. Omitted fields keep their value.
 type UpdateSettingsRequest struct {
 	Repo       string `json:"repo,omitempty" maxLength:"140" doc:"owner/name; \"-\" turns update checks off"`
-	API        string `json:"api,omitempty" maxLength:"200" doc:"Repository API URL; \"-\" restores api.github.com"`
+	API        string `json:"api,omitempty" maxLength:"200" doc:"Repository API URL; \"-\" restores api.github.com. A token stored for another address or repository is removed; a token needs https"`
 	Channel    string `json:"channel,omitempty" enum:"stable,beta"`
 	Token      string `json:"token,omitempty" maxLength:"512" doc:"Repository access token; stored encrypted"`
 	ClearToken bool   `json:"clear_token,omitempty" doc:"Remove the stored token"`
@@ -1395,7 +1395,7 @@ type MigrationSourceRequest struct {
 	// панели он часто ещё не выпущен.
 	Insecure bool `json:"insecure,omitempty"`
 	// Доступ по ssh для чужих панелей: пароль root и/или приватный ключ PEM.
-	// В задачу они попадают зашифрованными и стираются вместе с ней.
+	// В задачу они попадают зашифрованными и стираются из неё, когда она закончилась.
 	Password string `json:"password,omitempty" doc:"SSH password (foreign panels); it goes only to a server whose key host_key confirms"`
 	Key      string `json:"key,omitempty" doc:"SSH private key in PEM (foreign panels)"`
 	// HostKey is the source's ssh host key as an administrator has confirmed
@@ -1482,6 +1482,9 @@ type PanelConfig struct {
 	LogLevel    string `json:"log_level" enum:"debug,info,warn,error" doc:"log.level"`
 	LogFormat   string `json:"log_format" enum:"text,json" doc:"log.format"`
 	JobsWorkers int    `json:"jobs_workers" doc:"jobs.workers: how many jobs run at once"`
+	// How long what is over stays in the database; 0 is for ever.
+	JobsKeepDays  int `json:"jobs_keep_days" doc:"jobs.keep_days: how many days the record of a finished job is kept, 0 for ever"`
+	AuditKeepDays int `json:"audit_keep_days" doc:"log.audit_keep_days: how many days the database keeps the audit log, 0 for ever; audit_file has its own rotation"`
 	// Read-only context.
 	DataDir      string `json:"data_dir"`
 	TemplatesDir string `json:"templates_dir"`
@@ -1505,6 +1508,9 @@ type PanelConfigUpdate struct {
 	LogLevel    *string `json:"log_level,omitempty" enum:"debug,info,warn,error"`
 	LogFormat   *string `json:"log_format,omitempty" enum:"text,json"`
 	JobsWorkers *int    `json:"jobs_workers,omitempty" minimum:"1" maximum:"64"`
+	// 0, or 30 and more (config.MinKeepDays).
+	JobsKeepDays  *int `json:"jobs_keep_days,omitempty" minimum:"0" maximum:"3650" doc:"jobs.keep_days: 30 to 3650, or 0 to keep finished jobs for ever"`
+	AuditKeepDays *int `json:"audit_keep_days,omitempty" minimum:"0" maximum:"3650" doc:"log.audit_keep_days: 30 to 3650, or 0 to keep the audit log for ever"`
 	// Restart restarts monopanel-api right after the answer, so the change
 	// takes effect; the client should reconnect a few seconds later.
 	Restart bool `json:"restart,omitempty"`

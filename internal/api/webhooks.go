@@ -21,6 +21,7 @@ import (
 	"monopanel/internal/apitypes"
 	"monopanel/internal/auth"
 	"monopanel/internal/jobs"
+	"monopanel/internal/secrets"
 	"monopanel/internal/store"
 )
 
@@ -43,32 +44,158 @@ type webhookIDInput struct {
 	ID string `path:"id"`
 }
 
-func (s *Server) loadWebhooks(ctx context.Context) []apitypes.Webhook {
-	raw, err := s.db.GetSetting(ctx, settingWebhooks)
-	var list []apitypes.Webhook
-	if err == nil {
-		_ = json.Unmarshal([]byte(raw), &list)
+// webhook is a subscriber as the setting keeps it. The address is a secret
+// like the one its deliveries are signed with — chat services put the token
+// into it —, so both are encrypted (store.DB.Seal); in the clear they are
+// from before that began.
+type webhook struct {
+	ID        string   `json:"id"`
+	URL       string   `json:"url,omitempty"`
+	Secret    string   `json:"secret,omitempty"`
+	URLEnc    string   `json:"url_enc,omitempty"`
+	SecretEnc string   `json:"secret_enc,omitempty"`
+	Events    []string `json:"events"`
+	CreatedAt string   `json:"created_at"`
+}
+
+// open is the webhook with its address and its secret in the clear.
+func (h webhook) open(db *store.DB) (webhook, error) {
+	for _, f := range []struct{ enc, plain *string }{{&h.URLEnc, &h.URL}, {&h.SecretEnc, &h.Secret}} {
+		if *f.enc == "" {
+			continue
+		}
+		v, err := db.Unseal(*f.enc)
+		if err != nil {
+			return h, fmt.Errorf("the webhook %s cannot be read: %w; remove it and add it again", h.ID, err)
+		}
+		*f.plain, *f.enc = v, ""
 	}
-	if list == nil {
-		list = []apitypes.Webhook{}
+	return h, nil
+}
+
+// shown is the webhook for the clients: without its secret, and without what
+// is one in its address.
+func (h webhook) shown(db *store.DB) apitypes.Webhook {
+	out := apitypes.Webhook{ID: h.ID, Events: h.Events, CreatedAt: h.CreatedAt}
+	if o, err := h.open(db); err != nil {
+		out.URL = "(" + err.Error() + ")"
+	} else {
+		out.URL = secrets.ShowURL(o.URL)
+	}
+	return out
+}
+
+func parseWebhooks(raw string) []webhook {
+	list := []webhook{}
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &list)
 	}
 	return list
 }
 
-func (s *Server) saveWebhooks(ctx context.Context, list []apitypes.Webhook) error {
-	b, _ := json.Marshal(list)
-	return s.db.SetSetting(ctx, settingWebhooks, string(b))
+func (s *Server) loadWebhooks(ctx context.Context) []webhook {
+	raw, _ := s.db.GetSetting(ctx, settingWebhooks)
+	return parseWebhooks(raw)
+}
+
+// saveWebhooks stores the list with every secret in it as secrets are stored
+// now, those of the webhooks that were there before included.
+func (s *Server) saveWebhooks(ctx context.Context, list []webhook) error {
+	raw, err := sealedWebhooks(ctx, s.db, list)
+	if err != nil {
+		return err
+	}
+	return s.db.SetSetting(ctx, settingWebhooks, raw)
+}
+
+func sealedWebhooks(ctx context.Context, db *store.DB, list []webhook) (string, error) {
+	list = slices.Clone(list)
+	for i := range list {
+		h := &list[i]
+		for _, f := range []struct{ enc, plain *string }{{&h.URLEnc, &h.URL}, {&h.SecretEnc, &h.Secret}} {
+			v, err := db.Seal(ctx, *f.plain)
+			if err != nil {
+				return "", err
+			}
+			if v != *f.plain {
+				*f.enc, *f.plain = v, ""
+			}
+		}
+	}
+	b, err := json.Marshal(list)
+	return string(b), err
+}
+
+// convertWebhooks rewrites the stored webhooks with f and returns whether
+// that changed them. A list somebody else saved meanwhile is read again.
+func convertWebhooks(ctx context.Context, db *store.DB, f func([]webhook) (string, error)) (int, error) {
+	for {
+		raw, err := db.GetSetting(ctx, settingWebhooks)
+		if errors.Is(err, store.ErrNotFound) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		list := parseWebhooks(raw)
+		if len(list) == 0 {
+			return 0, nil
+		}
+		now, err := f(list)
+		if now == "" || now == raw {
+			return 0, err
+		}
+		done, rerr := db.ReplaceSetting(ctx, settingWebhooks, raw, now)
+		if rerr != nil {
+			return 0, rerr
+		}
+		if done {
+			return 1, err
+		}
+	}
+}
+
+// sealWebhooks encrypts the webhooks that are in the clear.
+func sealWebhooks(ctx context.Context, db *store.DB) (int, error) {
+	return convertWebhooks(ctx, db, func(list []webhook) (string, error) {
+		if !slices.ContainsFunc(list, func(h webhook) bool { return h.URL != "" || h.Secret != "" }) {
+			return "", nil
+		}
+		return sealedWebhooks(ctx, db, list)
+	})
+}
+
+// UnsealDB writes every secret of the panel's database back the way versions
+// before 0.9.18 read it, before one of them is installed over this one
+// (monopanel db-unseal). It returns how many places it changed; what the
+// panel's key does not open stays as it is and is named in the error.
+func UnsealDB(ctx context.Context, db *store.DB) (int, error) {
+	n, err := db.UnsealSecrets(ctx)
+	hooks, herr := convertWebhooks(ctx, db, func(list []webhook) (string, error) {
+		var failed []error
+		for i, h := range list {
+			o, err := h.open(db)
+			if err != nil {
+				failed = append(failed, err)
+				continue
+			}
+			list[i] = o
+		}
+		b, err := json.Marshal(list)
+		return string(b), errors.Join(append(failed, err)...)
+	})
+	return n + hooks, errors.Join(err, herr)
 }
 
 func (s *Server) registerWebhooks() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "webhooks-list", Method: http.MethodGet, Path: "/webhooks", Summary: "Webhooks for job and certificate events", Tags: []string{"webhooks"}, Security: secured, Metadata: adminOnly,
 	}, func(ctx context.Context, _ *struct{}) (*webhooksOutput, error) {
-		list := s.loadWebhooks(ctx)
-		for i := range list {
-			list[i].Secret = ""
+		out := []apitypes.Webhook{}
+		for _, h := range s.loadWebhooks(ctx) {
+			out = append(out, h.shown(s.db))
 		}
-		return &webhooksOutput{Body: list}, nil
+		return &webhooksOutput{Body: out}, nil
 	})
 
 	huma.Register(s.api, huma.Operation{
@@ -95,19 +222,20 @@ func (s *Server) registerWebhooks() {
 			}
 			generated = true
 		}
-		hook := apitypes.Webhook{ID: id, URL: in.Body.URL, Secret: secret, Events: events, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+		hook := webhook{ID: id, URL: in.Body.URL, Secret: secret, Events: events, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
 		if err := s.saveWebhooks(ctx, append(list, hook)); err != nil {
 			return nil, err
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "webhook.create", Target: in.Body.URL, IP: requestInfo(ctx).IP, Details: map[string]any{"id": id, "events": events}})
+		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "webhook.create", Target: secrets.LogURL(in.Body.URL), IP: requestInfo(ctx).IP, Details: map[string]any{"id": id, "events": events}})
 		// The secret goes back only when the panel made it, as a database's or
 		// a mailbox's password does: one the caller gave (kept out of ps and
 		// the shell history with --secret-stdin) is not echoed to a terminal
 		// or a log.
-		if !generated {
-			hook.Secret = ""
+		out := hook.shown(s.db)
+		if generated {
+			out.Secret = secret
 		}
-		return &webhookOutput{Status: http.StatusCreated, Body: hook}, nil
+		return &webhookOutput{Status: http.StatusCreated, Body: out}, nil
 	})
 
 	huma.Register(s.api, huma.Operation{
@@ -139,7 +267,8 @@ func (s *Server) registerWebhooks() {
 	}, func(ctx context.Context, in *webhookIDInput) (*struct{}, error) {
 		for _, h := range s.loadWebhooks(ctx) {
 			if h.ID == in.ID {
-				if err := deliverWebhook(ctx, h, "test", map[string]any{"message": "MonoPanel webhook test"}); err != nil {
+				// Once: whoever tries it waits for the answer.
+				if err := s.deliverWebhook(ctx, h, "test", map[string]any{"message": "MonoPanel webhook test"}, 1); err != nil {
 					return nil, huma.Error502BadGateway(err.Error())
 				}
 				return nil, nil
@@ -153,14 +282,14 @@ func (s *Server) registerWebhooks() {
 // takes as an argument whatever they are — the base64url ids before 0.9.14
 // began with "-" once in 64, and mp webhook rm|test read such an id as a
 // flag. Not one of the existing ones.
-func newWebhookID(existing []apitypes.Webhook) (string, error) {
+func newWebhookID(existing []webhook) (string, error) {
 	for {
 		b := make([]byte, 4)
 		if _, err := rand.Read(b); err != nil {
 			return "", err
 		}
 		id := hex.EncodeToString(b)
-		if !slices.ContainsFunc(existing, func(h apitypes.Webhook) bool { return h.ID == id }) {
+		if !slices.ContainsFunc(existing, func(h webhook) bool { return h.ID == id }) {
 			return id, nil
 		}
 	}
@@ -206,7 +335,35 @@ func eventMatches(patterns []string, event string) bool {
 	return false
 }
 
-func deliverWebhook(ctx context.Context, h apitypes.Webhook, event string, payload map[string]any) error {
+// webhookClient delivers to the address it was given and to no other. A
+// redirect would take the signed event to one nobody chose (307, 308), or
+// repeat the request as a GET without it, which a receiver may well answer
+// with 200 (301, 302, 303).
+var webhookClient = &http.Client{CheckRedirect: refuseRedirect}
+
+// webhookTries is how often an event is sent to a receiver that does not
+// answer or answers with an error of its own.
+const webhookTries = 3
+
+// deliverWebhook sends an event, up to tries times. Its errors name the
+// address without what is secret in it: they go to the log and to clients.
+//
+// Any host is taken, this one and those of the local network too: only an
+// administrator adds a webhook, receivers of one's own live there, and of the
+// answer nothing but the status is told.
+func (s *Server) deliverWebhook(ctx context.Context, sealed webhook, event string, payload map[string]any, tries int) error {
+	h, err := sealed.open(s.db)
+	if err != nil {
+		return err
+	}
+	failed := func(err error) error {
+		// The error of a request quotes the address, all of it.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return fmt.Errorf("POST %s: %w", secrets.LogURL(h.URL), err)
+	}
 	payload["event"] = event
 	payload["time"] = time.Now().UTC().Format(time.RFC3339)
 	body, err := json.Marshal(payload)
@@ -217,7 +374,7 @@ func deliverWebhook(ctx context.Context, h apitypes.Webhook, event string, paylo
 	mac.Write(body)
 	sig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
 	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := range tries {
 		if attempt > 0 {
 			time.Sleep(time.Duration(attempt*attempt) * 5 * time.Second)
 		}
@@ -225,28 +382,42 @@ func deliverWebhook(ctx context.Context, h apitypes.Webhook, event string, paylo
 		req, err := http.NewRequestWithContext(rctx, http.MethodPost, h.URL, bytes.NewReader(body))
 		if err != nil {
 			cancel()
-			return err
+			return failed(err)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", "MonoPanel-Webhook/1")
 		req.Header.Set("X-MonoPanel-Event", event)
 		req.Header.Set("X-MonoPanel-Signature", sig)
-		res, err := http.DefaultClient.Do(req)
+		res, err := webhookClient.Do(req)
 		cancel()
 		if err != nil {
-			lastErr = err
+			lastErr = failed(err)
 			continue
 		}
 		res.Body.Close()
 		if res.StatusCode < 300 {
 			return nil
 		}
-		lastErr = errors.New("webhook returned " + res.Status)
+		if res.StatusCode < 400 {
+			return failed(redirected(res))
+		}
+		lastErr = failed(errors.New("webhook returned " + res.Status))
 		if res.StatusCode < 500 {
 			return lastErr
 		}
 	}
 	return lastErr
+}
+
+// redirected says where a receiver sent the delivery on to.
+func redirected(res *http.Response) error {
+	to := "an address it does not name"
+	if u, err := res.Location(); err == nil {
+		if to = secrets.LogURL(u.String()); len(to) > 200 {
+			to = strings.ToValidUTF8(to[:200], "") + "…"
+		}
+	}
+	return fmt.Errorf("webhook returned %s to %s: events go to the webhook's own address only; if that is the receiver, add the webhook with its address", res.Status, to)
 }
 
 // webhookLoop forwards finished jobs to subscribed webhooks.
@@ -278,9 +449,9 @@ func (s *Server) webhookLoop(ctx context.Context) {
 			for _, h := range hooks {
 				for _, ev := range events {
 					if eventMatches(h.Events, ev) {
-						go func(h apitypes.Webhook, ev string, job *store.Job) {
-							if err := deliverWebhook(context.Background(), h, ev, map[string]any{"job": job}); err != nil {
-								s.log.Warn("webhook delivery failed", "url", h.URL, "event", ev, "err", err)
+						go func(h webhook, ev string, job *store.Job) {
+							if err := s.deliverWebhook(context.Background(), h, ev, map[string]any{"job": job}, webhookTries); err != nil {
+								s.log.Warn("webhook delivery failed", "webhook", h.ID, "event", ev, "err", err)
 							}
 						}(h, ev, job)
 						break

@@ -32,6 +32,9 @@ type userDeletePayload struct {
 	// payload of an older panel has none: their failures count until they
 	// are a day old, as they did.
 	Sites []string `json:"sites,omitempty"`
+	// Was is the account's status before its removal was asked for: one
+	// cancelled in the queue gives it back (undoCancelled).
+	Was string `json:"was,omitempty"`
 }
 
 func (s *Server) registerUserDelete() {
@@ -69,14 +72,19 @@ func (s *Server) registerUserDelete() {
 		// restore asked for or starting from then on is refused
 		// (markRemoval). The home of an account without a unix user yet
 		// counts too: a provision under way may still make it, for the
-		// removal to purge.
+		// removal to purge. Marked and queued in one: a cancel of an earlier
+		// removal of the account meanwhile would find neither (cancelJob).
+		var job *store.Job
 		if err := s.markRemoval(ctx, "the account", s.homeOf(u), func() error {
-			return s.db.SetUserStatus(ctx, u.ID, store.UserDeleting)
+			key := "user:" + u.Login
+			was, err := s.db.MarkUserRemoval(ctx, u.ID)
+			if err != nil {
+				return err
+			}
+			payload.Was = s.statusBefore(ctx, was, "user.delete", key)
+			job, err = s.jobs.Enqueue(ctx, "user.delete", payload, jobs.WithLockKey(key), jobs.WithRequestedBy(p.Login))
+			return err
 		}); err != nil {
-			return nil, err
-		}
-		job, err := s.jobs.Enqueue(ctx, "user.delete", payload, jobs.WithLockKey("user:"+u.Login), jobs.WithRequestedBy(p.Login))
-		if err != nil {
 			return nil, err
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "user.delete", Target: u.Login, IP: requestInfo(ctx).IP, Details: map[string]any{"purge": in.Purge}})

@@ -212,7 +212,7 @@ func testTree() *cobra.Command {
 	jobList := cmd("list", "recent jobs", nil)
 	jobList.Flags().Int("limit", 30, "how many jobs to show")
 	jobList.Flags().String("status", "", "filter: queued running done failed")
-	root.AddCommand(group("job", jobList, cmd("show <id>", "a job with its log", cobra.ExactArgs(1)), cmd("wait <id>", "wait for the job", cobra.ExactArgs(1))))
+	root.AddCommand(group("job", jobList, cmd("show <id>", "a job with its log", cobra.ExactArgs(1)), cmd("wait <id>", "wait for the job", cobra.ExactArgs(1)), cmd("cancel <id>", "cancel a job that waits", cobra.ExactArgs(1))))
 
 	svc := group("service", cmd("status [unit]", "service status", cobra.MaximumNArgs(1)))
 	for _, action := range []string{"start", "stop", "reload", "restart", "enable", "disable"} {

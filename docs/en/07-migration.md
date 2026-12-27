@@ -131,7 +131,7 @@ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 - *Signing in with a private key.* A key is not given away by signing in, so without a confirmation it works as before, and the job's log warns that nobody has compared the host key. The fingerprint is in the dry run, and the `mp migrate run …` line that `plan` prints already carries `--host-key`.
 - Once a key is confirmed, only that one is accepted: in the dry run, when the job is queued and in the job itself, on every connection. A job without a confirmation keeps to the key it met when it was queued. A server with another key is refused, and neither the password nor a sign-in with the key gets to it. Any of the server's keys can be confirmed — ED25519, ECDSA or RSA; the one shown is the one ssh itself would choose.
 
-The ssh password is kept in the job encrypted with the panel's key and is erased along with the job. Each command is a separate ssh session, and if DNS is broken on the old server (a dead nameserver in `resolv.conf`), sshd spends 5 seconds on reverse lookups for each of them: the dry run then takes minutes rather than seconds — fix `resolv.conf` on the source.
+The ssh password and key are kept in the job encrypted with the panel's key, as an old MonoPanel's token is, and are erased when the job ends. Each command is a separate ssh session, and if DNS is broken on the old server (a dead nameserver in `resolv.conf`), sshd spends 5 seconds on reverse lookups for each of them: the dry run then takes minutes rather than seconds — fix `resolv.conf` on the source.
 
 ```
 mp migrate plan --from bitrixvm  --source root@old.example.com --domain shop.example.com

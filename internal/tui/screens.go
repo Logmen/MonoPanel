@@ -274,16 +274,21 @@ func openJobs(m *model, a *area) screen {
 		res := &result{}
 		for _, j := range list {
 			res.rows = append(res.rows, row{cells: []string{strconv.FormatInt(j.ID, 10), j.Type, j.Status, strconv.Itoa(j.Progress), j.RequestedBy, when(j.CreatedAt.Std()), firstLine(j.Error, j.Message)},
-				tones: []tone{toneMuted, toneNone, stateTone(j.Status)}, vals: map[string]string{"id": strconv.FormatInt(j.ID, 10), "status": j.Status}})
+				tones: []tone{toneMuted, toneNone, stateTone(j.Status)}, vals: map[string]string{"id": strconv.FormatInt(j.ID, 10), "type": j.Type, "status": j.Status}})
 		}
 		return res, nil
 	}
 	running := func(v map[string]string) bool {
 		return v["status"] == store.JobQueued || v["status"] == store.JobRunning
 	}
+	// The API cancels no other (cancelJob).
+	cancellable := func(v map[string]string) bool {
+		return v["status"] == store.JobQueued && v["type"] != "user.provision"
+	}
 	s.acts = []*act{
 		{path: "job show", key: "o", args: []string{"id"}, quick: true},
 		{path: "job wait", key: "w", args: []string{"id"}, quick: true, when: running},
+		{path: "job cancel", key: "d", args: []string{"id"}, when: cancellable},
 		{path: "job list", quick: true, flags: map[string]string{"limit": "limit", "status": "status"}},
 	}
 	// Enter follows a running job live and shows a finished one with its log.

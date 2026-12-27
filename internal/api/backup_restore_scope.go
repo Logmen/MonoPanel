@@ -18,6 +18,7 @@ import (
 	"monopanel/internal/agent"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/jobs"
+	"monopanel/internal/secrets"
 	"monopanel/internal/store"
 )
 
@@ -62,7 +63,7 @@ func (s *Server) listSnapshots(ctx context.Context, t *store.BackupTarget) ([]ap
 // repositoryGone says that restic finds no repository where runs of a target
 // made snapshots.
 func repositoryGone(t *store.BackupTarget, res *agent.ToolResponse) string {
-	return "no restic repository at " + t.Repository + " any more, though runs of " + t.Name + " made snapshots there: " + lastLinesJoin(res.Output, 3)
+	return "no restic repository at " + secrets.ShowURL(t.Repository) + " any more, though runs of " + t.Name + " made snapshots there: " + lastLinesJoin(res.Output, 3)
 }
 
 // resticReading runs restic for a request that reads a repository — its

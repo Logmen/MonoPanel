@@ -64,7 +64,71 @@ func (d *DB) Audit(ctx context.Context, e AuditEntry) error {
 		e.Time = parseTime(ts)
 		d.auditSink(e)
 	}
+	if err == nil && e.Result == auditDenied && d.denied.Add(1)%auditDeniedEvery == 0 {
+		// The cap holds between the hourly passes too: each portion is
+		// more than what came since the last one.
+		_, _ = d.PruneDenied(ctx, e.Action, AuditDeniedKept, 5*auditDeniedEvery)
+	}
 	return err
+}
+
+const (
+	// auditDenied is the result of an entry for a request that was refused.
+	auditDenied = "denied"
+	// AuditDeniedKept is how many of those the database keeps of each action,
+	// the newest ones. Anybody who reaches the panel's port can have one
+	// written — a sign-in with a wrong password — as often as the limiter of
+	// sign-ins lets each address; the file of the audit log has every one of
+	// them for as long as its rotation keeps it. Counted by action, they do
+	// not push out what a stranger cannot write: a second factor refused
+	// after the right password, a refused change of a password.
+	AuditDeniedKept = 20000
+	// auditDeniedEvery is how many of them come between two looks at the cap.
+	auditDeniedEvery = 100
+)
+
+// PruneAudit removes up to limit audit entries older than before, the oldest
+// first, and returns how many went. The newest entry stays whatever its age:
+// SQLite gives the id after the highest one to the next, and an id names one
+// entry only.
+func (d *DB) PruneAudit(ctx context.Context, before time.Time, limit int) (int64, error) {
+	res, err := d.sql.ExecContext(ctx, `DELETE FROM audit_log WHERE id IN (
+		SELECT id FROM audit_log WHERE ts<? AND id<(SELECT MAX(id) FROM audit_log) ORDER BY ts LIMIT ?)`, before.UTC().Format(timeFormat), limit)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// PruneDenied removes up to limit entries of refused requests for an action,
+// the oldest first, that have more than keep newer ones of it, and returns
+// how many went.
+func (d *DB) PruneDenied(ctx context.Context, action string, keep, limit int) (int64, error) {
+	res, err := d.sql.ExecContext(ctx, `DELETE FROM audit_log WHERE id IN (
+		SELECT id FROM audit_log WHERE result='denied' AND action=? AND id<=(SELECT id FROM audit_log WHERE result='denied' AND action=? ORDER BY id DESC LIMIT 1 OFFSET ?)
+			AND id<(SELECT MAX(id) FROM audit_log) ORDER BY id LIMIT ?)`, action, action, keep, limit)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// DeniedActions lists the actions the audit log has refused requests of.
+func (d *DB) DeniedActions(ctx context.Context) ([]string, error) {
+	rows, err := d.sql.QueryContext(ctx, `SELECT DISTINCT action FROM audit_log WHERE result='denied'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var a string
+		if err := rows.Scan(&a); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // AuditFilter narrows ListAudit: an empty field matches everything, Action
@@ -81,8 +145,19 @@ func (d *DB) ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, error)
 	if f.Limit <= 0 {
 		f.Limit = 100
 	}
-	rows, err := d.sql.QueryContext(ctx, `SELECT id, ts, actor, action, target, ip, result, details FROM audit_log
-		WHERE (? = '' OR actor = ?) AND (? = '' OR substr(action, 1, length(?)) = ?) ORDER BY id DESC LIMIT ?`, f.Actor, f.Actor, f.Action, f.Action, f.Action, f.Limit)
+	// Each condition only when it is asked for: an "(? = '' OR actor = ?)"
+	// has SQLite read the whole log for an account with few entries, where
+	// "actor = ?" finds them in the index.
+	q, args := `SELECT id, ts, actor, action, target, ip, result, details FROM audit_log WHERE 1=1`, []any{}
+	if f.Actor != "" {
+		q += ` AND actor=?`
+		args = append(args, f.Actor)
+	}
+	if f.Action != "" {
+		q += ` AND substr(action, 1, length(?))=?`
+		args = append(args, f.Action, f.Action)
+	}
+	rows, err := d.sql.QueryContext(ctx, q+` ORDER BY id DESC LIMIT ?`, append(args, f.Limit)...)
 	if err != nil {
 		return nil, err
 	}

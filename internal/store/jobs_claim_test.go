@@ -31,7 +31,10 @@ func TestClaimSpareJob(t *testing.T) {
 	m1, m2 := enqueue("migrate.run", "user:alex"), enqueue("backup.run", "backup:local")
 	upgrade := enqueue("stack.upgrade", "stack")
 	apply := enqueue("site.apply", "site:a.example.com")
-	held := enqueue("site.apply", "site:a.example.com")
+	held := &Job{Type: "site.apply", LockKey: "site:a.example.com", Payload: []byte(`{"logs_moved":true}`)}
+	if err := db.EnqueueJob(ctx, held); err != nil || held.ID == apply.ID {
+		t.Fatalf("a second apply with work of its own: %+v %v", held, err)
+	}
 	update := enqueue("panel.update", "panel:update")
 	if got := spare(); got != nil {
 		t.Fatalf("the spare with no long job running: %+v", got)

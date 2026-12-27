@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"github.com/goccy/go-yaml"
@@ -84,6 +85,9 @@ type Update struct {
 // Jobs configures the job runner.
 type Jobs struct {
 	Workers int `yaml:"workers"`
+	// KeepDays is how many days the record of a job that is over is kept;
+	// 0 keeps it for ever.
+	KeepDays int `yaml:"keep_days"`
 }
 
 // Log configures logging.
@@ -93,6 +97,9 @@ type Log struct {
 	// AuditFile mirrors the audit log (sign-ins, tokens, changes) as JSON
 	// lines; the database stays the primary copy. "none" switches it off.
 	AuditFile string `yaml:"audit_file,omitempty"`
+	// AuditKeepDays is how many days the database keeps the audit log; 0
+	// keeps it for ever. The file goes by its own rotation (logrotate).
+	AuditKeepDays int `yaml:"audit_keep_days"`
 }
 
 // DefaultAllowedWritePrefixes lists where the agent may write files on behalf
@@ -175,9 +182,9 @@ func Default() Config {
 		WWWRoot:       "/var/www",
 		Web:           Web{Listen: ":8443"},
 		Agent:         Agent{},
-		Jobs:          Jobs{Workers: 2},
+		Jobs:          Jobs{Workers: 2, KeepDays: 180},
 		Update:        Update{AgentUnit: "monopanel-agent.service", APIUnit: "monopanel-api.service"},
-		Log:           Log{Level: "info", Format: "text", AuditFile: "/var/log/monopanel/audit.log"},
+		Log:           Log{Level: "info", Format: "text", AuditFile: "/var/log/monopanel/audit.log", AuditKeepDays: 365},
 	}
 }
 
@@ -198,12 +205,26 @@ func Load(path string) (Config, error) {
 		}
 		return cfg, fmt.Errorf("read config %s: %w", path, err)
 	}
-	if err := yaml.Unmarshal(b, &cfg); err != nil {
+	if cfg, err = decode(b); err != nil {
 		return cfg, fmt.Errorf("parse config %s: %w", path, err)
 	}
 	cfg.path = path
-	cfg.applyDefaults()
 	return cfg, nil
+}
+
+// decode reads the text of config.yaml over the defaults.
+func decode(b []byte) (Config, error) {
+	c := Default()
+	if err := yaml.Unmarshal(b, &c); err != nil {
+		return c, err
+	}
+	// A file without a single setting — empty, or comments alone — clears
+	// the whole structure, the defaults with it.
+	if reflect.DeepEqual(c, Config{}) {
+		c = Default()
+	}
+	c.applyDefaults()
+	return c, nil
 }
 
 func (c *Config) applyDefaults() {
@@ -236,6 +257,19 @@ func (c *Config) applyDefaults() {
 	if c.Jobs.Workers <= 0 {
 		c.Jobs.Workers = d.Jobs.Workers
 	}
+	// A term the file leaves out keeps the default it was read over; 0 is
+	// for ever. Anything the panel would not take itself (MinKeepDays,
+	// MaxKeepDays) is brought to the nearest it would.
+	keep := func(v *int, dv int) {
+		switch {
+		case *v < 0:
+			*v = dv
+		case *v > 0:
+			*v = min(max(*v, MinKeepDays), MaxKeepDays)
+		}
+	}
+	keep(&c.Jobs.KeepDays, d.Jobs.KeepDays)
+	keep(&c.Log.AuditKeepDays, d.Log.AuditKeepDays)
 }
 
 // WritePrefixes returns the effective agent allow-list: defaults plus extras.

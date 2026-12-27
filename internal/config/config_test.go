@@ -77,3 +77,33 @@ func TestAgentStateAndAllowList(t *testing.T) {
 		}
 	}
 }
+
+// A file that does not name a term — every one written before there were any —
+// has the default; 0 is a value of its own.
+func TestKeepDays(t *testing.T) {
+	for file, want := range map[string][2]int{
+		"":                        {180, 365},
+		"# nothing is set here\n": {180, 365},
+		"jobs:\n  workers: 4\nlog:\n  level: debug\n  audit_file: none\n": {180, 365},
+		"jobs:\n  keep_days: 0\n":                                 {0, 365},
+		"log:\n  audit_keep_days: 0\n":                            {180, 0},
+		"jobs:\n  keep_days: 5\nlog:\n  audit_keep_days: 99999\n": {MinKeepDays, MaxKeepDays},
+		"jobs:\n  keep_days: -1\n":                                {180, 365},
+	} {
+		p := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(p, []byte(file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := [2]int{cfg.Jobs.KeepDays, cfg.Log.AuditKeepDays}; got != want {
+			t.Errorf("%q: %v, want %v", file, got, want)
+		}
+	}
+	out, changed, err := EditPanelKeys([]byte("jobs:\n  workers: 4\n"), map[string]string{KeyJobsKeep: "90", KeyAuditKeep: "0"})
+	if err != nil || strings.Join(changed, " ") != "log.audit_keep_days jobs.keep_days" || !strings.Contains(string(out), "keep_days: 90\n") || !strings.Contains(string(out), "audit_keep_days: 0\n") {
+		t.Fatalf("%v %v\n%s", changed, err, out)
+	}
+}

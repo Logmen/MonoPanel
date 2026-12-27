@@ -39,11 +39,14 @@ mp update check | apply [--version v0.9.17] [--force-templates]   # apply instal
                                      # a template override that does not fit the new version stops the install
                                      # (its binary checks templates_dir before the install); --force-templates installs anyway
 mp update settings [--repo owner/name] [--channel stable|beta] [--check-hours 24] [--auto-apply] [--api …]
-                   [--token …|--token-stdin|--clear-token]   # --repo "-" turns updates off
+                   [--token …|--token-stdin|--clear-token]   # --repo "-" turns updates off; the token stays with its repository
+                                     # and API address: a change of either removes it, and over http it goes nowhere but to this very server
 mp update trust [--key <fork key>] [--restart] | --clear | --off   # root on the server only; no flags — which key checks the signature
-mp config show [--local]             # name, HTTPS address, logging, job workers, directories, the audit log file (log.audit_file:
+mp config show [--local]             # name, HTTPS address, logging, job workers, terms of keeping, directories, the audit log file (log.audit_file:
                                      # the one the running monopanel-api writes; with --local, the file's)
-mp config set <key> <value> [--restart] [--local]       # web.hostname, web.listen, log.level, log.format, jobs.workers
+mp config set <key> <value> [--restart] [--local]       # web.hostname, web.listen, log.level, log.format, jobs.workers;
+                                     # jobs.keep_days and log.audit_keep_days: how many days finished jobs and the audit log
+                                     # are kept, 30–3650, 0 for ever
 mp config templates                  # the built-in configuration templates, their overrides and whether those fit this version (FIT)
 mp config templates show <template>  # this version's built-in template; without the API
 mp config templates copy <template> [--force]   # an override from the built-in, its first line {{/* monopanel-base: … */ -}}
@@ -182,7 +185,8 @@ mp ssl renew <id|name> | --all                # ACME only: an imported one is re
 mp ssl issue <name> [name…] [--ca <authority>] [--dns <provider>] [--staging] [--key-type ec384|rsa3072|rsa4096] [--rsa] [--email …] [--no-auto-renew] [--directory URL]
                                      # the default key is ECDSA P-384, --rsa is RSA-3072; ec256 and rsa2048 (in the API) are ordered as ec384 and rsa3072
 mp ssl import [name] --cert f --key f [--chain f] [--no-auto-renew] [--site <domain>…]   # --site: the site keeps this certificate;
-                                     # one the panel will not renew itself with a key below ECDSA P-384 / RSA-3072 is refused (422)
+                                     # one the panel will not renew itself with a key below ECDSA P-384 / RSA-3072 is refused (422);
+                                     # names in it that are neither hostnames nor IP addresses are left out (the audit log has them)
 mp ssl panel                         # the panel's own certificate and the record behind it
 mp ssl panel issue [--ca <authority>] [--dns …] [--staging] [--key-type …] [--rsa] [--email …] | import --cert f --key f | self-signed
 mp ssl ca list                       # certificate authorities: letsencrypt and those added with a subscription's keys (Sectigo and others, ACME EAB; 03 §7)
@@ -221,7 +225,8 @@ mp backup target set <name> [--schedule "daily HH:MM"|"weekly <mon…sun> HH:MM"
                                      # turned on again only with a scope the panel has (422 otherwise, without --scope too)
 mp backup target list | rm <name>    # a target is named by its name or, when no target has that name, its id; rm forgets the target (the
                                      # repository's data stays) and removes the repository's local restic cache unless another target uses
-                                     # it; restic removes the cache of a repository it could not reach once it is unused for 30 days
+                                     # it; restic removes the cache of a repository it could not reach once it is unused for 30 days;
+                                     # a password in the repository's address (rest:https://name:password@…) shows as ***
 mp backup run --target … [--scope server|user:<login>|site:<domain>|db:<name>]   # server — the web root, the panel's configuration, certificates and ACME, database dumps, the panel's database and the mailboxes (/var/mail/monopanel, once the mail is installed); the DKIM keys stay out
                                      # site: — the site's directory and the dumps of every database of its account (the link of a
                                      # database with the site, mp db set --site, does not change that yet)
@@ -324,12 +329,13 @@ mp logs <unit> [-n 100]              # the unit's journal, through the agent: mp
                                      # unit type is a .service, as for systemctl (php8.4-fpm is php8.4-fpm.service); on EL the
                                      # units are mysqld, php84-php-fpm
 mp metrics [--range 1h|6h|24h|7d|30d]
-mp job list [--status …] [--limit …] | show <id> | wait <id>
+mp job list [--status …] [--limit …] | show <id> | wait <id> | cancel <id>   # cancel takes a job that has not started: one's own or, for an administrator, any;
+                                     # wait and a command that waits exit with 3 on a cancelled job
 mp audit [-n 50] [--actor <login>] [--action auth.|token.|site.]   # audit log: sign-ins, tokens, changes; --action is a literal prefix (% and _ are plain characters)
 mp token create [--name …] [--scopes …] [--expires <days>] [--user <login>]   # a migrate:user:… scope needs a term of 1–7 days; token.create in the audit log names the scopes and the term
 mp token list [--user …] | revoke <id>   # from 0.9.14 on, token ids are never given again (nor, going by the audit log, one of a token revoked before); token.revoke in the audit log names the token and its account
 mp webhook add --url … [--events job.failed,backup.run.*] [--secret …|--secret-stdin]   # the secret is printed only when the panel generated it
-mp webhook list | test <id> | rm <id>   # an id from before 0.9.14 that begins with "-": mp webhook rm -- <id>
+mp webhook list | test <id> | rm <id>   # an id from before 0.9.14 that begins with "-": mp webhook rm -- <id>; a password and a token in the address show as ***
 mp completion bash|zsh|fish|powershell   # shell completion script
 ```
 
@@ -397,7 +403,7 @@ The areas are those of the web UI navigation, in the same order. Each has its ow
 | Mail | status, domains, mailboxes, aliases, settings, webmail | `mail` |
 | Files | an account's file manager | `files` |
 | SSL | certificates, the panel certificate, certificate authorities, DNS providers | `ssl`, `web`, `dns-provider` |
-| Jobs | jobs with a filter, a job's log, waiting for one | `job` |
+| Jobs | jobs with a filter, a job's log, waiting for one, cancelling one that waits (d) | `job` |
 | Audit log | the audit log with a filter | `audit` |
 | Firewall | status, rules, bans, trusted addresses | `firewall` |
 | Services | the units of the panel and the stack: start, stop, restart, autostart, journal; any unit by name | `service`, `logs` |
@@ -430,13 +436,13 @@ Keys:
 
 - Base path `/api/v1`, specification `/api/v1/openapi.json`, interactive documentation `/api/v1/docs` (Stoplight Elements, embedded in the binary). The documentation, the specification and `/schemas/*` are served only to signed-in callers (a session or an API token; a migration token does not count): `curl -H "Authorization: Bearer $TOKEN" https://host:8443/api/v1/openapi.json`.
 - Authentication: `Authorization: Bearer <token>`, a cookie session for the UI (+ CSRF), unix peer-cred for the CLI on the local socket. A token acts with the rights of its account (`admin` or `user`); the `migrate:user:<login>` scope restricts it to reading what a migration of one account needs, and any other scope is just a label. Only an administrator's token can carry a migration scope (usually issued with `mp migrate grant`); the panel revokes such tokens of ordinary accounts when it starts. `POST /tokens` does not issue one without a term or for more than 7 days (422), and deleting an account deletes the tokens that open it. A revoked token, a sign-out and a suspension apply from the next request on, for `/migrate/files` and `/migrate/dump` too: a stream already under way runs to its end.
-- Mutations that need work on the server are asynchronous: `202 Accepted` with a `job_id` in the response; `GET /jobs/{id}`, `GET /jobs/{id}/events` (SSE: progress, log lines, completion; a `ping` every 15 seconds, and the stream ends there once the session or token is no longer valid). Fast operations (a token, a setting, a Valkey instance) are synchronous `200/201/204`. An administrator sees every job, any other account the jobs it started; the secrets in a job's parameters (passwords, tokens, secrets, the encrypted `*_enc` fields) come back as `[redacted]`.
+- Mutations that need work on the server are asynchronous: `202 Accepted` with a `job_id` in the response; `GET /jobs/{id}`, `GET /jobs/{id}/events` (SSE: progress, log lines, completion; a `ping` every 15 seconds, and the stream ends there once the session or token is no longer valid). Fast operations (a token, a setting, a Valkey instance) are synchronous `200/201/204`. An administrator sees every job, any other account the jobs it started; the secrets in a job's parameters (passwords, tokens, secrets, the encrypted `*_enc` fields) come back as `[redacted]`. Asking for the same work again may return the `job_id` of the job that waits already. `POST /jobs/{id}/cancel` cancels a job that has not started — its status is `cancelled`; one that runs or is over, and the one that makes a unix user or changes its shell (`user.provision`), answer 409. With a hundred jobs of an ordinary account waiting, its next such request gets a 429 and changes nothing (a site's removal excepted).
 - Actions that restart the panel itself are carried out after the answer: `PUT /system/config` with `restart: true`, and stopping or restarting `monopanel-api` and `monopanel-agent` and restarting `monopanel-api.socket` with `POST /services/{unit}`. The client reconnects a few seconds later — at the new address when `web.listen` changed.
 - `monopanel-api.socket` holds the panel's port ([01 §3.1](01-architecture.md#31-monopaneld-api--the-unprivileged-process)). A restart that keeps the address restarts `monopanel-api.service` alone — the socket holds the port throughout. A restart that applies a new `web.listen` (with the change or later, on its own) and a restart of the API on the Services page stop the socket first, and it comes back with the API on the new address. Stopping `monopanel-api` or `monopanel-agent` leaves the socket be: the next connection to the panel's port starts the API again, and through `Requires=` the agent with it. To stop the panel completely: `systemctl stop monopanel-api.socket monopanel-api monopanel-agent`; a package upgrade does not start such a panel — postinstall restarts only the units that ran (`try-restart`). A restart of `monopanel-api.socket` (`mp service restart monopanel-api.socket`, the Services page) is carried out after the answer as a stop of the socket and a restart of the API; `mp` waits until the panel answers again. `mp config set --local web.listen …` writes the socket's drop-in too; without `--restart`, apply it with `systemctl stop monopanel-api.socket && systemctl restart monopanel-api`. `monopanel api` started by hand gets no port while the socket listens. `GET /system/status` gives where the port comes from in `panel.listen_via`: `socket` or `itself`. The drop-in `/etc/systemd/system/monopanel-api.service.d/socket.conf` asks the binary before every start of the API (`monopanel api-socket-sync --probe`), and a version 0.8.19 or older — after a self-update that rolled back or a package downgrade — takes the port itself, without the socket ([01 §9](01-architecture.md#9-packaging-installation-updates)).
-- `PUT /system/config` changes five keys of `config.yaml` — `web.hostname`, `web.listen`, `log.level`, `log.format`, `jobs.workers`; the agent writes the file, and the release signing key is not among them. A new `web.listen` must be an address the server can listen on, and its port is opened in the firewall before anything is written. Changes take effect once monopanel-api restarts; `restart_pending` in `GET /system/config` says the file no longer matches what the running process loaded.
+- `PUT /system/config` changes seven keys of `config.yaml` — `web.hostname`, `web.listen`, `log.level`, `log.format`, `log.audit_keep_days`, `jobs.workers`, `jobs.keep_days`; the agent writes the file, and the release signing key is not among them. A new `web.listen` must be an address the server can listen on, and its port is opened in the firewall before anything is written. Changes take effect once monopanel-api restarts; `restart_pending` in `GET /system/config` says the file no longer matches what the running process loaded.
 - Errors are RFC 9457 `application/problem+json` with an `errors[]` field for per-field validation. `/services/{unit}` passes an agent's refusal on with its own status (403, 409, 400, 422) and reason; 502 means the agent is unreachable or the action itself failed. So do giving and taking away a shared folder (`POST /users/{login}/shares`, `DELETE /users/{login}/shares/{name}`): 403 — the agent does not take the folder or the mount point (`mp user share add|rm` exits with 4), 409 — the folder is in use, 503 — an extraction, a restore or another long walk of a tree below the web root (the chown and ACLs of `mp site fix`) holds the shared folders' lock: try again once it is done.
 - Lists are returned whole; jobs support `?limit` and `?status`, the audit log `?limit`, `?actor` and `?action`, backups `?limit` and `?target`. Cursor pagination, filters, field selection and `Idempotency-Key` are planned.
-- Webhooks: a JSON `POST` to the URL when jobs finish — events `job.done`, `job.failed` and `<job type>.done|failed` (`site.apply.done`, `cert.issue.failed`, `backup.run.*`, `*`), headers `X-MonoPanel-Event` and `X-MonoPanel-Signature: sha256=<HMAC of the body>`, three attempts. An event name no job raises (`backup.failed` for `backup.run.failed`) is refused with 422 and the list of job types; the response of `POST /webhooks` carries the signing secret only when the panel generated it. Events outside jobs (`service.down`, an expiring certificate) are planned.
+- Webhooks: a JSON `POST` to the URL when jobs finish — events `job.done`, `job.failed` and `<job type>.done|failed` (`site.apply.done`, `cert.issue.failed`, `backup.run.*`, `*`), headers `X-MonoPanel-Event` and `X-MonoPanel-Signature: sha256=<HMAC of the body>`, three attempts. A 3xx answer is a failure: the redirect is not followed, and the panel's log says where it led — give that address. `GET /webhooks` shows a password and a token in the address as `***`. An event name no job raises (`backup.failed` for `backup.run.failed`) is refused with 422 and the list of job types; the response of `POST /webhooks` carries the signing secret only when the panel generated it. Events outside jobs (`service.down`, an expiring certificate) are planned.
 
 Resources:
 
@@ -484,7 +490,7 @@ POST            /mail/domains/{name}/dkim         GET /mail/domains/{name}/dns  
 GET             /files?user=&path=                GET/PUT /files/content              POST /files/op   (through the helper)
 POST            /migrate/grant | plan | run       GET /migrate/plan | state | files | dump   (on the source: migration token only)
 GET             /services                         GET/POST /services/{unit}   (start | stop | reload | restart | reload-or-restart | enable | disable)
-GET             /jobs | /jobs/{id} | /jobs/{id}/events
+GET             /jobs | /jobs/{id} | /jobs/{id}/events    POST /jobs/{id}/cancel
 GET/POST        /tokens                           DELETE /tokens/{id}
 GET/POST        /webhooks                         DELETE /webhooks/{id}               POST /webhooks/{id}/test
 GET             /system/status | doctor | metrics | logs/{unit} | audit    GET/PUT /system/selinux

@@ -88,7 +88,7 @@ const finishedJob = (data: any) => ['done', 'failed', 'cancelled'].includes(data
 
 export function jobEvents(id: number, onEvent: (type: string, data: any) => void): () => void {
   const es = new EventSource(`/api/v1/jobs/${id}/events`);
-  for (const t of ['snapshot', 'queued', 'started', 'progress', 'log', 'done', 'failed', 'ping']) {
+  for (const t of ['snapshot', 'queued', 'started', 'progress', 'log', 'done', 'failed', 'cancelled', 'ping']) {
     es.addEventListener(t, (e) => {
       let data: any = null;
       try {
@@ -97,7 +97,7 @@ export function jobEvents(id: number, onEvent: (type: string, data: any) => void
       } catch {
         /* ignore */
       }
-      if (t === 'done' || t === 'failed' || (t === 'snapshot' && finishedJob(data))) es.close();
+      if (t === 'done' || t === 'failed' || t === 'cancelled' || (t === 'snapshot' && finishedJob(data))) es.close();
     });
   }
   es.onerror = () => {};

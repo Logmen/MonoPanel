@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"monopanel/internal/config"
 )
 
 // The TUI offers the commands of the mp tree. These helpers find them by
@@ -224,7 +226,7 @@ func argChoices(c *cobra.Command, i int) []string {
 	case p == "selinux" && i == 0:
 		return []string{"enforcing", "permissive"}
 	case p == "config set" && i == 0:
-		return []string{"web.hostname", "web.listen", "log.level", "log.format", "jobs.workers"}
+		return config.PanelKeys()
 	case p == "stack install" && i == 0:
 		return []string{"nginx", "apache", "percona", "mysql", "fail2ban", "memcached", "jpegoptim", "git", "composer", "sphinx", "valkey"}
 	case p == "stack remove" && i == 0:
@@ -247,7 +249,7 @@ func flagChoices(path, name, usage, def string) []string {
 	case "update settings --channel":
 		return []string{"stable", "beta"}
 	case "job list --status":
-		return []string{"queued", "running", "done", "failed"}
+		return []string{"queued", "running", "done", "failed", "cancelled"}
 	case "backup target add --schedule":
 		return []string{"daily"}
 	}

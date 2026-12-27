@@ -91,6 +91,9 @@ type Runner struct {
 	// exclusive are the groups of job types of which no two run at the
 	// same time (Exclusive).
 	exclusive [][]string
+	// savePause is the first pause between two tries to save how a job
+	// ended (finish).
+	savePause time.Duration
 }
 
 // DefaultLimit is how long a job may run, from its start, unless its type
@@ -105,7 +108,7 @@ func NewRunner(db *store.DB, n int, log *slog.Logger) *Runner {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Runner{db: db, broker: NewBroker(), log: log, workers: n, handlers: map[string]Handler{}, wake: make(chan struct{}, 1), spareWake: make(chan struct{}, 1), timeout: DefaultLimit, limits: map[string]time.Duration{}}
+	return &Runner{db: db, broker: NewBroker(), log: log, workers: n, handlers: map[string]Handler{}, wake: make(chan struct{}, 1), spareWake: make(chan struct{}, 1), timeout: DefaultLimit, limits: map[string]time.Duration{}, savePause: 200 * time.Millisecond}
 }
 
 // Register binds a job type to a handler.
@@ -194,7 +197,9 @@ func WithRequestedBy(actor string) Option { return func(j *store.Job) { j.Reques
 // WithIdempotencyKey makes repeated enqueues return the same job.
 func WithIdempotencyKey(k string) Option { return func(j *store.Job) { j.IdempotencyKey = k } }
 
-// Enqueue stores a job and wakes a worker.
+// Enqueue stores a job and wakes a worker. The job may be one that waits in
+// the queue already: that of the idempotency key, or one of the same
+// requester for the very same work (store.EnqueueJob).
 func (r *Runner) Enqueue(ctx context.Context, typ string, payload any, opts ...Option) (*store.Job, error) {
 	r.mu.RLock()
 	_, known := r.handlers[typ]
@@ -223,6 +228,20 @@ func (r *Runner) Enqueue(ctx context.Context, typ string, payload any, opts ...O
 	return j, nil
 }
 
+// Cancel takes a job out of the queue before a worker takes it and tells
+// those who follow it; why says who wanted that. store.ErrJobNotQueued when
+// it runs or is over (store.CancelJob).
+func (r *Runner) Cancel(ctx context.Context, id int64, why string) (*store.Job, error) {
+	r.told.RLock()
+	defer r.told.RUnlock()
+	j, err := r.db.CancelJob(ctx, id, why)
+	if err != nil {
+		return j, err
+	}
+	r.broker.Publish(Event{JobID: id, Type: "cancelled", Error: why})
+	return j, nil
+}
+
 // Hold makes the workers wait, from Start on, until ready returns (it gets
 // the context Start was given) before they claim a job; Enqueue goes on
 // queueing meanwhile. The API holds them until its agent answers: every job
@@ -242,9 +261,11 @@ func (r *Runner) Hold(ready func(ctx context.Context)) {
 // worker for hours, and once long jobs hold every worker every other job
 // would wait for them: a site's apply, a certificate's renewal, the applies
 // a migration queues for the sites it moved, behind the next migration in
-// the queue. The spare takes none of the long jobs, and none at all until
-// long jobs hold every other worker (store.ClaimSpareJob): the other jobs
-// then run on it one at a time, each within the default limit.
+// the queue. So would everybody for one requester whose jobs hold every
+// worker. The spare takes none of the long jobs, and none at all until long
+// jobs, or those of one requester, hold every other worker
+// (store.ClaimSpareJob): the other jobs, or the other requesters', then run
+// on it one at a time, each within the default limit.
 func (r *Runner) Start(ctx context.Context) {
 	if n, err := r.db.RequeueStaleJobs(ctx); err == nil && n > 0 {
 		r.log.Warn("requeued jobs left running by a previous process", "count", n)
@@ -338,16 +359,51 @@ func (r *Runner) run(ctx context.Context, job *store.Job) {
 	}
 	if err != nil {
 		r.logLine(job.ID, "error: "+err.Error())
-		r.tell(Event{JobID: job.ID, Type: "failed", Error: err.Error()}, func(ctx context.Context) error {
-			return r.db.FinishJob(ctx, job.ID, store.JobFailed, err.Error())
-		})
+		r.finish(ctx, job, store.JobFailed, err.Error())
 		r.log.Warn("job failed", "id", job.ID, "type", job.Type, "err", err)
 		return
 	}
-	r.tell(Event{JobID: job.ID, Type: "done", Progress: 100}, func(ctx context.Context) error {
-		return r.db.FinishJob(ctx, job.ID, store.JobDone, "")
-	})
+	r.finish(ctx, job, store.JobDone, "")
 	r.log.Info("job done", "id", job.ID, "type", job.Type)
+}
+
+const (
+	// savePauseMax is the longest pause between two tries to save how a job
+	// ended.
+	savePauseMax = 30 * time.Second
+	// saveStopWait is how long a panel that stops goes on trying. A single
+	// try already waits for another process's lock on the database
+	// (busy_timeout), and systemd gives the panel 90 seconds to stop.
+	saveStopWait = 20 * time.Second
+)
+
+// finish saves how a job ended, and tells its followers once it is saved. A
+// write that fails — another process holds the database, the disk is full —
+// is tried again until it goes through, and the worker keeps the job
+// meanwhile. Left at "running" with no worker behind it, the job would hold
+// its lock key for as long as the panel runs, and the next start would run a
+// job that is over once more.
+func (r *Runner) finish(ctx context.Context, job *store.Job, status, errMsg string) {
+	e := Event{JobID: job.ID, Type: "done", Progress: 100}
+	if status == store.JobFailed {
+		e = Event{JobID: job.ID, Type: "failed", Error: errMsg}
+	}
+	stopping, giveUp := ctx.Done(), (<-chan time.Time)(nil)
+	for pause := r.savePause; ; pause = min(2*pause, savePauseMax) {
+		err := r.save(e, func(ctx context.Context) error { return r.db.FinishJob(ctx, job.ID, status, errMsg) })
+		if err == nil {
+			return
+		}
+		r.log.Error("cannot save how a job ended; trying again", "id", job.ID, "type", job.Type, "status", status, "err", err, "pause", pause)
+		select {
+		case <-time.After(pause):
+		case <-stopping:
+			stopping, giveUp = nil, time.After(saveStopWait)
+		case <-giveUp:
+			r.log.Error("the panel stops before it could save how a job ended: the next start runs the job again", "id", job.ID, "type", job.Type, "status", status)
+			return
+		}
+	}
 }
 
 func safeCall(ctx context.Context, h Handler, jc *Context) (err error) {
@@ -372,12 +428,24 @@ func (r *Runner) progress(id int64, pct int, message string) {
 }
 
 // tell saves what happened to a job in its record and publishes it, as one
-// step for those who begin to follow the job meanwhile (Follow).
+// step for those who begin to follow the job meanwhile (Follow). A line of
+// the log that cannot be saved is told all the same.
 func (r *Runner) tell(e Event, save func(ctx context.Context) error) {
 	r.told.RLock()
 	defer r.told.RUnlock()
 	_ = save(context.Background())
 	r.broker.Publish(e)
+}
+
+// save is tell for the end of a job: published only once it is saved.
+func (r *Runner) save(e Event, save func(ctx context.Context) error) error {
+	r.told.RLock()
+	defer r.told.RUnlock()
+	if err := save(context.Background()); err != nil {
+		return err
+	}
+	r.broker.Publish(e)
+	return nil
 }
 
 // Follow returns a job as it is now and a channel with what happens to it

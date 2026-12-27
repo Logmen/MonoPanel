@@ -153,6 +153,19 @@ func (d *DB) SetUserStatus(ctx context.Context, id int64, status string) error {
 	return nil
 }
 
+// MarkUserRemoval marks an account being removed and returns the status it
+// had: what a removal cancelled in the queue puts back (UndoUserRemoval).
+func (d *DB) MarkUserRemoval(ctx context.Context, id int64) (was string, err error) {
+	return d.markRemoval(ctx, "users", id, UserDeleting)
+}
+
+// UndoUserRemoval gives an account marked being removed the status it had
+// before; one no longer marked keeps the status it has.
+func (d *DB) UndoUserRemoval(ctx context.Context, id int64, was string) error {
+	_, err := d.sql.ExecContext(ctx, `UPDATE users SET status=?, updated_at=? WHERE id=? AND status=?`, was, now(), id, UserDeleting)
+	return err
+}
+
 // ActivateUser makes an account active once its unix side is made: an
 // account still pending, and no other. A provision also runs for a change
 // of the shell, and a suspension — one asked for together with that change

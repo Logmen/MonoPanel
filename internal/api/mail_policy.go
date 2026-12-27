@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path"
 	"strings"
 	"time"
@@ -404,11 +405,51 @@ func (s *Server) moveMailPolicy(ctx context.Context) {
 	s.log.Info("mail policy: the mail configuration of this version is queued (mail.apply)", "job", j.ID)
 }
 
-// updateUnconfirmed reports whether this binary is an update the updater has
-// not confirmed yet: its state says it installs this very version.
+// updateUnconfirmed reports whether the version before this one may still come
+// back: the updater says that it installs this very version and has not
+// written how that went, or another build lies in this one's place already.
+// That is what an install leaves that fails once the package's scripts have
+// restarted the panel — apt reports another package's trouble for the whole
+// run —: the updater puts the previous binary back and restarts nothing, and
+// the next start runs it. A state older than an install takes is one that a
+// reboot or a crash cut short: nobody puts anything back any more.
 func (s *Server) updateUnconfirmed() bool {
+	if anotherBuildInPlace(s.selfExe) {
+		return true
+	}
 	st, err := updater.ReadState(s.cfg.UpdatesDir())
-	return err == nil && st != nil && st.Status == updater.StatusInstalling && updater.Version(st.To) == updater.Version(buildinfo.Version)
+	return err == nil && st != nil && st.Status == updater.StatusInstalling && updater.Version(st.To) == updater.Version(buildinfo.Version) && time.Since(st.Started).Abs() < updateTakes
+}
+
+// updateTakes is more than the updater ever takes from its first word to its
+// last: four runs of the package manager with their pauses, the restarts, and
+// the wait for the version to answer.
+const updateTakes = 2 * time.Hour
+
+// anotherBuildInPlace tells whether the file behind exe, the link to what a
+// process runs, was replaced since the process started, and by another
+// build: an update that failed before it changed anything puts a copy of the
+// same one there. What cannot be compared counts as another.
+func anotherBuildInPlace(exe string) bool {
+	path, err := os.Readlink(exe)
+	path, replaced := strings.CutSuffix(path, " (deleted)")
+	if err != nil || !replaced {
+		return false
+	}
+	runs, err := os.Stat(exe)
+	if err != nil {
+		return true
+	}
+	lies, err := os.Stat(path)
+	if err != nil || lies.Size() != runs.Size() {
+		return true
+	}
+	a, err := updater.FileSHA256(exe)
+	if err != nil {
+		return true
+	}
+	b, err := updater.FileSHA256(path)
+	return err != nil || a != b
 }
 
 // moveMailPolicyAfterUpdate has the move wait for the updater's verdict on

@@ -39,11 +39,14 @@ mp update check | apply [--version v0.9.17] [--force-templates]   # apply ста
                                      # переопределение шаблона, которое к новой версии не подходит, останавливает установку
                                      # (её бинарник проверяет templates_dir до установки); --force-templates — поставить всё равно
 mp update settings [--repo owner/name] [--channel stable|beta] [--check-hours 24] [--auto-apply] [--api …]
-                   [--token …|--token-stdin|--clear-token]   # --repo "-" выключает обновления
+                   [--token …|--token-stdin|--clear-token]   # --repo "-" выключает обновления; токен остаётся у своего репозитория
+                                     # и адреса API: при их смене он удаляется, а по http никуда, кроме самого сервера, не уходит
 mp update trust [--key <ключ форка>] [--restart] | --clear | --off   # только root на сервере; без флагов — какой ключ проверяет подпись
-mp config show [--local]             # имя, адрес HTTPS-порта, журнал, число задач, каталоги, файл журнала аудита (log.audit_file:
+mp config show [--local]             # имя, адрес HTTPS-порта, журнал, число задач, сроки хранения, каталоги, файл журнала аудита (log.audit_file:
                                      # тот, в который пишет работающий monopanel-api; с --local — из файла)
-mp config set <ключ> <значение> [--restart] [--local]   # web.hostname, web.listen, log.level, log.format, jobs.workers
+mp config set <ключ> <значение> [--restart] [--local]   # web.hostname, web.listen, log.level, log.format, jobs.workers;
+                                     # jobs.keep_days и log.audit_keep_days — сколько дней хранить закончившиеся задачи и
+                                     # журнал действий: 30–3650, 0 — бессрочно
 mp config templates                  # встроенные шаблоны конфигураций, их переопределения и подходят ли те к этой версии (FIT)
 mp config templates show <шаблон>    # встроенный шаблон этой версии; без API
 mp config templates copy <шаблон> [--force]   # переопределение из встроенного, с первой строкой {{/* monopanel-base: … */ -}}
@@ -177,7 +180,8 @@ mp ssl renew <id|имя> | --all              # только ACME: импорт�
 mp ssl issue <имя> [имя…] [--ca <центр>] [--dns <провайдер>] [--staging] [--key-type ec384|rsa3072|rsa4096] [--rsa] [--email …] [--no-auto-renew] [--directory URL]
                                      # ключ по умолчанию ECDSA P-384, --rsa — RSA-3072; ec256 и rsa2048 (в API) заказываются как ec384 и rsa3072
 mp ssl import [имя] --cert f --key f [--chain f] [--no-auto-renew] [--site <домен>…]   # --site: сайт держит этот сертификат;
-                                     # сертификат, который панель не продлит сама, с ключом слабее ECDSA P-384 / RSA-3072 — отказ (422)
+                                     # сертификат, который панель не продлит сама, с ключом слабее ECDSA P-384 / RSA-3072 — отказ (422);
+                                     # имена в нём, которые не годятся ни в хосты, ни в IP-адреса, пропускаются (они — в журнале действий)
 mp ssl panel                         # сертификат самой панели и запись за ним
 mp ssl panel issue [--ca <центр>] [--dns …] [--staging] [--key-type …] [--rsa] [--email …] | import --cert f --key f | self-signed
 mp ssl ca list                       # центры сертификации: letsencrypt и добавленные с ключами подписки (Sectigo и другие, ACME EAB; 03 §7)
@@ -215,7 +219,8 @@ mp backup target set <имя> [--schedule "daily ЧЧ:ММ"|"weekly <mon…sun> 
                                      # снова можно только с областью, которая в панели есть (422 иначе, и без --scope тоже)
 mp backup target list | rm <имя>     # цель — по имени, а если цели с таким именем нет — по ID; rm забывает цель (данные репозитория
                                      # остаются) и удаляет локальный кэш restic этого репозитория, если его не использует другая цель;
-                                     # кэш недоступного репозитория restic удаляет сам через 30 дней без использования
+                                     # кэш недоступного репозитория restic удаляет сам через 30 дней без использования;
+                                     # пароль в адресе репозитория (rest:https://имя:пароль@…) показан как ***
 mp backup run --target … [--scope server|user:<login>|site:<domain>|db:<name>]   # server — веб-корень, конфигурация панели, сертификаты и ACME, дампы баз, база панели и почтовые ящики (/var/mail/monopanel, если почта установлена); ключей DKIM в бэкапе нет
                                      # site: — каталог сайта и дампы всех баз его аккаунта (связь базы с сайтом, mp db set --site, на это пока не влияет)
                                      # репозиторий создаёт первый запуск; если запуски цели уже делали снимки, а restic репозитория
@@ -315,12 +320,13 @@ mp service status|stop|start monopanel-php8.4-fpm@<логин>   # php-fpm ег�
 mp logs <unit> [-n 100]              # журнал юнита через агент: mp logs monopanel-apache@<логин>; имя без типа юнита — .service,
                                      # как у systemctl (php8.4-fpm — php8.4-fpm.service); на EL юниты — mysqld, php84-php-fpm
 mp metrics [--range 1h|6h|24h|7d|30d]
-mp job list [--status …] [--limit …] | show <id> | wait <id>
+mp job list [--status …] [--limit …] | show <id> | wait <id> | cancel <id>   # cancel — задачу, которая ещё не началась: свою или, администратору, любую;
+                                     # wait и ждущая команда завершаются на отменённой с кодом 3
 mp audit [-n 50] [--actor <login>] [--action auth.|token.|site.]   # журнал действий: входы, токены, изменения; --action — начало имени как есть (% и _ — просто символы)
 mp token create [--name …] [--scopes …] [--expires <дней>] [--user <login>]   # scope migrate:user:… — только со сроком 1–7 дней; token.create в журнале называет scope и срок
 mp token list [--user …] | revoke <id>   # начиная с 0.9.14 id токена не выдаётся повторно (и id токенов, отозванных раньше, — по журналу аудита); token.revoke в журнале называет токен и его аккаунт
 mp webhook add --url … [--events job.failed,backup.run.*] [--secret …|--secret-stdin]   # секрет печатается, только если его сгенерировала панель
-mp webhook list | test <id> | rm <id>   # id до 0.9.14, начинающийся с «-»: mp webhook rm -- <id>
+mp webhook list | test <id> | rm <id>   # id до 0.9.14, начинающийся с «-»: mp webhook rm -- <id>; пароль и токен в адресе показаны как ***
 mp completion bash|zsh|fish|powershell   # скрипт автодополнения
 ```
 
@@ -388,7 +394,7 @@ mp completion bash|zsh|fish|powershell   # скрипт автодополнен
 | Почта | состояние, домены, ящики, алиасы, настройки, вебпочта | `mail` |
 | Файлы | файловый менеджер аккаунта | `files` |
 | SSL | сертификаты, сертификат панели, центры сертификации, DNS-провайдеры | `ssl`, `web`, `dns-provider` |
-| Задачи | задачи с фильтром, журнал задачи, ожидание | `job` |
+| Задачи | задачи с фильтром, журнал задачи, ожидание, отмена ждущей (d) | `job` |
 | Журнал | журнал действий с фильтром | `audit` |
 | Firewall | состояние, правила, баны, доверенные адреса | `firewall` |
 | Службы | юниты панели и стека: запуск, остановка, перезапуск, автозапуск, журнал; любой юнит по имени | `service`, `logs` |
@@ -421,13 +427,13 @@ mp completion bash|zsh|fish|powershell   # скрипт автодополнен
 
 - Базовый путь `/api/v1`, спецификация `/api/v1/openapi.json`, интерактивная документация `/api/v1/docs` (Stoplight Elements, вшит в бинарник). Документация, спецификация и `/schemas/*` отдаются только вошедшим (сессия или API-токен; токен переезда — нет): `curl -H "Authorization: Bearer $TOKEN" https://host:8443/api/v1/openapi.json`.
 - Аутентификация: `Authorization: Bearer <token>`, cookie-сессия для UI (+ CSRF), unix peer-cred для CLI на локальном сокете. Токен действует с правами своего аккаунта (`admin` или `user`); scope `migrate:user:<login>` ограничивает его чтением переезда одного аккаунта, остальные scope — пометки. Scope переезда бывает только у токена администратора (обычно его выдаёт `mp migrate grant`); такие токены обычных аккаунтов панель отзывает при запуске. Без срока или со сроком больше 7 дней `POST /tokens` такой токен не выпускает (422); удаление аккаунта удаляет и токены, которые его открывают. Отзыв токена, выход и блокировка действуют со следующего запроса, в том числе для `/migrate/files` и `/migrate/dump`: поток, который уже идёт, доходит до конца.
-- Мутации, которым нужна работа на сервере, асинхронны: `202 Accepted` и `job_id` в ответе; `GET /jobs/{id}`, `GET /jobs/{id}/events` (SSE: прогресс, строки лога, завершение; каждые 15 секунд — `ping`, и если сессия или токен к этому времени уже не действуют, поток заканчивается). Быстрые операции (токен, настройка, экземпляр Valkey) — синхронные `200/201/204`. Администратор видит все задачи, другой аккаунт — те, что запускал он; секреты из параметров задачи (пароли, токены, секреты, зашифрованные поля `*_enc`) в ответах заменены на `[redacted]`.
+- Мутации, которым нужна работа на сервере, асинхронны: `202 Accepted` и `job_id` в ответе; `GET /jobs/{id}`, `GET /jobs/{id}/events` (SSE: прогресс, строки лога, завершение; каждые 15 секунд — `ping`, и если сессия или токен к этому времени уже не действуют, поток заканчивается). Быстрые операции (токен, настройка, экземпляр Valkey) — синхронные `200/201/204`. Администратор видит все задачи, другой аккаунт — те, что запускал он; секреты из параметров задачи (пароли, токены, секреты, зашифрованные поля `*_enc`) в ответах заменены на `[redacted]`. Повторный запрос на ту же работу может вернуть `job_id` задачи, которая уже ждёт. `POST /jobs/{id}/cancel` отменяет задачу, которая ещё не началась, — статус `cancelled`; идущая, закончившаяся и та, что заводит unix-пользователя или меняет ему shell (`user.provision`), — 409. Когда у обычного аккаунта ждут сто задач, следующий такой запрос получает 429, ничего не изменив (кроме удаления сайта).
 - Действия, которые перезапускают саму панель, выполняются после ответа: `PUT /system/config` с `restart: true`, остановка и перезапуск `monopanel-api` и `monopanel-agent` и перезапуск `monopanel-api.socket` через `POST /services/{unit}`. Клиенту нужно переподключиться через несколько секунд — по новому адресу, если сменился `web.listen`.
 - Порт панели держит `monopanel-api.socket` ([01 §3.1](01-architecture.md#31-monopaneld-api--непривилегированный-процесс)). Перезапуск, который не меняет адрес, перезапускает только `monopanel-api.service` — порт всё это время держит сокет. Перезапуск, который применяет новый `web.listen` (вместе с изменением или позже отдельным `restart`), и перезапуск API на странице «Службы» сначала останавливают сокет, и он поднимается вместе с API на новом адресе. Остановка `monopanel-api` или `monopanel-agent` сокет не трогает: следующее соединение с портом панели снова запустит API, а вместе с ним, через `Requires=`, и агента. Остановить панель целиком: `systemctl stop monopanel-api.socket monopanel-api monopanel-agent`; обновление пакета такую панель не запускает — postinstall перезапускает только то, что работало (`try-restart`). Перезапуск `monopanel-api.socket` (`mp service restart monopanel-api.socket`, «Службы») выполняется после ответа как остановка сокета и перезапуск API; `mp` ждёт, пока панель снова ответит. `mp config set --local web.listen …` пишет и drop-in сокета; без `--restart` применить так: `systemctl stop monopanel-api.socket && systemctl restart monopanel-api`. `monopanel api`, запущенный вручную, порт не получит, пока слушает сокет. `GET /system/status` отдаёт источник порта в `panel.listen_via`: `socket` или `itself`. Drop-in `/etc/systemd/system/monopanel-api.service.d/socket.conf` перед каждым стартом API спрашивает бинарник (`monopanel api-socket-sync --probe`), и версия 0.8.19 или ниже — после отката самообновления или даунгрейда пакета — получает порт без сокета, сама ([01 §9](01-architecture.md#9-упаковка-установка-обновление)).
-- `PUT /system/config` меняет пять ключей `config.yaml` — `web.hostname`, `web.listen`, `log.level`, `log.format`, `jobs.workers`; файл пишет агент, ключ подписи релизов сюда не входит. Новый `web.listen` должен быть адресом, который сервер может слушать, и его порт открывается в firewall до записи. Изменения действуют после перезапуска monopanel-api, `restart_pending` в `GET /system/config` говорит, что файл уже не совпадает с тем, что загрузил работающий процесс.
+- `PUT /system/config` меняет семь ключей `config.yaml` — `web.hostname`, `web.listen`, `log.level`, `log.format`, `log.audit_keep_days`, `jobs.workers`, `jobs.keep_days`; файл пишет агент, ключ подписи релизов сюда не входит. Новый `web.listen` должен быть адресом, который сервер может слушать, и его порт открывается в firewall до записи. Изменения действуют после перезапуска monopanel-api, `restart_pending` в `GET /system/config` говорит, что файл уже не совпадает с тем, что загрузил работающий процесс.
 - Ошибки — RFC 9457 `application/problem+json` с полем `errors[]` для валидации по полям. `/services/{unit}` передаёт отказ агента с его же статусом (403, 409, 400, 422) и причиной; 502 — только когда агент недоступен или сама операция не удалась. Так же выдача и удаление общей папки (`POST /users/{login}/shares`, `DELETE /users/{login}/shares/{name}`): 403 — папку или точку монтирования агент не принимает (у `mp user share add|rm` — код выхода 4), 409 — папка занята, 503 — блокировку общих папок держат распаковка архива, восстановление или другой долгий обход дерева ниже веб-корня (chown и ACL в `mp site fix`), повторите, когда они закончатся.
 - Списки отдаются целиком; у задач есть `?limit` и `?status`, у журнала действий — `?limit`, `?actor` и `?action`, у бэкапов — `?limit` и `?target`. Курсорная пагинация, фильтры, выбор полей и `Idempotency-Key` — планируются.
-- Webhooks: `POST` JSON на URL при завершении задач — события `job.done`, `job.failed` и `<тип задачи>.done|failed` (`site.apply.done`, `cert.issue.failed`, `backup.run.*`, `*`), заголовки `X-MonoPanel-Event` и `X-MonoPanel-Signature: sha256=<HMAC тела>`, три попытки. Имя события, которого не бывает у задач (`backup.failed` вместо `backup.run.failed`), отклоняется с 422 и списком типов задач; секрет подписи ответ `POST /webhooks` возвращает, только если его сгенерировала панель. События вне задач (`service.down`, истекающий сертификат) — планируются.
+- Webhooks: `POST` JSON на URL при завершении задач — события `job.done`, `job.failed` и `<тип задачи>.done|failed` (`site.apply.done`, `cert.issue.failed`, `backup.run.*`, `*`), заголовки `X-MonoPanel-Event` и `X-MonoPanel-Signature: sha256=<HMAC тела>`, три попытки. Ответ 3xx — это неудача: перенаправление не выполняется, а в журнале панели сказано, куда оно вело, — укажите этот адрес. `GET /webhooks` показывает пароль и токен в адресе как `***`. Имя события, которого не бывает у задач (`backup.failed` вместо `backup.run.failed`), отклоняется с 422 и списком типов задач; секрет подписи ответ `POST /webhooks` возвращает, только если его сгенерировала панель. События вне задач (`service.down`, истекающий сертификат) — планируются.
 
 Ресурсы:
 
@@ -475,7 +481,7 @@ POST            /mail/domains/{name}/dkim         GET /mail/domains/{name}/dns  
 GET             /files?user=&path=                GET/PUT /files/content              POST /files/op   (через helper)
 POST            /migrate/grant | plan | run       GET /migrate/plan | state | files | dump   (источник — только по токену переезда)
 GET             /services                         GET/POST /services/{unit}   (start | stop | reload | restart | reload-or-restart | enable | disable)
-GET             /jobs | /jobs/{id} | /jobs/{id}/events
+GET             /jobs | /jobs/{id} | /jobs/{id}/events    POST /jobs/{id}/cancel
 GET/POST        /tokens                           DELETE /tokens/{id}
 GET/POST        /webhooks                         DELETE /webhooks/{id}               POST /webhooks/{id}/test
 GET             /system/status | doctor | metrics | logs/{unit} | audit    GET/PUT /system/selinux

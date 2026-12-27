@@ -71,12 +71,24 @@ func New(dir, webroot, certsDir, userAgent string, log *slog.Logger) *Manager {
 
 type slogAdapter struct{ log *slog.Logger }
 
-func (a slogAdapter) Fatal(args ...any)                 { a.log.Error(fmt.Sprint(args...)) }
-func (a slogAdapter) Fatalln(args ...any)               { a.log.Error(fmt.Sprint(args...)) }
-func (a slogAdapter) Fatalf(format string, args ...any) { a.log.Error(fmt.Sprintf(format, args...)) }
-func (a slogAdapter) Print(args ...any)                 { a.log.Debug(fmt.Sprint(args...)) }
-func (a slogAdapter) Println(args ...any)               { a.log.Debug(fmt.Sprint(args...)) }
-func (a slogAdapter) Printf(format string, args ...any) { a.log.Debug(fmt.Sprintf(format, args...)) }
+func (a slogAdapter) Fatal(args ...any)   { a.log.Error(clean(fmt.Sprint(args...))) }
+func (a slogAdapter) Fatalln(args ...any) { a.log.Error(clean(fmt.Sprint(args...))) }
+func (a slogAdapter) Fatalf(format string, args ...any) {
+	a.log.Error(clean(fmt.Sprintf(format, args...)))
+}
+func (a slogAdapter) Print(args ...any)   { a.log.Debug(clean(fmt.Sprint(args...))) }
+func (a slogAdapter) Println(args ...any) { a.log.Debug(clean(fmt.Sprint(args...))) }
+func (a slogAdapter) Printf(format string, args ...any) {
+	a.log.Debug(clean(fmt.Sprintf(format, args...)))
+}
+
+// clean is a line of lego's without the credentials of the order under way.
+func clean(line string) string {
+	if s := inOrder.Load(); s != nil {
+		return s.text(line)
+	}
+	return line
+}
 
 var (
 	labelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -111,6 +123,34 @@ func ValidateNameDNS(name string) error {
 	}
 	if regexp.MustCompile(`^[0-9.]+$`).MatchString(n) {
 		return errors.New("IP addresses cannot be issued via HTTP-01")
+	}
+	return nil
+}
+
+// certLabelRe is a label of a name a certificate carries: labelRe's, and with
+// underscores, which no public CA signs and internal ones do.
+var certLabelRe = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$`)
+
+// ValidateCertName checks a name before a certificate's record and its
+// directory are called by it: a hostname — of one label too —, "*." and one,
+// or an IP address. An imported certificate brings its names along, and
+// whoever made it wrote them: a SAN may be any text, a path into another
+// certificate's directory included.
+func ValidateCertName(name string) error {
+	n := NormalizeName(name)
+	if net.ParseIP(n) != nil {
+		return nil
+	}
+	ok := n != "" && len(n) <= 253
+	for l := range strings.SplitSeq(strings.TrimPrefix(n, "*."), ".") {
+		// wildcardDir stands for the star of another name (CertDirName).
+		ok = ok && certLabelRe.MatchString(l) && l != wildcardDir
+	}
+	if !ok {
+		if len(name) > 100 {
+			name = strings.ToValidUTF8(name[:100], "") + "…"
+		}
+		return fmt.Errorf("%q is neither a hostname nor an IP address", name)
 	}
 	return nil
 }
@@ -334,7 +374,11 @@ type Result struct {
 }
 
 // Issue orders a certificate and writes it under CertsDir/<primary name>/.
-func (m *Manager) Issue(ctx context.Context, req IssueRequest) (*Result, error) {
+// Its errors carry none of the order's credentials (scrubber).
+func (m *Manager) Issue(ctx context.Context, req IssueRequest) (_ *Result, err error) {
+	if req.DNSProviderType != "" || req.EAB != nil {
+		defer func() { err = newScrubber(req.DNSCredentials, req.EAB).error(err) }()
+	}
 	logf := req.Logf
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -417,8 +461,12 @@ func (m *Manager) Issue(ctx context.Context, req IssueRequest) (*Result, error) 
 }
 
 // WriteFiles stores fullchain.pem (0644), privkey.pem (0600) and chain.pem
-// atomically under CertsDir/<name>/.
+// atomically under CertsDir/<name>/. A name that is none (ValidateCertName)
+// has no directory there, and nothing is written.
 func (m *Manager) WriteFiles(name string, fullchain, key, chain []byte) (certPath, keyPath, chainPath string, err error) {
+	if err := ValidateCertName(name); err != nil {
+		return "", "", "", fmt.Errorf("the files of a certificate: %w", err)
+	}
 	dir := filepath.Join(m.CertsDir, CertDirName(name))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", "", err
@@ -438,18 +486,24 @@ func (m *Manager) WriteFiles(name string, fullchain, key, chain []byte) (certPat
 	return certPath, keyPath, chainPath, nil
 }
 
+// wildcardDir stands for the star in the name of a directory.
+const wildcardDir = "_wildcard_"
+
 // CertDirName maps a (possibly wildcard) name to a directory name.
 func CertDirName(name string) string {
-	return strings.ReplaceAll(NormalizeName(name), "*", "_wildcard_")
+	return strings.ReplaceAll(NormalizeName(name), "*", wildcardDir)
 }
 
-// Remove deletes the certificate directory of a name.
+// Remove deletes the certificate directory of a name. A record from before
+// names were checked may have one that leads elsewhere: what is there is not
+// its own — another certificate's, as a rule — and stays; the record can go.
 func (m *Manager) Remove(name string) error {
-	dir := filepath.Join(m.CertsDir, CertDirName(name))
-	if !strings.HasPrefix(dir, filepath.Clean(m.CertsDir)+"/") {
-		return errors.New("refusing to remove outside certs dir")
+	const longest = 255 // of a directory's name: one that is longer was never made
+	dir := CertDirName(name)
+	if dir == "" || dir == "." || dir == ".." || len(dir) > longest || strings.ContainsAny(dir, "/\x00") || strings.Contains(NormalizeName(name), wildcardDir) {
+		return nil
 	}
-	return os.RemoveAll(dir)
+	return os.RemoveAll(filepath.Join(m.CertsDir, dir))
 }
 
 func atomicWrite(path string, data []byte, mode os.FileMode) error {

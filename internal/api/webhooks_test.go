@@ -34,8 +34,8 @@ func TestWebhookCreate(t *testing.T) {
 	}
 	// The secret is stored all the same: deliveries are signed with it.
 	for _, h := range f.s.loadWebhooks(f.ctx) {
-		if h.ID == own.ID && h.Secret != "given-by-the-caller" {
-			t.Fatalf("stored secret %q", h.Secret)
+		if o, err := h.open(f.db); err != nil || o.ID == own.ID && o.Secret != "given-by-the-caller" {
+			t.Fatalf("stored secret %q %v", o.Secret, err)
 		}
 	}
 	for _, events := range [][]string{{"bogus.event"}, {"backup.failed"}, {"job.*", "site.apply.don"}, {"backup.*x"}} {
