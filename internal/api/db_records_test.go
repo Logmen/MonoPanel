@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -50,6 +52,45 @@ func (m *fakeMySQL) ran() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return strings.Join(m.sql, "\n")
+}
+
+var (
+	grantsSharedRe = regexp.MustCompile(`^SELECT g\.User, g\.Host, s\.SCHEMA_NAME FROM mysql\.db g JOIN information_schema\.SCHEMATA s ON REPLACE\(g\.Db, '\\\\', ''\) = s\.SCHEMA_NAME WHERE \(g\.User, g\.Host\) IN \(SELECT User, Host FROM mysql\.db WHERE REPLACE\(Db, '\\\\', ''\) = '([^']+)'\)(.*);$`)
+	grantsLeftRe   = regexp.MustCompile(`^SELECT g\.User, g\.Host, g\.Db FROM mysql\.db g WHERE REPLACE\(g\.Db, '\\\\', ''\) = '([^']+)' AND NOT EXISTS \(SELECT 1 FROM information_schema\.SCHEMATA WHERE SCHEMA_NAME = '([^']+)'\);$`)
+	grantsAlsoRe   = regexp.MustCompile(` OR \(g\.User = '([^']+)' AND g\.Host = 'localhost'\)`)
+)
+
+// grantsAnswer is what MySQL says of the rights on databases: which ones the
+// accounts of a database open (sharedAccounts), and who has rights on one that
+// is not there (takeLeftGrants). grants are the rows of mysql.db: an account on
+// localhost, and a database as its GRANT named it. nil for any other question.
+func grantsAnswer(sql string, grants [][2]string, there func(db string) bool) *agent.ToolResponse {
+	sql = strings.TrimSpace(sql)
+	database := func(g [2]string) string { return strings.ReplaceAll(g[1], `\`, "") }
+	out := ""
+	if q := grantsSharedRe.FindStringSubmatch(sql); q != nil {
+		who := map[string]bool{}
+		for _, also := range grantsAlsoRe.FindAllStringSubmatch(q[2], -1) {
+			who[also[1]] = true
+		}
+		for _, g := range grants {
+			who[g[0]] = who[g[0]] || database(g) == q[1]
+		}
+		for _, g := range grants {
+			if who[g[0]] && there(database(g)) {
+				out += g[0] + "\tlocalhost\t" + database(g) + "\n"
+			}
+		}
+	} else if q := grantsLeftRe.FindStringSubmatch(sql); q != nil && q[1] == q[2] {
+		for _, g := range grants {
+			if database(g) == q[1] && !there(q[1]) {
+				out += g[0] + "\tlocalhost\t" + strings.ReplaceAll(g[1], `\`, `\\`) + "\n"
+			}
+		}
+	} else {
+		return nil
+	}
+	return &agent.ToolResponse{Output: out}
 }
 
 const policyRefusal = "ERROR 1819 (HY000) at line 1: Your password does not satisfy the current policy requirements\n"
@@ -705,6 +746,47 @@ func TestMigrationRecordsEachAccountAsItIsMade(t *testing.T) {
 			t.Fatalf("recorded %+v, made %q", db.Users, made)
 		}
 	})
+
+	// A name of the source's may have been here before: what another owner's
+	// account still has on it is taken away before the database is there.
+	t.Run("rights left on the name", func(t *testing.T) {
+		f := newMigrationTarget(t)
+		bob := f.userWithPassword("bob", "Correct-Horse-9", 1504)
+		app := &store.Database{UserID: bob.ID, Name: "bob_app"}
+		if err := f.db.CreateDatabase(f.ctx, app); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.CreateDBUser(f.ctx, &store.DBUser{UserID: bob.ID, DatabaseID: &app.ID, Name: "bob_app"}); err != nil {
+			t.Fatal(err)
+		}
+		src := newFakeMonoPanel(t)
+		src.plan, src.state = evilBundle(t, false, false), evilBundle(t, false, true)
+		src.dump = "CREATE TABLE t (id int);\n"
+		var mu sync.Mutex
+		var did []string
+		f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
+			if req.Name != "mysql" {
+				return nil
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			sql := strings.TrimSpace(batchSQL(req))
+			if strings.HasPrefix(sql, "REVOKE ") || strings.HasPrefix(sql, "CREATE DATABASE `evil_db`") {
+				did = append(did, sql)
+			}
+			return grantsAnswer(sql, [][2]string{{"bob_app", `bob\_app`}, {"bob_app", `evil\_db`}, {"report", `evil\_db`}}, func(db string) bool { return db == "bob_app" })
+		}
+		var ref struct {
+			JobID int64 `json:"job_id"`
+		}
+		f.call(http.MethodPost, "/migrate/run", src.request(), http.StatusAccepted, &ref)
+		job := f.waitJob(ref.JobID)
+		mu.Lock()
+		defer mu.Unlock()
+		if len(did) != 2 || did[0] != "REVOKE ALL PRIVILEGES ON `evil\\_db`.* FROM 'bob_app'@'localhost';" || !strings.HasPrefix(did[1], "CREATE DATABASE ") {
+			t.Errorf("done in MySQL: %q\n%s", did, job.Log)
+		}
+	})
 }
 
 // What validate_password asks for, read from the server's variables.
@@ -721,5 +803,230 @@ func TestPasswordPolicyRule(t *testing.T) {
 		if got := f.s.passwordPolicy(f.ctx); got != want {
 			t.Errorf("%q: %q, want %q", vars, got, want)
 		}
+	}
+}
+
+// Asked for again, a database a move brought gives its new password to the
+// accounts it has: one named after the database was made beside them before,
+// with all rights on it and no record in the panel, and the old password of
+// the others went on working.
+func TestDatabaseRekeyKeepsToItsAccounts(t *testing.T) {
+	f := newSiteFixture(t)
+	f.installDB()
+	alex, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := &store.Database{UserID: alex.ID, Name: "alex_shop"}
+	if err := f.db.CreateDatabase(f.ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"bitrix0", "shop_ro"} {
+		if err := f.db.CreateDBUser(f.ctx, &store.DBUser{UserID: alex.ID, DatabaseID: &moved.ID, Name: name, AuthPlugin: "mysql_native_password"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := newFakeMySQL(f, func(sql string) *agent.ToolResponse {
+		if strings.Contains(sql, "FROM information_schema.SCHEMATA WHERE SCHEMA_NAME") {
+			return &agent.ToolResponse{Output: "schema\n"}
+		}
+		return nil
+	})
+	var again apitypes.DatabaseResponse
+	f.call(http.MethodPost, "/databases", map[string]any{"name": "shop", "user": "alex", "legacy_auth": false}, http.StatusOK, &again)
+	ran := m.ran()
+	for _, name := range []string{"bitrix0", "shop_ro"} {
+		if !strings.Contains(ran, "ALTER USER '"+name+"'@'localhost' IDENTIFIED WITH caching_sha2_password BY "+sqlString(again.Password)) {
+			t.Errorf("%s keeps the old password:\n%s", name, ran)
+		}
+	}
+	if strings.Contains(ran, "'alex_shop'@") || strings.Contains(ran, "GRANT ") {
+		t.Errorf("an account nobody has a record of was made:\n%s", ran)
+	}
+	if !again.Rekeyed || len(again.Database.Users) != 2 || again.Database.Users[0].AuthPlugin != "caching_sha2_password" || again.Database.Users[1].AuthPlugin != "caching_sha2_password" {
+		t.Errorf("the answer: %+v", again)
+	}
+
+	// With the namesake among them it is as it always was, and the others go
+	// along; one of those dropped by hand does not stop it.
+	if err := f.db.CreateDBUser(f.ctx, &store.DBUser{UserID: alex.ID, DatabaseID: &moved.ID, Name: "alex_shop"}); err != nil {
+		t.Fatal(err)
+	}
+	m.set(nil)
+	f.call(http.MethodPost, "/databases", map[string]any{"name": "shop", "user": "alex"}, http.StatusOK, &again)
+	ran = m.ran()
+	for _, want := range []string{"ALTER USER 'alex_shop'@'localhost' IDENTIFIED WITH ", "ALTER USER IF EXISTS 'bitrix0'@'localhost' IDENTIFIED WITH ", "ALTER USER IF EXISTS 'shop_ro'@'localhost' IDENTIFIED WITH "} {
+		if !strings.Contains(ran, want) {
+			t.Errorf("no %q:\n%s", want, ran)
+		}
+	}
+}
+
+// A move brings accounts that two databases share, and each is on record with
+// the first of them. A new password for the one database would cut off the site
+// of the other: the database is not made again over it, whichever of the two is
+// asked for. Dropped, the one leaves the account to the other, without a way
+// into the name: the next database of it may be somebody else's.
+func TestDatabasesThatShareAnAccount(t *testing.T) {
+	f := newSiteFixture(t)
+	f.installDB()
+	alex, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob := f.userWithPassword("bob", "Correct-Horse-9", 1504)
+	dbs := map[string]*store.Database{}
+	for name, owner := range map[string]*store.User{"alex_blog": alex, "alex_shop": alex, "sitemanager": alex, "alex_own": alex, "bob_app": bob} {
+		dbs[name] = &store.Database{UserID: owner.ID, Name: name}
+		if err := f.db.CreateDatabase(f.ctx, dbs[name]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, on := range map[string]string{"u1": "alex_blog", "alex_own": "alex_own", "alex_shop": "alex_shop", "bob_app": "bob_app"} {
+		if err := f.db.CreateDBUser(f.ctx, &store.DBUser{UserID: dbs[on].UserID, DatabaseID: &dbs[on].ID, Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// report is the administrator's: the panel has no record of it.
+	grants := [][2]string{{"u1", `alex\_blog`}, {"u1", `alex\_shop`}, {"u1", "sitemanager"}, {"alex_own", `alex\_own`}, {"alex_shop", "alex_shop"}, {"report", `alex\_own`}, {"report", "sitemanager"}, {"bob_app", `bob\_app`}}
+	// alex_gone was dropped by an older version, which left u1 its rights.
+	grants = append(grants, [2]string{"alex_own", `alex\_gone`})
+	schemas := []string{"alex_blog", "alex_shop", "sitemanager", "alex_own", "bob_app"}
+	there := func(db string) bool { return slices.Contains(schemas, db) }
+	answer := func(sql string) *agent.ToolResponse {
+		if q := regexp.MustCompile(`^SELECT 'schema' FROM information_schema\.SCHEMATA WHERE SCHEMA_NAME = '([^']+)';`).FindStringSubmatch(sql); q != nil {
+			out := ""
+			if there(q[1]) {
+				out += "schema\n"
+			}
+			if slices.ContainsFunc(grants, func(g [2]string) bool { return g[0] == q[1] }) {
+				out += "account\n"
+			}
+			return &agent.ToolResponse{Output: out}
+		}
+		if q := regexp.MustCompile("^DROP DATABASE IF EXISTS `([^`]+)`;").FindStringSubmatch(sql); q != nil {
+			schemas = slices.DeleteFunc(schemas, func(db string) bool { return db == q[1] })
+			for _, account := range regexp.MustCompile(`DROP USER IF EXISTS '([^']+)'@`).FindAllStringSubmatch(sql, -1) {
+				grants = slices.DeleteFunc(grants, func(g [2]string) bool { return g[0] == account[1] })
+			}
+		}
+		for _, q := range regexp.MustCompile("(?m)^REVOKE ALL PRIVILEGES ON `([^`]+)`\\.\\* FROM '([^']+)'@").FindAllStringSubmatch(sql, -1) {
+			grants = slices.DeleteFunc(grants, func(g [2]string) bool { return g == [2]string{q[2], q[1]} })
+		}
+		return grantsAnswer(sql, grants, there)
+	}
+	m := newFakeMySQL(f, answer)
+	for db, want := range map[string]string{
+		"blog": "its account u1@localhost opens alex_shop, sitemanager as well",
+		"shop": "its account u1@localhost opens alex_blog, sitemanager as well",
+	} {
+		m.set(answer)
+		status, raw := f.do(http.MethodPost, "/databases", map[string]any{"name": db, "user": "alex"})
+		if status != http.StatusConflict || !strings.Contains(string(raw), want) || !strings.Contains(string(raw), "mp db passwd alex_blog") {
+			t.Errorf("%s: %d %s", db, status, raw)
+		}
+		if ran := m.ran(); strings.Contains(ran, "ALTER USER") || strings.Contains(ran, "CREATE ") {
+			t.Errorf("%s: MySQL was changed:\n%s", db, ran)
+		}
+	}
+	// Somebody dropped it in MySQL: there is no other name to choose.
+	schemas = slices.DeleteFunc(schemas, func(db string) bool { return db == "alex_shop" })
+	if status, raw := f.do(http.MethodPost, "/databases", map[string]any{"name": "shop", "user": "alex"}); status != http.StatusConflict || !strings.Contains(string(raw), "mp db rm alex_shop") {
+		t.Errorf("a database that is gone: %d %s", status, raw)
+	}
+	schemas = append(schemas, "alex_shop")
+	// One that shares nothing is made again as ever: a database that is gone
+	// is nobody's.
+	m.set(answer)
+	f.call(http.MethodPost, "/databases", map[string]any{"name": "own", "user": "alex"}, http.StatusOK, nil)
+
+	// u1 goes on record with the next of its databases, and holds nothing on
+	// the one that is gone.
+	for _, c := range []struct{ name, next, revoke, drop string }{
+		{"alex_blog", "alex_shop", "REVOKE ALL PRIVILEGES ON `alex\\_blog`.* FROM 'u1'@'localhost';", ""},
+		{"alex_shop", "sitemanager", "REVOKE ALL PRIVILEGES ON `alex\\_shop`.* FROM 'u1'@'localhost';", "alex_shop"},
+		{"sitemanager", "", "", "u1"},
+	} {
+		m.set(answer)
+		f.call(http.MethodDelete, "/databases/"+c.name, nil, http.StatusNoContent, nil)
+		ran := m.ran()
+		if !strings.Contains(ran, "DROP DATABASE IF EXISTS `"+c.name+"`;") || (c.drop != "") != strings.Contains(ran, "DROP USER IF EXISTS '"+c.drop+"'@'localhost';") || strings.Count(ran, "DROP USER") > 1 {
+			t.Errorf("%s: dropped:\n%s", c.name, ran)
+		}
+		if !strings.Contains(ran, c.revoke) || strings.Contains(ran, "REVOKE") != (c.revoke != "") || strings.Contains(ran, "'report'") {
+			t.Errorf("%s: the grants on it:\n%s", c.name, ran)
+		}
+		if c.next != "" {
+			next, err := f.db.GetDatabaseByName(f.ctx, c.next)
+			if err != nil || !slices.ContainsFunc(next.Users, func(u *store.DBUser) bool { return u.Name == "u1" }) {
+				t.Errorf("%s: u1 is not on record with %s: %+v %v", c.name, c.next, next, err)
+			}
+		}
+	}
+	if want := [][2]string{{"alex_own", `alex\_own`}, {"report", `alex\_own`}, {"report", "sitemanager"}, {"bob_app", `bob\_app`}, {"alex_own", `alex\_gone`}}; !slices.Equal(grants, want) {
+		t.Errorf("the rights in MySQL: %q", grants)
+	}
+
+	// What an account of somebody else's holds on a name goes before the
+	// database of that name is there: a version before left it.
+	grants = [][2]string{{"bob_app", `alex\_fresh`}, {"bob_app", `bob\_app`}, {"report", "alex_fresh"}, {"bob_app", "alex_own"}}
+	m.set(answer)
+	f.call(http.MethodPost, "/databases", map[string]any{"name": "fresh", "user": "alex"}, http.StatusCreated, nil)
+	ran := m.ran()
+	if i := strings.Index(ran, "REVOKE ALL PRIVILEGES ON `alex\\_fresh`.* FROM 'bob_app'@'localhost';"); i < 0 || i > strings.Index(ran, "CREATE DATABASE") || strings.Count(ran, "REVOKE") != 1 {
+		t.Errorf("bob has a way into it:\n%s", ran)
+	}
+	// Not those on one that is there meanwhile: whoever made it uses them.
+	m.set(answer)
+	if err := f.s.takeLeftGrants(f.ctx, "alex_own"); err != nil || strings.Contains(m.ran(), "REVOKE") {
+		t.Errorf("rights on a database that is there: %v\n%s", err, m.ran())
+	}
+	// The account of a name may be another database's.
+	if err := f.db.CreateDBUser(f.ctx, &store.DBUser{UserID: alex.ID, DatabaseID: &dbs["alex_own"].ID, Name: "alex_taken"}); err != nil {
+		t.Fatal(err)
+	}
+	grants = append(grants, [2]string{"alex_taken", `alex\_own`})
+	if status, raw := f.do(http.MethodPost, "/databases", map[string]any{"name": "taken", "user": "alex"}); status != http.StatusConflict || !strings.Contains(string(raw), "is the one of the database alex_own") {
+		t.Errorf("a name that is an account's: %d %s", status, raw)
+	}
+	// The doctor names one an older version let in.
+	m.set(func(sql string) *agent.ToolResponse {
+		if strings.Contains(sql, "SELECT 'grant'") {
+			return &agent.ToolResponse{Output: "schema\tinformation_schema\t0\nschema\talex_own\t1\nschema\talex_fresh\t1\nschema\tbob_app\t1\n" +
+				"grant\talex\\\\_own\talex_own\tlocalhost\ngrant\talex\\\\_own\tbob_app\tlocalhost\n"}
+		}
+		return nil
+	})
+	if c := f.s.dbRecordsCheck(f.ctx); c == nil || c.Status != "warn" || !strings.Contains(c.Detail, "MySQL account bob_app@localhost of bob has a way into database alex_own of alex") || !strings.Contains(c.Detail, "REVOKE ALL PRIVILEGES ON `alex\\_own`.* FROM 'bob_app'@'localhost'") || strings.Contains(c.Detail, "account alex_own@localhost") {
+		t.Errorf("the doctor: %+v", c)
+	}
+}
+
+// An account with a hyphen in its login has it in the names of its databases:
+// each of them can be managed, sent to another panel and opened in phpMyAdmin
+// like any other.
+func TestDatabasesOfAHyphenatedLogin(t *testing.T) {
+	f := newSiteFixture(t)
+	f.installDB()
+	f.userWithPassword("my-shop", "Correct-Horse-9", 1503)
+	f.loginAs("my-shop", "Correct-Horse-9")
+	m := newFakeMySQL(f, nil)
+	var made apitypes.DatabaseResponse
+	f.call(http.MethodPost, "/databases", map[string]any{"name": "wp"}, http.StatusCreated, &made)
+	if made.Database.Name != "my-shop_wp" {
+		t.Fatalf("made %+v", made.Database)
+	}
+	f.call(http.MethodPost, "/databases/my-shop_wp/password", map[string]any{}, http.StatusOK, nil)
+	if !strings.Contains(m.ran(), "ALTER USER 'my-shop_wp'@'localhost' IDENTIFIED WITH ") {
+		t.Errorf("no new password:\n%s", m.ran())
+	}
+	for _, re := range map[string]interface{ MatchString(string) bool }{"phpMyAdmin": pmaDBRe, "a move": migrateDBNameRe, "its account in a move": migrateDBUserRe, "a restore": mysqlAccountRe} {
+		if !re.MatchString("my-shop_wp") || re.MatchString("-wp") || re.MatchString("a`b") {
+			t.Errorf("%v on my-shop_wp, -wp and a`b", re)
+		}
+	}
+	f.call(http.MethodDelete, "/databases/my-shop_wp", nil, http.StatusNoContent, nil)
+	if !strings.Contains(m.ran(), "DROP DATABASE IF EXISTS `my-shop_wp`;") {
+		t.Errorf("not dropped:\n%s", m.ran())
 	}
 }

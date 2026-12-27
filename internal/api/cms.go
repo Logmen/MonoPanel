@@ -462,7 +462,8 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) (err error) {
 	}
 	jc.Logf("%s answers its visitors with 403 until %s is installed", site.Domain, def.Name)
 
-	if err := s.cmsDatabase(ctx, jc, &p, site, owner, dbPassword); err != nil {
+	dbUser, err := s.cmsDatabase(ctx, jc, &p, site, owner, dbPassword)
+	if err != nil {
 		return err
 	}
 
@@ -474,7 +475,7 @@ func (s *Server) jobSiteCMS(ctx context.Context, jc *jobs.Context) (err error) {
 
 	jc.Progress(60, "running the "+def.Name+" installer")
 	siteURL := s.siteURL(ctx, site)
-	ins := cmsInstall{def: def, site: site, owner: owner, layout: l, rel: rel, url: siteURL, title: p.Title, login: p.AdminLogin, password: adminPassword, email: p.AdminEmail, db: p.Database, dbPassword: dbPassword, edition: p.Edition, solution: p.Solution}
+	ins := cmsInstall{def: def, site: site, owner: owner, layout: l, rel: rel, url: siteURL, title: p.Title, login: p.AdminLogin, password: adminPassword, email: p.AdminEmail, db: p.Database, dbUser: dbUser, dbPassword: dbPassword, edition: p.Edition, solution: p.Solution}
 	switch def.ID {
 	case "wordpress":
 		version, err = s.cmsInstallWordPress(ctx, jc, ins)
@@ -535,47 +536,46 @@ func (s *Server) cmsOpen(ctx context.Context, jc *jobs.Context, site *store.Site
 // database with this one, under this one's password —: the next free one is
 // it then, and p has it. The database is named in the site's unfinished
 // install once it is made: what an install that fails takes back.
-func (s *Server) cmsDatabase(ctx context.Context, jc *jobs.Context, p *cmsPayload, site *store.Site, owner *store.User, password string) error {
+func (s *Server) cmsDatabase(ctx context.Context, jc *jobs.Context, p *cmsPayload, site *store.Site, owner *store.User, password string) (string, error) {
 	inst, err := s.dbInstance(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// Two installs of an account's sites run side by side: each picks its
 	// name and makes the database before the other looks.
 	s.cmsDBGate.Lock()
 	defer s.cmsDBGate.Unlock()
-	if p.ReuseDatabase {
-		// a forced reinstall over this site's own CMS starts from its database
-		// emptied, as it starts from an empty docroot
-		jc.Progress(16, "database "+p.Database)
-		jc.Logf("database %s: emptied for the reinstall", p.Database)
-		if _, err := s.mysqlExec(ctx, "DROP DATABASE IF EXISTS `"+p.Database+"`;\n"); err != nil {
-			return fmt.Errorf("drop database %s: %w", p.Database, err)
-		}
-	} else {
+	if !p.ReuseDatabase {
 		name, err := s.freeDatabaseName(ctx, owner, p.CMS)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if name != p.Database {
 			jc.Logf("the database is %s: %s is not free any more", name, p.Database)
 			p.Database = name
 		}
-		jc.Progress(16, "database "+p.Database)
 	}
-	db, _, _, err := s.createDatabase(ctx, inst, owner, p.Database, password, nil)
+	jc.Progress(16, "database "+p.Database)
+	// A forced reinstall over this site's own CMS starts from its database
+	// emptied, as it starts from an empty docroot.
+	db, err := s.createDatabase(ctx, inst, owner, p.Database, password, nil, p.ReuseDatabase)
 	if err != nil {
-		return fmt.Errorf("database %s: %w", p.Database, err)
+		return "", fmt.Errorf("database %s: %w", p.Database, err)
 	}
-	if !p.ReuseDatabase {
+	if p.ReuseDatabase {
+		jc.Logf("database %s: emptied for the reinstall", p.Database)
+		if len(db.kept) > 0 {
+			jc.Logf("accounts that open other databases too keep their password, and their way into this one: %s", strings.Join(db.kept, "; "))
+		}
+	} else {
 		was := site.Clone()
 		site.CMSInstall.Database = p.Database
 		if err := s.db.UpdateSiteChanges(ctx, was, site); err != nil {
 			// Nothing would take it back later.
-			if derr := s.dropDatabase(context.WithoutCancel(ctx), db, jc.Logf); derr != nil {
+			if derr := s.dropDatabase(context.WithoutCancel(ctx), db.Database, jc.Logf); derr != nil {
 				jc.Logf("warning: the database %s stays: %v (mp db rm %s)", db.Name, derr, db.Name)
 			}
-			return err
+			return "", err
 		}
 	}
 	jc.Logf("database %s and its account are ready", p.Database)
@@ -585,7 +585,7 @@ func (s *Server) cmsDatabase(ctx context.Context, jc *jobs.Context, p *cmsPayloa
 	if err := s.db.SetDatabaseSite(ctx, db.ID, &site.ID); err != nil {
 		jc.Logf("database %s: not linked with site %s: %v", p.Database, site.Domain, err)
 	}
-	return nil
+	return db.account, nil
 }
 
 // cmsDocroot lists a site's docroot for an install: its path below the
@@ -785,11 +785,11 @@ func zipToTar(zr *zip.Reader, w io.Writer) error {
 
 // cmsInstall carries what the installers need.
 type cmsInstall struct {
-	def                                                                        *cmsDef
-	site                                                                       *store.Site
-	owner                                                                      *store.User
-	layout                                                                     *siteLayout
-	rel, url, title, login, password, email, db, dbPassword, edition, solution string
+	def                                                                                *cmsDef
+	site                                                                               *store.Site
+	owner                                                                              *store.User
+	layout                                                                             *siteLayout
+	rel, url, title, login, password, email, db, dbUser, dbPassword, edition, solution string
 }
 
 // cmsRun executes the CMS's own installer script as the client, in the
@@ -877,7 +877,7 @@ func (s *Server) cmsInstallWordPress(ctx context.Context, jc *jobs.Context, in c
 	wp := func(args []string, secret ...string) (string, error) {
 		return s.cmsRun(ctx, in, wpCLIPhar, append([]string{"--path=" + in.layout.docroot}, args...), secret...)
 	}
-	if _, err := wp([]string{"config", "create", "--dbname=" + in.db, "--dbuser=" + in.db, "--dbhost=localhost", "--skip-check"}, "--dbpass="+in.dbPassword); err != nil {
+	if _, err := wp([]string{"config", "create", "--dbname=" + in.db, "--dbuser=" + in.dbUser, "--dbhost=localhost", "--skip-check"}, "--dbpass="+in.dbPassword); err != nil {
 		return "", fmt.Errorf("wp config create: %w", err)
 	}
 	if _, err := wp([]string{"core", "install", "--url=" + in.url, "--title=" + in.title, "--admin_user=" + in.login, "--admin_email=" + in.email, "--skip-email"}, "--admin_password="+in.password); err != nil {
@@ -900,7 +900,7 @@ func (s *Server) cmsInstallWordPress(ctx context.Context, jc *jobs.Context, in c
 
 func (s *Server) cmsInstallJoomla(ctx context.Context, jc *jobs.Context, in cmsInstall) error {
 	if _, err := s.cmsRun(ctx, in, "installation/joomla.php", []string{"install", "--site-name=" + in.title, "--admin-user=Administrator", "--admin-username=" + in.login, "--admin-email=" + in.email,
-		"--db-type=mysqli", "--db-host=localhost", "--db-user=" + in.db, "--db-name=" + in.db, "--db-prefix=j_", "--db-encryption=0", "--no-interaction"},
+		"--db-type=mysqli", "--db-host=localhost", "--db-user=" + in.dbUser, "--db-name=" + in.db, "--db-prefix=j_", "--db-encryption=0", "--no-interaction"},
 		"--admin-password="+in.password, "--db-pass="+in.dbPassword); err != nil {
 		return fmt.Errorf("joomla installer: %w", err)
 	}
@@ -924,7 +924,7 @@ func (s *Server) cmsInstallOpenCart(ctx context.Context, jc *jobs.Context, in cm
 	// the installer takes "--option value" pairs in any order: the two
 	// password pairs come last, from stdin
 	out, err := s.cmsRun(ctx, in, "install/cli_install.php", []string{"install", "--username", in.login, "--email", in.email, "--http_server", in.url + "/",
-		"--db_driver", "mysqli", "--db_hostname", "localhost", "--db_username", in.db, "--db_database", in.db, "--db_port", "3306", "--db_prefix", "oc_"},
+		"--db_driver", "mysqli", "--db_hostname", "localhost", "--db_username", in.dbUser, "--db_database", in.db, "--db_port", "3306", "--db_prefix", "oc_"},
 		"--password", in.password, "--db_password", in.dbPassword)
 	if err != nil {
 		return fmt.Errorf("opencart installer: %w", err)
@@ -978,7 +978,7 @@ func (s *Server) cmsInstallBitrix(ctx context.Context, jc *jobs.Context, in cmsI
 	overrides := map[string]string{
 		"__wiz_agree_license": "Y", "__wiz_lic_key_variant": "Y",
 		"__wiz_user_name": "Site", "__wiz_user_surname": "Administrator", "__wiz_email": in.email,
-		"__wiz_host": "localhost", "__wiz_create_user": "N", "__wiz_user": in.db, "__wiz_password": in.dbPassword,
+		"__wiz_host": "localhost", "__wiz_create_user": "N", "__wiz_user": in.dbUser, "__wiz_password": in.dbPassword,
 		"__wiz_create_database": "N", "__wiz_database": in.db,
 		"__wiz_login": in.login, "__wiz_admin_password": in.password, "__wiz_admin_password_confirm": in.password, "__wiz_admin_email": in.email,
 		// the solution wizards ask for the site's name and title: the site's own

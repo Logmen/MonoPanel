@@ -499,8 +499,8 @@ type DatabaseResponse struct {
 	Password string          `json:"password,omitempty"`
 	DSN      string          `json:"dsn,omitempty"`
 	// Rekeyed: databases-create found the owner's database already there and
-	// set the new password on its account; the old one no longer works.
-	Rekeyed bool `json:"rekeyed,omitempty" doc:"The owner's database existed already: its account got the new password, and the old one no longer works"`
+	// set the new password on its accounts; the old one no longer works.
+	Rekeyed bool `json:"rekeyed,omitempty" doc:"The owner's database existed already: its accounts got the new password, and the old one no longer works"`
 }
 
 // DBAdoptRequest names a MySQL account to record as one of a database's.

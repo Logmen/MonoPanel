@@ -274,6 +274,12 @@ func (d *DB) CreateDBUser(ctx context.Context, u *DBUser) error {
 	return nil
 }
 
+// SetDBUserDatabase puts a MySQL account on record with another database.
+func (d *DB) SetDBUserDatabase(ctx context.Context, id, databaseID int64) error {
+	_, err := d.sql.ExecContext(ctx, `UPDATE db_users SET database_id=? WHERE id=?`, databaseID, id)
+	return err
+}
+
 // ListDBUsers returns the accounts of a database.
 func (d *DB) ListDBUsers(ctx context.Context, databaseID int64) ([]*DBUser, error) {
 	rows, err := d.sql.QueryContext(ctx, `SELECT id, user_id, database_id, name, host, auth_plugin, created_at FROM db_users WHERE database_id=? ORDER BY name, host`, databaseID)
@@ -297,6 +303,12 @@ func (d *DB) ListDBUsers(ctx context.Context, databaseID int64) ([]*DBUser, erro
 		out = append(out, &u)
 	}
 	return out, rows.Err()
+}
+
+// SetDBUserPlugin records how an account of a database signs in by now.
+func (d *DB) SetDBUserPlugin(ctx context.Context, id int64, plugin string) error {
+	_, err := d.sql.ExecContext(ctx, `UPDATE db_users SET auth_plugin=? WHERE id=?`, plugin, id)
+	return err
 }
 
 // DeleteDBUser removes an account row.

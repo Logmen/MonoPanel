@@ -221,6 +221,12 @@ func (s *Server) dbRecordsCheck(ctx context.Context) *apitypes.Check {
 		return nil
 	}
 	recorded := recordedAccounts(dbs)
+	owners := map[string]string{} // of the accounts on record
+	for _, db := range dbs {
+		for _, u := range db.Users {
+			owners[u.Name+"@"+u.Host] = db.Login
+		}
+	}
 	known := map[string]bool{}
 	var problems []string
 	for _, db := range dbs {
@@ -236,6 +242,14 @@ func (s *Server) dbRecordsCheck(ctx context.Context) *apitypes.Check {
 		}
 		for _, acc := range inv.unrecorded(db.Name, recorded) {
 			problems = append(problems, fmt.Sprintf("MySQL account %s holds privileges on database %s, but the panel has no record of it, so mp db passwd, mp db rm and the purge of %s leave it alone: mp db adopt %s %s records it", acc, db.Name, db.Login, db.Name, acc))
+		}
+		// Left from an earlier database of the name, as versions before
+		// takeLeftGrants had it, or given by hand.
+		for _, acc := range sortedUnique(slices.Clone(inv.grants[db.Name])) {
+			if owner := owners[acc]; owner != "" && owner != db.Login {
+				user, host, _ := strings.Cut(acc, "@")
+				problems = append(problems, fmt.Sprintf("MySQL account %s of %s has a way into database %s of %s; unless somebody gave it that on purpose, take it away: REVOKE ALL PRIVILEGES ON %s.* FROM %s", acc, owner, db.Name, db.Login, grantDB(db.Name), sqlAccount(user, host)))
+			}
 		}
 	}
 	var logins []string
@@ -354,7 +368,7 @@ func checkPtr(name, status, detail string) *apitypes.Check {
 }
 
 type dbAdoptInput struct {
-	Name string `path:"name" pattern:"^[a-z0-9_]{1,64}$"`
+	Name string `path:"name" pattern:"^[a-z0-9_][a-z0-9_-]{0,63}$"`
 	Body apitypes.DBAdoptRequest
 }
 

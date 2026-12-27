@@ -489,29 +489,14 @@ func (s *Server) restoreAccount(ctx context.Context, d *store.Database) string {
 	if err != nil {
 		return ""
 	}
-	var names []string
-	for _, u := range users {
-		if u.Host == "localhost" && mysqlAccountRe.MatchString(u.Name) {
-			names = append(names, u.Name)
-		}
-	}
-	if len(names) == 0 {
+	users = slices.DeleteFunc(users, func(u *store.DBUser) bool { return u.Host != "localhost" || !mysqlAccountRe.MatchString(u.Name) })
+	if len(users) == 0 {
 		return ""
 	}
-	if len(names) > 1 {
-		for _, name := range names {
-			lines, err := s.showGrants(ctx, name, "localhost")
-			if err != nil {
-				continue
-			}
-			grants, err := parseGrants(lines)
-			if err != nil {
-				continue
-			}
-			if privs, _ := rightsOn(grants, d.Name); privs == allDBPrivs {
-				return name
-			}
+	if len(users) > 1 {
+		if name := s.fullAccount(ctx, d.Name, users); name != "" {
+			return name
 		}
 	}
-	return names[0]
+	return users[0].Name
 }

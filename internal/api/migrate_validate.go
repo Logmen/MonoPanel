@@ -841,10 +841,10 @@ var (
 	// The pattern the API addresses databases by (databases-delete, -password,
 	// migrate-dump): a database it cannot name could not be managed after the
 	// move.
-	migrateDBNameRe = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
+	migrateDBNameRe = regexp.MustCompile(`^[a-z0-9_][a-z0-9_-]{0,63}$`)
 	// The account names the panel makes (<login>_<name>, at most 32
 	// characters, the MySQL limit).
-	migrateDBUserRe = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
+	migrateDBUserRe = regexp.MustCompile(`^[a-z0-9_][a-z0-9_-]{0,31}$`)
 	// The host of a MySQL account: a name, an address, a pattern or a
 	// netmask. Nothing that ends the quoted literal it goes into.
 	migrateDBHostRe = regexp.MustCompile(`^[A-Za-z0-9._%:/-]{1,255}$`)

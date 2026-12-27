@@ -177,6 +177,21 @@ func (m *accountsMySQL) run(stmt string, use *string, rows *int) (string, error)
 		}
 		return lines(list), nil
 	case has(`^SELECT 'grant', Db`):
+	case has(`FROM mysql\.db g `):
+		var grants [][2]string
+		for user, db := range m.grants {
+			if _, ok := m.accounts[user]; ok {
+				grants = append(grants, [2]string{user, strings.ReplaceAll(db, "_", `\_`)})
+			}
+		}
+		if answer := grantsAnswer(stmt+";", grants, func(db string) bool { return m.dbs[db] != nil }); answer != nil {
+			return answer.Output, nil
+		}
+		return "", fmt.Errorf("the test's MySQL does not know: %s", stmt)
+	case has(`^REVOKE ALL PRIVILEGES ON `):
+		if m.grants[literals[0]] == strings.ReplaceAll(quoted[0], `\_`, "_") {
+			delete(m.grants, literals[0])
+		}
 	case has(`^SELECT 'account' FROM mysql\.user`):
 		if _, ok := m.accounts[literals[1]]; ok {
 			return "account\n", nil

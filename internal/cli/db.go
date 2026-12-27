@@ -40,7 +40,7 @@ func dbCmd() *cobra.Command {
 	}}
 	var req apitypes.DatabaseRequest
 	var legacy, createPasswordStdin bool
-	create := &cobra.Command{Use: "create <name>", Short: T("создать базу <login>_<name> и пользователя с тем же именем (для уже существующей базы владельца — новый пароль её пользователю)", "create the database <login>_<name> and a user with the same name (for the owner's existing database: a new password for its user)"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	create := &cobra.Command{Use: "create <name>", Short: T("создать базу <login>_<name> и пользователя с тем же именем (для уже существующей базы владельца — новый пароль её пользователям)", "create the database <login>_<name> and a user with the same name (for the owner's existing database: a new password for its users)"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient()
 		if err != nil {
 			return err
@@ -62,7 +62,7 @@ func dbCmd() *cobra.Command {
 		if res.Rekeyed {
 			// Not a new database: a site that signs in with the old password
 			// stops connecting until its configuration gets the new one.
-			fmt.Printf(T("база %s уже была (владелец %s): её пользователю задан новый пароль, старый больше не работает\n", "database %s already existed (owner %s): its user got the new password, the old one no longer works\n"), res.Database.Name, res.Database.Login)
+			fmt.Printf(T("база %s уже была (владелец %s): её пользователям задан новый пароль, старый больше не работает\n", "database %s already existed (owner %s): its users got the new password, the old one no longer works\n"), res.Database.Name, res.Database.Login)
 		} else {
 			fmt.Printf(T("база %s создана (владелец %s)\n", "database %s created (owner %s)\n"), res.Database.Name, res.Database.Login)
 		}

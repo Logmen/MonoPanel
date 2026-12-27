@@ -43,7 +43,7 @@ type migrateFilesInput struct {
 
 type migrateDumpInput struct {
 	Scope string `query:"scope" required:"true"`
-	DB    string `query:"db" required:"true" pattern:"^[a-z0-9_]{1,64}$"`
+	DB    string `query:"db" required:"true" pattern:"^[a-z0-9_][a-z0-9_-]{0,63}$"`
 }
 
 type migrateBundleOutput struct {

@@ -998,3 +998,118 @@ func TestBitrixWizardDriver(t *testing.T) {
 }
 
 var _ = json.Marshal
+
+// A reinstall gives the database's accounts a new password. One that opens
+// another database as well keeps the one it has — the site of that database
+// signs in with it —, and one that has the database's name in MySQL without
+// being on record with it is not the panel's to change, root least of all: the
+// CMS gets an account of its own. The database is emptied last of all, and a
+// refusal before that costs nothing.
+func TestCMSReinstallKeepsToTheDatabasesOwnAccounts(t *testing.T) {
+	src := zipBytes(t, map[string]string{"upload/index.php": "<?php", "upload/config-dist.php": "<?php", "upload/admin/config-dist.php": "<?php"})
+	f := cmsFixture(t, map[string][]byte{"https://github.com/opencart/opencart/releases/download/4.1.0.4/opencart-4.1.0.4.zip": src})
+	alex, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blog := &store.Database{UserID: alex.ID, Name: "alex_blog"}
+	if err := f.db.CreateDatabase(f.ctx, blog); err != nil {
+		t.Fatal(err)
+	}
+	all := func(db string, users ...string) (rows [][2]string) {
+		for _, u := range users {
+			rows = append(rows, [2]string{u, db})
+		}
+		return rows
+	}
+	for i, c := range []struct {
+		database string
+		records  []string // the accounts on record with it
+		grants   [][2]string
+		readOnly string
+		signsIn  string // "" for an account of its own
+		rekeyed  []string
+	}{
+		{"alex_shop", []string{"alex_shop"}, all("alex_shop", "alex_shop"), "", "alex_shop", []string{"alex_shop"}},
+		{"alex_a", []string{"bitrix0", "bitrix1"}, all("alex_a", "bitrix0", "bitrix1"), "bitrix0", "bitrix1", []string{"bitrix0", "bitrix1"}},
+		{"alex_b", []string{"u1", "u2"}, append(all("alex_b", "u1", "u2"), [2]string{"u1", "alex_blog"}), "", "u2", []string{"u2"}},
+		{"alex_c", []string{"u3"}, append(all("alex_c", "u3"), [2]string{"u3", "alex_blog"}), "", "", nil},
+		{"alex_d", []string{"alex_d"}, append(all("alex_d", "alex_d"), [2]string{"alex_d", "alex_blog"}), "", "", nil},
+		{"root", []string{"mpimp_0a0b0c0d"}, append(all("root", "mpimp_0a0b0c0d"), [2]string{"mpimp_0a0b0c0d", "alex_blog"}), "", "", nil},
+		{"root2", nil, nil, "", "", nil},
+	} {
+		site := f.createSite(map[string]any{"domain": fmt.Sprintf("s%d.example.com", i), "user": "alex", "php_version": "8.4", "ssl": "none"})
+		db := &store.Database{UserID: alex.ID, Name: c.database}
+		if err := f.db.CreateDatabase(f.ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range c.records {
+			if err := f.db.CreateDBUser(f.ctx, &store.DBUser{UserID: alex.ID, DatabaseID: &db.ID, Name: name}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		was := site.Clone()
+		site.CMS, site.CMSVersion, site.CMSDatabase = "opencart", "4.1.0.4", c.database
+		if err := f.db.UpdateSiteChanges(f.ctx, was, site); err != nil {
+			t.Fatal(err)
+		}
+		refuse := true
+		m := newFakeMySQL(f, func(sql string) *agent.ToolResponse {
+			if answer := grantsAnswer(sql, c.grants, func(string) bool { return true }); answer != nil {
+				return answer
+			}
+			switch {
+			case strings.HasPrefix(sql, "SELECT 'schema' FROM information_schema.SCHEMATA WHERE SCHEMA_NAME"):
+				return &agent.ToolResponse{Output: "schema\naccount\n"}
+			case strings.HasPrefix(sql, "SHOW GRANTS FOR "):
+				out := ""
+				for _, g := range c.grants {
+					if strings.Contains(sql, "'"+g[0]+"'") {
+						privs := "ALL PRIVILEGES"
+						if g[0] == c.readOnly {
+							privs = "SELECT"
+						}
+						out += "GRANT " + privs + " ON `" + strings.ReplaceAll(g[1], "_", `\\_`) + "`.* TO `" + g[0] + "`@`localhost`\n"
+					}
+				}
+				return &agent.ToolResponse{Output: out}
+			case refuse && strings.Contains(sql, "IDENTIFIED WITH"):
+				return &agent.ToolResponse{ExitCode: 1, Output: policyRefusal}
+			}
+			return nil
+		})
+		if _, job := f.installCMS(t, site.Domain, map[string]any{"cms": "opencart", "force": true}); job.Status != store.JobFailed || strings.Contains(m.ran(), "DROP DATABASE") {
+			t.Errorf("%s: a password MySQL refuses: %s, and it ran\n%s", c.database, job.Status, m.ran())
+		}
+		refuse = false
+		m.set(m.answer)
+		runs := len(f.installerRuns(t))
+		_, job := f.installCMS(t, site.Domain, map[string]any{"cms": "opencart", "force": true})
+		if job.Status != store.JobDone {
+			t.Errorf("%s: %s %s", c.database, job.Status, job.Error)
+			continue
+		}
+		ran := m.ran()
+		if i, j := strings.Index(ran, "IDENTIFIED WITH"), strings.Index(ran, "DROP DATABASE IF EXISTS `"+c.database+"`;\nCREATE DATABASE"); i < 0 || j < i {
+			t.Errorf("%s: emptied before its account was there:\n%s", c.database, ran)
+		}
+		args := f.installerRuns(t)[runs].effective
+		user := args[slices.Index(args, "--db_username")+1]
+		if user != c.signsIn && (c.signsIn != "" || !strings.HasPrefix(user, importAccountPrefix) || slices.Contains(c.records, user)) {
+			t.Errorf("%s: the CMS signs in as %s", c.database, user)
+		}
+		rec, err := f.db.GetDatabaseByName(f.ctx, c.database)
+		if err != nil || !slices.ContainsFunc(rec.Users, func(u *store.DBUser) bool { return u.Name == user && u.Host == "localhost" }) {
+			t.Errorf("%s: %s is not on record with it: %+v, %v", c.database, user, rec, err)
+		}
+		if c.signsIn == "" && (!strings.Contains(ran, "CREATE USER IF NOT EXISTS '"+user+"'@'localhost' ") || !strings.Contains(ran, "TO '"+user+"'@'localhost';")) {
+			t.Errorf("%s: %s was not made:\n%s", c.database, user, ran)
+		}
+		for _, name := range append([]string{"root", "root2"}, c.records...) {
+			changed := strings.Contains(ran, "ALTER USER '"+name+"'@") || strings.Contains(ran, "ALTER USER IF EXISTS '"+name+"'@")
+			if changed != slices.Contains(c.rekeyed, name) {
+				t.Errorf("%s: %s has a new password: %v", c.database, name, changed)
+			}
+		}
+	}
+}

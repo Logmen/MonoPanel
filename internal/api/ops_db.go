@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,11 +49,11 @@ type databaseOutput struct {
 }
 
 type dbNameInput struct {
-	Name string `path:"name" pattern:"^[a-z0-9_]{1,64}$"`
+	Name string `path:"name" pattern:"^[a-z0-9_][a-z0-9_-]{0,63}$"`
 }
 
 type dbPasswordInput struct {
-	Name string `path:"name" pattern:"^[a-z0-9_]{1,64}$"`
+	Name string `path:"name" pattern:"^[a-z0-9_][a-z0-9_-]{0,63}$"`
 	Body apitypes.PasswordRequest
 }
 
@@ -184,48 +185,107 @@ func (s *Server) dbNameTaken(ctx context.Context, owner *store.User, name string
 	return false, nil
 }
 
+// madeDatabase is what createDatabase made.
+type madeDatabase struct {
+	*store.Database
+	plugin string // of the accounts that got the password
+	// rekeyed: the database was the owner's already, and its accounts have
+	// the new password now.
+	rekeyed bool
+	// account is the one on localhost that has the password and all rights on
+	// the database: whoever uses it signs in as that.
+	account string
+	// kept are those of its accounts that keep the password they had, for
+	// they open other databases too.
+	kept []string
+}
+
 // createDatabase makes (or re-keys) a database and its single account for
 // the owner: the MySQL side first, then the panel's records. Shared by the
 // databases endpoint and the CMS installer. Re-keying is for the owner's own
-// database only; rekeyed says that it happened — the database was the
-// owner's already, and its account has the new password now.
+// database only. For a CMS installed over itself (anew) the database is emptied
+// besides, once its accounts have the password: a refusal costs no data.
+//
+// A move may bring an account two databases share, and the site of the other
+// one would be cut off by a new password it knows nothing of. Such a database
+// is not made again; a CMS gets an account of its own in it.
 //
 // The account comes before the database: MySQL's password policy refuses a
 // password at CREATE USER, and a database made first would stay behind,
 // unknown to the panel, and be taken over by the next create of that name.
 // What the run made of itself is dropped again when a later step fails;
 // what was there before never is.
-func (s *Server) createDatabase(ctx context.Context, inst *store.DBInstance, owner *store.User, full, password string, legacyAuth *bool) (*store.Database, string, bool, error) {
+func (s *Server) createDatabase(ctx context.Context, inst *store.DBInstance, owner *store.User, full, password string, legacyAuth *bool, anew bool) (*madeDatabase, error) {
 	// Checked first, before a restart for legacy authentication.
 	errTaken := huma.Error409Conflict("the name " + full + " belongs to a database of another account: choose another name")
 	if other, err := s.dbNameTaken(ctx, owner, full); err != nil {
-		return nil, "", false, err
+		return nil, err
 	} else if other {
-		return nil, "", false, errTaken
+		return nil, errTaken
 	}
 	existed := false
+	var onRecord []*store.DBUser // the accounts of the owner's database, when it is there
 	if rec, err := s.db.GetDatabaseByName(ctx, full); err == nil {
-		existed = rec.UserID == owner.ID
+		if existed = rec.UserID == owner.ID; existed {
+			onRecord = rec.Users
+		}
 	} else if !errors.Is(err, store.ErrNotFound) {
-		return nil, "", false, err
+		return nil, err
 	}
 	have, err := s.mysqlHas(ctx, full)
 	if err != nil {
-		return nil, "", false, huma.Error502BadGateway(err.Error())
+		return nil, huma.Error502BadGateway(err.Error())
 	}
+	made := &madeDatabase{plugin: "caching_sha2_password", account: full}
 	if !existed {
-		if err := unrecordedInMySQL(full, have); err != nil {
-			return nil, "", false, err
+		if err := s.nameInMySQL(ctx, owner, full, have); err != nil {
+			return nil, err
+		}
+		if err := s.takeLeftGrants(ctx, full); err != nil {
+			return nil, huma.Error502BadGateway(err.Error())
+		}
+	} else {
+		shared, err := s.sharedAccounts(ctx, owner.ID, full)
+		if err != nil {
+			return nil, huma.Error502BadGateway(err.Error())
+		}
+		if len(shared) > 0 && !anew {
+			a := shared[0]
+			why := fmt.Sprintf("its account %s opens %s as well: made again, it would get a new password, and whoever uses %[2]s would be cut off", a.account, strings.Join(a.others, ", "))
+			if !have.schema {
+				return nil, huma.Error409Conflict(fmt.Sprintf("the panel has a database %s that MySQL has no longer, and %s. Remove it from the panel first (mp db rm %[1]s): that account stays", full, why))
+			}
+			return nil, huma.Error409Conflict(fmt.Sprintf("the database %s is there already, and %s. Choose another name; to change that password, reset the one of the database %[3]s (mp db passwd %[3]s)", full, why, a.record))
+		}
+		onRecord = slices.DeleteFunc(slices.Clone(onRecord), func(u *store.DBUser) bool {
+			return slices.ContainsFunc(shared, func(a sharedAccount) bool { return a.account == u.Name+"@"+u.Host })
+		})
+		for _, a := range shared {
+			made.kept = append(made.kept, a.account+" ("+strings.Join(a.others, ", ")+")")
 		}
 	}
-	plugin := "caching_sha2_password"
+	// A database that is there already gets a new password for the accounts
+	// it has, as mp db passwd gives them one: a moved database keeps the names
+	// of its accounts, and an account <database>@localhost made beside them
+	// would open it with nobody having a record of it, while the old password
+	// — which the answer says works no longer — went on working.
+	named := func(u *store.DBUser) bool { return u.Name == full && u.Host == "localhost" }
+	own := slices.ContainsFunc(onRecord, named) || len(onRecord) == 0 && (!anew || !existed)
+	if !own && anew {
+		// The CMS signs in as one of them that may do everything in the
+		// database, or as a new one: under a name nobody has, for the
+		// database's own may be that of an account the panel knows nothing of.
+		if made.account = s.fullAccount(ctx, full, onRecord); made.account == "" {
+			made.account, own = importAccountPrefix+randomHex(4), true
+		}
+	}
 	if s.legacyAuthFor(ctx, owner, legacyAuth) {
 		if err := s.ensureNativePassword(ctx, inst); err != nil {
-			return nil, "", false, err
+			return nil, err
 		}
-		plugin = "mysql_native_password"
+		made.plugin = "mysql_native_password"
 	}
-	account := sqlAccount(full, "localhost")
+	plugin, account := made.plugin, sqlAccount(made.account, "localhost")
 	// undo drops what this run made: the account after the account step,
 	// the database as well after the database step.
 	undo := func(database bool) {
@@ -233,7 +293,7 @@ func (s *Server) createDatabase(ctx context.Context, inst *store.DBInstance, own
 		if database && !have.schema {
 			sql += fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\n", full)
 		}
-		if !have.account {
+		if own && !(have.account && made.account == full) {
 			sql += fmt.Sprintf("DROP USER IF EXISTS %s;\n", account)
 		}
 		if sql == "" {
@@ -243,36 +303,194 @@ func (s *Server) createDatabase(ctx context.Context, inst *store.DBInstance, own
 			s.log.Warn("database create: dropping what a failed create made", "database", full, "err", err)
 		}
 	}
-	users := fmt.Sprintf("CREATE USER IF NOT EXISTS %[1]s IDENTIFIED WITH %[2]s BY %[3]s;\n"+
-		"ALTER USER %[1]s IDENTIFIED WITH %[2]s BY %[3]s;\n", account, plugin, sqlString(password))
+	users, grant, there := "", "", ""
+	if own {
+		users = fmt.Sprintf("CREATE USER IF NOT EXISTS %[1]s IDENTIFIED WITH %[2]s BY %[3]s;\n"+
+			"ALTER USER %[1]s IDENTIFIED WITH %[2]s BY %[3]s;\n", account, plugin, sqlString(password))
+		grant = fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO %s;\n", grantDB(full), account)
+	}
+	if own || anew {
+		there = "IF EXISTS " // one dropped by hand does not stop the others
+	}
+	for _, u := range onRecord {
+		if !named(u) {
+			users += fmt.Sprintf("ALTER USER %s%s IDENTIFIED WITH %s BY %s;\n", there, sqlAccount(u.Name, u.Host), plugin, sqlString(password))
+		}
+	}
 	if _, err := s.mysqlExec(ctx, users); err != nil {
 		undo(false)
-		return nil, "", false, s.mysqlPasswordErr(ctx, err)
+		return nil, s.mysqlPasswordErr(ctx, err)
 	}
-	database := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;\n"+
-		"GRANT ALL PRIVILEGES ON %s.* TO %s;\nFLUSH PRIVILEGES;\n", full, grantDB(full), account)
+	for _, u := range onRecord {
+		// The next mp db passwd sets the password with the plugin on record.
+		if u.AuthPlugin != plugin {
+			if err := s.db.SetDBUserPlugin(ctx, u.ID, plugin); err != nil {
+				return nil, err
+			}
+		}
+	}
+	database := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;\n%sFLUSH PRIVILEGES;\n", full, grant)
+	if anew {
+		database = fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\n", full) + database
+	}
 	if _, err := s.mysqlExec(ctx, database); err != nil {
 		undo(true)
-		return nil, "", false, huma.Error502BadGateway(err.Error())
+		return nil, huma.Error502BadGateway(err.Error())
 	}
 	db := &store.Database{UserID: owner.ID, Name: full}
 	if err := s.db.CreateDatabase(ctx, db); err != nil && !errors.Is(err, store.ErrExists) {
-		return nil, "", false, err
+		return nil, err
 	} else if errors.Is(err, store.ErrExists) {
 		if db, err = s.db.GetDatabaseByName(ctx, full); err != nil {
-			return nil, "", false, err
+			return nil, err
 		}
 		if db.UserID != owner.ID { // recorded by another account meanwhile
-			return nil, "", false, errTaken
+			return nil, errTaken
 		}
 		existed = true
 	}
-	if len(db.Users) == 0 {
-		s.db.CreateDBUser(ctx, &store.DBUser{UserID: owner.ID, DatabaseID: &db.ID, Name: full, Host: "localhost", AuthPlugin: plugin}) //nolint:errcheck // best effort while rolling back a failed create
+	if own && !slices.ContainsFunc(db.Users, func(u *store.DBUser) bool { return u.Name == made.account && u.Host == "localhost" }) {
+		s.db.CreateDBUser(ctx, &store.DBUser{UserID: owner.ID, DatabaseID: &db.ID, Name: made.account, Host: "localhost", AuthPlugin: plugin}) //nolint:errcheck // best effort while rolling back a failed create
 		db.Users, _ = s.db.ListDBUsers(ctx, db.ID)
 	}
 	db.Login = owner.Login
-	return db, plugin, existed, nil
+	made.Database, made.rekeyed = db, existed
+	return made, nil
+}
+
+// sharedAccount is an account, by name@host, that opens other databases beside
+// the one in question. record is the database the panel has it on record with,
+// and next another one of the owner's that it opens.
+type sharedAccount struct {
+	account, record string
+	others          []string
+	next            *store.Database
+}
+
+// sharedAccounts are the owner's accounts that open a database of theirs and
+// others as well. Each account is on record with one database, the first of a
+// move that brought it: which it opens, MySQL knows.
+func (s *Server) sharedAccounts(ctx context.Context, owner int64, name string) ([]sharedAccount, error) {
+	dbs, err := s.db.ListDatabases(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
+	// Those with rights on it, and those on record with it. A list of every
+	// grant there is may be longer than the answers the agent keeps.
+	who := fmt.Sprintf("(g.User, g.Host) IN (SELECT User, Host FROM mysql.db WHERE %s)", grantedOn("Db", name))
+	for _, db := range dbs {
+		if db.Name != name {
+			continue
+		}
+		for _, u := range db.Users {
+			who += fmt.Sprintf(" OR (g.User = %s AND g.Host = %s)", sqlString(u.Name), sqlString(u.Host))
+		}
+	}
+	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT g.User, g.Host, s.SCHEMA_NAME FROM mysql.db g JOIN information_schema.SCHEMATA s ON %s WHERE %s;\n", grantedOn("g.Db", ""), who))
+	if err != nil {
+		return nil, err
+	}
+	opens := map[string][]string{}
+	for _, g := range mysqlRows(out, 3) {
+		opens[g[0]+"@"+g[1]] = append(opens[g[0]+"@"+g[1]], g[2])
+	}
+	var shared []sharedAccount
+	for _, db := range dbs {
+		for _, u := range db.Users {
+			a := sharedAccount{account: u.Name + "@" + u.Host, record: db.Name}
+			for _, o := range opens[a.account] {
+				if o != name {
+					a.others = append(a.others, o)
+				}
+			}
+			// The rows are of those with rights on this one, or on record
+			// with it: whoever is not among them has nothing to do with it.
+			if len(a.others) == 0 {
+				continue
+			}
+			a.others = sortedUnique(a.others)
+			if i := slices.IndexFunc(dbs, func(d *store.Database) bool { return slices.Contains(a.others, d.Name) }); i >= 0 {
+				a.next = dbs[i]
+			}
+			shared = append(shared, a)
+		}
+	}
+	return shared, nil
+}
+
+// grantedOn is the condition that a grant, in mysql.db's column, is on a
+// database: a GRANT is kept as it was written, a literal _ as \_ or as itself
+// (grantDB). Without a name it is on the one of information_schema's s.
+func grantedOn(column, name string) string {
+	database := "s.SCHEMA_NAME"
+	if name != "" {
+		database = sqlString(name)
+	}
+	return fmt.Sprintf("REPLACE(%s, %s, '') = %s", column, sqlString(`\`), database)
+}
+
+// mysqlRows are the rows of an answer with so many columns.
+func mysqlRows(out string, columns int) (rows [][]string) {
+	for _, line := range strings.Split(out, "\n") {
+		if f := strings.Split(strings.TrimRight(line, "\r"), "\t"); len(f) == columns {
+			for i := range f {
+				f[i] = mysqlBatchValue(f[i])
+			}
+			rows = append(rows, f)
+		}
+	}
+	return rows
+}
+
+// takeLeftGrants takes what the accounts on record still hold on a database
+// that is not there: DROP DATABASE leaves the grants on it, and an account that
+// opens another database too stays. A name a move brought has no owner in it —
+// wordpress, sitemanager —, so the next database of that name may be somebody
+// else's, and they would have a way into it.
+func (s *Server) takeLeftGrants(ctx context.Context, name string) error {
+	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT g.User, g.Host, g.Db FROM mysql.db g WHERE %s AND NOT EXISTS (SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = %s);\n", grantedOn("g.Db", name), sqlString(name)))
+	if err != nil {
+		return err
+	}
+	grants := mysqlRows(out, 3)
+	if len(grants) == 0 {
+		return nil
+	}
+	dbs, err := s.db.ListDatabases(ctx, 0)
+	if err != nil {
+		return err
+	}
+	recorded, sql := recordedAccounts(dbs), ""
+	for _, g := range grants {
+		if recorded[g[0]+"@"+g[1]] {
+			sql += fmt.Sprintf("REVOKE ALL PRIVILEGES ON %s.* FROM %s;\n", sqlName(g[2]), sqlAccount(g[0], g[1]))
+		}
+	}
+	if sql == "" {
+		return nil
+	}
+	_, err = s.mysqlExec(ctx, sql)
+	return err
+}
+
+// fullAccount is the first of the accounts on localhost that may do everything
+// in a database, as MySQL says; "" when none is.
+func (s *Server) fullAccount(ctx context.Context, name string, users []*store.DBUser) string {
+	for _, u := range users {
+		if u.Host != "localhost" || !mysqlAccountRe.MatchString(u.Name) {
+			continue
+		}
+		lines, err := s.showGrants(ctx, u.Name, u.Host)
+		if err != nil {
+			continue
+		}
+		if grants, err := parseGrants(lines); err == nil {
+			if privs, _ := rightsOn(grants, name); privs == allDBPrivs {
+				return u.Name
+			}
+		}
+	}
+	return ""
 }
 
 // mysqlPresence is what MySQL already has of a name before databases-create
@@ -299,6 +517,24 @@ func (s *Server) mysqlHas(ctx context.Context, name string) (mysqlPresence, erro
 		}
 	}
 	return have, nil
+}
+
+// nameInMySQL refuses a new database whose name MySQL already has: without a
+// record in the panel (unrecordedInMySQL), or for an account of the owner's
+// that is on record with another database.
+func (s *Server) nameInMySQL(ctx context.Context, owner *store.User, name string, have mysqlPresence) error {
+	if have.account && !have.schema {
+		dbs, err := s.db.ListDatabases(ctx, owner.ID)
+		if err != nil {
+			return err
+		}
+		for _, db := range dbs {
+			if slices.ContainsFunc(db.Users, func(u *store.DBUser) bool { return u.Name == name && u.Host == "localhost" }) {
+				return huma.Error409Conflict(fmt.Sprintf("the account of that name, %s@localhost, is the one of the database %s: choose another name", name, db.Name))
+			}
+		}
+	}
+	return unrecordedInMySQL(name, have)
 }
 
 // unrecordedInMySQL refuses a new database whose name MySQL already has
@@ -513,11 +749,12 @@ func (s *Server) registerDB() {
 			password, _ = auth.NewPassword(20)
 			generated = true
 		}
-		db, plugin, rekeyed, err := s.createDatabase(ctx, inst, owner, full, password, in.Body.LegacyAuth)
+		made, err := s.createDatabase(ctx, inst, owner, full, password, in.Body.LegacyAuth, false)
 		if err != nil {
 			return nil, err
 		}
-		details := map[string]any{"auth": plugin}
+		db, rekeyed := made.Database, made.rekeyed
+		details := map[string]any{"auth": made.plugin}
 		if site != nil {
 			// The database is made, and its password is in this answer
 			// alone: a site removed since the check above leaves the
@@ -603,11 +840,7 @@ func (s *Server) registerDB() {
 // panel's records, and what names it: the temporary accounts of phpMyAdmin
 // and the schedules of backups of it alone.
 func (s *Server) dropDatabase(ctx context.Context, db *store.Database, logf func(format string, args ...any)) error {
-	sql := fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\n", db.Name)
-	for _, u := range db.Users {
-		sql += fmt.Sprintf("DROP USER IF EXISTS %s;\n", sqlAccount(u.Name, u.Host))
-	}
-	if _, err := s.mysqlExec(ctx, sql+"FLUSH PRIVILEGES;\n"); err != nil {
+	if _, err := s.dropFromMySQL(ctx, db, logf); err != nil {
 		return huma.Error502BadGateway(err.Error())
 	}
 	if err := s.db.DeleteDatabase(ctx, db.ID); err != nil {
@@ -616,6 +849,37 @@ func (s *Server) dropDatabase(ctx context.Context, db *store.Database, logf func
 	s.pmaDropDatabases(ctx, db.Name)
 	s.retireBackupScopes(context.WithoutCancel(ctx), "the database was deleted", logf, "db:"+db.Name)
 	return nil
+}
+
+// dropFromMySQL drops a database and its accounts from MySQL. One that opens
+// another database of the owner's as well stays, on record with that: the site
+// of the other one signs in as it. dropped are the ones that are gone.
+func (s *Server) dropFromMySQL(ctx context.Context, db *store.Database, logf func(format string, args ...any)) (dropped []string, err error) {
+	shared, err := s.sharedAccounts(ctx, db.UserID, db.Name)
+	if err != nil {
+		return nil, err
+	}
+	sql := fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\n", db.Name)
+	for _, u := range db.Users {
+		i := slices.IndexFunc(shared, func(a sharedAccount) bool { return a.account == u.Name+"@"+u.Host && a.next != nil })
+		if i < 0 {
+			sql += fmt.Sprintf("DROP USER IF EXISTS %s;\n", sqlAccount(u.Name, u.Host))
+			dropped = append(dropped, u.Name+"@"+u.Host)
+			continue
+		}
+		if err := s.db.SetDBUserDatabase(ctx, u.ID, shared[i].next.ID); err != nil {
+			return nil, err
+		}
+		logf("account %s stays: database %s is opened with it too", shared[i].account, shared[i].next.Name)
+	}
+	if _, err := s.mysqlExec(ctx, sql+"FLUSH PRIVILEGES;\n"); err != nil {
+		return nil, err
+	}
+	if err := s.takeLeftGrants(ctx, db.Name); err != nil {
+		// The next database of that name takes them first.
+		logf("warning: what other accounts held on %s stays in MySQL: %v", db.Name, err)
+	}
+	return dropped, nil
 }
 
 func (s *Server) loadDatabaseFor(ctx context.Context, name string) (*store.Database, error) {

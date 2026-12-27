@@ -60,7 +60,7 @@ const (
 )
 
 // pmaDBRe is a database the button grants on: the panel's names.
-var pmaDBRe = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
+var pmaDBRe = regexp.MustCompile(`^[a-z0-9_][a-z0-9_-]{0,63}$`)
 
 // pmaPerDatabase bounds the live temporary accounts of one actor on one
 // database: a press past it drops the oldest of them (its session ends), so

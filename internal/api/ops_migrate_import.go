@@ -953,6 +953,11 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 	if d.Collation == "" {
 		d.Collation = d.Charset + "_general_ci"
 	}
+	// Nobody else has a way into it, from a database of this name that was
+	// here before.
+	if err := s.takeLeftGrants(ctx, d.Name); err != nil {
+		return err
+	}
 	// No IF NOT EXISTS: a database that appeared since the plan is not
 	// written into.
 	if _, err := s.mysqlExec(ctx, fmt.Sprintf("CREATE DATABASE `%s` CHARACTER SET %s COLLATE %s;", d.Name, d.Charset, d.Collation)); err != nil {

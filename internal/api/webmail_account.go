@@ -829,13 +829,8 @@ func (s *Server) dropEmptiedWebmailDB(ctx context.Context, jc *jobs.Context, fro
 	if left := strings.Fields(out); len(left) > 0 {
 		return fmt.Errorf("it holds %s", strings.Join(shortList(left, 3), ", "))
 	}
-	sql := fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\n", name)
-	var accounts []string
-	for _, u := range db.Users {
-		sql += fmt.Sprintf("DROP USER IF EXISTS %s;\n", sqlAccount(u.Name, u.Host))
-		accounts = append(accounts, u.Name+"@"+u.Host)
-	}
-	if _, err := s.mysqlExec(ctx, sql+"FLUSH PRIVILEGES;\n"); err != nil {
+	accounts, err := s.dropFromMySQL(ctx, db, jc.Logf)
+	if err != nil {
 		return err
 	}
 	if err := s.db.DeleteDatabase(ctx, db.ID); err != nil {

@@ -417,8 +417,8 @@ func (a *Agent) mysql(req *agent.ToolRequest) (*agent.ToolResponse, error) {
 }
 
 var (
-	createDBRe = regexp.MustCompile("(?i)CREATE DATABASE (?:IF NOT EXISTS )?`?([A-Za-z0-9_]+)`?")
-	dropDBRe   = regexp.MustCompile("(?i)DROP DATABASE (?:IF EXISTS )?`?([A-Za-z0-9_]+)`?")
+	createDBRe = regexp.MustCompile("(?i)CREATE DATABASE (?:IF NOT EXISTS )?`?([A-Za-z0-9_-]+)`?")
+	dropDBRe   = regexp.MustCompile("(?i)DROP DATABASE (?:IF EXISTS )?`?([A-Za-z0-9_-]+)`?")
 )
 
 // dbSize is a stable made-up size: a WordPress database is a few megabytes,

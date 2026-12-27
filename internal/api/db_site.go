@@ -20,7 +20,7 @@ import (
 // else: a backup of the site still takes every database of its account.
 
 type dbUpdateInput struct {
-	Name string `path:"name" pattern:"^[a-z0-9_]{1,64}$"`
+	Name string `path:"name" pattern:"^[a-z0-9_][a-z0-9_-]{0,63}$"`
 	Body apitypes.DatabaseUpdateRequest
 }
 

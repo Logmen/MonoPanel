@@ -172,7 +172,7 @@ func evilBundle(t *testing.T, bad, secrets bool) *apitypes.MigrationBundle {
 		)
 		b.Databases = append(b.Databases,
 			&store.Database{Name: "mysql"},
-			&store.Database{Name: "bad-name"},
+			&store.Database{Name: "bad.name"},
 			&store.Database{Name: "charset_db", Charset: "utf8mb4; DROP DATABASE evil_db"},
 			// Where mp db create of the account alex here would land.
 			&store.Database{Name: "alex_wp", Users: []*store.DBUser{{Name: "evil_wp", Host: "localhost"}}},
@@ -285,7 +285,7 @@ func TestMigrationPlanRefusesMaliciousMonoPanelBundle(t *testing.T) {
 		{"site", "victim.example.org", "already served by this panel (owner alex)"},
 		{"site", "php.example.org", "not a PHP branch the panel knows"},
 		{"database", "mysql", "a system schema of MySQL"},
-		{"database", "bad-name", "the name must match"},
+		{"database", "bad.name", "the name must match"},
 		{"database", "charset_db", "are not MySQL names"},
 		{"database", "evil_db", "account x'y@localhost: the name must match"},
 		{"database", "evil_db", "account root@localhost: a system account"},

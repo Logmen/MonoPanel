@@ -515,7 +515,7 @@ func (s *Server) loadRestoredDump(ctx context.Context, name, p string) error {
 // mysqlAccountRe is a MySQL account or plugin name the panel writes into SQL
 // unquoted-safe; hexRe a hex string.
 var (
-	mysqlAccountRe = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+	mysqlAccountRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`)
 	hexRe          = regexp.MustCompile(`^[0-9A-Fa-f]*$`)
 )
 
