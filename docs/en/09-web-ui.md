@@ -33,7 +33,8 @@ asks for the code from the authenticator app after the password.
 ![Dashboard: load, memory, disk, services and charts](img/dashboard.webp)
 
 Load, memory and swap, the disks and the panel — its version, uptime, jobs by status (a
-click opens their list) and the number of accounts; below them, the state of the services
+click opens their list) and the number of accounts (an ordinary account sees only its own
+jobs); below them, the state of the services
 and charts of CPU, load average, memory, used disk, and network received and sent over an
 hour, six hours, a day, a week or a month. The "Table" button shows the same points as a
 list, like `mp metrics`. If the agent does not answer, a warning says so at the top. For
@@ -331,7 +332,9 @@ started.
 
 Who signed in to the panel and from where (failed attempts too), who created tokens,
 who changed what, whose requests to the local socket were refused. An administrator
-sees everything, an account only its own entries. The filters are sign-ins, tokens,
+sees everything, an account only its own entries. The entries of a removed account stay under
+the name `<login>#<id>`: an administrator's filter by the login shows them too, a new account
+with the same login does not see them. The filters are sign-ins, tokens,
 refusals, the account (for an administrator), the start of the action (`auth.`,
 `token.`, `site.`…) and the number of latest entries; a click on an account or an action
 in the table filters by it, and a click on the details expands them. The same is
@@ -493,7 +496,8 @@ same way — the line says what to look at.
 
 Moving an account between servers, an administrator's page; how it works is in
 [07. Migration between panels](07-migration.md). The "Hand an account over" tab is for
-the old MonoPanel: the account, a lifetime from 1 to 168 hours, "Issue a token". The
+the old MonoPanel: the account, a lifetime from 1 to 168 hours, your current password,
+"Issue a token". The
 panel shows its address, the account, the token (once) and a ready `mp migrate plan …`
 command, and below, the migration tokens this administrator has issued: when, until when
 each is valid, and whether the new panel has used it yet; revoke the token as soon as the
@@ -503,7 +507,7 @@ move is over.
 
 The "Move an account here" tab is for the new server. The source is another MonoPanel
 (the address, the account and the token; an `mp migrate plan …` line pasted into the
-address field fills the form by itself), FASTPANEL or BitrixVM (ssh as root: a password,
+address field fills in the address and the account), FASTPANEL or BitrixVM (ssh as root: a password,
 a private key or both, and for BitrixVM the domain of the main site), and, if needed,
 another login here. "Check" shows the dry run and changes nothing: what stands in the way
 — with a link to where it is fixed — warnings, the source's notes, the fingerprint of its
@@ -540,7 +544,9 @@ A panel account is a unix user with its own home directory: SFTP (chroot) or SSH
 cron jobs (added, edited in place and switched off) and app services — background applications such as a bot or a Node or Python
 backend under systemd, with a journal, details and editing in place. The panel and SFTP
 share one password; it can be generated, and changing it ends the account's browser
-sessions — its API tokens keep working; one's own password is changed with the current one. A new account takes a login, a password, an
+sessions — its API tokens keep working; one's own password is changed with the current one.
+The login, blanks, one character repeated and the most common passwords are not taken as a
+new password. A new account takes a login, a password, an
 e-mail, a role, a quota (only stored so far) and SSH access. An account's row has its card
 (e-mail, UID, home directory, 2FA reset), the password, switching SFTP ↔ shell, cron, app
 services, Valkey, shared folders, API tokens, suspension (sign-in to the panel is closed
@@ -593,9 +599,10 @@ tokens". Two-factor authentication is in "Settings".
 ![Settings: theme, language, 2FA, API tokens and the Panel card](img/settings.webp)
 
 Theme and language, two-factor authentication with a QR code for the authenticator app
-(and the key for typing it in by hand) — it is switched off only with the account's
-password and set up anew only after that — and API tokens for the CLI and integrations:
-name, lifetime and labels. An administrator also has the "Panel" card: the panel's name
+(and the key for typing it in by hand) — it is switched on and off only with the account's
+password, and set up anew only after switching it off — and API tokens for the CLI and
+integrations: name, lifetime, labels and your current password (the session ends, the token
+stays). After several wrong passwords the form says how long to wait. An administrator also has the "Panel" card: the panel's name
 (`web.hostname`), address and port (`web.listen`), how many jobs run at once
 (`jobs.workers`), and the log level and format (`log.level`, `log.format`) from
 `config.yaml`. They take effect when `monopanel-api` restarts, which can be done right

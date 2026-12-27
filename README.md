@@ -81,8 +81,8 @@ mp mail webmail webmail.example.com --user alex --port 2096   # Roundcube
 
 # переезд аккаунта с другого сервера с MonoPanel
 mp migrate grant user:alex                        # на старом сервере
-mp migrate plan --source https://old:8443 --token … --scope user:alex
-mp migrate run  --source https://old:8443 --token … --scope user:alex
+mp migrate plan --source https://old:8443 --scope user:alex --token-stdin   # спросит токен
+mp migrate run  --source https://old:8443 --scope user:alex --token-stdin
 # … или с BitrixVM и FASTPANEL: по ssh, источник только читается
 mp migrate run --from bitrixvm  --source root@old.example.com --domain shop.example.com
 mp migrate run --from fastpanel --source root@old.example.com --scope user:shop
@@ -90,8 +90,8 @@ mp migrate run --from fastpanel --source root@old.example.com --scope user:shop
 mp                              # TUI-меню: разделы как в Web UI, любое действие — формой команды mp
 ```
 
-Удалённо: `mp --server https://host:8443 --token <token> status`
-(токен: `mp token create`); так же открывается и TUI — `mp --server … --token …`.
+Удалённо: `MP_TOKEN=<token> mp --server https://host:8443 status`
+(токен: `mp token create`); так же открывается и TUI — `MP_TOKEN=… mp --server …`.
 
 ## Что умеет
 
@@ -258,7 +258,7 @@ mp                              # TUI-меню: разделы как в Web UI,
 
 ### TUI-меню
 
-`mp` без аргументов в терминале — на сервере или удалённо (`mp --server … --token …`)
+`mp` без аргументов в терминале — на сервере или удалённо (`MP_TOKEN=… mp --server …`)
 
 - Разделы — как в навигации Web UI; в каждом — его экраны и все команды его групп `mp`. Обычному аккаунту меню показывает то же, что ему показывает Web UI.
 - Любое действие — команда `mp`: форма собирается из её аргументов и флагов, строка `mp …` видна, пока форма заполняется, и выполняется именно она — дочерним процессом, с выводом по мере появления. Секреты в строке скрыты и уходят команде через stdin.
@@ -961,10 +961,12 @@ env-файлом запускаются через `monopanel app-exec`, кот�
 аккаунт, только на чтение, со сроком жизни:
 
 ```bash
-mp migrate grant user:alex                                             # на старом сервере
-mp migrate plan --source https://old:8443 --token … --scope user:alex   # на новом: разбор
-mp migrate run  --source https://old:8443 --token … --scope user:alex   # на новом: перенос
+mp migrate grant user:alex                                                  # на старом сервере
+mp migrate plan --source https://old:8443 --scope user:alex --token-stdin   # на новом: разбор
+mp migrate run  --source https://old:8443 --scope user:alex --token-stdin   # на новом: перенос
 ```
+
+Токен обе команды спрашивают сами, а в скрипте читают с stdin.
 
 **С BitrixVM / bitrix-env 7–9.** Нужен ssh на старый сервер под root: ключом
 (`--key`, по умолчанию `~/.ssh/id_ed25519` того, кто запускает `mp`) или паролем

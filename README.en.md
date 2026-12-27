@@ -91,16 +91,16 @@ mp mail webmail webmail.example.com --user alex --port 2096   # Roundcube
 
 # move an account in from another MonoPanel server
 mp migrate grant user:alex                        # on the old server
-mp migrate plan --source https://old:8443 --token … --scope user:alex
-mp migrate run  --source https://old:8443 --token … --scope user:alex
+mp migrate plan --source https://old:8443 --scope user:alex --token-stdin   # asks for the token
+mp migrate run  --source https://old:8443 --scope user:alex --token-stdin
 # … or from BitrixVM and FASTPANEL: over ssh, the source is only read
 mp migrate run --from bitrixvm  --source root@old.example.com --domain shop.example.com
 mp migrate run --from fastpanel --source root@old.example.com --scope user:shop
 mp                              # terminal menu: the web UI's areas, every action a form of an mp command
 ```
 
-Remotely: `mp --server https://host:8443 --token <token> status`
-(mint one with `mp token create`); the terminal menu opens the same way — `mp --server … --token …`.
+Remotely: `MP_TOKEN=<token> mp --server https://host:8443 status`
+(mint one with `mp token create`); the terminal menu opens the same way — `MP_TOKEN=… mp --server …`.
 
 ## What it does
 
@@ -268,7 +268,7 @@ Under each heading are that area's `mp` commands.
 
 ### TUI menu
 
-`mp` without arguments in a terminal — on the server or remotely (`mp --server … --token …`)
+`mp` without arguments in a terminal — on the server or remotely (`MP_TOKEN=… mp --server …`)
 
 - The areas are those of the web UI navigation; each has its screens and every command of its `mp` groups. An ordinary account gets the same menus the web UI shows it.
 - Every action is an `mp` command: its form is built from the command's arguments and flags, the `mp …` line is shown while the form is filled in, and that very line runs — as a child process, with its output streamed. Secrets are masked in the line and go to the command through stdin.
@@ -994,10 +994,12 @@ a domain or database that already exists here, a missing PHP branch
 account, read-only, with a lifetime:
 
 ```bash
-mp migrate grant user:alex                                             # on the old server
-mp migrate plan --source https://old:8443 --token … --scope user:alex   # on the new one: dry run
-mp migrate run  --source https://old:8443 --token … --scope user:alex   # on the new one: move
+mp migrate grant user:alex                                                  # on the old server
+mp migrate plan --source https://old:8443 --scope user:alex --token-stdin   # on the new one: dry run
+mp migrate run  --source https://old:8443 --scope user:alex --token-stdin   # on the new one: move
 ```
+
+Both commands ask for the token themselves, and read it from stdin in a script.
 
 **From BitrixVM / bitrix-env 7–9.** Needs root ssh to the old server: a key
 (`--key`, default `~/.ssh/id_ed25519` of whoever runs `mp`) or a password
