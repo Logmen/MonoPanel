@@ -18,6 +18,8 @@
   // either side) and then pulls the account in with a job (run). FASTPANEL and
   // BitrixVM have no API: the new panel reads them over ssh as root.
   const admin = $derived(auth.me?.role === 'admin');
+  // The token outlives the session it was made in, so the API wants the password for it.
+  const bySession = $derived(auth.me?.via === 'session');
   let tab = $state<'take' | 'grant'>('take');
   let error = $state('');
   let ask = $state<Ask | null>(null);
@@ -26,7 +28,7 @@
   /* ── hand an account over: POST /migrate/grant ───────────────────────── */
   let users = $state<any[] | null>(null);
   let grants = $state<any[]>([]);
-  let gform = $state({ login: '', hours: 24 });
+  let gform = $state({ login: '', hours: 24, password: '' });
   let granted = $state<Grant | null>(null);
   let granting = $state(false);
   let grantsError = $state(''); // kept apart from `error`, which a tab switch clears
@@ -51,7 +53,8 @@
     e.preventDefault(); error = '';
     granting = true;
     try {
-      granted = await api<Grant>('/migrate/grant', { method: 'POST', json: { scope: 'user:' + gform.login, hours: gform.hours > 0 ? gform.hours : undefined } });
+      granted = await api<Grant>('/migrate/grant', { method: 'POST', json: { scope: 'user:' + gform.login, hours: gform.hours > 0 ? gform.hours : undefined, current_password: bySession ? gform.password : undefined } });
+      gform.password = '';
       await loadGrants();
     } catch (e) { fail(e); } finally { granting = false; }
   }
@@ -137,8 +140,9 @@
   function pickAccount(login: string) { src.fpScope = 'user:' + login; check(); }
   async function focusLogin() { await tick(); asInput?.scrollIntoView({ block: 'center', behavior: 'smooth' }); asInput?.focus(); }
 
-  // The old panel shows a ready «mp migrate plan --source … --token … --scope …»
-  // line: pasted into the address or the token field, it fills the whole form.
+  // The old panel shows a ready «mp migrate plan --source … --scope …» line, and
+  // one of an older version names the token too: pasted into the address or the
+  // token field, it fills in all it has.
   function fromCommand(line: string): boolean {
     if (!/(?:^|\s)--(?:source|token)[\s=]/.test(line)) return false;
     const flag = (name: string) => {
@@ -420,6 +424,7 @@
         </select>
       </div>
       <div><label class="label" for="g-hours">{t('migrate.grantHours')}</label><input id="g-hours" class="input" type="number" min="1" max="168" bind:value={gform.hours} required /></div>
+      {#if bySession}<div class="md:col-span-3"><label class="label" for="g-pw">{t('common.yourPassword')}</label><input id="g-pw" class="input" type="password" autocomplete="current-password" bind:value={gform.password} required /></div>{/if}
       <button class="btn btn-primary" disabled={granting || !gform.login}><Icon name="key" size={14} /> {granting ? t('migrate.granting') : t('migrate.grantIssue')}</button>
       <p class="md:col-span-4 text-xs text-muted">{users && !users.length ? t('migrate.grantNoUsers') : t('migrate.grantHint')}</p>
     </form>

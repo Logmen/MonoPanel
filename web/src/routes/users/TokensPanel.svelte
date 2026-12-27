@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { api, when } from '$lib/api';
-  import { notify } from '$lib/state.svelte';
+  import { auth, notify } from '$lib/state.svelte';
   import { t } from '$lib/i18n/index.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import Skeleton from '$lib/components/Skeleton.svelte';
@@ -17,7 +17,10 @@
   let items = $state<any[] | null>(null);
   let error = $state('');
   let ask = $state<Ask | null>(null);
-  let form = $state({ name: '', scopes: '', days: 0 });
+  let form = $state({ name: '', scopes: '', days: 0, password: '' });
+  // A token outlives the session it was made in, so the API wants the password
+  // of whoever is signed in, not of the account the token is for.
+  const bySession = $derived(auth.me?.via === 'session');
   // The token just issued, shown once; it goes with the token, revoked here
   // or gone from the list otherwise, as on the Settings page.
   let created = $state<{ id?: number; name: string; token: string } | null>(null);
@@ -38,10 +41,11 @@
     if (scopes.length) body.scopes = scopes;
     if (form.days > 0) body.expires_in_days = form.days;
     if (admin) body.user = login;
+    if (bySession) body.current_password = form.password;
     try {
       const r: any = await api('/tokens', { method: 'POST', json: body });
       created = { id: r.record?.id, name: r.record?.name ?? body.name, token: r.token };
-      form = { name: '', scopes: '', days: 0 };
+      form = { name: '', scopes: '', days: 0, password: '' };
       await reload();
     } catch (e) { fail(e); } finally { busy = false; }
   }
@@ -64,6 +68,7 @@
   <div class="md:col-span-2"><label class="label" for="{uid}-n">{t('common.name')}</label><input id="{uid}-n" class="input" bind:value={form.name} maxlength="64" placeholder="billing" required /></div>
   <div class="md:col-span-2"><label class="label" for="{uid}-s">{t('users.tokenScopes')}</label><input id="{uid}-s" class="input font-mono" bind:value={form.scopes} placeholder="billing, backup" /></div>
   <div><label class="label" for="{uid}-d">{t('users.tokenDays')}</label><input id="{uid}-d" class="input" type="number" min="0" max="3650" bind:value={form.days} /></div>
+  {#if bySession}<div class="md:col-span-2"><label class="label" for="{uid}-p">{t('common.yourPassword')}</label><input id="{uid}-p" class="input" type="password" autocomplete="current-password" bind:value={form.password} required /></div>{/if}
   <button class="btn btn-primary" disabled={busy}><Icon name="plus" size={14} /> {t('common.create')}</button>
 </form>
 <p class="text-xs text-muted mb-3">{t('users.tokenHint')}{admin && !self ? ' ' + t('users.tokenActsAs', { login }) : ''}</p>
@@ -71,7 +76,7 @@
   <div class="rounded-lg border border-accent/40 bg-accent-soft p-3 mb-3 text-sm">
     <div class="flex flex-wrap items-center justify-between gap-2 mb-1"><span class="font-medium text-accent-ink">{t('users.tokenCreated', { name: created.name })}</span><span class="flex gap-1"><button class="btn btn-sm" onclick={copy}>{t('users.copy')}</button><button class="btn btn-sm btn-ghost" onclick={() => (created = null)} title={t('common.close')}><Icon name="x" size={13} /></button></span></div>
     <div class="font-mono text-xs break-all select-all">{created.token}</div>
-    <div class="text-xs text-muted mt-1">{t('users.tokenShownOnce')} <span class="font-mono">mp --server https://{location.host} --token … status</span></div>
+    <div class="text-xs text-muted mt-1">{t('users.tokenShownOnce')} <span class="font-mono">MP_TOKEN=… mp --server https://{location.host} status</span></div>
   </div>
 {/if}
 {#if !items}<Skeleton rows={2} />{:else}
