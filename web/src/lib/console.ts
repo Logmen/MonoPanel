@@ -26,7 +26,7 @@ function address(a: string): string {
   if (!a.includes('://')) return a;
   return a
     .replace(/(:\/\/[^/?#:]*:)[^/?#]+@/, '$1***@')
-    .replace(/(https?:\/\/)[^/?#:@]+@/i, '$1***@')
+    .replace(/(https?:\/\/)[^/?#:]+:?@/i, '$1***@')
     .replace(/([?&][^=&#]*(?:token|secret|passw|pwd|key|sig|auth|cred)[^=&#]*=)[^&#]*/gi, '$1***');
 }
 
