@@ -229,6 +229,28 @@ func TestMigrateHostKeyElsewhere(t *testing.T) {
 	target.call(http.MethodPost, "/migrate/plan", map[string]any{"panel": "fastpanel", "source": "root@" + remote.addr, "password": "x", "scope": "user:shop", "host_key": "MD5:00:11"}, http.StatusUnprocessableEntity, &p)
 }
 
+// A move an older version queued with a private key goes on as it would have
+// there; its log says which host key it met and that nobody confirmed it.
+func TestMigrateKeyLoginOfAnOlderJob(t *testing.T) {
+	fakeUnixAccounts(t)
+	client, pem := newSigner(t)
+	remote := fastpanelRemote(t)
+	remote.key = client.PublicKey()
+	target := newSiteFixture(t)
+	target.installDB()
+	payload, err := target.s.sealMigratePayload(apitypes.MigrationSourceRequest{Panel: "fastpanel", Source: "root@" + remote.addr, Key: pem, Scope: "user:shop"}, "shop", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := target.s.jobs.Enqueue(target.ctx, "migrate.run", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job = target.waitJob(job.ID); job.Status != store.JobDone || !strings.Contains(job.Log, "warning: nobody confirmed the source's ssh host key "+remote.fingerprint) {
+		t.Errorf("the move: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+}
+
 // A server has a host key of each kind. The one shown is the one ssh shows,
 // and any of them can be the confirmed one: people look at whichever file
 // ssh-keygen was pointed at.

@@ -519,6 +519,12 @@ func (s *Server) migrateAccount(ctx context.Context, jc *jobs.Context) error {
 		return errors.New("the source sent no account")
 	}
 	jc.Logf("source: %s (%s), account %s → %s", b.Hostname, b.Panel, shown(b.User.Login), p.Login)
+	if p.HostKey == "" {
+		// Queued by 0.9.17 or older, whose jobs know of no host key: it has
+		// signed in with the private key, and to whom is said here.
+		p.HostKey = sourceHostKey(src)
+		p.HostKeySeen = p.HostKey != ""
+	}
 	if p.HostKeySeen {
 		jc.Logf("warning: nobody confirmed the source's ssh host key %s: this account comes from whatever server answered with it. Compare it with what the old server prints for its keys (ssh-keygen -lf /etc/ssh/ssh_host_…_key.pub); mp migrate run --host-key takes the confirmed one only", p.HostKey)
 	}
