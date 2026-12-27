@@ -2242,6 +2242,10 @@ func (s *Server) jobSiteDelete(ctx context.Context, jc *jobs.Context) error {
 	return nil
 }
 
+// errSiteMovedAway: the site to be removed with its account belongs to
+// another one by now.
+var errSiteMovedAway = errors.New("the site belongs to another account now")
+
 // siteTree is what the removal of a site does with the site's tree, its
 // files (removeSiteConfig).
 type siteTree int
@@ -2273,6 +2277,12 @@ func purgeTree(purge bool) siteTree {
 // (applySiteLocked).
 func (s *Server) removeSiteConfig(ctx context.Context, jc *jobs.Context, site *store.Site, user *store.User, tree siteTree) error {
 	defer s.lockSite(site.ID)()
+	// The webmail leaves an account under the same lock (moveWebmail): the
+	// removal of the account it had, which listed its sites before, leaves
+	// it where it is now.
+	if cur, err := s.db.GetSite(ctx, site.ID); err == nil && cur.UserID != user.ID {
+		return errSiteMovedAway
+	}
 	if err := s.removeSiteShares(ctx, jc, site.ID); err != nil {
 		return err
 	}

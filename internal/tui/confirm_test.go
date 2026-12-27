@@ -51,7 +51,8 @@ func confirmTree() *cobra.Command {
 	})
 	add("mail domain", "dkim <domain>", cobra.ExactArgs(1), nil)
 	add("mail", "webmail <domain>", cobra.ExactArgs(1), func(fs *pflag.FlagSet) {
-		fs.String("user", "", "site owner")
+		fs.String("user", "", "account for a new webmail")
+		fs.Bool("own-account", false, "move the installed webmail into an account of its own")
 		fs.String("php", "", "PHP version (defaults to the newest installed)")
 		fs.Int("port", 0, "also serve webmail on this port")
 	})
@@ -110,6 +111,7 @@ func TestConfirmLikeTheWeb(t *testing.T) {
 		{path: "mail domain set", args: []string{"example.com"}, flags: map[string]string{"send-only": "false"}, note: "regular mail domain"},
 		{path: "mail domain dkim", args: []string{"example.com"}, note: "TXT record"},
 		{path: "mail webmail", args: []string{"webmail.example.com"}, vals: map[string]string{"webmail": "mail.example.com"}, note: "mail.example.com"},
+		{path: "mail webmail", args: []string{"webmail.example.com"}, flags: map[string]string{"own-account": "true"}, vals: map[string]string{"webmail": "webmail.example.com", "webmail-user": "alex"}, note: "out of the account alex"},
 		{path: "mail webmail", args: []string{"webmail.example.com"}},
 		// Firewall.
 		{path: "firewall unban", args: []string{"192.0.2.9"}, note: "fail2ban"},

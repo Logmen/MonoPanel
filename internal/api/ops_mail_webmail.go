@@ -3,6 +3,7 @@ package api
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -56,8 +57,12 @@ func roundcubeURL() string {
 }
 
 type webmailPayload struct {
-	Domain     string `json:"domain"`
-	User       string `json:"user"`
+	Domain string `json:"domain"`
+	// User is the account an administrator named; "" for one of the
+	// webmail's own, or whichever has the webmail now (planWebmail).
+	User string `json:"user"`
+	// Own moves a webmail that is there into an account of its own.
+	Own        bool   `json:"own,omitempty"`
 	PHPVersion string `json:"php_version,omitempty"`
 	Port       int    `json:"port,omitempty"`
 }
@@ -66,14 +71,16 @@ type webmailPayload struct {
 // database and writes a configuration pointing at the local dovecot/postfix.
 //
 // The same job reinstalls, updates (a panel that ships a newer Roundcube) and
-// moves the webmail, so a run over an existing install must leave it
-// working: an existing site keeps its owner; the schema goes only into an
-// empty database, an older one is brought up to date by Roundcube's own
-// bin/updatedb.sh, and a newer Roundcube's stops the run before any file is
-// touched; the database password, the DES key and the added plugins
-// come from the config.inc.php being replaced. A fresh password that never
-// reached the configuration cut the webmail off its database, and a fresh
-// DES key signs everybody out.
+// moves the webmail — to another address, or into an account of its own
+// (webmail_account.go) — so a run over an existing install must leave it
+// working: an existing site keeps its owner, unless the webmail moves out of
+// that account; the schema goes only into an empty database, an older one is
+// brought up to date by Roundcube's own bin/updatedb.sh, and a newer
+// Roundcube's stops the run before any file is touched; the database
+// password, the DES key and the added plugins come from the config.inc.php
+// being replaced. A fresh password that never reached the configuration cut
+// the webmail off its database, and a fresh DES key signs everybody out: a
+// webmail that leaves an account others can read gets both.
 func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error {
 	var p webmailPayload
 	if err := jc.Unmarshal(&p); err != nil {
@@ -86,7 +93,7 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	if !mailDomainRe.MatchString(p.Domain) {
 		return fmt.Errorf("webmail site name must be a domain: %q", p.Domain)
 	}
-	requested, err := s.db.GetUserByLogin(ctx, p.User)
+	plan, err := s.planWebmail(ctx, c, p)
 	if err != nil {
 		return err
 	}
@@ -96,9 +103,15 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	if err != nil {
 		return err
 	}
-	site, owner, err := s.webmailSite(ctx, jc, c, p, requested)
+	site, err := s.webmailSite(ctx, jc, c, p, plan)
 	if err != nil {
 		return err
+	}
+	owner, moves := plan.owner, plan.moves()
+	if n, err := s.webmailNeighbours(ctx, owner, site.Domain); err != nil {
+		return err
+	} else if n != nil {
+		jc.Logf("note: %s", s.webmailSharedText(ctx, site.Domain, owner, n))
 	}
 	l := s.layoutFor(site, owner)
 	port := c.WebmailPort
@@ -132,13 +145,18 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	// Roundcube's, or a newer Roundcube's schema, stop the run while the
 	// webmail still runs as it is — an older release unpacked over a newer
 	// one would no longer fit its database.
-	dbName := webmailDBName(owner)
-	version, err := s.roundcubeSchemaVersion(ctx, dbName)
+	tables, err := s.webmailTables(ctx, plan)
 	if err != nil {
 		return err
 	}
-	if schema.newest > 0 && version > schema.newest {
-		return fmt.Errorf("database %s holds the schema of a newer Roundcube (%d) than %s, the one this panel installs (%d): the panel does not put an older Roundcube over it", dbName, version, roundcubeVersion, schema.newest)
+	if schema.newest > 0 && tables.version > schema.newest {
+		return fmt.Errorf("database %s holds the schema of a newer Roundcube (%d) than %s, the one this panel installs (%d): the panel does not put an older Roundcube over it", cmp.Or(tables.take, tables.name), tables.version, roundcubeVersion, schema.newest)
+	}
+	usersOn := kept.imapHost
+	if moves {
+		if usersOn, err = s.webmailKeptOver(ctx, jc.Logf, c, archive, plan, &kept); err != nil {
+			return err
+		}
 	}
 
 	// From here on the run changes the site's tree, the owner's database,
@@ -185,9 +203,10 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	if res.ExitCode != 0 {
 		return fmt.Errorf("tar: %s", strings.TrimSpace(res.Output))
 	}
-	// Код принадлежит root и владельцу не пишется — это ровно то, что нужно:
-	// правки в веб-морде не должны переписывать саму вебпочту. Писать можно
-	// только в temp и logs.
+	// Файлы архива принадлежат root: через веб их не переписать, писать можно
+	// только в temp и logs. От кода того же аккаунта это не защищает — и сам
+	// каталог сайта, и config.inc.php принадлежат аккаунту, — для этого у
+	// вебпочты отдельный аккаунт (webmail_account.go).
 	if _, err := s.agent.EnsureDirs(ctx, &agent.EnsureDirsRequest{Dirs: []agent.DirSpec{
 		{Path: path.Join(l.siteRoot, "temp"), Mode: 0o750, Owner: owner.Login, Group: owner.Login},
 		{Path: path.Join(l.siteRoot, "logs"), Mode: 0o750, Owner: owner.Login, Group: owner.Login},
@@ -207,7 +226,7 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	}
 
 	jc.Progress(60, "database")
-	db, err := s.webmailDatabase(ctx, jc, owner, dbName, version, schema, kept)
+	db, err := s.webmailDatabase(ctx, jc, owner, tables, schema, kept)
 	if err != nil {
 		return err
 	}
@@ -273,8 +292,10 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 			conf = with
 		}
 	}
-	if err := s.webmailUsersFollow(ctx, jc.Logf, db.name, kept.imapHost, host); err != nil {
-		return err
+	if !moves {
+		if err := s.webmailUsersFollow(ctx, jc.Logf, db.name, usersOn, host); err != nil {
+			return err
+		}
 	}
 	// The account changes only now, right before the file that names its
 	// password: nothing that can fail sits between the two any more. Should
@@ -288,6 +309,15 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	}); err != nil {
 		return err
 	}
+	if moves {
+		// All it needs in its new account is there: the webmail goes over.
+		if site, err = s.moveWebmail(ctx, jc, plan, tables, usersOn, host); err != nil {
+			return err
+		}
+	}
+	if plan.from != nil {
+		s.webmailLeft(ctx, jc, site, plan.from)
+	}
 	if err := s.webmailVisitorsDone(ctx, site, visitors); err != nil {
 		return err
 	}
@@ -300,7 +330,7 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	// the site root as its docroot, nginx would hand out logs/ and temp/ as
 	// plain files. Only now that Roundcube is in place, and on the record as
 	// it is at this moment (the run took minutes).
-	if c.Webmail != site.Domain && site.Docroot != "public_html" {
+	if (c.Webmail != site.Domain || moves) && site.Docroot != "public_html" {
 		cur, err := s.db.GetSite(ctx, site.ID)
 		if err != nil {
 			return err
@@ -376,23 +406,20 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	return nil
 }
 
-// webmailSite finds the site the webmail goes into, or makes it. An existing
-// site keeps its owner — its files and the webmail's database belong to that
-// account, whoever the request named — and one that is not the webmail yet
-// must hold nothing the archive would overwrite.
-func (s *Server) webmailSite(ctx context.Context, jc *jobs.Context, c mailConfig, p webmailPayload, requested *store.User) (*store.Site, *store.User, error) {
-	site, err := s.db.GetSiteByDomain(ctx, p.Domain)
-	if errors.Is(err, store.ErrNotFound) {
-		if requested.UnixUID == nil {
-			return nil, nil, errors.New("the owner has no unix account")
-		}
-		// Asked before anything is made or downloaded; the run asks again
-		// under the site's lock (webmailSiteStays).
-		if err := webmailOwnerStays(requested); err != nil {
-			return nil, nil, err
-		}
-		if err := s.webmailDBFree(ctx, requested); err != nil {
-			return nil, nil, err
+// webmailSite checks the site the webmail goes into, or makes it, and
+// settles the account it is for (webmailOwner), which may be one the run
+// makes: last, so that a run refused for its site leaves none behind. An
+// existing site keeps its owner — its files and the webmail's database belong
+// to that account, whoever the request named — unless the webmail moves out
+// of it, and one that is not the webmail yet must hold nothing the archive
+// would overwrite.
+func (s *Server) webmailSite(ctx context.Context, jc *jobs.Context, c mailConfig, p webmailPayload, plan *webmailPlan) (*store.Site, error) {
+	site := plan.site
+	if site == nil {
+		// As the request had it checked, and the time since: the job may
+		// have waited.
+		if err := s.webmailNameFree(ctx, p.Domain); err != nil {
+			return nil, err
 		}
 		phpVersion := p.PHPVersion
 		if phpVersion == "" {
@@ -404,65 +431,79 @@ func (s *Server) webmailSite(ctx context.Context, jc *jobs.Context, c mailConfig
 			}
 		}
 		if phpVersion == "" {
-			return nil, nil, errors.New("no PHP branch installed (mp php install 8.4)")
+			return nil, errors.New("no PHP branch installed (mp php install 8.4)")
 		}
 		if err := s.checkPHPInstalled(ctx, phpVersion); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if versionLess(phpVersion, roundcubeMinPHP) {
-			return nil, nil, fmt.Errorf("Roundcube %s needs PHP %s or newer, and the site would run %s: install a newer branch (mp php install 8.4) and name it (mp mail webmail %s --php 8.4)", roundcubeVersion, roundcubeMinPHP, phpVersion, p.Domain)
+			return nil, fmt.Errorf("Roundcube %s needs PHP %s or newer, and the site would run %s: install a newer branch (mp php install 8.4) and name it (mp mail webmail %s --php 8.4)", roundcubeVersion, roundcubeMinPHP, phpVersion, p.Domain)
+		}
+		if err := s.webmailOwner(ctx, jc, plan); err != nil {
+			return nil, err
 		}
 		site = &store.Site{
-			UserID: requested.ID, Domain: p.Domain, Aliases: []string{}, Mode: store.ModeFPM, PHPVersion: phpVersion,
+			UserID: plan.owner.ID, Domain: p.Domain, Aliases: []string{}, Mode: store.ModeFPM, PHPVersion: phpVersion,
 			Docroot: "public_html", SSL: "auto", HTTP2: true, RedirectHTTPS: true, StaticByNginx: true,
 			PHPIni: map[string]string{"upload_max_filesize": "32M", "post_max_size": "32M", "memory_limit": "256M"},
 		}
 		if err := s.db.CreateSite(ctx, site); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		jc.Logf("site %s created (PHP %s, docroot public_html)", site.Domain, phpVersion)
-		return site, requested, nil
+		jc.Logf("site %s created for %s (PHP %s, docroot public_html)", site.Domain, plan.owner.Login, phpVersion)
+		return site, nil
 	}
-	if err != nil {
-		return nil, nil, err
-	}
-	owner := requested
-	if site.UserID != requested.ID {
-		if owner, err = s.db.GetUserByID(ctx, site.UserID); err != nil {
-			return nil, nil, err
-		}
-		jc.Logf("site %s belongs to %s: the webmail is installed for %s (the request named %s)", site.Domain, owner.Login, owner.Login, requested.Login)
-	}
-	if owner.UnixUID == nil {
-		return nil, nil, errors.New("the owner has no unix account")
+	if plan.from == nil && p.User != "" && p.User != plan.owner.Login {
+		jc.Logf("site %s belongs to %s: the webmail is installed for %s (the request named %s)", site.Domain, plan.owner.Login, plan.owner.Login, p.User)
 	}
 	if site.Status == store.SiteDeleting {
-		return nil, nil, fmt.Errorf("site %s is being removed: the webmail is not installed into it", site.Domain)
+		return nil, fmt.Errorf("site %s is being removed: the webmail is not installed into it", site.Domain)
 	}
-	if err := webmailOwnerStays(owner); err != nil {
-		return nil, nil, err
+	if plan.from != nil {
+		if err := webmailOwnerStays(plan.from); err != nil {
+			return nil, err
+		}
 	}
 	if site.Mode == store.ModeProxy || site.PHPVersion == "" {
-		return nil, nil, fmt.Errorf("site %s does not run PHP, and the webmail needs it", site.Domain)
+		return nil, fmt.Errorf("site %s does not run PHP, and the webmail needs it", site.Domain)
 	}
 	if versionLess(site.PHPVersion, roundcubeMinPHP) {
-		return nil, nil, fmt.Errorf("site %s runs PHP %s, and Roundcube %s needs %s or newer: give the site a newer branch first (mp site set %s --php 8.4), then run the install again; nothing was changed", site.Domain, site.PHPVersion, roundcubeVersion, roundcubeMinPHP, site.Domain)
+		return nil, fmt.Errorf("site %s runs PHP %s, and Roundcube %s needs %s or newer: give the site a newer branch first (mp site set %s --php 8.4), then run the install again; nothing was changed", site.Domain, site.PHPVersion, roundcubeVersion, roundcubeMinPHP, site.Domain)
 	}
-	if err := s.webmailDBFree(ctx, owner); err != nil {
-		return nil, nil, err
+	if err := s.webmailOwner(ctx, jc, plan); err != nil {
+		return nil, err
 	}
-	if c.Webmail == site.Domain {
+	switch {
+	case plan.moves():
+		jc.Logf("the webmail %s moves out of the account %s into %s, an account of its own", site.Domain, plan.from.Login, plan.owner.Login)
+	case c.Webmail == site.Domain:
 		jc.Logf("site %s is the webmail: reinstalling it", site.Domain)
-	} else {
-		if err := s.webmailSiteFree(ctx, owner, site, s.layoutFor(site, owner)); err != nil {
-			return nil, nil, err
+	default:
+		if err := s.webmailSiteFree(ctx, plan.owner, site, s.layoutFor(site, plan.owner)); err != nil {
+			return nil, err
 		}
 		jc.Logf("site %s already exists; installing the webmail into it", site.Domain)
 	}
 	if p.PHPVersion != "" && p.PHPVersion != site.PHPVersion {
 		jc.Logf("site %s keeps PHP %s (mp site set %s --php %s changes it)", site.Domain, site.PHPVersion, site.Domain, p.PHPVersion)
 	}
-	return site, owner, nil
+	return site, nil
+}
+
+// webmailNameFree makes sure the site a run is about to make has a name of
+// its own: nginx would answer with whichever site has it first.
+func (s *Server) webmailNameFree(ctx context.Context, domain string) error {
+	if err := validateSiteName(domain, domain, true); err != nil {
+		return err
+	}
+	sites, err := s.db.FindSitesByName(ctx, domain)
+	if err != nil {
+		return err
+	}
+	if len(sites) > 0 {
+		return fmt.Errorf("%s is already used by site %s", domain, sites[0].Domain)
+	}
+	return nil
 }
 
 // webmailOwnerStays refuses an account on the way out: the webmail would
@@ -957,17 +998,18 @@ func (s *Server) webmailDBFree(ctx context.Context, owner *store.User) error {
 }
 
 // webmailDatabase makes (or finds) the database Roundcube keeps its sessions,
-// contacts and preferences in and settles its schema; version is what
-// roundcubeSchemaVersion found there before the files were unpacked. The
-// account is only planned here, webmailAccount applies it next to the
-// configuration.
+// contacts and preferences in and settles its schema; tables is what was
+// found there before the files were unpacked (webmailTables): tables still in
+// another account's database come in later, into an empty one. The account is
+// only planned here, webmailAccount applies it next to the configuration.
 //
 // A run keeps what works: the schema of a database that has one (Roundcube's
 // mysql.initial.sql is plain CREATE TABLE and fails on a loaded database),
 // and the password of config.inc.php while the account exists — the same
 // password set back when MySQL no longer takes it. Only a new account, or one
 // without a configuration to keep a password from, gets a new password.
-func (s *Server) webmailDatabase(ctx context.Context, jc *jobs.Context, owner *store.User, name string, version int64, schema roundcubeSchema, kept roundcubeKept) (*webmailDB, error) {
+func (s *Server) webmailDatabase(ctx context.Context, jc *jobs.Context, owner *store.User, tables webmailTables, schema roundcubeSchema, kept roundcubeKept) (*webmailDB, error) {
+	name, version := tables.name, tables.version
 	// The name was free when the run began, minutes ago: it is checked again
 	// and claimed in the panel before MySQL is touched, so that a database
 	// another account makes meanwhile is neither taken over nor handed the
@@ -998,7 +1040,10 @@ func (s *Server) webmailDatabase(ctx context.Context, jc *jobs.Context, owner *s
 		jc.Logf("Roundcube schema loaded into %s", name)
 	case version < schema.latest:
 		db.behind = true
-		jc.Logf("database %s holds Roundcube schema %d, this release brings %d: it is updated once the configuration is written", name, version, schema.latest)
+		jc.Logf("database %s holds Roundcube schema %d, this release brings %d: it is updated once the configuration is written", cmp.Or(tables.take, name), version, schema.latest)
+	case tables.take != "":
+		// The tables come from the other account's database once everything
+		// else is in place (moveWebmail), which says so then.
 	default:
 		jc.Logf("database %s already holds the Roundcube schema (%d): its data stays as it is", name, version)
 	}

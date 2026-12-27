@@ -233,6 +233,91 @@ func TestMoveSiteIP(t *testing.T) {
 	}
 }
 
+// A site given to another account keeps everything about it but what names
+// the account it leaves: that account's session store and the databases linked
+// with the site. Only the account the caller read can give it away, and
+// neither a site nor an account being removed takes part.
+func TestMoveSiteToAccount(t *testing.T) {
+	ctx := context.Background()
+	db := openTest(t)
+	user := func(login, status string) *User {
+		t.Helper()
+		u := &User{Login: login, Status: status}
+		if err := db.CreateUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	alex, webmail, leaving := user("alex", UserActive), user("webmail", UserActive), user("bob", UserDeleting)
+	site := func(domain, status string) *Site {
+		t.Helper()
+		s := &Site{UserID: alex.ID, Domain: domain, Aliases: []string{"www." + domain}, PHPVersion: "8.4", IP: "192.0.2.1", Docroot: "public_html", SessionStore: SessionStoreValkey, Status: status, LastError: "nginx: bind() failed"}
+		if err := db.CreateSite(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	active, failed, deleting := site("a.example.com", SiteActive), site("b.example.com", SiteError), site("d.example.com", SiteDeleting)
+	database := func(name string, u *User, s *Site) *Database {
+		t.Helper()
+		d := &Database{UserID: u.ID, Name: name}
+		if err := db.CreateDatabase(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SetDatabaseSite(ctx, d.ID, &s.ID); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	database("alex_shop", alex, active)
+	database("alex_blog", alex, failed)
+
+	for _, c := range []struct {
+		site   *Site
+		status string
+	}{{active, SiteActive}, {failed, SitePending}} {
+		if err := db.MoveSiteToAccount(ctx, c.site.ID, alex.ID, webmail.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := db.GetSite(ctx, c.site.ID)
+		if got.UserID != webmail.ID || got.Login != "webmail" || got.Status != c.status || got.SessionStore != "" {
+			t.Errorf("%s: owner %s, status %s, sessions %q", got.Domain, got.Login, got.Status, got.SessionStore)
+		}
+		if got.IP != "192.0.2.1" || got.PHPVersion != "8.4" || got.Docroot != "public_html" || len(got.Aliases) != 1 {
+			t.Errorf("%s: what the site is changed with its owner: %+v", got.Domain, got)
+		}
+	}
+	for _, name := range []string{"alex_shop", "alex_blog"} {
+		if d, err := db.GetDatabaseByName(ctx, name); err != nil || d.SiteID != nil || d.UserID != alex.ID {
+			t.Errorf("%s is still linked with a site of another account: %+v %v", name, d, err)
+		}
+	}
+
+	third := site("c.example.com", SiteActive)
+	database("alex_forum", alex, third)
+	for name, c := range map[string]struct {
+		id, from, to int64
+		want         error
+	}{
+		"a site another account has by now":  {active.ID, alex.ID, webmail.ID, ErrOtherAccount},
+		"a site being removed":               {deleting.ID, alex.ID, webmail.ID, ErrBeingRemoved},
+		"an account being removed":           {third.ID, alex.ID, leaving.ID, ErrBeingRemoved},
+		"an account that is not there":       {third.ID, alex.ID, 999, ErrBeingRemoved},
+		"a site that is gone":                {999, alex.ID, webmail.ID, ErrNotFound},
+		"an account that never had the site": {third.ID, webmail.ID, webmail.ID, ErrOtherAccount},
+	} {
+		if err := db.MoveSiteToAccount(ctx, c.id, c.from, c.to); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+	}
+	if got, _ := db.GetSite(ctx, third.ID); got.UserID != alex.ID || got.SessionStore != SessionStoreValkey {
+		t.Errorf("a refused move changed the site: %+v", got)
+	}
+	if d, err := db.GetDatabaseByName(ctx, "alex_forum"); err != nil || d.SiteID == nil {
+		t.Errorf("a refused move took the database from its site: %+v %v", d, err)
+	}
+}
+
 // A change written as what differs from the site as it was read goes in
 // alone: the address sites.move-ip gave the site meanwhile and a field
 // another request changed stay. The way back from a failure goes in only

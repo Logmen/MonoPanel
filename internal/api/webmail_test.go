@@ -119,7 +119,7 @@ func (m *roundcubeMySQL) since(n int) []string {
 // run records Roundcube's update script.
 type ownerSide struct {
 	mu       sync.Mutex
-	files    map[string]string               // path in the home → content
+	files    map[string]string               // path in the home → content; login:path for one account's alone
 	dirs     map[string][]apitypes.FileEntry // path in the home → entries
 	runs     [][]string                      // login, then the fsop arguments
 	runFails string
@@ -133,6 +133,9 @@ func (o *ownerSide) hook(req agent.RunAsUserRequest) *agent.RunAsUserResponse {
 	}
 	switch req.Args[0] {
 	case "read":
+		if c, ok := o.files[req.Login+":"+req.Args[1]]; ok {
+			return out(c)
+		}
 		if c, ok := o.files[req.Args[1]]; ok {
 			return out(c)
 		}
@@ -221,6 +224,8 @@ func (f *siteFixture) roundcubeRelease(t *testing.T) {
 			"CREATE TABLE `system` (`name` varchar(64) NOT NULL, `value` mediumtext);\nSET FOREIGN_KEY_CHECKS=1;\nINSERT INTO `system` (`name`, `value`) VALUES ('roundcube-version', '2025010100');\n"},
 		{"SQL/mysql/2024010100.sql", "ALTER TABLE `users` ADD `a` int;\n"},
 		{"SQL/mysql/2025010100.sql", "ALTER TABLE `users` ADD `b` int;\n"},
+		{"plugins/markasjunk/markasjunk.php", "<?php\n"},
+		{"plugins/password/password.php", "<?php\n"},
 	} {
 		if err := tw.WriteHeader(&tar.Header{Name: top + file[0], Mode: 0o644, Size: int64(len(file[1])), Typeflag: tar.TypeReg}); err != nil {
 			t.Fatal(err)

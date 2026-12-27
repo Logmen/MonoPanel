@@ -176,8 +176,8 @@ has 'ivan@example.com' mail box list || secret | mp mail box add ivan@example.co
 has 'info@example.com' mail box list || secret | mp mail box add info@example.com --name "Example" --quota 1024 --password-stdin
 has 'hello@example.org' mail box list || secret | mp mail box add hello@example.org --name "Maria" --quota 512 --password-stdin
 has 'sales@example.com' mail alias list || mp mail alias add sales@example.com ivan@example.com info@example.com
-# Вебпочта — отдельный сайт; адреса у него, как у остальных, для документации.
-has '"domain": "webmail.example.com"' site list || mp mail webmail webmail.example.com --user alex --port 2096
+# Вебпочта — отдельный сайт в своём аккаунте; адреса у него, как у остальных, для документации.
+has '"domain": "webmail.example.com"' site list || mp mail webmail webmail.example.com --port 2096
 has '"ip": "203.0.113.10"' site show webmail.example.com || mp site set webmail.example.com $net
 has '"name": "webmail.example.com"' ssl list || mp ssl import webmail.example.com --cert "$ca/webmail.crt" --chain "$ca/tls-ca.crt" --key "$ca/webmail.key" --site webmail.example.com
 

@@ -241,7 +241,10 @@ and names what is in the way ([06 §8](06-mail.md#8-send-only-domain)).
 
 An administrator installs the mail server, changes its settings,
 applies the configuration again ("Apply now") and installs the webmail or reinstalls it
-over itself — the Roundcube database with the users' contacts and settings stays. If the
+over itself — the Roundcube database with the users' contacts and settings stays. The
+webmail goes into an account the panel makes for it alone; when it shares its account with
+other sites, apps or a shell, the card says so, and its "Into its own account" button moves
+it together with the contacts ([06 §10](06-mail.md#10-webmail)). If the
 mail server runs on a self-signed certificate, the panel warns about it (on EL STARTTLS
 on 587 does not work then — issue a certificate for the mail host name on the SSL page).
 DKIM switched on in the settings after the mail server was installed without it works

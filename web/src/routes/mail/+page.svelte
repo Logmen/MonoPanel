@@ -306,24 +306,36 @@
   async function installWebmail(e: Event) {
     e.preventDefault(); error = '';
     try {
-      const body: any = { domain: webmailForm.domain.trim(), user: webmailForm.user, port: Number(webmailForm.port) || 0 };
+      // Без аккаунта панель создаёт для вебпочты отдельный.
+      const body: any = { domain: webmailForm.domain.trim(), port: Number(webmailForm.port) || 0 };
+      if (webmailForm.user) body.user = webmailForm.user;
       if (webmailForm.php_version) body.php_version = webmailForm.php_version;
       const r: any = await api('/mail/webmail', { method: 'POST', json: body }); job = r.job_id;
     } catch (e) { fail(e); }
   }
   // mp mail webmail <домен> поверх установленной вебпочты — тот же POST:
   // задача оставляет базу, её пароль, ключ DES и добавленные плагины, а
-  // старую схему обновляет. Владельца API требует от администратора явно —
-  // берём его у сайта вебпочты; порт и версию PHP не шлём, они остаются.
-  async function reinstallWebmail() {
+  // старую схему обновляет. Аккаунт, порт и версию PHP не шлём, они остаются;
+  // own_account переносит вебпочту в отдельный аккаунт вместе с базой.
+  async function reinstallWebmail(own = false) {
     error = '';
     try {
-      const site: any = await api(`/sites/${st.webmail}`);
-      const r: any = await api('/mail/webmail', { method: 'POST', json: { domain: st.webmail, user: site.login } });
+      const r: any = await api('/mail/webmail', { method: 'POST', json: own ? { domain: st.webmail, own_account: true } : { domain: st.webmail } });
       job = r.job_id;
     } catch (e) { fail(e); }
   }
-  const askReinstallWebmail = (): Ask => ({ title: t('mail.askWebmailTitle', { domain: st.webmail }), note: t('mail.askWebmailNote'), action: t('mail.askWebmailAction'), run: reinstallWebmail });
+  const askReinstallWebmail = (): Ask => ({ title: t('mail.askWebmailTitle', { domain: st.webmail }), note: t('mail.askWebmailNote'), action: t('mail.askWebmailAction'), run: () => reinstallWebmail() });
+  const askMoveWebmail = (): Ask => ({ title: t('mail.askMoveTitle', { login: st.webmail_user }), note: t('mail.askMoveNote', { login: st.webmail_user }), action: t('mail.askMoveAction'), run: () => reinstallWebmail(true) });
+  // Что ещё есть в аккаунте вебпочты: всё это может прочитать её конфигурацию.
+  const webmailShared = () => {
+    const s = st.webmail_shared;
+    const what = [
+      s.sites?.length ? t('mail.webmailSharedSites', { names: s.sites.join(', ') }) : '',
+      s.apps?.length ? t('mail.webmailSharedApps', { names: s.apps.join(', ') }) : '',
+      s.shell ? 'shell' : ''
+    ].filter(Boolean).join('; ');
+    return t(st.webmail_own ? 'mail.webmailSharedOwn' : 'mail.webmailShared', { login: st.webmail_user, what });
+  };
   const mark = (s: string) => ({ ok: 'text-ok', missing: 'text-danger', mismatch: 'text-warn', unknown: 'text-muted' })[s] ?? 'text-muted';
   const markKey: Record<string, MsgKey> = { ok: 'mail.dnsOk', missing: 'mail.dnsMissing', mismatch: 'mail.dnsMismatch', unknown: 'mail.dnsUnknown' };
   const markText = (s: string) => (markKey[s] ? t(markKey[s]) : s);
@@ -406,12 +418,17 @@
       <div class="text-xs text-muted mb-2">{t('mail.webmail')}</div>
       {#if st.webmail}
         <a class="text-sm text-accent-ink hover:underline inline-flex items-center gap-1 break-all" href={st.webmail_url} target="_blank">{st.webmail_url.replace('https://', '').replace(/\/$/, '')} <Icon name="external" size={12} /></a>
-        <div class="text-xs text-muted mt-1">Roundcube {st.versions?.roundcube}{#if st.webmail_port}{' · '}{t('mail.webmailSite', { site: st.webmail })}{/if}</div>
-        {#if admin}<button class="btn btn-sm mt-2" onclick={() => (ask = askReinstallWebmail())} title={t('mail.webmailReinstallTitle')}><Icon name="refresh" size={13} /> {t('mail.webmailReinstall')}</button>{/if}
+        <div class="text-xs text-muted mt-1">Roundcube {st.versions?.roundcube}{#if st.webmail_port}{' · '}{t('mail.webmailSite', { site: st.webmail })}{/if}{#if st.webmail_user}{' · '}{t('mail.webmailUser', { login: st.webmail_user })}{/if}</div>
+        {#if st.webmail_shared}<p class="text-xs text-warn mt-1">{webmailShared()}</p>{/if}
+        {#if admin}<div class="flex flex-wrap gap-2 mt-2">
+          <button class="btn btn-sm" onclick={() => (ask = askReinstallWebmail())} title={t('mail.webmailReinstallTitle')}><Icon name="refresh" size={13} /> {t('mail.webmailReinstall')}</button>
+          {#if st.webmail_shared && !st.webmail_own}<button class="btn btn-sm" onclick={() => (ask = askMoveWebmail())} title={t('mail.webmailMoveTitle')}><Icon name="user" size={13} /> {t('mail.webmailMove')}</button>{/if}
+        </div>{/if}
       {:else if admin}
         <form class="space-y-2" onsubmit={installWebmail}>
           <input class="input font-mono text-sm" bind:value={webmailForm.domain} placeholder="webmail.example.com" aria-label={t('mail.webmailDomain')} required />
-          <select class="input text-sm" bind:value={webmailForm.user} aria-label={t('mail.owner')} required><option value="">{t('mail.ownerPlaceholder')}</option>{#each users as u}<option value={u.login}>{u.login}</option>{/each}</select>
+          <select class="input text-sm" bind:value={webmailForm.user} aria-label={t('mail.owner')}><option value="">{t('mail.webmailOwnAccount')}</option>{#each users as u}<option value={u.login}>{u.login}</option>{/each}</select>
+          {#if webmailForm.user}<p class="text-xs text-warn">{t('mail.webmailAccountNote')}</p>{/if}
           <select class="input text-sm" bind:value={webmailForm.php_version} title={t('mail.webmailPhpTitle')} aria-label={t('mail.webmailPhpTitle')}><option value="">{t('mail.phpNewest')}{newestPHP ? ` (${newestPHP})` : ''}</option>{#each php ?? [] as v}<option value={v.version}>PHP {v.version}</option>{/each}</select>
           <div class="flex flex-wrap gap-2 items-center">
             <label class="flex items-center gap-1.5 text-xs text-muted" title={t('mail.webmailPortTitle')}>{t('mail.webmailPortShort')} <input class="input text-sm w-24" type="number" min="0" max="65535" bind:value={webmailForm.port} /></label>

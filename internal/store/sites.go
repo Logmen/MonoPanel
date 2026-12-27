@@ -448,6 +448,46 @@ func (d *DB) MoveSiteIP(ctx context.Context, id int64, from, to string) (bool, e
 	return n > 0, err
 }
 
+// MoveSiteToAccount gives a site to another account: the row alone. Its
+// files, and what of the servers runs it as the account it leaves, are the
+// caller's to see to. What the row says of the other account goes: its
+// sessions in that account's Valkey, and the databases of that account linked
+// with it. A status of error goes back to pending, as with MoveSiteIP. A site
+// that is not from's any more is ErrOtherAccount; one being removed, or given
+// to an account that is, ErrBeingRemoved.
+func (d *DB) MoveSiteToAccount(ctx context.Context, id, from, to int64) error {
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // a no-op after Commit
+	ts := now()
+	res, err := tx.ExecContext(ctx, `UPDATE sites SET user_id=?, session_store='', status=CASE WHEN status=? THEN ? ELSE status END, updated_at=?
+		WHERE id=? AND user_id=? AND status<>? AND EXISTS (SELECT 1 FROM users WHERE users.id=? AND users.status<>?)`,
+		to, SiteError, SitePending, ts, id, from, SiteDeleting, to, UserDeleting)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		var owner int64
+		if err := tx.QueryRowContext(ctx, `SELECT user_id FROM sites WHERE id=?`, id).Scan(&owner); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if owner != from {
+			return ErrOtherAccount
+		}
+		return ErrBeingRemoved
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE databases SET site_id=NULL, updated_at=? WHERE site_id=? AND user_id<>?`, ts, id, to); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // GetSite returns a site by id.
 func (d *DB) GetSite(ctx context.Context, id int64) (*Site, error) {
 	return scanSite(d.sql.QueryRowContext(ctx, `SELECT `+siteCols+siteFrom+` WHERE s.id=?`, id))

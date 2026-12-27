@@ -56,6 +56,9 @@ func (s *Server) registerUserDelete() {
 				return nil, huma.Error422UnprocessableEntity("the last administrator cannot be deleted")
 			}
 		}
+		if err := s.webmailOnItsWay(ctx, u); err != nil {
+			return nil, err
+		}
 		sites, err := s.db.ListSites(ctx, u.ID)
 		if err != nil {
 			return nil, err
@@ -118,8 +121,14 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 		return err
 	}
 
+	// As the request asked, and the time since: a move of the webmail into
+	// the account may have begun.
+	if err := s.webmailOnItsWay(ctx, u); err != nil {
+		return fail(err)
+	}
+
 	jc.Progress(10, "sites")
-	sites, err := s.db.ListSites(ctx, u.ID)
+	listed, err := s.db.ListSites(ctx, u.ID)
 	if err != nil {
 		return fail(err)
 	}
@@ -135,10 +144,15 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 	// still names its files, or another account's.
 	var certs []*store.Certificate
 	seenCert := map[int64]bool{}
-	for _, site := range sites {
-		if err := s.removeSiteConfig(ctx, jc, site, u, tree); err != nil {
+	var sites []*store.Site // the ones removed
+	for _, site := range listed {
+		if err := s.removeSiteConfig(ctx, jc, site, u, tree); errors.Is(err, errSiteMovedAway) {
+			jc.Logf("site %s stays: it belongs to another account now", site.Domain)
+			continue
+		} else if err != nil {
 			return fail(fmt.Errorf("site %s: %w", site.Domain, err))
 		}
+		sites = append(sites, site)
 		for _, name := range append([]string{site.Domain}, site.Aliases...) {
 			c, err := s.db.GetCertificateByName(ctx, name)
 			if err != nil || c.Name == s.cfg.Web.Hostname || seenCert[c.ID] {
@@ -361,6 +375,9 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 	// (retireApacheInstance): a later account must not find it by its id.
 	if err := s.db.DeleteSetting(context.WithoutCancel(ctx), apacheBackendSetting(u)); err != nil {
 		jc.Logf("warning: the backend secret of the Apache of %s stays in the database: %v", u.Login, err)
+	}
+	if err := s.forgetWebmailAccount(context.WithoutCancel(ctx), u); err != nil {
+		jc.Logf("warning: the mail settings still name %s as the webmail's account: %v", u.Login, err)
 	}
 	// The account's sites are gone: their logs leave the fail2ban jails.
 	s.refreshFail2ban(ctx)

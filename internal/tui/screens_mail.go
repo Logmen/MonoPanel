@@ -62,12 +62,38 @@ func mailStatusLines(st *apitypes.MailStatus) []string {
 		if st.WebmailPort > 0 {
 			line += fmt.Sprintf(T(" · сайт %s, порт %d", " · site %s, port %d"), st.Webmail, st.WebmailPort)
 		}
+		if st.WebmailUser != "" {
+			line += T(" · аккаунт ", " · account ") + st.WebmailUser
+		}
 		out = append(out, line)
+		if st.WebmailShared != nil {
+			out = append(out, styleWarn.Render("! "+WebmailShared(st.Webmail, st.WebmailUser, st.WebmailOwn, st.WebmailShared)))
+		}
 	}
 	for _, w := range st.Warnings {
 		out = append(out, styleWarn.Render("! "+w))
 	}
 	return out
+}
+
+// WebmailShared says what else the webmail's account has, and what to do
+// about it, here and in mp.
+func WebmailShared(domain, login string, own bool, n *apitypes.WebmailNeighbours) string {
+	var parts []string
+	if len(n.Sites) > 0 {
+		parts = append(parts, T("сайты ", "sites ")+strings.Join(n.Sites, ", "))
+	}
+	if len(n.Apps) > 0 {
+		parts = append(parts, T("приложения ", "apps ")+strings.Join(n.Apps, ", "))
+	}
+	if n.Shell {
+		parts = append(parts, "shell")
+	}
+	what := strings.Join(parts, "; ")
+	if own {
+		return fmt.Sprintf(T("аккаунт %s создан для одной вебпочты, но в нём есть ещё: %s. Всё это может прочитать её конфигурацию: не держите в нём ничего другого", "the account %s was made for the webmail alone but also has: %s. All of it can read the webmail's configuration: keep nothing else in it"), login, what)
+	}
+	return fmt.Sprintf(T("в аккаунте вебпочты %s есть ещё: %s. Всё это может прочитать её конфигурацию — ключ сессий и базу с контактами всех; mp mail webmail %s --own-account переносит её в отдельный аккаунт", "the webmail's account %s also has: %s. All of it can read the webmail's configuration, the key of its sessions and the database with everybody's contacts; mp mail webmail %s --own-account moves it into an account of its own"), login, what, domain)
 }
 
 func openMail(m *model, a *area) screen {
@@ -78,7 +104,7 @@ func openMail(m *model, a *area) screen {
 			return nil, err
 		}
 		vals := map[string]string{"installed": tf(st.Installed), "hostname": st.Hostname, "max-size": strconv.Itoa(st.MaxSizeMB), "send-limit": strconv.Itoa(st.SendLimit), "pop3": tf(st.POP3), "dkim": tf(st.DKIM),
-			"port25": tf(st.Port25), "rbl": joinList(st.RBL), "webmail-port": strconv.Itoa(st.WebmailPort), "webmail": st.Webmail, "listen": st.Listen, "webmail-cookies": joinList(st.WebmailCookies)}
+			"port25": tf(st.Port25), "rbl": joinList(st.RBL), "webmail-port": strconv.Itoa(st.WebmailPort), "webmail": st.Webmail, "webmail-user": st.WebmailUser, "listen": st.Listen, "webmail-cookies": joinList(st.WebmailCookies)}
 		return &result{info: mailStatusLines(st), vals: vals}, nil
 	}
 	h.entries = []entry{

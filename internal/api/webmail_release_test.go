@@ -42,7 +42,7 @@ func TestWebmailNeverUnpacksTheInstaller(t *testing.T) {
 		}
 	}
 	top := "roundcubemail-" + roundcubeVersion + "/"
-	want := []string{top + "index.php", top + "public_html/index.php", top + "bin", top + "SQL"}
+	want := []string{top + "index.php", top + "public_html/index.php", top + "bin", top + "SQL", top + "plugins"}
 	if !slices.Equal(members, want) {
 		t.Errorf("unpacked %q, want %q", members, want)
 	}
