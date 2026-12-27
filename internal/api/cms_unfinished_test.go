@@ -761,13 +761,29 @@ func TestCMSInstallClosesTheWebmailsPort(t *testing.T) {
 	f := newSiteFixture(t)
 	site := f.createSite(map[string]any{"domain": "mail.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
 	block, _ := f.agent.File(siteBlockPath("mail.example.com"))
+	guarded := func(block string) string {
+		t.Helper()
+		out, err := f.s.guardedFor(f.ctx, block, f.s.layoutFor(site, mustUser(t, f, "alex")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	open := guarded(block)
+	if strings.Contains(open, closedToVisitors) {
+		t.Fatalf("closed without an install:\n%s", open)
+	}
 	site.CMSInstall = &store.CMSInstall{CMS: "wordpress"}
-	closed, err := f.s.guardedFor(f.ctx, block, f.s.layoutFor(site, mustUser(t, f, "alex")))
-	if err != nil || !strings.Contains(closed, closedToVisitors) {
-		t.Fatalf("%v\n%s", err, closed)
+	closed := guarded(open)
+	if !strings.Contains(closed, closedToVisitors) {
+		t.Fatalf("open during an install:\n%s", closed)
+	}
+	// Every start looks at the block: it is written once.
+	if again := guarded(closed); again != closed {
+		t.Fatalf("a second look changes the block:\n%s", again)
 	}
 	site.CMSInstall = nil
-	if open, err := f.s.guardedFor(f.ctx, closed, f.s.layoutFor(site, mustUser(t, f, "alex"))); err != nil || open != block {
-		t.Fatalf("open again: %v\n%s", err, open)
+	if got := guarded(closed); got != open {
+		t.Fatalf("open again:\n%s", got)
 	}
 }
