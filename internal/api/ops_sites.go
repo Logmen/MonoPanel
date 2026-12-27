@@ -1458,12 +1458,19 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	}
 	conf, err := s.renderSiteConfig(ctx, site, l, user, cert, apache)
 	if err != nil {
+		// Nothing of the site has changed, and what is in the way is mostly
+		// a template of the administrator's: its status stays. The shared
+		// folders that wait for this apply have waited in vain.
+		if ctx.Err() == nil {
+			s.sharesNotApplied(ctx, site.ID, err)
+		}
 		return err
 	}
 	rs := conf.site
 	for _, p := range rs.NoPHPPaths {
 		jc.Logf("shared folder %s: PHP execution denied", p)
 	}
+	conf.closed.logShares(jc, site)
 	if site.RateLimit > 0 {
 		jc.Logf("rate limit: %d requests/s per address on dynamic pages", site.RateLimit)
 	}
@@ -1636,7 +1643,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	// The server block before, which goes back when nginx does not take this
 	// one on the reload (siteBlockNotTaken).
 	prev, prevErr := s.siteBlock(ctx, l.nginxConf)
-	prev = guardedBlock(prev, l.home, site.Backend, conf.folders)
+	prev = guardedBlock(prev, l.home, site.Backend, conf.folders, conf.closed.below(l.docroot)...)
 	// A branch whose master runs without process_control_timeout yet —
 	// the move of the logs right after an upgrade applies every site this
 	// way — waits for the requests that run before its reload, which marks
@@ -1932,8 +1939,10 @@ type siteConfig struct {
 	// (backendRefused).
 	refused error
 	// folders are the site's folders PHP must not run from
-	// (siteSharedFolders).
+	// (siteSharedFolders), closed those among them a .htaccess closes
+	// (closedShares).
 	folders []string
+	closed  htaccessClosed
 }
 
 // renderSiteConfig renders a site's configuration as its apply writes it:
@@ -1991,6 +2000,11 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 		return nil, err
 	}
 	out.folders = folders
+	if out.closed, err = s.closedShares(ctx, user, l, folders); err != nil {
+		// As above: nginx would open what is closed.
+		return nil, err
+	}
+	closed := out.closed.below(l.docroot)
 	rs := render.Site{
 		Domain: site.Domain, Aliases: site.Aliases, Mode: site.Mode, IP: site.IP, TLS: tls, HTTP2: site.HTTP2, HTTP3: site.HTTP3 && tls,
 		RedirectHTTPS: site.RedirectHTTPS, RedirectWWW: site.RedirectWWW, Home: path.Clean(l.home), Docroot: l.docroot, LogDir: s.siteLogDir(login),
@@ -2018,9 +2032,9 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 	// An override copied from an older version has that one's lines, and no
 	// answer of its own where the backend is left out.
 	if out.refused != nil {
-		out.nginx = guardedBlock(out.nginx, l.home, site.Backend, folders)
+		out.nginx = guardedBlock(out.nginx, l.home, site.Backend, folders, closed...)
 	} else {
-		out.nginx = guardedRender(out.nginx, l.home, folders)
+		out.nginx = guardedRender(out.nginx, l.home, folders, closed...)
 	}
 	if !proxy && site.Status != store.SiteSuspended {
 		out.nginx = render.Closed(out.nginx, site.CMSInstall.Closed(), s.cmsVisitors(ctx, site))

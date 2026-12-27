@@ -91,6 +91,37 @@ func TestSharedFolders(t *testing.T) {
 	}
 }
 
+// A folder a .htaccess of the site closes stays closed when nginx serves it:
+// all of it but the static files, which nginx serves of every folder.
+func TestSharedFoldersBehindAHtaccess(t *testing.T) {
+	const shut = `if ($uri ~ "^/(?:docs)(?:/|$)") { return 403; }`
+	for _, static := range []bool{false, true} {
+		s := sharedSite("apache", "")
+		s.StaticByNginx = static
+		plain, docs := renderSite(t, s), s.Docroot+"/docs"
+		open := SharedFolders(plain, s.Home, sharedPaths(s))
+		conf := SharedFolders(plain, s.Home, sharedPaths(s), docs)
+		if got := location(t, conf, "@monopanel_shared"); strings.Count(got, shut) != 1 || strings.Index(got, shut) > strings.Index(got, "try_files") {
+			t.Errorf("static %v: the folder is not closed:\n%s", static, got)
+		}
+		if n := strings.Count(conf, "return 403; }"); n != strings.Count(open, "return 403; }")+1 {
+			t.Errorf("static %v: %d answers 403:\n%s", static, n, conf)
+		}
+		if static && strings.Contains(location(t, conf, "@monopanel_shared_static"), "403") {
+			t.Errorf("the static files closed:\n%s", conf)
+		}
+		if again := SharedFolders(conf, s.Home, sharedPaths(s), docs); again != conf {
+			t.Errorf("static %v: a block that has the lines changed:\n%s", static, again)
+		}
+		if again := SharedFolders(conf, s.Home, sharedPaths(s)); again != open {
+			t.Errorf("static %v: the folder does not open again:\n%s", static, again)
+		}
+		if got := SharedFolders(plain, s.Home, sharedPaths(s), "/var/www/alex/data/www/other.example.com/docs"); got != open {
+			t.Errorf("static %v: another site's folder closed something:\n%s", static, got)
+		}
+	}
+}
+
 // A location of the template for a part of the site that holds a shared
 // folder, or lies in one, serves the folder's files no other way.
 func TestSharedFoldersBelowAnotherPrefix(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"monopanel/internal/agent"
+	"monopanel/internal/store"
 )
 
 // nginx serves the static files of a site in Apache mode itself and does not
@@ -74,5 +75,111 @@ func TestHtaccessThatNginxDoesNotRead(t *testing.T) {
 	}
 	if c := f.doctorCheck("htaccess"); c != "" {
 		t.Errorf("without an answer: %q", c)
+	}
+}
+
+// nginx serves a shared folder given without PHP by itself, all of it, and
+// reads no .htaccess: a folder one above it closes answers 403 there, and does
+// not open to everybody. The apply's log and the doctor say so; where nobody
+// can tell, the site stays as it is.
+func TestSharedFolderBehindAHtaccess(t *testing.T) {
+	f := newApacheFixture(t)
+	site := apacheSite("shop.example.com")
+	f.createSite(site)
+	f.newGuest("guest")
+	answer, asked := `{"password":["kaspy"],"denied":[]}`, 0
+	f.agent.RunAsHook = func(req agent.RunAsUserRequest) *agent.RunAsUserResponse {
+		if len(req.Args) < 3 || req.Args[0] != "htaccess" {
+			return nil
+		}
+		if asked++; req.Login != "alex" || !slices.Equal(req.Args, []string{"htaccess", "--", shopRoot, "kaspy"}) {
+			t.Errorf("asked as %s: %q", req.Login, req.Args)
+		}
+		if answer == "" {
+			return &agent.RunAsUserResponse{ExitCode: 1, Stderr: "Error: no answer"}
+		}
+		return &agent.RunAsUserResponse{StdoutBase64: base64.StdEncoding.EncodeToString([]byte(answer))}
+	}
+	const shut = `if ($uri ~ "^/(?:kaspy)(?:/|$)") { return 403; }`
+	block := func() string {
+		t.Helper()
+		b, ok := f.agent.File(siteBlockPath("shop.example.com"))
+		if !ok {
+			t.Fatal("no server block")
+		}
+		return b
+	}
+	f.call(http.MethodPost, "/users/guest/shares", map[string]any{"site": "shop.example.com", "path": "kaspy", "no_php": true}, http.StatusCreated, nil)
+	if b := block(); strings.Count(b, shut) != 1 {
+		t.Errorf("the folder is open:\n%s", b)
+	}
+	if log := f.lastJobLog("site.apply"); !strings.Contains(log, "shared folder kaspy: closed to all but the files nginx serves of every folder") || !strings.Contains(log, "a .htaccess above it asks for a password") {
+		t.Errorf("the log:\n%s", log)
+	}
+	if c := f.doctorCheck("htaccess"); !strings.HasPrefix(c, "warn: ") || !strings.Contains(c, "keeps closed (403): shop.example.com (kaspy); ") {
+		t.Errorf("the doctor: %q", c)
+	}
+
+	// A site the start leaves as it is gets the line with the other guards.
+	if err := f.db.SetSiteStatus(f.ctx, mustSite(t, f, "shop.example.com").ID, store.SiteError, "a failed apply"); err != nil {
+		t.Fatal(err)
+	}
+	f.writeAsAgent(siteBlockPath("shop.example.com"), withoutRules(block(), "/var/www/alex"))
+	if job := f.firstStart(); job == nil || job.Status != store.JobDone || strings.Count(block(), shut) != 1 {
+		t.Errorf("the guards: %+v\n%s", job, block())
+	}
+
+	// Nobody can tell: the apply fails, what is served stays as it is, and a
+	// folder that waits for the apply says why it is not mounted.
+	before := block()
+	answer = ""
+	guest := mustUser(t, f, "guest")
+	sh, err := f.db.GetShare(f.ctx, guest.ID, "kaspy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.SetShareStatus(f.ctx, sh.ID, store.ShareWaiting, ""); err != nil {
+		t.Fatal(err)
+	}
+	job, err := f.s.jobs.Enqueue(f.ctx, "site.apply", sitePayload{SiteID: sh.SiteID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const unknown = "whether a .htaccess closes the site's shared folders (kaspy): no answer"
+	if job = f.waitJob(job.ID); job.Status != store.JobFailed || !strings.Contains(job.Error, unknown) || block() != before {
+		t.Errorf("without an answer: %s %q", job.Status, job.Error)
+	}
+	if got := mustSite(t, f, "shop.example.com"); got.LastError != "a failed apply" {
+		t.Errorf("the site after an apply that changed nothing: %s %q", got.Status, got.LastError)
+	}
+	if sh, err = f.db.GetShare(f.ctx, guest.ID, "kaspy"); err != nil || sh.Status != store.ShareFailed || !strings.Contains(sh.LastError, unknown) {
+		t.Errorf("the folder that waited: %+v, %v", sh, err)
+	}
+
+	// Closed for everyone is what the CMS wants: the log says it, not the
+	// doctor. Opened again, the doctor finds the block out of date.
+	answer = `{"password":[],"denied":["kaspy"]}`
+	f.siteJob(http.MethodPost, "/sites/shop.example.com/apply", nil)
+	if log := f.lastJobLog("site.apply"); !strings.Contains(log, ", as a .htaccess above it closes it") || strings.Count(block(), shut) != 1 {
+		t.Errorf("closed for everyone:\n%s\n%s", log, block())
+	}
+	if c := f.doctorCheck("htaccess"); c != "" {
+		t.Errorf("the doctor: %q", c)
+	}
+	answer = `{}`
+	if c := f.doctorCheck("drift"); !strings.Contains(c, "shop.example.com") {
+		t.Errorf("the doctor on a .htaccess that went: %q", c)
+	}
+	f.siteJob(http.MethodPost, "/sites/shop.example.com/apply", nil)
+	if strings.Contains(block(), shut) {
+		t.Errorf("the folder stays closed:\n%s", block())
+	}
+
+	// No Apache reads a .htaccess of a site of php-fpm.
+	f.updateSite("shop.example.com", map[string]any{"mode": "fpm"})
+	answer, asked = `{"password":["kaspy"],"denied":[]}`, 0
+	f.siteJob(http.MethodPost, "/sites/shop.example.com/apply", nil)
+	if c := f.doctorCheck("htaccess"); c != "" || asked != 0 || strings.Contains(block(), shut) {
+		t.Errorf("a site of php-fpm: asked %d times, the doctor %q\n%s", asked, c, block())
 	}
 }

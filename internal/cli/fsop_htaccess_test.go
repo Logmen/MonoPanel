@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -97,5 +98,119 @@ func TestHtaccessFoldersOfADocroot(t *testing.T) {
 	}
 	if got := closedFolders(filepath.Join(root, "many"), soon()); len(got.Denied) != htaccessList {
 		t.Errorf("%d folders listed", len(got.Denied))
+	}
+}
+
+// A folder is closed by the .htaccess files above it, from the home down to
+// the directory it lies in: each of Apache's two ways to close one follows
+// the last file that uses it. What the folder holds itself does not count.
+func TestHtaccessAboveAFolder(t *testing.T) {
+	const password, denied = "AuthType Basic\nRequire valid-user\n", "Require all denied\n"
+	for _, c := range []struct {
+		name  string
+		files map[string]string // below the home; the docroot is site, the folder up/in
+		want  string            // password, denied or open
+	}{
+		{"none", nil, "open"},
+		{"rewrites", map[string]string{"site": "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule . /index.php [L]\n"}, "open"},
+		{"the docroot", map[string]string{"site": password}, "password"},
+		{"the home, whose Require ends at the docroot", map[string]string{"": password}, "open"},
+		{"the home, 2.2", map[string]string{"": "Deny from all\n"}, "denied"},
+		{"the directory above", map[string]string{"site/up": denied}, "denied"},
+		{"the folder itself", map[string]string{"site/up/in": denied, "site/up/in/deeper": password}, "open"},
+		{"another directory", map[string]string{"site/other": denied, "site2": password}, "open"},
+		{"opened again", map[string]string{"site": denied, "site/up": "Require all granted\n"}, "open"},
+		{"closed again", map[string]string{"site": "Require all granted\n", "site/up": password}, "password"},
+		{"the other way does not open", map[string]string{"site": password, "site/up": "Order allow,deny\nAllow from all\n"}, "password"},
+		{"either way is enough", map[string]string{"site": password, "site/up": "Order allow,deny\nAllow from all\nSatisfy any\n"}, "open"},
+		{"opened again, 2.2", map[string]string{"site": "Order deny,allow\nDeny from all\n", "site/up": "Order allow,deny\nAllow from all\n"}, "open"},
+		{"a password for a closed one", map[string]string{"site": password, "site/up": "Deny from all\n"}, "denied"},
+		{"a password or an address", map[string]string{"site": "Order deny,allow\nDeny from all\nAllow from 10.0.0.1\n" + password + "Satisfy Any\n"}, "password"},
+		{"some addresses", map[string]string{"site": "Require ip 10.0.0.0/8\n"}, "denied"},
+		{"some addresses, 2.2", map[string]string{"site": "Order allow,deny\nAllow from 10.0.0.1\n"}, "denied"},
+		{"nobody named", map[string]string{"site": "Order allow,deny\n"}, "denied"},
+		{"the last word is Allow", map[string]string{"site": "Order deny,allow\nDeny from all\nAllow from all\n"}, "open"},
+		{"the last word is Deny", map[string]string{"site": "Order allow,deny\nAllow from all\nDeny from all\n"}, "denied"},
+		{"no password for anyone below", map[string]string{"site": password, "site/up": "Satisfy Any\n"}, "open"},
+		{"both again", map[string]string{"site": password + "Satisfy Any\n", "site/up": "Order allow,deny\nAllow from all\nSatisfy All\n"}, "password"},
+		{"an older rule starts anew", map[string]string{"site": "Deny from all\n", "site/up": "Order deny,allow\nDeny from 10.0.0.1\n"}, "open"},
+		{"no password to ask for", map[string]string{"site": "Deny from all\nSatisfy Any\n"}, "open"},
+		{"for either Apache", map[string]string{
+			"site":    "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n",
+			"site/up": "<IfVersion < 2.4>\nDeny from all\n</IfVersion>\n<IfVersion >= 2.4>\nRequire all granted\n</IfVersion>\n",
+		}, "open"},
+	} {
+		home := t.TempDir()
+		for _, dir := range []string{"site/up/in/deeper", "site/other", "site2"} {
+			if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for dir, text := range c.files {
+			if err := os.WriteFile(filepath.Join(home, dir, ".htaccess"), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := fsopClosed{Password: []string{}, Denied: []string{}}
+		switch c.want {
+		case "password":
+			want.Password = []string{"up/in"}
+		case "denied":
+			want.Denied = []string{"up/in"}
+		}
+		if got := closedAbove(home, filepath.Join(home, "site"), []string{"up/in"}); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %+v, want %+v", c.name, got, want)
+		}
+	}
+
+	// One that leads elsewhere is followed, as the site's Apache does; one
+	// that cannot be read closes, as it does there.
+	home := t.TempDir()
+	for _, dir := range []string{"site/linked", "site/unread/.htaccess", "site/unread/deeper", "site/open"} {
+		if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, "rules"), []byte(password), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../rules", filepath.Join(home, "site/linked/.htaccess")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "site/unread/deeper/.htaccess"), []byte("Require all granted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := fsopClosed{Password: []string{"linked/in"}, Denied: []string{"unread/in", "unread/deeper/in"}}
+	if got := closedAbove(home, filepath.Join(home, "site"), []string{"linked/in", "unread/in", "unread/deeper/in", "open/in", "gone/in"}); !reflect.DeepEqual(got, want) {
+		t.Errorf("a link and one that cannot be read: %+v, want %+v", got, want)
+	}
+}
+
+// The panel names the folders of a docroot after a "--": one may begin with a
+// dash. The home is HOME, and what lies above it is nobody's to ask about.
+func TestHtaccessOfNamedFolders(t *testing.T) {
+	top := t.TempDir()
+	home := filepath.Join(top, "alex")
+	docroot := filepath.Join(home, "data/www/example.com")
+	if err := os.MkdirAll(filepath.Join(docroot, "private/in"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for dir, text := range map[string]string{top: "Deny from all\n", filepath.Join(docroot, "private"): "Require valid-user\n"} {
+		if err := os.WriteFile(filepath.Join(dir, ".htaccess"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--", docroot, "-docs", "private/in"}, `{"password":["private/in"],"denied":[]}`},
+		{[]string{"--", docroot}, `{"password":["/private"],"denied":[]}`},
+	} {
+		out, err := mp(t, "", append([]string{"fsop", "htaccess"}, c.args...)...)
+		if err != nil || strings.TrimSpace(out) != c.want {
+			t.Errorf("fsop htaccess %q: %q, %v, want %s", c.args, out, err, c.want)
+		}
 	}
 }

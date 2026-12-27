@@ -62,11 +62,16 @@ var (
 // for a part of a folder — one that closes it, say — keeps its say. A block
 // that has the lines comes out as it is, or with the folders of now; without
 // folders it loses them, the rules against PHP among them.
-func SharedFolders(block, home string, folders []string) string {
+//
+// closed are those of the folders the site's Apache would not show to
+// everyone: a .htaccess above them, which nginx does not read, asks for a
+// password or lets nobody in. nginx answers 403 there, but for the static
+// files it serves of every folder of the site.
+func SharedFolders(block, home string, folders []string, closed ...string) string {
 	var edits []edit
 	for _, srv := range statements(block, 0, len(block)) {
 		if srv.words == "server" && srv.close > 0 {
-			edits = append(edits, sharedEdits(block, srv, path.Clean(home), folders)...)
+			edits = append(edits, sharedEdits(block, srv, path.Clean(home), folders, closed)...)
 		}
 	}
 	return apply(block, edits)
@@ -106,15 +111,18 @@ func (s Site) SharedVhost(vhost string) string {
 }
 
 // sharedEdits are the changes of one server of the block.
-func sharedEdits(block string, srv statement, home string, folders []string) []edit {
+func sharedEdits(block string, srv statement, home string, folders, closed []string) []edit {
 	body := statements(block, srv.open+1, srv.close)
 	root := rootOf(body)
-	var rels []string
-	for _, f := range folders {
-		if rel, ok := below(root, f); ok && !slices.Contains(rels, rel) {
-			rels = append(rels, rel)
+	served := func(folders []string) (rels []string) {
+		for _, f := range folders {
+			if rel, ok := below(root, f); ok && !slices.Contains(rels, rel) {
+				rels = append(rels, rel)
+			}
 		}
+		return rels
 	}
+	rels := served(folders)
 	var edits []edit
 	// What an earlier call wrote goes; what stays is looked at below.
 	var kept []statement
@@ -161,12 +169,16 @@ func sharedEdits(block string, srv statement, home string, folders []string) []e
 	}
 
 	// The locations that serve the site's files hand the folders' over.
-	quoted := make([]string, len(rels))
-	for i, rel := range rels {
-		quoted[i] = regexp.QuoteMeta(rel)
-	}
-	jump := func(code int) string {
+	answer := func(rels []string, code int) string {
+		quoted := make([]string, len(rels))
+		for i, rel := range rels {
+			quoted[i] = regexp.QuoteMeta(rel)
+		}
 		return fmt.Sprintf(`if ($uri ~ "^/(?:%s)(?:/|$)") { return %d; }`, strings.Join(quoted, "|"), code)
+	}
+	shut := ""
+	if rels := served(closed); len(rels) > 0 {
+		shut = "        # A .htaccess above it closes it, and nginx reads none.\n        " + answer(rels, 403) + "\n"
 	}
 	var fence strings.Builder
 	others := 0
@@ -204,10 +216,13 @@ func sharedEdits(block string, srv statement, home string, folders []string) []e
 		if strings.Contains(block[st.open:st.close], "\n") {
 			sep = "\n        "
 		}
-		edits = append(edits, edit{at: st.open + 1, end: st.open + 1, text: sep + jump(code)})
+		edits = append(edits, edit{at: st.open + 1, end: st.open + 1, text: sep + answer(rels, code)})
 		fmt.Fprintf(&fence, "\n    error_page %d = %s;\n    location %s {\n", code, name, name)
 		if code == sharedCode {
 			fence.WriteString("        # Another account writes to these folders: nginx serves them by itself,\n        # files alone, and follows no symlink in them.\n")
+		}
+		if !static {
+			fence.WriteString(shut)
 		}
 		fmt.Fprintf(&fence, "        disable_symlinks on from=%s;\n        %s\n", home, serve)
 		for _, in := range inner {

@@ -1089,6 +1089,9 @@ func (a *Agent) respond(path string, body []byte) any {
 				return *res
 			}
 		}
+		if len(req.Args) > 0 && req.Args[0] == "htaccess" {
+			return agent.RunAsUserResponse{StdoutBase64: base64.StdEncoding.EncodeToString([]byte("{}"))} // no folder is closed
+		}
 		return agent.RunAsUserResponse{}
 
 	case "/v1/phpmyadmin":

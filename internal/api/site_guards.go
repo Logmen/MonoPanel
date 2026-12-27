@@ -49,19 +49,19 @@ const rootOnlySymlinks = "disable_symlinks if_not_owner from=$document_root;"
 // guardedRender is a server block as a template rendered it — an override's
 // may be a copy of an older version's — with the symlinks and the upload
 // rules as this version writes them, and the site's shared folders, folders
-// (siteSharedFolders), served by nginx alone (render.SharedFolders). What it
-// passes to stays: the renderer lets no other backend than a well-formed one
-// in.
-func guardedRender(block, home string, folders []string) string {
+// (siteSharedFolders), served by nginx alone (render.SharedFolders), closed
+// those among them a .htaccess closes (closedShares). What it passes to
+// stays: the renderer lets no other backend than a well-formed one in.
+func guardedRender(block, home string, folders []string, closed ...string) string {
 	block = strings.ReplaceAll(block, rootOnlySymlinks, "disable_symlinks if_not_owner from="+path.Clean(home)+";")
-	return render.SharedFolders(uploadRuleRe.ReplaceAllString(block, "${1}(?s)${2}"), home, folders)
+	return render.SharedFolders(uploadRuleRe.ReplaceAllString(block, "${1}(?s)${2}"), home, folders, closed...)
 }
 
 // guardedBlock is a server block an older version may have written, with
 // the lines that guard the other accounts as this version writes them.
 // backend is the one the site's record holds.
-func guardedBlock(block, home, backend string, folders []string) string {
-	return proxyPassRe.ReplaceAllStringFunc(guardedRender(block, home, folders), func(m string) string {
+func guardedBlock(block, home, backend string, folders []string, closed ...string) string {
+	return proxyPassRe.ReplaceAllStringFunc(guardedRender(block, home, folders, closed...), func(m string) string {
 		p := proxyPassRe.FindStringSubmatch(m)
 		if !refusedTarget(p[2], backend) {
 			return m
@@ -128,8 +128,12 @@ func (s *Server) unguarded(ctx context.Context, site *store.Site) (bool, error) 
 	if err != nil {
 		return false, err
 	}
+	closed, err := s.closedShares(ctx, user, l, folders)
+	if err != nil {
+		return false, err
+	}
 	cur, err := s.siteBlock(ctx, l.nginxConf)
-	return err == nil && guardedBlock(cur, l.home, site.Backend, folders) != cur, err
+	return err == nil && guardedBlock(cur, l.home, site.Backend, folders, closed.below(l.docroot)...) != cur, err
 }
 
 // guardSiteBlock writes the guards of this version into the server block of
@@ -155,11 +159,15 @@ func (s *Server) guardSiteBlock(ctx context.Context, id int64, reloads *siteRelo
 	if err != nil {
 		return false, err
 	}
+	closed, err := s.closedShares(ctx, user, l, folders)
+	if err != nil {
+		return false, err
+	}
 	cur, err := s.siteBlock(ctx, l.nginxConf)
 	if err != nil {
 		return false, err
 	}
-	block := guardedBlock(cur, l.home, site.Backend, folders)
+	block := guardedBlock(cur, l.home, site.Backend, folders, closed.below(l.docroot)...)
 	if block == cur {
 		return false, nil
 	}
