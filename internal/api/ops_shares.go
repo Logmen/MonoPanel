@@ -724,8 +724,9 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 		// folder's last apply failed while it stays mounted (the agent
 		// refused it once it was bound, or its mode or ACLs could not be
 		// set), which is no "not mounted"; open: mounted, given without PHP,
-		// and nginx has no rule against it.
-		var missing, failing, open []string
+		// and nginx has no rule against it; waiting: not mounted until nginx
+		// has that rule, which mp site fix does not write.
+		var missing, waiting, failing, open []string
 		for i, e := range res.Entries {
 			sh := listed[i]
 			var why string
@@ -735,6 +736,9 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 				why = "not mounted"
 				if sh.LastError != "" {
 					why = sh.LastError
+				}
+				if s.phpDenied(ctx, sh, places[i]) != nil {
+					bad = &waiting
 				}
 			case another:
 				why = "another folder is mounted there, " + other
@@ -756,7 +760,7 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 			}
 			*bad = append(*bad, fmt.Sprintf("%s of %s (%s/%s): %s", sh.Name, sh.Login, sh.Domain, sh.Path, why))
 		}
-		if len(missing)+len(failing)+len(open) == 0 {
+		if len(missing)+len(waiting)+len(failing)+len(open) == 0 {
 			parts = append(parts, fmt.Sprintf("%d mounted", len(points)))
 		} else {
 			status = "warn"
@@ -769,6 +773,9 @@ func (s *Server) shareDoctorCheck(ctx context.Context) *apitypes.Check {
 			}
 			if len(bad) > 0 {
 				parts = append(parts, strings.Join(bad, "; ")+"; mp site fix <the site's domain> mounts a site's folders again")
+			}
+			if len(waiting) > 0 {
+				parts = append(parts, fmt.Sprintf("%d of %d not mounted — %s; mp site apply <the site's domain> writes nginx's rule against PHP and mounts it", len(waiting), len(points), strings.Join(waiting, "; ")))
 			}
 			if len(open) > 0 {
 				parts = append(parts, fmt.Sprintf("%d of %d mounted without the rule against PHP they were given with — %s; mp site apply <the site's domain> writes it", len(open), len(points), strings.Join(open, "; ")))
@@ -797,7 +804,11 @@ func (s *Server) reapplyShareACLs(ctx context.Context, jc *jobs.Context, siteID 
 
 func (s *Server) reapplyShare(ctx context.Context, jc *jobs.Context, sh *store.Share) {
 	if _, err := s.applyShare(ctx, sh); err != nil {
-		jc.Logf("warning: shared folder %s for %s: %v", sh.Path, sh.Login, err)
+		hint := ""
+		if errors.Is(err, errPHPNotDenied) {
+			hint = "; mp site apply " + sh.Domain + " writes the rule and mounts it"
+		}
+		jc.Logf("warning: shared folder %s for %s: %v%s", sh.Path, sh.Login, err, hint)
 		return
 	}
 	jc.Logf("shared folder %s for %s: ACLs and mount restored", sh.Path, sh.Login)

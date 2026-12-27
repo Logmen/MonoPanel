@@ -132,7 +132,18 @@ func TestSharedFolderOfASiteThatIsNotApplied(t *testing.T) {
 	}
 	f.call(http.MethodPost, "/users/guest/shares", body, http.StatusConflict, nil)
 
+	// mp site fix writes no server block: it cannot help, and neither it nor
+	// the doctor says that it does.
 	f.agent.SetFail("/v1/config/apply", "")
+	const hint = "mp site apply shop.example.com writes the rule and mounts it"
+	var fix apitypes.JobRef
+	f.call(http.MethodPost, "/sites/shop.example.com/fix", nil, http.StatusAccepted, &fix)
+	if job := f.waitJob(fix.JobID); !strings.Contains(job.Log, hint) || f.sharesOf("guest")["kaspy"].Mounted {
+		t.Errorf("mp site fix: mounted %t\n%s", f.sharesOf("guest")["kaspy"].Mounted, job.Log)
+	}
+	if c := f.checks("shared folders"); len(c) != 1 || strings.Contains(c[0].Detail, "mp site fix") || !strings.Contains(c[0].Detail, "; mp site apply <the site's domain> writes nginx's rule against PHP and mounts it") {
+		t.Errorf("doctor: %+v", c)
+	}
 	f.siteAction("shop.example.com", "apply")
 	if st := f.sharesOf("guest")["kaspy"]; !st.Mounted || !st.PHPDenied || st.Share.Status != store.ShareActive || st.Share.LastError != "" {
 		t.Fatalf("after the site was applied: %+v %+v", st, st.Share)
