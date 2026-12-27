@@ -555,6 +555,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	// Страница документации своя: huma тянет её скрипт с unpkg.com, а она
 	// живёт на origin панели, рядом с сессией администратора.
 	hcfg.DocsPath = ""
+	hcfg.Transformers = append(hcfg.Transformers, withoutRequestValues)
 	r.Route("/api/v1", func(sub chi.Router) {
 		sub.Use(s.docsGate("/api/v1"))
 		mountDocs(sub, "/api/v1")
@@ -734,6 +735,11 @@ func securityHeaders(csp string) func(http.Handler) http.Handler {
 			}
 			if !strings.HasPrefix(r.URL.Path, "/api/") {
 				h.Set("Content-Security-Policy", csp)
+			} else {
+				// Files, settings and names of whoever is signed in: not
+				// for the browser's disk, nor for a cache on the way. What
+				// may be kept says so itself (the API reference's assets).
+				h.Set("Cache-Control", "no-store")
 			}
 			next.ServeHTTP(w, r)
 		})

@@ -87,8 +87,16 @@ func (s *Server) registerSystem() {
 		out := &statusOutput{}
 		out.Body.Panel = apitypes.PanelStatus{Version: buildinfo.Version, UptimeSeconds: time.Since(s.started).Seconds(), ListenVia: s.listenViaName()}
 		out.Body.Panel.SchemaVersion, _ = s.db.SchemaVersion(ctx)
-		out.Body.Panel.Jobs, _ = s.db.CountJobs(ctx)
-		out.Body.Panel.Users, _ = s.db.CountUsers(ctx)
+		// An account counts the jobs it finds in its list (GET /jobs); how
+		// many accounts there are and what theirs do is none of its business.
+		p := principalFrom(ctx)
+		admin := p.Role == store.RoleAdmin
+		if admin {
+			out.Body.Panel.Jobs, _ = s.db.CountJobs(ctx)
+			out.Body.Panel.Users, _ = s.db.CountUsers(ctx)
+		} else {
+			out.Body.Panel.Jobs, _ = s.db.CountJobsOf(ctx, p.Login)
+		}
 		if out.Body.Panel.Jobs == nil {
 			out.Body.Panel.Jobs = map[string]int{}
 		}
@@ -99,7 +107,10 @@ func (s *Server) registerSystem() {
 		defer cancel()
 		ping, err := s.agent.Ping(actx)
 		if err != nil {
-			out.Body.Panel.AgentError = err.Error()
+			out.Body.Panel.AgentError = "the panel's agent does not answer"
+			if admin {
+				out.Body.Panel.AgentError = err.Error()
+			}
 			return out, nil
 		}
 		out.Body.Panel.AgentOK = ping.OK
@@ -107,7 +118,7 @@ func (s *Server) registerSystem() {
 		if info, err := s.agent.SystemInfo(actx); err == nil {
 			out.Body.Host = info
 		}
-		for _, unit := range s.knownUnits(actx, principalFrom(ctx)) {
+		for _, unit := range s.knownUnits(actx, p) {
 			res, err := s.agent.Service(actx, unit, "status")
 			if err != nil {
 				out.Body.Services = append(out.Body.Services, systemd.Status{Unit: unit, LoadState: "unknown", ActiveState: "unknown"})

@@ -31,7 +31,7 @@ func uiCSP(index []byte) string {
 	// font-src с data: — шрифт иконок редактора вшит в его CSS как data-URI;
 	// worker-src с blob: — Monaco запускает свой рабочий поток через Blob,
 	// который importScripts-ом тянет хешированный чанк с нашего origin.
-	return "default-src 'self'; script-src " + script + "; worker-src 'self' blob:; img-src 'self' data:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"
+	return "default-src 'self'; script-src " + script + "; worker-src 'self' blob:; img-src 'self' data:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 }
 
 // uiHandler serves the embedded SPA with an index.html fallback; see

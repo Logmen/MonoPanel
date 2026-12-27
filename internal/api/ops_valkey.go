@@ -385,13 +385,13 @@ func (s *Server) registerValkey() {
 		OperationID: "valkey-put", Method: http.MethodPut, Path: "/users/{login}/valkey/{purpose}", Summary: "Create the cache or sessions instance of a user, or change its memory, and (re)start it", Tags: []string{"valkey"}, Security: secured,
 	}, func(ctx context.Context, in *valkeyPutInput) (*valkeyOutput, error) {
 		p := principalFrom(ctx)
-		l := s.valkeyLayout(ctx)
-		if l == nil {
-			return nil, huma.Error422UnprocessableEntity("valkey is not installed: mp stack install valkey")
-		}
 		u, err := s.loadUserFor(ctx, in.Login)
 		if err != nil {
 			return nil, err
+		}
+		l := s.valkeyLayout(ctx)
+		if l == nil {
+			return nil, huma.Error422UnprocessableEntity("valkey is not installed: mp stack install valkey")
 		}
 		if u.UnixUID == nil || u.Status != store.UserActive {
 			return nil, huma.Error422UnprocessableEntity("owner must be an active user with a provisioned unix account")

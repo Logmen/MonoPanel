@@ -395,7 +395,12 @@ func (s *Server) registerDB() {
 			}
 			cancel()
 		}
-		if list, err := s.db.ListDatabases(ctx, 0); err == nil {
+		// An account's own, as GET /databases lists them; 0 is every one.
+		owner := int64(0)
+		if p := principalFrom(ctx); p.Role != store.RoleAdmin {
+			owner = p.UserID
+		}
+		if list, err := s.db.ListDatabases(ctx, owner); err == nil {
 			out.Body.Databases = len(list)
 		}
 		return out, nil

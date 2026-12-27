@@ -236,4 +236,11 @@ func TestUICSPHashes(t *testing.T) {
 	if strings.Contains(csp, "unsafe-inline'; ") && !strings.Contains(csp, "style-src 'self' 'unsafe-inline'") {
 		t.Fatalf("csp: %s", csp)
 	}
+	// Neither falls back to default-src: a page without them may be pointed
+	// elsewhere by a <base>, and its forms sent anywhere.
+	for _, want := range []string{"; base-uri 'none';", "; form-action 'self';", "; frame-ancestors 'none'"} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("no %q in the page's policy: %s", want, csp)
+		}
+	}
 }

@@ -148,19 +148,28 @@ func (d *DB) ListUsers(ctx context.Context) ([]*User, error) {
 
 // CountUsers returns the number of users per role.
 func (d *DB) CountUsers(ctx context.Context) (map[string]int, error) {
-	rows, err := d.sql.QueryContext(ctx, `SELECT role, COUNT(*) FROM users GROUP BY role`)
+	return d.counts(ctx, `SELECT role, COUNT(*) FROM users GROUP BY role`)
+}
+
+// CountJobsOf is CountJobs for the jobs an account asked for.
+func (d *DB) CountJobsOf(ctx context.Context, login string) (map[string]int, error) {
+	return d.counts(ctx, `SELECT status, COUNT(*) FROM jobs WHERE requested_by=? GROUP BY status`, login)
+}
+
+func (d *DB) counts(ctx context.Context, query string, args ...any) (map[string]int, error) {
+	rows, err := d.sql.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := map[string]int{}
 	for rows.Next() {
-		var role string
+		var of string
 		var n int
-		if err := rows.Scan(&role, &n); err != nil {
+		if err := rows.Scan(&of, &n); err != nil {
 			return nil, err
 		}
-		out[role] = n
+		out[of] = n
 	}
 	return out, rows.Err()
 }
