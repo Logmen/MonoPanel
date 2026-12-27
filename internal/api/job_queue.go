@@ -127,6 +127,11 @@ func (s *Server) cancelJob(ctx context.Context, id int64) (*store.Job, error) {
 		}
 		return nil, huma.Error409Conflict(fmt.Sprintf("job #%d is over already (%s)", id, j.Status))
 	}
+	if errors.Is(err, store.ErrJobBegun) {
+		// What it left — half a CMS in the docroot, half of a removed site —
+		// is no request's to take back (undoCancelled).
+		return nil, huma.Error409Conflict(fmt.Sprintf("job #%d cannot be cancelled: it had begun when the panel restarted, and runs again to finish what it began", id))
+	}
 	if err != nil {
 		return nil, err
 	}

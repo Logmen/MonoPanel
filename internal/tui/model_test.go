@@ -269,11 +269,12 @@ func TestFilterForm(t *testing.T) {
 	}
 }
 
-// A job that waits is offered its cancel; one that runs or is over, and the
-// one the API refuses, are not.
+// A job that waits is offered its cancel; one that runs or is over, and those
+// the API refuses — one waits again after a restart cut it off —, are not.
 func TestJobCancelIsOffered(t *testing.T) {
 	routes := apiRoutes()
 	routes["/api/v1/jobs"] = []map[string]any{
+		{"id": 11, "type": "site.apply", "status": "queued", "started_at": "2026-12-27T10:00:00Z"},
 		{"id": 10, "type": "user.provision", "status": "queued"},
 		{"id": 9, "type": "site.apply", "status": "queued"},
 		{"id": 8, "type": "site.fix", "status": "running"},
@@ -292,7 +293,7 @@ func TestJobCancelIsOffered(t *testing.T) {
 			press(m, "esc")
 		}
 	}
-	if len(s.visible()) != 4 || len(fr.started()) != 0 {
+	if len(s.visible()) != 5 || len(fr.started()) != 0 {
 		t.Fatalf("%d jobs shown, %v started", len(s.visible()), fr.started())
 	}
 }

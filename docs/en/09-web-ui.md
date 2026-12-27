@@ -340,7 +340,7 @@ applying sites, issuing certificates, backups. The list is filtered by status an
 many of the latest jobs to show (up to 500), and a job beyond it is opened by its number.
 A click opens the job's target, times, parameters and log — live while the job runs;
 passwords, tokens and secrets in the parameters are not shown. A failed job stays in the
-list with its error text. A job that still waits is cancelled with the "Cancel the job"
+list with its error text. A job that has not started is cancelled with the "Cancel the job"
 button in its details. An administrator sees every job, an account the ones it started.
 Finished jobs are kept for 180 days; the settings change the term.
 

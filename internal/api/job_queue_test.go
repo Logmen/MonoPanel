@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -596,6 +597,53 @@ func TestCancelledInstallOfACMS(t *testing.T) {
 	job, _ := f.db.GetJob(f.ctx, res.JobID)
 	if !strings.Contains(string(job.Payload), `"admin_password_enc":"[redacted]"`) || strings.Contains(string(job.Payload), "v1:") {
 		t.Fatalf("a cancelled install keeps its passwords: %s", job.Payload)
+	}
+}
+
+// A job that a restart of the panel cut off waits in the queue again with its
+// work half done: an install whose files are in the docroot already, a removal
+// that has taken half of the site. It runs again, and cannot be cancelled as
+// if it had left nothing.
+func TestInterruptedJobIsNotCancelled(t *testing.T) {
+	f := cmsFixture(t, nil)
+	f.createSite(map[string]any{"domain": "example.com", "user": "alex", "php_version": "8.4", "ssl": "none", "preset": "joomla"})
+	release := f.keepQueued("site:example.com")
+	var removal int64
+	for _, ask := range []func() int64{
+		func() int64 {
+			var res apitypes.CMSInstallResult
+			f.call(http.MethodPost, "/sites/example.com/cms", map[string]any{"cms": "wordpress", "admin_email": "alex@example.com"}, http.StatusAccepted, &res)
+			return res.JobID
+		},
+		func() int64 {
+			removal = f.jobID(http.MethodDelete, "/sites/example.com", nil)
+			return removal
+		},
+	} {
+		id := ask()
+		// What store.RequeueStaleJobs leaves of a job that ran.
+		if _, err := f.db.SQL().Exec(`UPDATE jobs SET started_at=created_at, log='[runner] requeued after restart' WHERE id=?`, id); err != nil {
+			t.Fatal(err)
+		}
+		job, _ := f.db.GetJob(f.ctx, id)
+		was := mustSite(t, f, "example.com")
+		if why := f.cancel(id, http.StatusConflict); !strings.Contains(why, "had begun") {
+			t.Errorf("%s: %s", job.Type, why)
+		}
+		site := mustSite(t, f, "example.com")
+		if site.Status != was.Status || site.Preset != was.Preset {
+			t.Errorf("%s: the site is %s with the preset %s, was %s with %s", job.Type, site.Status, site.Preset, was.Status, was.Preset)
+		}
+		if job, _ = f.db.GetJob(f.ctx, id); job.Status != store.JobQueued {
+			t.Errorf("%s: %s", job.Type, job.Status)
+		}
+	}
+	release()
+	if j := f.waitJob(removal); j.Status != store.JobDone {
+		t.Fatalf("the removal, run again: %s %s", j.Status, j.Error)
+	}
+	if _, err := f.db.GetSiteByDomain(f.ctx, "example.com"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the site is still there: %v", err)
 	}
 }
 

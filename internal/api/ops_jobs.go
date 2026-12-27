@@ -106,7 +106,7 @@ func (s *Server) registerJobs() {
 
 	huma.Register(s.api, huma.Operation{
 		OperationID: "jobs-cancel", Method: http.MethodPost, Path: "/jobs/{id}/cancel", Summary: "Cancel a job that waits in the queue", Tags: []string{"jobs"}, Security: secured,
-		Description: "Takes a job out of the queue before it starts: for whoever asked for it, and for administrators. A job that runs or is over answers 409. A site or an account whose removal is cancelled gets its status back; what a request saved otherwise stays saved, and a site whose apply is cancelled shows that its settings are not applied.",
+		Description: "Takes a job out of the queue before it starts: for whoever asked for it, and for administrators. A job that runs or is over answers 409, and so does one that a restart of the panel cut off: it runs again. A site or an account whose removal is cancelled gets its status back; what a request saved otherwise stays saved, and a site whose apply is cancelled shows that its settings are not applied.",
 	}, func(ctx context.Context, in *jobIDInput) (*jobOutput, error) {
 		j, err := s.cancelJob(ctx, in.ID)
 		if err != nil {

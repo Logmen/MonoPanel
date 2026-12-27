@@ -279,7 +279,7 @@ func openJobs(m *model, a *area) screen {
 		res := &result{}
 		for _, j := range list {
 			res.rows = append(res.rows, row{cells: []string{strconv.FormatInt(j.ID, 10), j.Type, j.Status, strconv.Itoa(j.Progress), j.RequestedBy, when(j.CreatedAt.Std()), firstLine(j.Error, j.Message)},
-				tones: []tone{toneMuted, toneNone, stateTone(j.Status)}, vals: map[string]string{"id": strconv.FormatInt(j.ID, 10), "type": j.Type, "status": j.Status}})
+				tones: []tone{toneMuted, toneNone, stateTone(j.Status)}, vals: map[string]string{"id": strconv.FormatInt(j.ID, 10), "type": j.Type, "status": j.Status, "begun": strconv.FormatBool(j.StartedAt != nil)}})
 		}
 		return res, nil
 	}
@@ -288,7 +288,7 @@ func openJobs(m *model, a *area) screen {
 	}
 	// The API cancels no other (cancelJob).
 	cancellable := func(v map[string]string) bool {
-		return v["status"] == store.JobQueued && v["type"] != "user.provision"
+		return v["status"] == store.JobQueued && v["begun"] == "false" && v["type"] != "user.provision"
 	}
 	s.acts = []*act{
 		{path: "job show", key: "o", args: []string{"id"}, quick: true},

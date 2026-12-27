@@ -361,11 +361,17 @@ func (d *DB) FirstCancelled(ctx context.Context, typ, lockKey string) (time.Time
 // in the queue: it runs, or is over.
 var ErrJobNotQueued = errors.New("the job is not queued")
 
+// ErrJobBegun is returned for the cancel of a job that waits in the queue
+// once more: a restart of the panel cut it off (RequeueStaleJobs), and what
+// it had done by then only its next run finishes.
+var ErrJobBegun = errors.New("the job had begun already")
+
 // CancelJob takes a job out of the queue before a worker takes it: it never
 // runs, and why says who wanted that. The job is returned as it was queued,
 // its payload whole, for the caller to take back what its request wrote; the
 // row keeps it without its secrets, as that of a finished job. ErrJobNotQueued
-// when it runs or is over, with the job as it is then.
+// when it runs or is over, ErrJobBegun when it ran once and is to run again,
+// both with the job as it is then.
 func (d *DB) CancelJob(ctx context.Context, id int64, why string) (*Job, error) {
 	j, err := d.GetJob(ctx, id)
 	if err != nil {
@@ -373,6 +379,9 @@ func (d *DB) CancelJob(ctx context.Context, id int64, why string) (*Job, error) 
 	}
 	if j.Status != JobQueued {
 		return j, ErrJobNotQueued
+	}
+	if j.StartedAt != nil {
+		return j, ErrJobBegun
 	}
 	ts := now()
 	res, err := d.sql.ExecContext(ctx, `UPDATE jobs SET status=?, error=?, finished_at=?, payload=? WHERE id=? AND status=?`,

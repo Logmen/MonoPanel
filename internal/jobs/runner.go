@@ -230,7 +230,8 @@ func (r *Runner) Enqueue(ctx context.Context, typ string, payload any, opts ...O
 
 // Cancel takes a job out of the queue before a worker takes it and tells
 // those who follow it; why says who wanted that. store.ErrJobNotQueued when
-// it runs or is over (store.CancelJob).
+// it runs or is over, store.ErrJobBegun when a restart cut it off
+// (store.CancelJob).
 func (r *Runner) Cancel(ctx context.Context, id int64, why string) (*store.Job, error) {
 	r.told.RLock()
 	defer r.told.RUnlock()

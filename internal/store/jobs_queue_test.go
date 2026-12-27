@@ -333,6 +333,16 @@ func TestCancelTakesOnlyWhatWaits(t *testing.T) {
 	if got, err := db.CancelJob(ctx, running.ID, "x"); !errors.Is(err, ErrJobNotQueued) || got.Status != JobRunning {
 		t.Fatalf("a running job: %+v %v", got, err)
 	}
+	// Cut off by a restart it waits again, with its work half done.
+	if n, err := db.RequeueStaleJobs(ctx); n != 1 || err != nil {
+		t.Fatalf("requeued %d: %v", n, err)
+	}
+	if got, err := db.CancelJob(ctx, running.ID, "x"); !errors.Is(err, ErrJobBegun) || got.Status != JobQueued {
+		t.Fatalf("a job that had begun: %+v %v", got, err)
+	}
+	if got := claimNext(t, db, "w1"); got == nil || got.ID != running.ID {
+		t.Fatalf("it does not run again: %+v", got)
+	}
 	if _, err := db.CancelJob(ctx, 999, "x"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("no such job: %v", err)
 	}
