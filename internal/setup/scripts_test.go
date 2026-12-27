@@ -1041,7 +1041,9 @@ func TestPostremoveTakesThePolicyOutOfMainCf(t *testing.T) {
 // replaces this one: the table goes, or accounts made from then on would be
 // refused with nobody to add them. A version that has it keeps it.
 func TestPostremoveTakesTheLocalGuardAway(t *testing.T) {
-	const stop, drop = "systemctl disable --now monopanel-guard.service", "nft delete table inet monopanel_guard"
+	// The unit's ExecStop asks the binary, which is the older version's by
+	// then: the unit must not stay as a failed one.
+	const stop, clean, drop = "systemctl disable --now monopanel-guard.service", "systemctl reset-failed monopanel-guard.service", "nft delete table inet monopanel_guard"
 	for _, c := range []struct {
 		what string
 		env  []string
@@ -1060,7 +1062,7 @@ func TestPostremoveTakesTheLocalGuardAway(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.run(r.postremove(), c.env, c.args...)
-			if r.called(stop) != c.act || r.called(drop) != c.act {
+			if r.called(stop) != c.act || r.called(clean) != c.act || r.called(drop) != c.act {
 				t.Errorf("acted %v: %v", c.act, r.calls)
 			}
 			// A version with the guard that comes back later enables the unit

@@ -35,6 +35,9 @@ esac
 # After a removal preremove.sh has done the same.
 if ! "$bin" local-guard --exists >/dev/null 2>&1; then
 	systemctl disable --now monopanel-guard.service >/dev/null 2>&1 || true
+	# Its ExecStop asks the binary, which is the other version's by now: the
+	# table goes here, and the unit does not stay as a failed one.
+	systemctl reset-failed monopanel-guard.service >/dev/null 2>&1 || true
 	nft delete table inet monopanel_guard >/dev/null 2>&1 || true
 	rm -f "$guarded" 2>/dev/null || true
 fi
