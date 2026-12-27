@@ -1367,7 +1367,7 @@ type MigrationSourceRequest struct {
 	// панели он часто ещё не выпущен.
 	Insecure bool `json:"insecure,omitempty"`
 	// Доступ по ssh для чужих панелей: пароль root и/или приватный ключ PEM.
-	// В задачу они попадают зашифрованными и стираются вместе с ней.
+	// В задачу они попадают зашифрованными и стираются из неё, когда она закончилась.
 	Password string `json:"password,omitempty" doc:"SSH password (foreign panels)"`
 	Key      string `json:"key,omitempty" doc:"SSH private key in PEM (foreign panels)"`
 	// Domain даёт имя основному сайту BitrixVM: в его nginx стоит server_name _.

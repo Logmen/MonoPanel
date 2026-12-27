@@ -203,15 +203,18 @@ it gets fixed.
   checksums, is in scope. So is anything that lets a panel administrator (not
   root) change the trust anchor: the key built into the panel, or the one
   `/etc/monopanel/config.yaml` names in its place (`update.public_key`).
-  The panel changes only its own five settings in that file (`web.hostname`,
-  `web.listen`, `log.level`, `log.format`, `jobs.workers`), through a dedicated
-  agent operation that refuses every other key; the key itself is changed only
-  by root on the server with `mp update trust`, and the web console refuses that
-  command.
-- **Secrets at rest.** DNS provider credentials, backup passwords and TOTP secrets
-  are encrypted with the key in `/etc/monopanel/secret.key`. Recovering them
+  The panel changes only its own seven settings in that file (`web.hostname`,
+  `web.listen`, `log.level`, `log.format`, `log.audit_keep_days`,
+  `jobs.workers`, `jobs.keep_days`), through a dedicated agent operation that
+  refuses every other key; the key itself is changed only by root on the server
+  with `mp update trust`, and the web console refuses that command.
+- **Secrets at rest.** DNS provider credentials, database and backup passwords,
+  repository addresses with a password in them, the variables of app services,
+  webhook addresses and secrets and TOTP secrets are encrypted with the key in
+  `/etc/monopanel/secret.key`. Recovering them from `panel.db` or a copy of it
   without that file is in scope, and so is reading back through the API or a
-  webhook a secret a job carries: both show `[redacted]` in its place.
+  webhook a secret a job carries: both show `[redacted]` in its place, and the
+  database forgets it when the job ends.
 
 ## What is not a vulnerability
 
