@@ -1292,6 +1292,78 @@ func TestWebmailMoveOfAccountsThatAreGone(t *testing.T) {
 	}
 }
 
+// The account the webmail has left can go while the server still runs the
+// webmail as that account, the apply after the move having failed: the
+// removal does not see the site, and php-fpm would not start again with the
+// pool of a user who is gone, nor nginx with a log in a directory that is.
+func TestWebmailRunsAsItsAccountBeforeTheOldOneGoes(t *testing.T) {
+	const domain, pool = "webmail.example.com", "/etc/php/8.4/fpm/pool.d/webmail.example.com.conf"
+	f, my, home := newWebmailAccounts(t)
+	was := movable(t, f, my, home)
+	old, _ := f.db.GetSiteByDomain(f.ctx, domain)
+	f.agent.SetBefore(func(p string, body []byte) {
+		if p == "/v1/tool" && strings.Contains(string(body), "RENAME TABLE") {
+			f.agent.SetFail("/v1/config/apply", "nginx: a site of somebody else's is broken")
+		}
+	})
+	webmailDone(t, f, home, map[string]any{"domain": domain, "own_account": true})
+	f.agent.SetBefore(nil)
+	runsAs := func() string {
+		conf, _ := f.agent.File(pool)
+		_, conf, _ = strings.Cut(conf, "\nuser  = ")
+		login, _, _ := strings.Cut(conf, "\n")
+		block, _ := f.agent.File(siteBlockPath(domain))
+		port, _ := f.agent.File(f.s.webmailConfPath())
+		return fmt.Sprintf("%s %t %t", login, strings.Contains(block, "/var/www/alex/"), strings.Contains(port, "/var/www/alex/"))
+	}
+	if got := runsAs(); got != "alex true true" {
+		t.Fatalf("after the move that is not applied the webmail runs as %s", got)
+	}
+
+	// Nor does the account go while that cannot be changed.
+	remove := func() *store.Job {
+		t.Helper()
+		var out apitypes.JobRef
+		f.call(http.MethodDelete, "/users/alex?purge=true", nil, http.StatusAccepted, &out)
+		job := f.waitJob(out.JobID)
+		f.settle()
+		return job
+	}
+	if job := remove(); job.Status != store.JobFailed || !strings.Contains(job.Error, "the server still runs the webmail "+domain+" as alex: ") || f.agent.Called("/v1/user/remove") {
+		t.Fatalf("the removal of alex: %s %s, the unix user removed: %t", job.Status, job.Error, f.agent.Called("/v1/user/remove"))
+	}
+
+	f.agent.SetFail("/v1/config/apply", "")
+	var atRemoval string
+	f.agent.SetBefore(func(p string, _ []byte) {
+		if p == "/v1/user/remove" {
+			atRemoval = runsAs()
+		}
+	})
+	if job := remove(); job.Status != store.JobDone || !strings.Contains(job.Log, "the server still runs the webmail "+domain+" as alex, whose it is no more: applying it") {
+		t.Fatalf("the removal of alex: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+	if atRemoval != "webmail false false" {
+		t.Errorf("when alex went the webmail ran as %s", atRemoval)
+	}
+	f.agent.SetBefore(nil)
+	movedWebmail(t, f, my, was, old)
+}
+
+// The removal of an account leaves a webmail alone that runs as its own.
+func TestRemovalOfAnAccountLeavesTheWebmailAlone(t *testing.T) {
+	f, _, home := newWebmailAccounts(t)
+	webmailDone(t, f, home, map[string]any{"domain": "webmail.example.com", "port": 2096})
+	f.secondAccount("bob")
+	from := len(f.agent.Calls())
+	f.deleteUser("bob")
+	if at := f.callAt(from, func(c agenttest.Call) bool {
+		return strings.HasPrefix(c.Path, "/v1/config/") && (strings.Contains(string(c.Body), f.s.webmailConfPath()) || strings.Contains(string(c.Body), siteBlockPath("webmail.example.com")))
+	}); at >= 0 {
+		t.Errorf("the removal of bob applies the webmail: %.300s", f.agent.Calls()[at].Body)
+	}
+}
+
 // The database the webmail moved out of goes only when it is empty, and
 // neither it nor anything else left with the old account fails a webmail
 // that runs in its own by then.

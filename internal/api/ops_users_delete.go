@@ -168,6 +168,9 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 			return fail(err)
 		}
 	}
+	if err := s.webmailOffAccount(ctx, jc, u); err != nil {
+		return fail(err)
+	}
 	// And the ones of sites it had before: with the account's row gone they
 	// would pass for the panel's own, which serve anybody's site.
 	left, err := s.accountCerts(ctx, u)

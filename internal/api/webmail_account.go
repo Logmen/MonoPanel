@@ -144,6 +144,51 @@ func (s *Server) webmailOnItsWay(ctx context.Context, u *store.User) error {
 	return huma.Error409Conflict(fmt.Sprintf("the webmail %s is half way into this account, and everybody's contacts are in its database already: finish that first (mp mail webmail %s --own-account)", site.Domain, site.Domain))
 }
 
+// webmailOffAccount has the server run the webmail as the account it belongs
+// to before one it has left is removed. The removal does not see the site,
+// another account's by then, while the server may still have the
+// configuration from before: the apply after the move has not come yet, or
+// has failed. php-fpm does not start with the pool of a user who is gone, nor
+// nginx with a log in a directory that is gone, and with them no site does.
+func (s *Server) webmailOffAccount(ctx context.Context, jc *jobs.Context, u *store.User) error {
+	c := s.loadMailConfig(ctx)
+	if c.Webmail == "" {
+		return nil
+	}
+	site, err := s.db.GetSiteByDomain(ctx, c.Webmail)
+	if errors.Is(err, store.ErrNotFound) || err == nil && site.UserID == u.ID {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	runs := func(files ...string) (bool, error) {
+		for _, file := range files {
+			if file == "" {
+				continue
+			}
+			conf, err := s.siteBlock(ctx, file)
+			if err != nil || strings.Contains(conf, s.homeOf(u)+"/") || strings.Contains(conf, s.siteLogDir(u.Login)+"/") {
+				return err == nil, err
+			}
+		}
+		return false, nil
+	}
+	l := s.layoutFor(site, u)
+	if as, err := runs(l.nginxConf, l.sharedConf); err != nil {
+		return err
+	} else if as {
+		jc.Logf("the server still runs the webmail %s as %s, whose it is no more: applying it", site.Domain, u.Login)
+		if err := s.applySite(ctx, jc.Step(30, 35), sitePayload{SiteID: site.ID}); err != nil && !errors.Is(err, errSiteGone) {
+			return fmt.Errorf("the server still runs the webmail %s as %s: %w", site.Domain, u.Login, err)
+		}
+	}
+	if as, err := runs(s.webmailConfPath()); err != nil || !as {
+		return err
+	}
+	return s.applyMail(ctx, jc.Logf)
+}
+
 // webmailNeighbours is what else the webmail's account runs beside the
 // webmail's site: all of it reads the webmail's configuration. nil for
 // nothing.
