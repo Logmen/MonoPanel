@@ -210,6 +210,9 @@ func (a *Agent) Handler() http.Handler {
 	}))
 	r.Post("/v1/stream/out", a.streamOut)
 	r.Post("/v1/stream/in", notInDemo)
+	files := &agent.Transfers{Helper: a.fsop, Log: a.log}
+	r.Post("/v1/files/read", files.Read)
+	r.Post("/v1/files/write", files.Write)
 	return r
 }
 
@@ -887,17 +890,9 @@ func (a *Agent) removeUnixUser(_ context.Context, req *agent.RemoveUnixUserReque
 }
 
 // runAsUser runs the file manager's fsop over the account's real directory.
-// There is no helper dropping privileges: the container is the sandbox, and
-// it holds nothing but this demo.
 func (a *Agent) runAsUser(ctx context.Context, req *agent.RunAsUserRequest) (*agent.RunAsUserResponse, error) {
-	a.mu.Lock()
-	u, ok := a.st.Users[req.Login]
-	a.mu.Unlock()
-	if !ok || len(req.Args) == 0 {
+	if len(req.Args) == 0 {
 		return nil, &agent.Error{Status: http.StatusBadRequest, Message: "unknown user " + req.Login}
-	}
-	if !a.real(u.Home) {
-		return nil, &agent.Error{Status: http.StatusBadRequest, Message: "no home directory for " + req.Login}
 	}
 	timeout := 2 * time.Minute
 	if req.TimeoutSeconds > 0 && time.Duration(req.TimeoutSeconds)*time.Second < timeout {
@@ -905,10 +900,21 @@ func (a *Agent) runAsUser(ctx context.Context, req *agent.RunAsUserRequest) (*ag
 	}
 	rctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(rctx, a.self, append([]string{"fsop"}, req.Args...)...)
-	cmd.Env = []string{"HOME=" + u.Home, "PATH=/usr/bin:/bin", "MP_LANG=en"}
-	cmd.Dir = u.Home
-	cmd.WaitDelay = 5 * time.Second
+	args := req.Args
+	if args[0] == "app-paths" && len(args) > 1 && !a.real(args[1]) {
+		// The server's programs are not in the container: this one stands in
+		// for those the demo says it has.
+		a.mu.Lock()
+		f, ok := a.st.Files[path.Clean(args[1])]
+		a.mu.Unlock()
+		if ok && !f.Dir {
+			args = append([]string{args[0], a.self}, args[2:]...)
+		}
+	}
+	cmd, err := a.fsop(rctx, req.Login, args...)
+	if err != nil {
+		return nil, err
+	}
 	if req.StdinBase64 != "" {
 		in, err := base64.StdEncoding.DecodeString(req.StdinBase64)
 		if err != nil {
@@ -918,7 +924,7 @@ func (a *Agent) runAsUser(ctx context.Context, req *agent.RunAsUserRequest) (*ag
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	resp := &agent.RunAsUserResponse{StdoutBase64: base64.StdEncoding.EncodeToString(stdout.Bytes()), Stderr: strings.TrimSpace(stderr.String())}
 	var ee *exec.ExitError
 	switch {
@@ -928,6 +934,26 @@ func (a *Agent) runAsUser(ctx context.Context, req *agent.RunAsUserRequest) (*ag
 		return nil, &agent.Error{Message: "fsop: " + err.Error()}
 	}
 	return resp, nil
+}
+
+// fsop is the command that runs the file manager's fsop in the account's real
+// directory. There is no helper dropping privileges: the container is the
+// sandbox, and it holds nothing but this demo.
+func (a *Agent) fsop(ctx context.Context, login string, args ...string) (*exec.Cmd, error) {
+	a.mu.Lock()
+	u, ok := a.st.Users[login]
+	a.mu.Unlock()
+	if !ok {
+		return nil, &agent.Error{Status: http.StatusBadRequest, Message: "unknown user " + login}
+	}
+	if !a.real(u.Home) {
+		return nil, &agent.Error{Status: http.StatusBadRequest, Message: "no home directory for " + login}
+	}
+	cmd := exec.CommandContext(ctx, a.self, append([]string{"fsop"}, args...)...)
+	cmd.Env = []string{"HOME=" + u.Home, "PATH=/usr/bin:/bin", "MP_LANG=en"}
+	cmd.Dir = u.Home
+	cmd.WaitDelay = 5 * time.Second
+	return cmd, nil
 }
 
 // unit returns the pretend unit, creating it; the caller holds mu.

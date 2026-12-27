@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"monopanel/internal/apitypes"
 	"monopanel/internal/jobs"
@@ -30,9 +31,14 @@ type Client struct {
 	token string
 }
 
+// expectWait is how long an upload that asks first (FileUpload) waits for the
+// panel's word before it sends the file anyway: a proxy in between may keep
+// the question to itself. It is longer than the panel waits for a place.
+const expectWait = 15 * time.Second
+
 // NewUnix connects through the local API socket.
 func NewUnix(socket string) *Client {
-	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	tr := &http.Transport{ExpectContinueTimeout: expectWait, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "unix", socket)
 	}}
@@ -45,7 +51,7 @@ func NewRemote(server, token string, insecure bool) *Client {
 	if !strings.Contains(server, "://") {
 		server = "https://" + server
 	}
-	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure, MinVersion: tls.VersionTLS12}} //nolint:gosec // opt-in flag
+	tr := &http.Transport{ExpectContinueTimeout: expectWait, TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure, MinVersion: tls.VersionTLS12}} //nolint:gosec // opt-in flag
 	return &Client{base: server + "/api/v1", http: &http.Client{Transport: tr}, token: token}
 }
 
@@ -831,58 +837,78 @@ func (c *Client) FilesOp(ctx context.Context, req apitypes.FileOpRequest) (*apit
 	return &out, c.do(ctx, http.MethodPost, "/files/op", req, &out)
 }
 
-// FileDownload returns file bytes.
-func (c *Client) FileDownload(ctx context.Context, user, path string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/files/content?user="+url.QueryEscape(user)+"&path="+url.QueryEscape(path), nil)
-	if err != nil {
-		return nil, err
-	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	res, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	data, err := io.ReadAll(res.Body)
-	if res.StatusCode >= 400 {
-		e := &APIError{Status: res.StatusCode}
-		_ = json.Unmarshal(data, e)
-		if e.Title == "" {
-			e.Title = res.Status
-		}
-		return nil, e
-	}
-	return data, err
+// Download is a file on its way from the panel. One that breaks off half-way
+// ends in an error, never in io.EOF. The receiver closes it.
+type Download struct {
+	io.ReadCloser
+	// Size is how much the panel is going to send, -1 when it does not say.
+	Size int64
 }
 
-// FileUpload uploads bytes to a path.
-func (c *Client) FileUpload(ctx context.Context, user, path string, data []byte) (*apitypes.FileOpResult, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.base+"/files/content?user="+url.QueryEscape(user)+"&path="+url.QueryEscape(path), bytes.NewReader(data))
+// FileDownload opens a file for reading; its content comes as it is read.
+func (c *Client) FileDownload(ctx context.Context, user, path string) (*Download, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.fileURL(user, path), nil)
 	if err != nil {
 		return nil, err
 	}
+	res, err := c.transfer(req) //nolint:bodyclose // the receiver closes it
+	if err != nil {
+		return nil, err
+	}
+	return &Download{ReadCloser: res.Body, Size: res.ContentLength}, nil
+}
+
+// FileUpload puts what src gives into the file at path: size bytes, or all
+// until its end when size is negative. An src that fails before its end
+// leaves the file as it was.
+func (c *Client) FileUpload(ctx context.Context, user, path string, src io.Reader, size int64) (*apitypes.FileOpResult, error) {
+	if size == 0 {
+		src = http.NoBody
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.fileURL(user, path), src)
+	if err != nil {
+		return nil, err
+	}
+	req.ContentLength = size
 	req.Header.Set("Content-Type", "application/octet-stream")
+	if size < 0 || size > 1<<20 {
+		// A file the panel refuses is not sent for nothing.
+		req.Header.Set("Expect", "100-continue")
+	}
+	res, err := c.transfer(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	var out apitypes.FileOpResult
+	return &out, json.NewDecoder(res.Body).Decode(&out)
+}
+
+func (c *Client) fileURL(user, path string) string {
+	return c.base + "/files/content?user=" + url.QueryEscape(user) + "&path=" + url.QueryEscape(path)
+}
+
+// transfer sends the request of a file transfer; an answer it returns is the
+// panel's yes.
+func (c *Client) transfer(req *http.Request) (*http.Response, error) {
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, err // the panel's side of it, or the file's that is sent
+	}
+	if res.StatusCode < 400 {
+		return res, nil
 	}
 	defer res.Body.Close()
-	body, _ := io.ReadAll(res.Body)
-	if res.StatusCode >= 400 {
-		e := &APIError{Status: res.StatusCode}
-		_ = json.Unmarshal(body, e)
-		if e.Title == "" {
-			e.Title = res.Status
-		}
-		return nil, e
+	data, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	e := &APIError{Status: res.StatusCode}
+	_ = json.Unmarshal(data, e)
+	if e.Title == "" {
+		e.Title = res.Status
 	}
-	var out apitypes.FileOpResult
-	return &out, json.Unmarshal(body, &out)
+	return nil, e
 }
 
 // DNSProviders lists DNS providers.

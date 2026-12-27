@@ -5,9 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"path"
 	"strconv"
 	"strings"
 
@@ -35,23 +33,6 @@ type filesOpOutput struct {
 	Body apitypes.FileOpResult
 }
 
-type fileContentInput struct {
-	User string `query:"user"`
-	Path string `query:"path" minLength:"1"`
-}
-
-type fileContentOutput struct {
-	ContentType        string `header:"Content-Type"`
-	ContentDisposition string `header:"Content-Disposition"`
-	Body               []byte
-}
-
-type fileUploadInput struct {
-	User    string `query:"user"`
-	Path    string `query:"path" minLength:"1"`
-	RawBody []byte
-}
-
 // filesOwner resolves which client's home an operation targets.
 func (s *Server) filesOwner(ctx context.Context, login string) (*store.User, error) {
 	p := principalFrom(ctx)
@@ -77,6 +58,9 @@ func (s *Server) filesOwner(ctx context.Context, login string) (*store.User, err
 	return u, nil
 }
 
+// fsop runs a file operation as the account and returns what it printed. It
+// is held in memory: the content of a file of any size goes through
+// file_transfers.go.
 func (s *Server) fsop(ctx context.Context, u *store.User, stdin []byte, args ...string) ([]byte, error) {
 	req := &agent.RunAsUserRequest{Login: u.Login, Args: args}
 	if len(stdin) > 0 {
@@ -88,18 +72,13 @@ func (s *Server) fsop(ctx context.Context, u *store.User, stdin []byte, args ...
 	}
 	out, _ := base64.StdEncoding.DecodeString(res.StdoutBase64)
 	if res.ExitCode != 0 {
-		msg := res.Stderr
-		for _, pre := range []string{"Error: ", "error: "} {
-			if i := strings.LastIndex(msg, pre); i >= 0 {
-				msg = msg[i+len(pre):]
-			}
-		}
-		return nil, huma.Error422UnprocessableEntity(strings.TrimSpace(msg))
+		return nil, huma.Error422UnprocessableEntity(helperWords(res.Stderr))
 	}
 	return out, nil
 }
 
 func (s *Server) registerFiles() {
+	s.registerFileTransfers()
 	huma.Register(s.api, huma.Operation{
 		OperationID: "files-list", Method: http.MethodGet, Path: "/files", Summary: "List a directory in a client's home (runs as the client)", Tags: []string{"files"}, Security: secured,
 	}, func(ctx context.Context, in *filesListInput) (*filesListOutput, error) {
@@ -133,8 +112,8 @@ func (s *Server) registerFiles() {
 		case "mkdir", "size":
 			args = []string{in.Body.Op, in.Body.Path}
 		case "touch":
-			// Пустой файл: PUT с пустым телом huma не принимает. Создание идёт
-			// через O_EXCL и не затирает существующий файл; force опустошает.
+			// Создание идёт через O_EXCL и не затирает существующий файл;
+			// force опустошает.
 			if in.Body.Force {
 				args = []string{"write", in.Body.Path}
 			} else {
@@ -180,34 +159,5 @@ func (s *Server) registerFiles() {
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: principalFrom(ctx).Login, Action: "files." + in.Body.Op, Target: u.Login + ":" + in.Body.Path, IP: requestInfo(ctx).IP})
 		return &filesOpOutput{Body: res}, nil
-	})
-
-	huma.Register(s.api, huma.Operation{
-		OperationID: "files-download", Method: http.MethodGet, Path: "/files/content", Summary: "Download a file", Tags: []string{"files"}, Security: secured,
-	}, func(ctx context.Context, in *fileContentInput) (*fileContentOutput, error) {
-		u, err := s.filesOwner(ctx, in.User)
-		if err != nil {
-			return nil, err
-		}
-		out, err := s.fsop(ctx, u, nil, "read", in.Path)
-		if err != nil {
-			return nil, err
-		}
-		return &fileContentOutput{ContentType: "application/octet-stream", ContentDisposition: fmt.Sprintf("attachment; filename=%q", path.Base(in.Path)), Body: out}, nil
-	})
-
-	huma.Register(s.api, huma.Operation{
-		OperationID: "files-upload", Method: http.MethodPut, Path: "/files/content", Summary: "Upload a file (raw body)", Tags: []string{"files"}, Security: secured, MaxBodyBytes: 512 << 20,
-	}, func(ctx context.Context, in *fileUploadInput) (*filesOpOutput, error) {
-		u, err := s.filesOwner(ctx, in.User)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := s.fsop(ctx, u, in.RawBody, "write", in.Path); err != nil {
-			return nil, err
-		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: principalFrom(ctx).Login, Action: "files.upload", Target: u.Login + ":" + in.Path, IP: requestInfo(ctx).IP, Details: map[string]any{"bytes": len(in.RawBody)}})
-		n := int64(len(in.RawBody))
-		return &filesOpOutput{Body: apitypes.FileOpResult{OK: true, Value: &n}}, nil
 	})
 }

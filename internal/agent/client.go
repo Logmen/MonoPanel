@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"monopanel/internal/sysinfo"
 )
@@ -31,6 +32,8 @@ func NewClient(socket string) *Client {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", socket)
 		},
+		// Only a call that asks before it sends its body waits (FileWrite).
+		ExpectContinueTimeout: time.Minute,
 	}
 	return &Client{http: &http.Client{Transport: tr}, socket: socket}
 }
@@ -395,6 +398,82 @@ func (c *Client) StreamIn(ctx context.Context, req *StreamRequest, src io.Reader
 	}
 	var out StreamResponse
 	return &out, json.NewDecoder(res.Body).Decode(&out)
+}
+
+// FileContent is a file on its way: Size bytes, streamed. A stream that breaks
+// off before them ends in an error, never in io.EOF. The receiver closes it.
+type FileContent struct {
+	io.ReadCloser
+	Size int64
+}
+
+// FileRead opens a file of an account's home, read as the account. What the
+// file manager refuses is an *Error with Status 422 and the helper's words in
+// Output, too many transfers at a time are 429 or 503.
+func (c *Client) FileRead(ctx context.Context, req *FileTransferRequest) (*FileContent, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://agent/v1/files/read", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	hreq.Header.Set("Content-Type", "application/json")
+	res, err := c.transfer(hreq)
+	if err != nil {
+		return nil, err
+	}
+	if res.ContentLength < 0 {
+		res.Body.Close() //nolint:errcheck // nothing of it is used
+		return nil, &Error{Message: "agent: a file without its size"}
+	}
+	return &FileContent{ReadCloser: res.Body, Size: res.ContentLength}, nil
+}
+
+// FileWrite puts what src gives into a file of an account's home, written as
+// the account: all of it, or nothing when src fails before its end. src is
+// not read before the agent has a file to write into. Refusals are those of
+// FileRead. Once FileWrite returned an error, src may still be read from for a
+// moment (net/http's transport): its owner has to see to that.
+func (c *Client) FileWrite(ctx context.Context, req *FileTransferRequest, src io.Reader) (*FileWriteResponse, error) {
+	spec, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://agent/v1/files/write", src)
+	if err != nil {
+		return nil, err
+	}
+	hreq.Header.Set("Content-Type", "application/octet-stream")
+	hreq.Header.Set("X-Stream-Spec", base64.StdEncoding.EncodeToString(spec))
+	hreq.Header.Set("Expect", "100-continue")
+	res, err := c.transfer(hreq)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	var out FileWriteResponse
+	return &out, json.NewDecoder(res.Body).Decode(&out)
+}
+
+// transfer sends the request of a file transfer; an answer it returns is the
+// agent's yes.
+func (c *Client) transfer(hreq *http.Request) (*http.Response, error) {
+	res, err := c.http.Do(hreq)
+	if err != nil {
+		return nil, &Error{Message: "agent unreachable at " + c.socket, Output: err.Error()}
+	}
+	if res.StatusCode < 400 {
+		return res, nil
+	}
+	defer res.Body.Close()
+	e := &Error{Status: res.StatusCode}
+	_ = json.NewDecoder(res.Body).Decode(e)
+	if e.Message == "" {
+		e.Message = "agent: " + res.Status
+	}
+	return nil, e
 }
 
 // Chown fixes ownership of a client's tree after a root-side extraction.

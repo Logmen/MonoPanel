@@ -812,6 +812,17 @@ type FileExtract struct {
 	SkippedOther int `json:"skipped_other" doc:"devices, FIFOs and other special entries: never created"`
 }
 
+// WayLink is a symlink on the way from an account's home to a directory of
+// its, as the account sees it (monopanel fsop links).
+type WayLink struct {
+	Path   string `json:"path"`   // where the link is, the links before it resolved
+	Target string `json:"target"` // what it leads to in the end
+	Owner  int    `json:"owner"`  // the link's own uid
+	// TargetOwner is the uid of what it leads to, -1 when the account cannot
+	// reach that.
+	TargetOwner int `json:"target_owner"`
+}
+
 // UserUpdateRequest changes account settings.
 type UserUpdateRequest struct {
 	Email    string `json:"email,omitempty" format:"email"`

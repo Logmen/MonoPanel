@@ -243,6 +243,14 @@ type Agent struct {
 	// RunAsHook answers a run-as-user call (fsop) itself; nil means exit 0
 	// with no output.
 	RunAsHook func(req agent.RunAsUserRequest) *agent.RunAsUserResponse
+	// FileReadHook answers a file's download (/v1/files/read): its content
+	// and its size, or the agent's refusal. A content shorter than its size
+	// breaks off, as the agent's does. nil: every file is there and empty.
+	FileReadHook func(req agent.FileTransferRequest) (content io.Reader, size int64, refusal *agent.Error)
+	// FileWriteHook takes the content of an upload (/v1/files/write), or
+	// refuses it, before it was sent when it reads none of it. nil: all of
+	// it is read and dropped.
+	FileWriteHook func(req agent.FileTransferRequest, content io.Reader) (n int64, refusal *agent.Error)
 	// Dirs answers agent.ListDir: directory path -> names inside it.
 	DirEntries map[string][]string
 	// Kept answers agent.KeptFiles: what the web root holds that no
@@ -476,6 +484,9 @@ func (a *Agent) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		json.NewEncoder(w).Encode(agent.StreamResponse{}) //nolint:errcheck // test double
 		return
+	case "/v1/files/read", "/v1/files/write":
+		a.transfer(w, r)
+		return
 	}
 	body, _ := readAll(r)
 	a.mu.Lock()
@@ -561,6 +572,55 @@ func (a *Agent) handle(w http.ResponseWriter, r *http.Request) {
 
 // respond builds a plausible success answer and records the side effects a
 // real agent would have performed.
+// transfer answers a file transfer as agent.Transfers does.
+func (a *Agent) transfer(w http.ResponseWriter, r *http.Request) {
+	spec, _ := base64.StdEncoding.DecodeString(r.Header.Get("X-Stream-Spec"))
+	if r.URL.Path == "/v1/files/read" {
+		spec, _ = readAll(r)
+	}
+	var req agent.FileTransferRequest
+	json.Unmarshal(spec, &req) //nolint:errcheck // test double
+	a.mu.Lock()
+	a.calls = append(a.calls, Call{Path: r.URL.Path, Body: spec})
+	read, write := a.FileReadHook, a.FileWriteHook
+	a.mu.Unlock()
+	refuse := func(e *agent.Error) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(e.Status)
+		json.NewEncoder(w).Encode(e) //nolint:errcheck // test double
+	}
+	if r.URL.Path == "/v1/files/write" {
+		if write == nil {
+			write = func(_ agent.FileTransferRequest, content io.Reader) (int64, *agent.Error) {
+				n, err := io.Copy(io.Discard, content)
+				if err != nil {
+					return 0, &agent.Error{Status: http.StatusBadRequest, Message: "the upload broke off", Output: err.Error()}
+				}
+				return n, nil
+			}
+		}
+		n, refusal := write(req, r.Body)
+		if refusal != nil {
+			refuse(refusal)
+			return
+		}
+		json.NewEncoder(w).Encode(agent.FileWriteResponse{Bytes: n}) //nolint:errcheck // test double
+		return
+	}
+	content, size := io.Reader(strings.NewReader("")), int64(0)
+	if read != nil {
+		var refusal *agent.Error
+		if content, size, refusal = read(req); refusal != nil {
+			refuse(refusal)
+			return
+		}
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	if n, _ := io.CopyN(w, content, size); n < size {
+		panic(http.ErrAbortHandler)
+	}
+}
+
 func (a *Agent) respond(path string, body []byte) any {
 	a.mu.Lock()
 	defer a.mu.Unlock()

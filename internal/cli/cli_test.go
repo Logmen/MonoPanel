@@ -321,8 +321,8 @@ func TestFilesTouchRmPut(t *testing.T) {
 	}
 	wantBody(t, f.call(t, "POST", "/files/op"), map[string]any{"user": "alex", "op": "rm", "path": "a", "paths": []any{"b/c", "d"}})
 
-	// an empty upload is not accepted by the API: an empty file becomes a
-	// forced touch, an empty stdin an error (it must not empty the file)
+	// an empty file becomes a forced touch, which older panels take as well;
+	// an empty stdin is an error (it must not empty the file)
 	f = newFakeAPI(t, f.routes)
 	empty := filepath.Join(t.TempDir(), "empty")
 	if err := os.WriteFile(empty, nil, 0o600); err != nil {

@@ -1,17 +1,21 @@
 package cli
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 
 	"monopanel/internal/apitypes"
+	"monopanel/internal/client"
 )
 
 func filesCmd() *cobra.Command {
@@ -101,36 +105,26 @@ func filesCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		data, err := cl.FileDownload(cmd.Context(), user, args[0])
+		f, err := cl.FileDownload(cmd.Context(), user, args[0])
 		if err != nil {
 			return err
 		}
+		defer f.Close() //nolint:errcheck // the panel's answer
 		local := args[0][strings.LastIndex(args[0], "/")+1:]
 		if len(args) == 2 {
 			local = args[1]
 		}
 		if local == "-" {
-			_, err = os.Stdout.Write(data)
-			return err
+			_, err = io.Copy(os.Stdout, f)
+			return downloadBroke(err)
 		}
 		// The name may be the account's choice (.bashrc, .ssh/…): an existing
 		// local file is replaced only when asked.
-		flag := os.O_WRONLY | os.O_CREATE | os.O_EXCL
-		if getForce {
-			flag = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
-		}
-		f, err := os.OpenFile(local, flag, 0o644)
+		err = saveDownload(local, f, getForce)
 		if errors.Is(err, fs.ErrExist) {
 			return &exitError{code: 2, msg: fmt.Sprintf(T("%s уже есть: укажите другое имя или --force", "%s already exists: name another file or use --force"), local)}
 		}
-		if err != nil {
-			return err
-		}
-		if _, err := f.Write(data); err != nil {
-			f.Close()
-			return err
-		}
-		return f.Close()
+		return downloadBroke(err)
 	}}
 	get.Flags().BoolVar(&getForce, "force", false, T("перезаписать существующий локальный файл", "overwrite an existing local file"))
 	put := &cobra.Command{Use: "put <local> <remote>", Short: T("загрузить файл ('-' = stdin; пустой локальный файл опустошает удалённый)", "upload a file ('-' = stdin; an empty local file empties the remote one)"), Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
@@ -138,25 +132,22 @@ func filesCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		var data []byte
-		if args[0] == "-" {
-			// A closed stdin (the TUI, a script) must not empty the file.
-			if data, err = io.ReadAll(stdin); err == nil && len(data) == 0 {
-				return &exitError{code: 2, msg: T("на stdin пусто; опустошить файл: mp files touch --force", "nothing on stdin; to empty a file: mp files touch --force")}
-			}
-		} else {
-			data, err = os.ReadFile(args[0])
-		}
+		src, size, err := uploadSource(args[0])
 		if err != nil {
 			return err
 		}
+		defer src.Close() //nolint:errcheck // read-only
+		if size == 0 && args[0] == "-" {
+			// A closed stdin (the TUI, a script) must not empty the file.
+			return &exitError{code: 2, msg: T("на stdin пусто; опустошить файл: mp files touch --force", "nothing on stdin; to empty a file: mp files touch --force")}
+		}
 		var res *apitypes.FileOpResult
-		if len(data) == 0 {
-			// The API takes no empty upload; an empty file is a forced touch,
-			// as the web editor saves an emptied file.
+		if size == 0 {
+			// A forced touch, which panels before 0.9.18 take as well: they
+			// refuse an empty upload.
 			res, err = cl.FilesOp(cmd.Context(), apitypes.FileOpRequest{User: user, Op: "touch", Path: args[1], Force: true})
 		} else {
-			res, err = cl.FileUpload(cmd.Context(), user, args[1], data)
+			res, err = cl.FileUpload(cmd.Context(), user, args[1], src, size)
 		}
 		if err != nil {
 			return err
@@ -164,11 +155,87 @@ func filesCmd() *cobra.Command {
 		if g.json {
 			return printJSON(res)
 		}
-		fmt.Printf(T("загружено %s байт → %s\n", "uploaded %s bytes → %s\n"), strconv.Itoa(len(data)), args[1])
+		if res.Value != nil {
+			size = *res.Value
+		}
+		fmt.Printf(T("загружено %s байт → %s\n", "uploaded %s bytes → %s\n"), strconv.FormatInt(max(size, 0), 10), args[1])
 		return nil
 	}}
 	c.AddCommand(ls, mkdir, touch, rm, mv, chmod, extract, size, get, put)
 	return c
+}
+
+// saveDownload writes a file that comes from the panel to the local name:
+// next to it first, so that one that breaks off leaves nothing that looks
+// like the file. With force an existing one is replaced and keeps its mode;
+// without, it is an error (fs.ErrExist).
+func saveDownload(local string, f *client.Download, force bool) error {
+	if force {
+		// /dev/null, a pipe, a file in a directory this user makes none in:
+		// what cannot be replaced is written into.
+		st, err := os.Stat(local)
+		if err == nil && !st.IsDir() && (!st.Mode().IsRegular() || unix.Access(filepath.Dir(local), unix.W_OK) != nil) {
+			out, err := os.OpenFile(local, os.O_WRONLY|os.O_TRUNC, 0)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(out, f); err != nil {
+				out.Close() //nolint:errcheck // the copy's error is the one that counts
+				return err
+			}
+			return out.Close()
+		}
+	}
+	_, err := saveFile(local, f, save{perm: 0o644, size: f.Size, exclusive: !force})
+	return err
+}
+
+// downloadBroke says what an end before the end means.
+func downloadBroke(err error) error {
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return errors.New(T("скачивание оборвалось: файл пришёл не целиком", "the download broke off: the file did not come whole"))
+	}
+	return err
+}
+
+// uploadSource opens what mp files put sends: a file with its size, or what
+// comes from stdin ("-") or a pipe, whose size is -1, 0 when nothing comes.
+func uploadSource(name string) (io.ReadCloser, int64, error) {
+	in := io.NopCloser(stdin)
+	if name != "-" {
+		f, err := os.Open(name)
+		if err != nil {
+			return nil, 0, err
+		}
+		st, err := f.Stat()
+		if err == nil && st.IsDir() {
+			err = checkRegular(name, st)
+		}
+		if err != nil {
+			f.Close() //nolint:errcheck // read-only
+			return nil, 0, err
+		}
+		if st.Mode().IsRegular() {
+			// As long as it is now: what a log grows by meanwhile is not sent.
+			return struct {
+				io.Reader
+				io.Closer
+			}{io.LimitReader(f, st.Size()), f}, st.Size(), nil
+		}
+		in = f
+	}
+	r := bufio.NewReader(in)
+	size := int64(-1)
+	if _, err := r.Peek(1); errors.Is(err, io.EOF) {
+		size = 0
+	} else if err != nil {
+		in.Close() //nolint:errcheck // read-only
+		return nil, 0, err
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{r, in}, size, nil
 }
 
 // extractSummary is the line mp files extract prints: what was made, and the
