@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -67,7 +68,7 @@ func (f *siteFixture) order(site *store.Site, extend bool) {
 		return nil, errors.New("no such host")
 	})
 	f.s.jobs.Register("test.order", func(ctx context.Context, jc *jobs.Context) error {
-		f.s.orderSiteCertificate(ctx, jc, site, extend)
+		f.s.orderSiteCertificate(ctx, jc.Logf, jc.RequestedBy, site, extend)
 		asking = false
 		return nil
 	})
@@ -387,7 +388,7 @@ func TestTakeoverDuringARenewal(t *testing.T) {
 	}
 	<-started
 	f.s.jobs.Register("test.order", func(ctx context.Context, jc *jobs.Context) error {
-		f.s.orderSiteCertificate(ctx, jc, site, false)
+		f.s.orderSiteCertificate(ctx, jc.Logf, jc.RequestedBy, site, false)
 		return nil
 	})
 	job, err := f.s.jobs.Enqueue(f.ctx, "test.order", struct{}{})
@@ -461,7 +462,7 @@ func TestAnothersFailureDoesNotHoldTheOrderBack(t *testing.T) {
 	site := f.siteOn("left.example.com", "alex", nil)
 	orders := f.fakeOrders()
 	f.s.jobs.Register("test.order", func(ctx context.Context, jc *jobs.Context) error {
-		f.s.orderSiteCertificate(ctx, jc, site, false)
+		f.s.orderSiteCertificate(ctx, jc.Logf, jc.RequestedBy, site, false)
 		return nil
 	})
 	job, err := f.s.jobs.Enqueue(f.ctx, "test.order", struct{}{})
@@ -512,5 +513,315 @@ func TestCertificateDeletedWhileOrdered(t *testing.T) {
 	}
 	if left, err := os.ReadDir(filepath.Join(f.s.acme.CertsDir, "left.example.com")); err == nil {
 		t.Errorf("its files are still there: %v", left)
+	}
+}
+
+// An alias added to a site orders its certificate anew under the record of the
+// site's name. The administrator may have ordered that record for more than
+// the site — with a wildcard, for the mail server, for other sites — and an
+// account must not take it away from them: not its names, not its owner.
+func TestAliasLeavesTheAdministratorsCertificate(t *testing.T) {
+	f := newSiteFixture(t)
+	f.s.SetHostIPs(func() []string { return []string{"203.0.113.10"} })
+	f.s.SetLookup(func(context.Context, string) ([]string, error) { return []string{"203.0.113.10"}, nil })
+	later := time.Now().Add(60 * 24 * time.Hour)
+	alex, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		domain  string
+		names   []string // beside the domain
+		owner   *int64
+		files   bool
+		reorder bool
+	}{
+		{"wild.example.com", []string{"*.wild.example.com"}, nil, true, false},
+		{"mail.example.com", []string{"imap.example.com"}, nil, true, false},
+		{"plain.example.com", nil, nil, true, true},
+		{"own.example.com", []string{"gone.example.com"}, &alex.ID, true, true},
+		{"ownwild.example.com", []string{"*.ownwild.example.com"}, &alex.ID, true, false},
+		// Ordered and failed: the site has no certificate at all yet.
+		{"failed.example.com", []string{"*.failed.example.com"}, nil, false, false},
+	} {
+		rec := &store.Certificate{Name: c.domain, Names: append([]string{c.domain}, c.names...), Kind: store.CertKindACME, Status: store.CertValid, UserID: c.owner, DNSProvider: "cf", AutoRenew: true}
+		if c.files {
+			dir := "/var/lib/monopanel/certs/" + c.domain
+			rec.CertPath, rec.KeyPath, rec.NotAfter = dir+"/fullchain.pem", dir+"/privkey.pem", &later
+		} else {
+			rec.Status, rec.LastError = store.CertError, "the zone is not there"
+		}
+		if err := f.db.UpsertCertificate(f.ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+		site := f.createSite(map[string]any{"domain": c.domain, "user": "alex", "php_version": "8.4", "ssl": "auto"})
+		before := certJobs(f)
+		var out apitypes.JobRef
+		f.call("PATCH", "/sites/"+site.Domain, map[string]any{"aliases": []string{"alias-" + c.domain}}, 202, &out)
+		if job := f.waitJob(out.JobID); job.Status != store.JobDone {
+			t.Fatalf("%s: %s %s", c.domain, job.Status, job.Error)
+		}
+		got, err := f.db.GetCertificateByName(f.ctx, c.domain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ordered := certJobs(f) > before; ordered != c.reorder {
+			t.Errorf("%s: ordered anew: %v", c.domain, ordered)
+		}
+		if (got.UserID == nil) != (c.owner == nil) {
+			t.Errorf("%s changed hands: %v", c.domain, got.UserID)
+		}
+		if !c.reorder {
+			if !sameNames(got.Names, rec.Names) {
+				t.Errorf("%s: names %v, were %v", c.domain, got.Names, rec.Names)
+			}
+			if log := f.lastJobLog("site.apply"); !strings.Contains(log, "is not only this site's") || !strings.Contains(log, "mp ssl issue "+c.domain) || !strings.Contains(log, "alias-"+c.domain+" --dns cf\n") {
+				t.Errorf("%s: the log does not say what to do:\n%s", c.domain, log)
+			}
+		} else if !slices.Contains(got.Names, "alias-"+c.domain) {
+			t.Errorf("%s: names %v", c.domain, got.Names)
+		}
+	}
+}
+
+// A certificate that ran out and that the panel cannot renew serves nobody: a
+// wildcard a move brought along, which has no DNS provider here, or an imported
+// one. It does not keep the site of its name without HTTPS for good; one that
+// is still served, or that the daily renewal may yet get, is left alone.
+func TestASiteOrdersPastACertificateNobodyRenews(t *testing.T) {
+	f := newSiteFixture(t)
+	f.fakeOrders()
+	// Nothing is issued: the apply that orders is the last one of its site.
+	f.s.acmeProbe = func(context.Context, string, string) error { return errors.New("not reached") }
+	past, later := time.Now().Add(-24*time.Hour), time.Now().Add(60*24*time.Hour)
+	alex, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		domain, kind string
+		names        []string // beside the domain
+		owner        *int64
+		provider     string
+		until        *time.Time
+		order        bool
+		says         string // the command of a record that stays
+	}{
+		{"moved.example.com", store.CertKindACME, []string{"*.moved.example.com"}, &alex.ID, "", &past, true, ""},
+		{"moved-admin.example.com", store.CertKindACME, []string{"*.moved-admin.example.com"}, nil, "", &past, true, ""},
+		{"imported.example.com", store.CertKindCustom, []string{"*.imported.example.com"}, &alex.ID, "", &past, true, ""},
+		{"imported-admin.example.com", store.CertKindCustom, []string{"mail.example.net"}, nil, "", &past, true, ""},
+		{"never.example.com", store.CertKindACME, []string{"*.never.example.com"}, nil, "", nil, true, ""},
+		{"dns.example.com", store.CertKindACME, []string{"*.dns.example.com"}, nil, "cf", &past, false, "mp ssl issue dns.example.com '*.dns.example.com' --dns cf"},
+		{"http.example.com", store.CertKindACME, []string{"mail.http.example.com"}, nil, "", &past, false, "mp ssl issue http.example.com mail.http.example.com"},
+		{"served.example.com", store.CertKindACME, []string{"*.served.example.com"}, &alex.ID, "", &later, false, ""},
+	} {
+		rec := &store.Certificate{Name: c.domain, Names: append([]string{c.domain}, c.names...), Kind: c.kind, Status: store.CertValid, UserID: c.owner, DNSProvider: c.provider, AutoRenew: c.kind == store.CertKindACME, NotAfter: c.until}
+		if c.until != nil {
+			dir := "/var/lib/monopanel/certs/" + c.domain
+			rec.CertPath, rec.KeyPath = dir+"/fullchain.pem", dir+"/privkey.pem"
+		}
+		if err := f.db.UpsertCertificate(f.ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+		before := certJobs(f)
+		f.createSite(map[string]any{"domain": c.domain, "user": "alex", "php_version": "8.4", "ssl": "auto"})
+		got, err := f.db.GetCertificateByName(f.ctx, c.domain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ordered := certJobs(f) > before; ordered != c.order {
+			t.Errorf("%s: ordered: %v", c.domain, ordered)
+		}
+		if (got.UserID == nil) != (c.owner == nil) {
+			t.Errorf("%s changed hands: %v", c.domain, got.UserID)
+		}
+		log := f.lastJobLog("site.apply")
+		if c.order {
+			if !slices.Equal(got.Names, []string{c.domain}) || got.Kind != store.CertKindACME || !got.AutoRenew || !strings.Contains(log, "the new one is for this site's names alone") {
+				t.Errorf("%s: %s, renewed %v, names %v, log:\n%s", c.domain, got.Kind, got.AutoRenew, got.Names, log)
+			}
+			continue
+		}
+		if !sameNames(got.Names, rec.Names) || strings.Contains(log, "is not only this site's") != (c.says != "") || c.says != "" && !strings.Contains(log, c.says+"\n") {
+			t.Errorf("%s: names %v, log:\n%s", c.domain, got.Names, log)
+		}
+	}
+}
+
+// Nothing has a site applied when its certificate runs out, so the daily look
+// orders the new one. Until that is there the site stays as it is.
+func TestTheDailyLookOrdersPastACertificateNobodyRenews(t *testing.T) {
+	f := newSiteFixture(t)
+	orders := f.fakeOrders()
+	here := f.s.lookup
+	f.s.SetLookup(func(ctx context.Context, name string) ([]string, error) {
+		if name == "elsewhere.example.com" {
+			return []string{"203.0.113.9"}, nil
+		}
+		return here(ctx, name)
+	})
+	alex, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	past, now := time.Now().Add(-24*time.Hour), time.Now()
+	ranOut := func(kind, domain string, change func(*store.Certificate)) *store.Certificate {
+		c := f.certOf(alex, kind, domain, "*."+domain)
+		if c.NotAfter, c.AutoRenew = &past, kind == store.CertKindACME; change != nil {
+			change(c)
+		}
+		if err := f.db.UpsertCertificate(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	sites := map[string]*store.Site{}
+	for _, c := range []struct {
+		domain, kind string
+		cert         func(*store.Certificate)
+		site         func(*store.Site)
+	}{
+		{"moved.example.com", store.CertKindACME, nil, nil},
+		{"imported.example.com", store.CertKindCustom, nil, nil},
+		{"elsewhere.example.com", store.CertKindACME, nil, nil},
+		{"chosen.example.com", store.CertKindCustom, nil, func(s *store.Site) { s.CertPinned = true }},
+		{"suspended.example.com", store.CertKindACME, nil, func(s *store.Site) { s.Status = store.SiteSuspended }},
+		{"plain.example.com", store.CertKindACME, nil, func(s *store.Site) { s.SSL = "none" }},
+		{"failed.example.com", store.CertKindACME, func(c *store.Certificate) { c.LastError, c.LastAttempt = "it renews through DNS-01 only", &now }, nil},
+		{"off.example.com", store.CertKindACME, func(c *store.Certificate) { c.AutoRenew = false }, nil},
+		{"valid.example.com", store.CertKindACME, func(c *store.Certificate) { until := now.Add(40 * 24 * time.Hour); c.NotAfter = &until }, nil},
+		{"dns.example.com", store.CertKindACME, func(c *store.Certificate) { c.DNSProvider = "cf" }, nil},
+	} {
+		site := f.siteOn(c.domain, "alex", ranOut(c.kind, c.domain, c.cert))
+		if c.site != nil {
+			c.site(site)
+			if err := f.db.UpdateSite(f.ctx, site); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sites[c.domain] = site
+	}
+	// One with a good certificate besides takes that: no order.
+	f.certOf(alex, store.CertKindACME, "other.example.com", "www.other.example.com")
+	other := f.certOf(alex, store.CertKindCustom, "*.other.example.com", "other.example.com")
+	other.NotAfter = &past
+	if err := f.db.UpsertCertificate(f.ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	sites["other.example.com"] = f.siteOn("other.example.com", "alex", other)
+	// A site on somebody's expired wildcard has its own ordered; one whose own
+	// failed before leaves that to the renewal.
+	wild := f.certOf(nil, store.CertKindCustom, "*.wild.example.com")
+	wild.NotAfter = &past
+	if err := f.db.UpsertCertificate(f.ctx, wild); err != nil {
+		t.Fatal(err)
+	}
+	sites["a.wild.example.com"] = f.siteOn("a.wild.example.com", "alex", wild)
+	sites["b.wild.example.com"] = f.siteOn("b.wild.example.com", "alex", wild)
+	sites["c.wild.example.com"] = f.siteOn("c.wild.example.com", "alex", wild)
+	ago := now.Add(-13 * time.Hour)
+	if err := f.db.UpsertCertificate(f.ctx, &store.Certificate{Name: "b.wild.example.com", Names: []string{"b.wild.example.com"}, Kind: store.CertKindACME, AutoRenew: true, Status: store.CertError, LastError: "acme: timeout", LastAttempt: &ago, UserID: &alex.ID, KeyType: "ec384"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// One of the site's names alone the renewal has just tried, whether the site
+	// is on it or not: it tries again when it is time to.
+	for _, name := range []string{"own.example.com", "c.wild.example.com"} {
+		c := f.certOf(alex, store.CertKindACME, name)
+		c.NotAfter, c.AutoRenew, c.Status, c.LastError, c.LastAttempt = &past, true, store.CertError, "acme: timeout", &now
+		if err := f.db.UpsertCertificate(f.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		if sites[name] == nil {
+			sites[name] = f.siteOn(name, "alex", c)
+		}
+	}
+
+	last := f.lastJobID()
+	f.s.renewDue(f.ctx)
+	f.s.renewDue(f.ctx) // the second look finds the orders under way
+	f.settled(last)
+	ordered := map[string]int{}
+	for _, o := range orders() {
+		ordered[strings.Join(o.Names, " ")]++
+	}
+	if want := map[string]int{"moved.example.com": 1, "imported.example.com": 1, "failed.example.com": 1, "a.wild.example.com": 1, "b.wild.example.com": 1}; !maps.Equal(ordered, want) {
+		t.Errorf("orders for %v, want %v", ordered, want)
+	}
+	count := map[string]int{}
+	for _, j := range f.jobsSince(last) {
+		if j.Type == "cert.issue" {
+			count[j.LockKey]++
+		}
+	}
+	for key, n := range count {
+		if n != 1 {
+			t.Errorf("%d orders under %s", n, key)
+		}
+	}
+	for domain, was := range sites {
+		site, err := f.db.GetSite(f.ctx, was.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := f.db.GetCertificate(f.ctx, *site.CertificateID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		applied := slices.ContainsFunc(f.jobsSince(last), func(j *store.Job) bool { return j.Type == "site.apply" && j.LockKey == "site:"+domain })
+		switch domain {
+		case "moved.example.com", "imported.example.com", "failed.example.com", "a.wild.example.com", "b.wild.example.com":
+			if !certUsable(c) || !slices.Equal(c.Names, []string{domain}) || !c.AutoRenew || c.Kind != store.CertKindACME || !applied {
+				t.Errorf("%s: %+v, applied %v", domain, c, applied)
+			}
+		case "other.example.com":
+			if c.Name != "other.example.com" || !certUsable(c) || !applied {
+				t.Errorf("%s: %+v, applied %v", domain, c, applied)
+			}
+		default:
+			if *site.CertificateID != *was.CertificateID || applied {
+				t.Errorf("%s was not left as it was: %+v, applied %v", domain, c, applied)
+			}
+		}
+	}
+}
+
+// lastJobID is the newest job, and jobsSince are those after one.
+func (f *siteFixture) lastJobID() int64 {
+	f.t.Helper()
+	list, err := f.db.ListJobs(f.ctx, 1, "")
+	if err != nil || len(list) == 0 {
+		f.t.Fatalf("the newest job: %v, %v", list, err)
+	}
+	return list[0].ID
+}
+
+func (f *siteFixture) jobsSince(id int64) (out []*store.Job) {
+	f.t.Helper()
+	list, err := f.db.ListJobs(f.ctx, 500, "")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for _, j := range list {
+		if j.ID > id {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
+// settled waits for the jobs after one, those they queue themselves too.
+func (f *siteFixture) settled(id int64) {
+	f.t.Helper()
+	for done := map[int64]bool{}; ; {
+		list := f.jobsSince(id)
+		if len(list) == len(done) {
+			return
+		}
+		for _, j := range list {
+			f.waitJob(j.ID)
+			done[j.ID] = true
+		}
 	}
 }

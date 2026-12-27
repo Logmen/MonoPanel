@@ -223,7 +223,7 @@ func TestCertificateLeftFromAnothersSiteIsOrderedAnew(t *testing.T) {
 		return nil, errors.New("no such host")
 	})
 	f.s.jobs.Register("test.order", func(ctx context.Context, jc *jobs.Context) error {
-		f.s.orderSiteCertificate(ctx, jc, site, false)
+		f.s.orderSiteCertificate(ctx, jc.Logf, jc.RequestedBy, site, false)
 		return nil
 	})
 	if _, err := f.s.jobs.Enqueue(f.ctx, "test.order", struct{}{}); err != nil {

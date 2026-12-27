@@ -185,6 +185,19 @@ func reorderHint(name string, names []string) string {
 	return issueCommand(name, names) + " --dns <provider>"
 }
 
+// reorderCommand is the command that orders the certificate of a record again,
+// for names: through its DNS provider when it has one, and a wildcard through
+// one in any case.
+func reorderCommand(c *store.Certificate, names []string) string {
+	switch {
+	case c.DNSProvider != "":
+		return issueCommand(c.Name, names) + " --dns " + c.DNSProvider
+	case wildcardName(names):
+		return reorderHint(c.Name, names)
+	}
+	return issueCommand(c.Name, names)
+}
+
 // issueCommand is the command that orders a certificate's names again under
 // its record's name (the first name names the record).
 func issueCommand(name string, names []string) string {
@@ -514,6 +527,7 @@ func (s *Server) renewLoop(ctx context.Context) {
 }
 
 func (s *Server) renewDue(ctx context.Context) {
+	s.orderPastRenewal(ctx) // first: what it orders is no renewal any more
 	due, err := s.db.ListCertificatesForRenewal(ctx, time.Now().Add(renewBefore))
 	if err != nil {
 		s.log.Error("renewal scan", "err", err)
@@ -533,6 +547,43 @@ func (s *Server) renewDue(ctx context.Context) {
 	s.renewEarly(ctx, time.Now())
 	if err := s.tls.Reload(); err != nil {
 		s.log.Error("panel certificate reload", "err", err)
+	}
+}
+
+// orderPastRenewal orders a certificate for the sites whose own ran out and
+// could not be renewed here (certBeyondRenewal). A site's apply does so too, but
+// nothing has a site applied because its certificate ran out. The site is left
+// as it is until the new one is there: behind a proxy that does not look at the
+// date it goes on working. One an administrator chose (CertPinned), or whose
+// renewal they switched off, is theirs to replace.
+func (s *Server) orderPastRenewal(ctx context.Context) {
+	sites, err := s.db.ListSites(ctx, 0)
+	if err != nil {
+		s.log.Error("a look at the certificates that ran out", "err", err)
+		return
+	}
+	for _, site := range sites {
+		if site.SSL != "auto" || site.Status != store.SiteActive || site.CertPinned || site.CertificateID == nil {
+			continue
+		}
+		c, err := s.db.GetCertificate(ctx, *site.CertificateID)
+		if err != nil || c.CertPath == "" || certUsable(c) || !certBeyondRenewal(c) || c.Kind == store.CertKindACME && !c.AutoRenew {
+			continue
+		}
+		if s.certForSite(ctx, site) != nil {
+			// There is another that covers it, which its apply takes.
+			if _, err := s.enqueueSiteApply(ctx, site, "scheduler"); err != nil {
+				s.log.Error("enqueue the apply of a site whose certificate ran out", "site", site.Domain, "err", err)
+			}
+			continue
+		}
+		own, err := s.db.GetCertificateByName(ctx, site.Domain)
+		if err == nil && own.ID != c.ID && s.certOwnerFits(ctx, own, site) && renewalBackoff(own) {
+			continue // ordered, and it failed a while ago: the renewal is at it
+		}
+		s.orderSiteCertificate(ctx, func(format string, args ...any) {
+			s.log.Info("the certificate of a site ran out: "+fmt.Sprintf(format, args...), "site", site.Domain)
+		}, "scheduler", site, false)
 	}
 }
 

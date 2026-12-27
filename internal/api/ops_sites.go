@@ -1845,7 +1845,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		return err
 	}
 	if site.SSL == "auto" && !tls && !suspended {
-		s.orderSiteCertificate(ctx, jc, site, false)
+		s.orderSiteCertificate(ctx, jc.Logf, jc.RequestedBy, site, false)
 	}
 	// An alias added to an HTTPS site: the certificate it has still names
 	// the domain, so it is served, but the new name needs a new one.
@@ -1853,7 +1853,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		if missing := uncoveredNames(cert, site); len(missing) > 0 {
 			if cert.Kind == store.CertKindACME && cert.Name == site.Domain {
 				jc.Logf("certificate %s does not cover %s", cert.Name, strings.Join(missing, ", "))
-				s.orderSiteCertificate(ctx, jc, site, true)
+				s.orderSiteCertificate(ctx, jc.Logf, jc.RequestedBy, site, true)
 			} else {
 				// Not the site's own ACME certificate (a wildcard, an imported
 				// one): nothing to re-order, but those names answer with a warning.
@@ -2157,37 +2157,72 @@ func uncoveredNames(c *store.Certificate, site *store.Site) []string {
 	return out
 }
 
+// foreignNames lists what keeps an order for the site from rewriting the
+// record c, which is named after it: a wildcard, which the order would lose,
+// and in a record of the administrator's (admin) every name that is not the
+// site's own — other sites, the panel, the mail server are served by it, and
+// an account must not take it away from them by an alias of its site.
+func foreignNames(c *store.Certificate, site *store.Site, admin bool) []string {
+	var out []string
+	for _, n := range c.Names {
+		if strings.HasPrefix(n, "*.") || admin && !acme.CertCovers(append([]string{site.Domain}, site.Aliases...), n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// certBeyondRenewal says whether the panel cannot renew a certificate, today
+// or later: an imported one, and a wildcard without a DNS provider, as a move
+// from another server brings one along.
+func certBeyondRenewal(c *store.Certificate) bool {
+	return c.Kind != store.CertKindACME || c.DNSProvider == "" && wildcardName(c.Names)
+}
+
 // orderSiteCertificate creates or refreshes the certificate record for a site
 // and enqueues the issue job for the names that publicly resolve to this host.
 // With extend the site already has a certificate and a new one is ordered only
 // when it would carry more names (an alias was added and points here).
-func (s *Server) orderSiteCertificate(ctx context.Context, jc *jobs.Context, site *store.Site, extend bool) {
+func (s *Server) orderSiteCertificate(ctx context.Context, logf func(string, ...any), by string, site *store.Site, extend bool) {
 	existing, err := s.db.GetCertificateByName(ctx, site.Domain)
 	// What another account's record is at — a renewal under way, a failure a
 	// while ago — is no answer for this site: the record is taken over, and
 	// the order waits for the one under way.
 	foreign := err == nil && !s.certOwnerFits(ctx, existing, site)
 	if err == nil && existing.Status == store.CertPending && !foreign {
-		jc.Logf("certificate order for %s is already in progress", site.Domain)
+		logf("certificate order for %s is already in progress", site.Domain)
 		return
 	}
 	// An early renewal that waits (a name that did not point here) ordered
 	// nothing and failed nothing: a new alias is ordered at once, the names
 	// that point here with it.
 	if err == nil && !foreign && (existing.CertPath == "" || extend) && renewalBackoff(existing) && !strings.HasPrefix(existing.LastError, earlyWaitPrefix) {
-		jc.Logf("certificate: last attempt failed (%s); retry after %s", existing.LastError, existing.LastAttempt.Add(renewRetryBackoff).Format("15:04"))
+		logf("certificate: last attempt failed (%s); retry after %s", existing.LastError, existing.LastAttempt.Add(renewRetryBackoff).Format("15:04"))
 		return
+	}
+	admin := err == nil && !foreign && s.adminCert(ctx, existing)
+	var lost []string
+	if err == nil && !foreign {
+		lost = foreignNames(existing, site, admin)
+		// One that ran out and that the panel cannot renew serves nobody
+		// any more: left alone, it would keep the site without HTTPS for
+		// good.
+		if len(lost) > 0 && (extend || certUsable(existing) || !certBeyondRenewal(existing)) {
+			missing := append(slices.Clone(existing.Names), uncoveredNames(existing, site)...)
+			logf("warning: certificate %s is not only this site's (%s): the site does not order it anew; the administrator does, with every name: %s", existing.Name, strings.Join(lost, ", "), reorderCommand(existing, missing))
+			return
+		}
 	}
 	names := []string{}
 	for _, n := range append([]string{site.Domain}, site.Aliases...) {
 		if !s.pointsHere(ctx, n) {
-			jc.Logf("certificate: %s does not point here yet, skipped", n)
+			logf("certificate: %s does not point here yet, skipped", n)
 			continue
 		}
 		names = append(names, n)
 	}
 	if len(names) == 0 || names[0] != site.Domain {
-		jc.Logf("certificate: %s must resolve to this server first; run `mp site apply %s` afterwards", site.Domain, site.Domain)
+		logf("certificate: %s must resolve to this server first; run `mp site apply %s` afterwards", site.Domain, site.Domain)
 		return
 	}
 	if extend && existing != nil {
@@ -2209,7 +2244,7 @@ func (s *Server) orderSiteCertificate(ctx context.Context, jc *jobs.Context, sit
 	}
 	ca, directory, err := s.orderCA(ctx, caChoice{}, mine)
 	if err != nil {
-		jc.Logf("certificate: %v", err)
+		logf("certificate: %v", err)
 		return
 	}
 	email, _ := s.db.GetSetting(ctx, settingACMEEmail)
@@ -2223,8 +2258,8 @@ func (s *Server) orderSiteCertificate(ctx context.Context, jc *jobs.Context, sit
 		// hands, and that account's DNS provider do not come with it. A site
 		// that is on that certificate (extend: an earlier version put it
 		// there) stays on it until the new one is there.
-		if err := s.freeCertName(ctx, jc.Logf, c, site.ID); err != nil {
-			jc.Logf("certificate: %v", err)
+		if err := s.freeCertName(ctx, logf, c, site.ID); err != nil {
+			logf("certificate: %v", err)
 			return
 		}
 		c.DNSProvider, c.AutoRenew = "", true
@@ -2234,23 +2269,33 @@ func (s *Server) orderSiteCertificate(ctx context.Context, jc *jobs.Context, sit
 	}
 	// An existing record keeps its key type (recordKeyType): the order
 	// moves it up to the minimum, an RSA one staying RSA.
+	if c.Kind == store.CertKindCustom {
+		c.AutoRenew = true // it was imported, and from now on it is the panel's own
+	}
 	c.Names, c.Kind, c.CA, c.DirectoryURL, c.Email, c.KeyType = names, store.CertKindACME, ca, directory, email, recordKeyType(existing)
 	c.Status, c.LastError = store.CertPending, ""
-	uid := site.UserID
-	c.UserID = &uid
+	if !admin {
+		// The administrator's stays the administrator's: the panel itself
+		// and the mail server are served by no other (systemCert).
+		uid := site.UserID
+		c.UserID = &uid
+	}
 	if err := s.db.UpsertCertificate(ctx, c); err != nil {
-		jc.Logf("certificate: %v", err)
+		logf("certificate: %v", err)
 		return
 	}
-	if _, err := s.jobs.Enqueue(ctx, "cert.issue", certIssuePayload{CertID: c.ID}, jobs.WithLockKey("cert:"+c.Name), jobs.WithRequestedBy(jc.RequestedBy)); err != nil {
-		jc.Logf("certificate: %v", err)
+	if _, err := s.jobs.Enqueue(ctx, "cert.issue", certIssuePayload{CertID: c.ID}, jobs.WithLockKey("cert:"+c.Name), jobs.WithRequestedBy(by)); err != nil {
+		logf("certificate: %v", err)
 		return
 	}
 	if extend {
-		jc.Logf("certificate re-ordered for %s (the current one is served until then)", strings.Join(names, ", "))
+		logf("certificate re-ordered for %s (the current one is served until then)", strings.Join(names, ", "))
 		return
 	}
-	jc.Logf("certificate ordered for %s; the site switches to HTTPS automatically", strings.Join(names, ", "))
+	if len(lost) > 0 {
+		logf("certificate %s had run out and the panel could not renew it (%s): the new one is for this site's names alone", c.Name, strings.Join(lost, ", "))
+	}
+	logf("certificate ordered for %s; the site switches to HTTPS automatically", strings.Join(names, ", "))
 }
 
 // reapplySitesForCert re-applies every auto-SSL site covered by a freshly
