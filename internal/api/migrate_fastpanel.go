@@ -217,13 +217,13 @@ func (f *fastpanelSource) copyTo(ctx context.Context, file, cmd string) error {
 
 func (f *fastpanelSource) close() {
 	if f.db != nil {
-		f.db.Close()
+		f.db.Close() //nolint:errcheck // a copy that was only read
 	}
 	if f.pool != nil {
 		f.pool.Close()
 	}
 	if f.dbDir != "" {
-		os.RemoveAll(f.dbDir)
+		os.RemoveAll(f.dbDir) //nolint:errcheck // the unit's own /var/tmp goes with the unit at the latest
 	}
 	f.foreignSource.close()
 }
@@ -585,8 +585,8 @@ func (f *fastpanelSource) databaseSites(ctx context.Context, ownerID int64) map[
 	err := f.rows(ctx, func(rows *sql.Rows) error {
 		var id, site int64
 		var domain string
-		if rows.Scan(&id, &site, &domain) != nil {
-			return nil
+		if err := rows.Scan(&id, &site, &domain); err != nil {
+			return nil //nolint:nilerr // a row of another shape links nothing
 		}
 		if own, ok := arriving[site]; ok {
 			domain = own
