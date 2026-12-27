@@ -1,18 +1,48 @@
 // demo.monopanel.app — живое демо панели. Каждый посетитель по кнопке
 // «Открыть демо» получает свою MonoPanel в контейнере: настоящий API и Web UI
 // поверх сервера-имитации (internal/demo, образ собирает demo/Dockerfile).
-// Контейнер без выхода в интернет засыпает после 5 минут без запросов и
-// живёт не дольше 15 минут; следующий визит начинает с чистого демо.
-import { Container, getContainer } from '@cloudflare/containers';
+// Контейнер без выхода в интернет закрывается после 5 минут без запросов и
+// живёт не дольше 15 минут; следующее демо начинается с чистого листа.
+import { Container } from '@cloudflare/containers';
 
 const SESSION = 'mp_demo';
 const LANG = 'mp_demo_lang';
 const LIFETIME = 15 * 60; // секунд
+const CLOSED = 'X-Demo-Closed'; // ответ объекта, контейнера у которого больше нет
 
 export class DemoPanel extends Container {
   defaultPort = 8080;
   sleepAfter = '5m';
   enableInternet = false;
+  opening = false;
+
+  // Контейнер запускает только кнопка «Открыть демо» (/start), где запуски сосчитаны, и
+  // только один раз за сессию. Сам Container поднимал бы остановленный контейнер заново по
+  // любому запросу — и пятнадцать минут на сессию ничего бы не значили.
+  async open() {
+    this.opening = true;
+    try {
+      await this.startAndWaitForPorts();
+    } catch (err) {
+      await this.destroy().catch(() => {});
+      throw err;
+    } finally {
+      this.opening = false;
+    }
+  }
+
+  async startAndWaitForPorts(...args) {
+    if (!this.opening && !this.container.running) throw new Error('the demo is closed');
+    return super.startAndWaitForPorts(...args);
+  }
+
+  async fetch(request) {
+    const closed = () => new Response(null, { status: 410, headers: { [CLOSED]: '1' } });
+    if (!this.container.running) return closed();
+    const res = await super.fetch(request);
+    // Контейнер остановился, пока отвечал: посетителю — «демо закрыто», а не текст библиотеки.
+    return this.container.running ? res : closed();
+  }
 
   // 15 минут на сессию, даже если в ней всё время что-то делают: демо не должно
   // становиться чьим-то постоянным сервером.
@@ -55,10 +85,29 @@ function langOf(request, url) {
   return chosen === 'ru' || chosen === 'en' ? chosen : browserLang(request.headers.get('Accept-Language'));
 }
 
-// Идентификатор сессии — случайные 128 бит; им же назван контейнер.
-function sessionOf(request) {
+// Сессия — номер объекта DemoPanel, который выдал сам Cloudflare (newUniqueId в /start).
+// Придуманный номер idFromString не принимает, так что без кнопки не появится ни
+// контейнера, ни объекта.
+function sessionOf(request, env) {
   const id = cookie(request, SESSION);
-  return id && /^[0-9a-f]{32}$/.test(id) ? id : null;
+  if (!id || !/^[0-9a-f]{64}$/.test(id)) return null;
+  try {
+    return env.DEMO.get(env.DEMO.idFromString(id));
+  } catch {
+    return null;
+  }
+}
+
+// Чей это запуск: адрес IPv4 или сеть /64 — у одного посетителя с IPv6 адресов в ней сколько
+// угодно, и считать их по одному значит не считать вовсе.
+function visitor(ip) {
+  if (!ip || !ip.includes(':')) return ip || 'unknown';
+  const [head, tail] = ip.toLowerCase().split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const zeros = tail === undefined ? 0 : Math.max(0, 8 - left.length - right.length);
+  const groups = [...left, ...Array(zeros).fill('0'), ...right].slice(0, 4);
+  return `${groups.map((g) => g.replace(/^0+(?=.)/, '')).join(':')}::/64`;
 }
 
 const set = (name, value, maxAge) => `${name}=${value}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
@@ -115,8 +164,8 @@ async function landing(request, env, url, notice, status = 200) {
 // «скрыть» сделано флажком и CSS, без JavaScript.
 function banner(lang) {
   const t = {
-    ru: ['Это демо: действия выполняет сервер-имитация, а не настоящий сервер. Через 5 минут без действий всё вернётся к началу.', 'Вход, если выйдете', 'Завершить демо', 'Скрыть'],
-    en: ['This is a demo: a pretend server carries out the actions, not a real one. After 5 idle minutes everything starts over.', 'Sign-in if you sign out', 'End the demo', 'Hide']
+    ru: ['Это демо: действия выполняет сервер-имитация, а не настоящий сервер. Оно закроется через 15 минут после запуска или через 5 минут после того, как вы закроете вкладку.', 'Вход, если выйдете', 'Завершить демо', 'Скрыть'],
+    en: ['This is a demo: a pretend server carries out the actions, not a real one. It closes 15 minutes after it started, or 5 minutes after you close the tab.', 'Sign-in if you sign out', 'End the demo', 'Hide']
   }[lang];
   return `<input type="checkbox" id="mp-demo-hide" hidden>
 <div id="mp-demo" role="note" style="position:fixed;z-index:2147483000;left:50%;bottom:14px;transform:translateX(-50%);width:max-content;max-width:calc(100% - 24px);display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;padding:9px 12px 9px 14px;border:1px solid rgba(55,201,224,.45);background:rgba(7,17,28,.94);color:#d6e9f5;font:13px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.4)">
@@ -128,68 +177,82 @@ function banner(lang) {
 <style>#mp-demo-hide:checked + #mp-demo { display: none !important; }</style>`;
 }
 
+async function close(session) {
+  try {
+    await session.destroy();
+  } catch (err) {
+    console.error('demo end', err);
+  }
+}
+
+// Запросы, за которыми контейнера нет: сессии не было вовсе или её демо закрылось (ended).
+function outside(request, env, url, ended) {
+  const page = request.method === 'GET' && !/\.[a-z0-9]+$/i.test(url.pathname) && !url.pathname.startsWith('/api/');
+  // Вкладка с панелью, пережившая свою сессию, продолжает раз в минуту спрашивать версию
+  // интерфейса (pollInterval в web/svelte.config.js). Файла без контейнера нет, и каждая
+  // такая вкладка давала 404 в минуту, пока её не закроют. Ответ с другой версией
+  // останавливает опрос, а следующий переход в панели становится обычной загрузкой
+  // страницы — посетитель попадает на страницу с кнопкой.
+  if (url.pathname === '/_app/version.json' && (request.method === 'GET' || request.method === 'HEAD')) {
+    return Response.json({ version: 'demo-closed' }, { headers: { 'Cache-Control': 'no-store', 'X-Robots-Tag': NOINDEX } });
+  }
+  // Сессию забывает страница, а не первый же фоновый запрос вкладки: иначе посетитель
+  // увидел бы кнопку без объяснения, куда делась панель.
+  if (page && ended) return redirect('/?ended', [set(SESSION, '', 0)]);
+  if (page) {
+    // Выбор языка запоминается в cookie, а адрес остаётся без параметра — как на
+    // monopanel.app: у страницы с кнопкой один адрес на оба языка. Косая черта в начале —
+    // ровно одна: две браузер прочёл бы как адрес другого сайта.
+    const chosen = url.searchParams.get('lang');
+    if (chosen === 'ru' || chosen === 'en') {
+      url.searchParams.delete('lang');
+      return redirect(`/${url.pathname.replace(/^[/\\]+/, '')}${url.search}`, [set(LANG, chosen, 365 * 86400)]);
+    }
+    const notice = url.searchParams.has('ended') ? 'ended' : url.searchParams.has('busy') ? 'busy' : null;
+    return landing(request, env, url, notice);
+  }
+  // Стили и шрифты страницы с кнопкой; API без сессии — нечего открывать.
+  return url.pathname.startsWith('/api/') ? new Response('no demo session', { status: 401 }) : env.ASSETS.fetch(request);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const session = sessionOf(request);
+    const session = sessionOf(request, env);
 
     if (url.pathname === '/start') {
-      if (request.method !== 'POST') return redirect('/');
-      const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
-      const { success } = await env.STARTS.limit({ key: ip });
+      // Кнопка стоит на этой же странице: чужой сайт не открывает демо руками своих
+      // посетителей. Браузер без этого заголовка пропускаем — запуски и так сосчитаны.
+      if (request.method !== 'POST' || request.headers.get('Sec-Fetch-Site') === 'cross-site') return redirect('/');
+      const { success } = await env.STARTS.limit({ key: visitor(request.headers.get('CF-Connecting-IP')) });
       if (!success) return landing(request, env, url, 'often', 429);
-      const id = crypto.randomUUID().replaceAll('-', '');
+      // Новое демо — вместо прежнего, а не рядом с ним: мест на всех посетителей немного.
+      if (session) await close(session);
+      const id = env.DEMO.newUniqueId();
       try {
-        await getContainer(env.DEMO, id).startAndWaitForPorts();
+        await env.DEMO.get(id).open();
       } catch (err) {
         console.error('demo start', err);
         return landing(request, env, url, 'busy', 503);
       }
-      return redirect('/', [set(SESSION, id, LIFETIME), set(LANG, langOf(request, url), 365 * 86400)]);
+      return redirect('/', [set(SESSION, id.toString(), LIFETIME), set(LANG, langOf(request, url), 365 * 86400)]);
     }
 
     if (url.pathname === '/end') {
-      if (session) {
-        try {
-          await getContainer(env.DEMO, session).destroy();
-        } catch (err) {
-          console.error('demo end', err);
-        }
-      }
+      if (session) await close(session);
       return redirect('/?ended', [set(SESSION, '', 0)]);
     }
 
-    if (!session) {
-      // Вкладка с панелью, пережившая свою сессию, продолжает раз в минуту спрашивать версию
-      // интерфейса (pollInterval в web/svelte.config.js). Файла без контейнера нет, и каждая
-      // такая вкладка давала 404 в минуту, пока её не закроют. Ответ с другой версией
-      // останавливает опрос, а следующий переход в панели становится обычной загрузкой
-      // страницы — посетитель попадает на страницу с кнопкой.
-      if (url.pathname === '/_app/version.json' && (request.method === 'GET' || request.method === 'HEAD')) {
-        return Response.json({ version: 'demo-closed' }, { headers: { 'Cache-Control': 'no-store', 'X-Robots-Tag': NOINDEX } });
-      }
-      if (request.method === 'GET' && !/\.[a-z0-9]+$/i.test(url.pathname) && !url.pathname.startsWith('/api/')) {
-        // Выбор языка запоминается в cookie, а адрес остаётся без параметра — как на
-        // monopanel.app: у страницы с кнопкой один адрес на оба языка.
-        const chosen = url.searchParams.get('lang');
-        if (chosen === 'ru' || chosen === 'en') {
-          url.searchParams.delete('lang');
-          return redirect(url.pathname + url.search, [set(LANG, chosen, 365 * 86400)]);
-        }
-        const notice = url.searchParams.has('ended') ? 'ended' : url.searchParams.has('busy') ? 'busy' : null;
-        return landing(request, env, url, notice);
-      }
-      // Стили и шрифты страницы с кнопкой; API без сессии — нечего открывать.
-      return url.pathname.startsWith('/api/') ? new Response('no demo session', { status: 401 }) : env.ASSETS.fetch(request);
-    }
+    if (!session) return outside(request, env, url, false);
 
     let res;
     try {
-      res = await getContainer(env.DEMO, session).fetch(request);
+      res = await session.fetch(request);
     } catch (err) {
       console.error('demo fetch', err);
       return redirect('/?busy', [set(SESSION, '', 0)]);
     }
+    if (res.headers.has(CLOSED)) return outside(request, env, url, true);
     if ((res.headers.get('Content-Type') || '').startsWith('text/html')) {
       const lang = langOf(request, url);
       res = new HTMLRewriter()

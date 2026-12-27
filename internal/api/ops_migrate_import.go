@@ -103,7 +103,10 @@ func newMigrateHTTP(req apitypes.MigrationSourceRequest) (*migrateHTTP, error) {
 	if u.Scheme != "https" && (u.Scheme != "http" || !loopbackHost(u.Hostname())) {
 		return nil, huma.Error422UnprocessableEntity("the source must be an https:// address: the token and the account's data would travel unencrypted (http:// is taken for this machine's own loopback address only)")
 	}
-	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: req.Insecure, MinVersion: tls.VersionTLS12}} //nolint:gosec // явный флаг: у переезжающей панели сертификата может ещё не быть
+	var tr http.RoundTripper = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: req.Insecure, MinVersion: tls.VersionTLS12}} //nolint:gosec // явный флаг: у переезжающей панели сертификата может ещё не быть
+	if outbound != nil {
+		tr = outbound
+	}
 	return &migrateHTTP{base: u.String() + "/api/v1", token: strings.TrimSpace(req.Token), http: &http.Client{Transport: tr, CheckRedirect: refuseRedirect}}, nil
 }
 

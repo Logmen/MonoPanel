@@ -53,6 +53,9 @@ type Manager struct {
 	CertsDir  string
 	UserAgent string
 	Log       *slog.Logger
+	// Transport carries the requests to the certificate authorities instead of
+	// lego's own (nil): the demo's, which has no internet access.
+	Transport http.RoundTripper
 }
 
 var legoLoggerOnce sync.Once
@@ -275,6 +278,9 @@ func (m *Manager) registeredClient(dir string, acct *account, directory string, 
 	cfg.Certificate.Timeout = certificateTimeout
 	cfg.UserAgent = m.UserAgent
 	cfg.HTTPClient.Timeout = 90 * time.Second
+	if m.Transport != nil {
+		cfg.HTTPClient.Transport = m.Transport
+	}
 	client, err := lego.NewClient(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("acme client: %w", err)

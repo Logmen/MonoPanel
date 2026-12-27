@@ -86,6 +86,9 @@ func dialSSH(ctx context.Context, target, password, key string) (*sshConn, error
 		},
 	}
 	addr := net.JoinHostPort(t.host, t.port)
+	if outbound != nil {
+		return nil, fmt.Errorf("the source %s is unreachable: this panel makes no connections of its own", addr)
+	}
 	d := net.Dialer{Timeout: cfg.Timeout}
 	raw, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {

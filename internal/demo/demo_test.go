@@ -2,6 +2,7 @@ package demo
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -223,6 +224,28 @@ func TestPrepareAndServe(t *testing.T) {
 		if res.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "Not available in the demo") {
 			t.Fatalf("POST %s must be refused: %d %s", p, res.StatusCode, body)
 		}
+	}
+	// The console's mp reaches the API past the front door, and what it asks for
+	// does not leave the container either. The address is documentation's: a
+	// request that did go out would hang.
+	token, err := os.ReadFile(o.tokenPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, "https://"+o.PanelAddr+"/api/v1/migrate/plan", strings.NewReader(`{"source":"https://192.0.2.1:8443","token":"x","scope":"user:alex"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	inside := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // the demo's own certificate
+	if res, err = inside.Do(req); err != nil {
+		t.Fatal(err)
+	}
+	answer, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if !strings.Contains(string(answer), "the demo has no internet access") {
+		t.Fatalf("the plan of a migration past the front door: %d %s", res.StatusCode, answer)
 	}
 	// The page of the certificate authorities works without the internet: Let's
 	// Encrypt, built in, is the default.

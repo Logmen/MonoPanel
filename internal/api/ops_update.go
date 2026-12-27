@@ -104,7 +104,7 @@ func (s *Server) updateClient(c updateConfig) (*updater.Client, error) {
 	if c.repo() == "" {
 		return nil, huma.Error422UnprocessableEntity("set a release repository: mp update settings --repo owner/name")
 	}
-	cl := &updater.Client{Repo: c.repo(), API: c.API}
+	cl := &updater.Client{Repo: c.repo(), API: c.API, HTTP: outboundClient()}
 	if c.TokenEnc != "" {
 		if s.secrets == nil {
 			return nil, huma.Error500InternalServerError("secret key unavailable; the repository token cannot be read")

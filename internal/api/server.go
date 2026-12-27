@@ -437,12 +437,28 @@ func (s *Server) SetReach(fn func(ip string, port int) bool) { s.reach = fn }
 // pretend server has one of its own, which its snapshots carry.
 func (s *Server) SetMachineName(fn func() (string, error)) { s.machineName = fn }
 
-// SetOutbound routes the panel's own downloads (repository keys, release
-// packages, the probe of packages.sury.org) through rt. Intended for the
-// demo, which has no internet access; it affects every Server in the process.
+// outbound is what SetOutbound set: nil on a server, where every client
+// connects by itself.
+var outbound http.RoundTripper
+
+// SetOutbound routes every request the panel makes to another machine — its
+// downloads, the probe of packages.sury.org, the certificate authorities, its
+// own updates, the source of a migration — through rt, and refuses what is not
+// HTTP (a source reached over ssh). Intended for the demo, which has no
+// internet access: call it before New, it affects every Server in the process.
 func SetOutbound(rt http.RoundTripper) {
+	outbound = rt
 	fetchClient = &http.Client{Transport: rt}
 	repoProbeClient = &http.Client{Transport: rt, Timeout: 20 * time.Second}
+}
+
+// outboundClient is the HTTP client of a package that makes its own unless it
+// is given one: nil on a server.
+func outboundClient() *http.Client {
+	if outbound == nil {
+		return nil
+	}
+	return &http.Client{Transport: outbound}
 }
 
 var secured = []map[string][]string{{"bearer": {}}, {"session": {}}}
@@ -514,6 +530,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 		log.Warn("secret key unavailable; encrypted settings (backups, DNS tokens) are disabled", "err", err)
 	}
 	s.acme = acme.New(filepath.Join(cfg.DataDir, "acme"), filepath.Join(cfg.DataDir, "acme", "webroot"), filepath.Join(cfg.DataDir, "certs"), "monopanel/"+buildinfo.Version, log)
+	s.acme.Transport = outbound
 	s.acmeProbe, s.acmeIssue, s.acmeRegister = s.acme.Probe, s.acme.Issue, s.acme.Register
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID, middleware.Recoverer, requestInfoMiddleware, securityHeaders(uiCSPFromEmbed()), s.accessLog)

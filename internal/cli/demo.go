@@ -40,7 +40,7 @@ func demoCmd() *cobra.Command {
 		}
 		return demo.Serve(cmd.Context(), o)
 	}}
-	serve.Flags().StringVar(&o.Listen, "listen", ":8080", "plain HTTP address for the Worker")
+	serve.Flags().StringVar(&o.Listen, "listen", "127.0.0.1:8080", "plain HTTP address for the Worker; whoever reaches it is the demo's administrator")
 	c.AddCommand(serve)
 	return c
 }

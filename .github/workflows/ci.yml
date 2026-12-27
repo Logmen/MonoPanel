@@ -48,6 +48,19 @@ jobs:
       - run: make build
       - run: make build-arm64
 
+  # The live demo's Worker (demo/README.md): only its button starts a container.
+  demo:
+    name: demo worker
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: cd demo && npm ci && npm test
+        env:
+          WRANGLER_SEND_METRICS: false
+
   lint:
     name: lint
     runs-on: ubuntu-24.04
