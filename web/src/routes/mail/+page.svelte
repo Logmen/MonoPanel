@@ -382,7 +382,7 @@
 
 {#if st?.installed && !loading}
   {#if showSettings && admin}
-    <form class="card mb-4 grid md:grid-cols-3 gap-3 items-end rise" onsubmit={saveSettings}>
+    <form class="card mb-4 grid md:grid-cols-3 gap-3 items-start rise" onsubmit={saveSettings}>
       <div><label class="label" for="sh">{t('mail.serverName')}</label><input id="sh" class="input font-mono" bind:value={settings.hostname} /></div>
       <div><label class="label" for="sm">{t('mail.maxSize')}</label><input id="sm" class="input" type="number" min="1" max="512" required bind:value={settings.max_size_mb} /></div>
       <div><label class="label" for="sr">{t('mail.rbl')}</label><input id="sr" class="input font-mono" bind:value={settings.rbl} placeholder="zen.spamhaus.org" /></div>
