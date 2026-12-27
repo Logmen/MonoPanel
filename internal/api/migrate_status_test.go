@@ -160,20 +160,23 @@ func TestMigrationKeepsASuspensionOfFastpanel(t *testing.T) {
 	column := `ALTER TABLE panel_account ADD COLUMN status TEXT`
 	for _, c := range []struct {
 		name    string
+		site    string // the status of off.example.com
 		rows    []string
 		account bool
 		note    bool
 	}{
-		{"without the column", nil, false, false},
-		{"an active account", []string{column, `UPDATE panel_account SET status='active'`}, false, false},
-		{"a blocked account", []string{column, `UPDATE panel_account SET status='Blocked'`}, true, false},
-		{"an account of another status", []string{column, `UPDATE panel_account SET status='frozen'`}, false, true},
+		{"without the column", "disabled", nil, false, false},
+		{"an active account", "disabled_by_admin", []string{column, `UPDATE panel_account SET status='active'`}, false, false},
+		{"an account its administrator switched off", "disabled_by_admin", []string{column, `UPDATE panel_account SET status='disabled_by_admin'`}, true, false},
+		{"an account its reseller switched off", "disabled_by_reseller", []string{column, `UPDATE panel_account SET status='disabled_by_reseller'`}, true, false},
+		{"a blocked account", "disabled", []string{column, `UPDATE panel_account SET status='Blocked'`}, true, false},
+		{"an account of another status", "disabled", []string{column, `UPDATE panel_account SET status='frozen'`}, false, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			remote := fastpanelRemote(t)
 			remote.answers["python3 -c"] = buildFastpanelDB(t, append([]string{
 				`INSERT INTO panel_account VALUES (7, 'shop', '/var/www/shop/data', 0, 0)`,
-				`INSERT INTO site VALUES (11, 'good.example.com', '/var/www/shop/data/www/good.example.com', 1, 1, NULL, 'active', 0, 7), (12, 'off.example.com', '', 0, 0, NULL, 'disabled', 0, 7), (13, 'odd.example.com', '', 0, 0, NULL, 'rebuilding', 0, 7)`,
+				`INSERT INTO site VALUES (11, 'good.example.com', '/var/www/shop/data/www/good.example.com', 1, 1, NULL, 'active', 0, 7), (12, 'off.example.com', '', 0, 0, NULL, '` + c.site + `', 0, 7), (13, 'odd.example.com', '', 0, 0, NULL, 'rebuilding', 0, 7)`,
 			}, c.rows...)...)
 			f := newSiteFixture(t)
 			body := map[string]any{"panel": "fastpanel", "source": "root@" + remote.addr, "password": remote.password, "host_key": remote.fingerprint, "scope": "user:shop"}

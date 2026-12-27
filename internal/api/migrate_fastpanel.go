@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -85,12 +86,14 @@ type fpAccount struct {
 	status   string
 }
 
-// fastpanelOff are the statuses that mean switched off for a site or an
-// account of FASTPANEL: it arrives suspended. Any other but active is passed
-// on in words.
-var fastpanelOff = map[string]bool{
-	"disabled": true, "inactive": true, "suspended": true, "blocked": true, "locked": true,
-	"off": true, "stopped": true, "deactivated": true, "paused": true,
+// fastpanelOff says whether a site or an account of FASTPANEL is switched
+// off: it arrives suspended. FASTPANEL writes disabled, disabled_by_admin and
+// disabled_by_reseller; an account its administrator switched off has the
+// second, and so has every site of it. The other words are no more than a
+// guess. A status that is none of these and not active is passed on in words.
+func fastpanelOff(status string) bool {
+	status = strings.ToLower(strings.TrimSpace(status))
+	return strings.HasPrefix(status, "disabled") || slices.Contains([]string{"inactive", "suspended", "blocked", "locked", "off", "stopped", "deactivated", "paused"}, status)
 }
 
 type fpSite struct {
@@ -475,7 +478,7 @@ func (f *fastpanelSource) bundle(ctx context.Context, _ string, withSecrets bool
 	}
 	out.User = &store.User{Login: acc.login, Role: store.RoleUser, Shell: acc.shell && shell != "" && !strings.HasSuffix(shell, "nologin"), QuotaMB: acc.quotaMB, Home: acc.home}
 	switch {
-	case fastpanelOff[strings.ToLower(acc.status)]:
+	case fastpanelOff(acc.status):
 		out.User.Status = store.UserSuspended // the plan says so (vetAccount)
 	case acc.status != "" && acc.status != "active" && acc.status != "enabled":
 		out.Notes = append(out.Notes, fmt.Sprintf("the account %s has the status %s in FASTPANEL", shown(acc.login), shown(acc.status)))
@@ -493,7 +496,7 @@ func (f *fastpanelSource) bundle(ctx context.Context, _ string, withSecrets bool
 			row.ClientMaxBody = "256m"
 		}
 		switch {
-		case fastpanelOff[strings.ToLower(site.status)]:
+		case fastpanelOff(site.status):
 			row.Status = store.SiteSuspended // the plan says so (vetSites)
 		case site.status != "" && site.status != "active" && site.status != "enabled":
 			out.Notes = append(out.Notes, fmt.Sprintf("site %s has the status %s in FASTPANEL", shown(site.domain), shown(site.status)))
