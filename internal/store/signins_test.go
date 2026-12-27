@@ -188,6 +188,77 @@ func actors(t *testing.T, db *DB) []string {
 	return out
 }
 
+// The jobs and the audit entries of a removed account are not the next
+// account's of the same login; an administrator still finds them by it.
+func TestTracesOfARemovedAccount(t *testing.T) {
+	ctx := context.Background()
+	db := openTest(t)
+	other := &User{Login: "bobby"}
+	if err := db.CreateUser(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	write := func(login, what string) {
+		t.Helper()
+		if err := db.Audit(ctx, AuditEntry{Actor: login, Action: what}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.EnqueueJob(ctx, &Job{Type: what, RequestedBy: login}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("bob", "before") // typed at the sign-in form before there was a bob
+	write("bobby", "neighbour")
+	bob := &User{Login: "bob"}
+	if err := db.CreateUser(ctx, bob); err != nil {
+		t.Fatal(err)
+	}
+	write("bob", "own")
+	if err := db.CreateUser(ctx, &User{Login: "bob"}); !errors.Is(err, ErrExists) {
+		t.Fatalf("a login taken: %v", err)
+	}
+	if _, err := db.DeleteUser(ctx, bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	write("bob", "late") // a request that was under way
+	next := &User{Login: "bob"}
+	if err := db.CreateUser(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	write("bob", "new")
+	first := FormerLogin("bob", bob.ID)
+	want := []string{"bob#0 before", "bobby neighbour", first + " own", "bob#0 late", "bob new"}
+	if got := actors(t, db); !slices.Equal(got, slices.Concat(want, want)) {
+		t.Fatalf("entries go by %q, want twice %q", got, want)
+	}
+	jobs, err := db.ListJobsFiltered(ctx, JobFilter{RequestedBy: "bob"})
+	if err != nil || len(jobs) != 1 || jobs[0].Type != "new" {
+		t.Fatalf("jobs of the new account: %+v %v", jobs, err)
+	}
+	for _, c := range []struct {
+		f    AuditFilter
+		want []string
+	}{
+		{AuditFilter{Actor: "bob"}, []string{"new"}},
+		{AuditFilter{Actor: "bob", Former: true}, []string{"new", "late", "own", "before"}},
+		{AuditFilter{Actor: first}, []string{"own"}},
+		{AuditFilter{Actor: "bobby", Former: true}, []string{"neighbour"}},
+		{AuditFilter{Actor: "bo", Former: true}, nil},
+		{AuditFilter{Former: true}, []string{"new", "late", "own", "neighbour", "before"}},
+	} {
+		list, err := db.ListAudit(ctx, c.f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range list {
+			got = append(got, e.Action)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("audit of %+v: %q, want %q", c.f, got, c.want)
+		}
+	}
+}
+
 // A database of 0.9.17 upgrades: the browsers stay signed in, their sessions
 // stored hashed; a two-factor sign-in that is on stays on, a secret nobody
 // confirmed goes; what accounts removed before left behind leaves the sight

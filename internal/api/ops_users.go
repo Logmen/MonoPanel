@@ -79,15 +79,23 @@ func (s *Server) registerUsers() {
 		Security: secured, Metadata: adminOnly, DefaultStatus: http.StatusAccepted,
 	}, func(ctx context.Context, in *createUserInput) (*createUserOutput, error) {
 		p := principalFrom(ctx)
-		if err := reservedLogin(in.Body.Login); err != nil {
-			return nil, huma.Error422UnprocessableEntity(err.Error())
+		if _, err := s.db.GetUserByLogin(ctx, in.Body.Login); err == nil {
+			return nil, huma.Error409Conflict("user already exists")
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		if why := s.loginTaken(in.Body.Login, true); why != "" {
+			return nil, huma.Error422UnprocessableEntity(in.Body.Login + ": " + why + "; choose another login")
 		}
 		u := &store.User{Login: in.Body.Login, Role: in.Body.Role, Email: in.Body.Email, Shell: in.Body.Shell, QuotaMB: in.Body.QuotaMB, Status: store.UserPending}
 		if u.Role == "" {
 			u.Role = store.RoleUser
 		}
 		if in.Body.Password != "" {
-			h, err := auth.HashPassword(in.Body.Password)
+			if err := auth.CheckPassword(u.Login, in.Body.Password); err != nil {
+				return nil, huma.Error422UnprocessableEntity(err.Error() + "; choose another one")
+			}
+			h, err := s.hashPassword(ctx, in.Body.Password)
 			if err != nil {
 				return nil, err
 			}
@@ -148,6 +156,11 @@ func (s *Server) registerUserUpdate() {
 		if b.Email != "" {
 			u.Email = b.Email
 			c.Email = &u.Email
+		}
+		if b.Password != "" {
+			if err := auth.CheckPassword(u.Login, b.Password); err != nil {
+				return nil, huma.Error422UnprocessableEntity(err.Error() + "; choose another one")
+			}
 		}
 		if b.Password != "" && p.UserID == u.ID && p.Via != "peercred" && u.PasswordHash != "" {
 			// Your own password needs the current one: whoever holds a stolen
@@ -545,20 +558,69 @@ var panelActors = map[string]bool{"scheduler": true, "system": true}
 // lookupSystemUser finds a unix account by name (a variable for tests).
 var lookupSystemUser = user.Lookup
 
-// reservedLogin refuses a login an account must not take: the names the
-// panel signs its own jobs and audit entries with, and the system accounts
-// of this server (root, www-data, mysql, postfix…) — provisioning would
-// adopt such an account and change its shell, home and groups.
-func reservedLogin(login string) error {
-	if panelActors[login] {
-		return fmt.Errorf("%s is reserved: the panel signs its own jobs and audit entries with it", login)
+// loginTaken says what a login is that no new account may have, "" when it is
+// free: for the accounts an administrator makes and for the imported ones
+// alike. The account becomes a unix user, and one that is there — a system
+// account of this server, somebody's own — would change its shell, home and
+// groups and get the account's password; one that a service brings along
+// later would be the account itself, the owner of everybody's mail for one.
+//
+// back: a unix user as the panel makes them (its home is the one the account
+// gets) is the account of a panel that was here before, and an administrator
+// may take it on again; an import may not, its login comes from the source.
+func (s *Server) loginTaken(login string, back bool) string {
+	switch {
+	case panelActors[login]:
+		return "a name the panel signs its own jobs and audit entries with"
+	case s.serviceLogins()[login]:
+		return "the name of a system account or group the panel's services use"
 	}
-	if u, err := lookupSystemUser(login); err == nil {
+	account := s.unixAccount
+	if account == nil {
+		account = hostUnixAccount
+	}
+	u, taken := account(login)
+	if u != nil {
 		if uid, err := strconv.Atoi(u.Uid); err == nil && uid < systemUIDMax() {
-			return fmt.Errorf("%s is a system account of this server (uid %d); choose another login", login, uid)
+			return fmt.Sprintf("a system account of this server (uid %d)", uid)
 		}
 	}
-	return nil
+	if !taken || back && u != nil && filepath.Clean(u.HomeDir) == filepath.Join(s.cfg.WWWRoot, login) {
+		return ""
+	}
+	return "a unix user or group with this name already exists on this server and is not a panel account"
+}
+
+// serviceNamesCheck is the doctor's line about hosting accounts of a name
+// that is a service's (serviceLogins), made before new ones were refused it;
+// nil without any.
+func (s *Server) serviceNamesCheck(ctx context.Context) *apitypes.Check {
+	users, err := s.db.ListUsers(ctx)
+	if err != nil {
+		return nil
+	}
+	services := s.serviceLogins()
+	var names []string
+	for _, u := range users {
+		if u.UnixUID != nil && services[u.Login] {
+			names = append(names, u.Login)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	c := check("account names", "warn", fmt.Sprintf("%s: the name of a system account or group that the panel's services use. The service runs as the hosting account then, and the account's sites read what is the service's (vmail has everybody's mail), or it is not installed at all. Make an account of another name, move the sites and databases there and remove this one: mp user rm %s", strings.Join(names, ", "), names[0]))
+	return &c
+}
+
+// hostUnixAccount finds the host's unix user of the name, nil without one,
+// and says whether there is a user or a group of it.
+func hostUnixAccount(name string) (*user.User, bool) {
+	u, err := lookupSystemUser(name)
+	if err != nil {
+		u = nil
+	}
+	return u, unixAccountExists(name)
 }
 
 // systemUIDMax is the first uid of ordinary accounts (UID_MIN of

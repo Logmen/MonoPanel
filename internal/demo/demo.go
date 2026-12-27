@@ -248,6 +248,7 @@ func start(ctx context.Context, o Options, cfg config.Config, ag *Agent) (*runni
 	srv.SetHostIPv6s(func() []string { return nil })
 	// The pretend server has IPv6, whatever the container has.
 	srv.SetIPv6(func() bool { return true })
+	srv.SetUnixAccounts(ag.unixAccount)
 	srv.SetLookup(lookup)
 	srv.SetRecordLookup(records)
 	srv.SetPortProbe(ag.probe)

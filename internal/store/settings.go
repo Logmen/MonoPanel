@@ -74,6 +74,10 @@ type AuditFilter struct {
 	Limit  int
 	Actor  string
 	Action string
+	// Former adds the entries of the removed accounts that had the login
+	// Actor (FormerLogin): for administrators, never for an account that
+	// asks for its own.
+	Former bool
 }
 
 // ListAudit returns the newest entries.
@@ -82,7 +86,8 @@ func (d *DB) ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, error)
 		f.Limit = 100
 	}
 	rows, err := d.sql.QueryContext(ctx, `SELECT id, ts, actor, action, target, ip, result, details FROM audit_log
-		WHERE (? = '' OR actor = ?) AND (? = '' OR substr(action, 1, length(?)) = ?) ORDER BY id DESC LIMIT ?`, f.Actor, f.Actor, f.Action, f.Action, f.Action, f.Limit)
+		WHERE (? = '' OR actor = ? OR (? AND substr(actor, 1, length(?) + 1) = ? || '#')) AND (? = '' OR substr(action, 1, length(?)) = ?) ORDER BY id DESC LIMIT ?`,
+		f.Actor, f.Actor, boolInt(f.Former), f.Actor, f.Actor, f.Action, f.Action, f.Action, f.Limit)
 	if err != nil {
 		return nil, err
 	}

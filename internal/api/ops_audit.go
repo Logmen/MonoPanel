@@ -14,7 +14,7 @@ import (
 
 type auditListInput struct {
 	Limit  int    `query:"limit" default:"100" minimum:"1" maximum:"1000"`
-	Actor  string `query:"actor" doc:"Only this account's entries"`
+	Actor  string `query:"actor" doc:"Only this account's entries; for an administrator those of removed accounts that had the login (<login>#<id>) too"`
 	Action string `query:"action" doc:"Action prefix, e.g. auth. for sign-ins"`
 }
 
@@ -29,9 +29,9 @@ func (s *Server) registerAudit() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "system-audit", Method: http.MethodGet, Path: "/system/audit", Summary: "Audit log: sign-ins, tokens, changes — who, what, from where", Tags: []string{"system"}, Security: secured,
 	}, func(ctx context.Context, in *auditListInput) (*auditOutput, error) {
-		f := store.AuditFilter{Limit: in.Limit, Actor: in.Actor, Action: in.Action}
+		f := store.AuditFilter{Limit: in.Limit, Actor: in.Actor, Action: in.Action, Former: true}
 		if p := principalFrom(ctx); p.Role != store.RoleAdmin {
-			f.Actor = p.Login
+			f.Actor, f.Former = p.Login, false
 		}
 		list, err := s.db.ListAudit(ctx, f)
 		if err != nil {

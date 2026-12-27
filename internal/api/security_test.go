@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os/user"
 	"strings"
 	"testing"
 	"time"
@@ -375,6 +376,73 @@ func TestUsersCreateRefusesReservedLogins(t *testing.T) {
 	f.call(http.MethodPost, "/users", map[string]any{"login": "carol", "password": "Made-Up-Pass-1"}, http.StatusAccepted, nil)
 }
 
+// A name that a service's own unix account has, or gets when the service is
+// installed, is no login either: the installer would take the hosting account
+// for it. So is a unix user or group somebody made on this server. The one an
+// earlier panel left, with the home this panel would give it, may be taken on
+// again, and a login the panel has says so.
+func TestUsersCreateRefusesNamesOfServices(t *testing.T) {
+	f := newSiteFixture(t)
+	fakeUnixAccounts(t, "bob", "staff2", "carol")
+	prev := lookupSystemUser
+	t.Cleanup(func() { lookupSystemUser = prev })
+	lookupSystemUser = func(name string) (*user.User, error) {
+		home, ok := map[string]string{"bob": "/home/bob", "carol": f.s.cfg.WWWRoot + "/carol", "alex": f.s.cfg.WWWRoot + "/alex"}[name]
+		if !ok {
+			return nil, user.UnknownUserError(name)
+		}
+		return &user.User{Username: name, Uid: "2001", Gid: "2001", HomeDir: home}, nil
+	}
+	for _, c := range []struct {
+		login string
+		want  int
+		why   string
+	}{
+		{"vmail", http.StatusUnprocessableEntity, "the panel's services use"},
+		{"postfix", http.StatusUnprocessableEntity, "the panel's services use"},
+		{"mysql", http.StatusUnprocessableEntity, "the panel's services use"},
+		{"valkey", http.StatusUnprocessableEntity, "the panel's services use"},
+		{"nobody", http.StatusUnprocessableEntity, "the panel's services use"},
+		{"monopanel-pma", http.StatusUnprocessableEntity, "the panel's services use"},
+		{f.s.cfg.CLIGroup, http.StatusUnprocessableEntity, "the panel's services use"},
+		{"bob", http.StatusUnprocessableEntity, "is not a panel account"},
+		{"staff2", http.StatusUnprocessableEntity, "is not a panel account"}, // a group
+		{"alex", http.StatusConflict, "already exists"},
+		{"carol", http.StatusAccepted, ""},
+		{"dave", http.StatusAccepted, ""},
+	} {
+		status, body := f.do(http.MethodPost, "/users", map[string]any{"login": c.login, "password": "Made-Up-Pass-1"})
+		if status != c.want || !strings.Contains(string(body), c.why) {
+			t.Errorf("%s: %d %s", c.login, status, body)
+		}
+	}
+	if users, _ := f.db.ListUsers(f.ctx); len(users) != 4 { // admin, alex, carol, dave
+		t.Errorf("%d accounts", len(users))
+	}
+}
+
+// An account of a service's name made before such a login was refused: the
+// doctor says what it means. An administrator of the name has no unix user
+// for a service to run as.
+func TestDoctorNamesAccountsOfServices(t *testing.T) {
+	f := newSiteFixture(t)
+	if got := f.doctorCheck("account names"); got != "" {
+		t.Fatalf("without one: %q", got)
+	}
+	uid := 2002
+	for _, u := range []*store.User{
+		{Login: "mysql", Role: store.RoleAdmin, Status: store.UserActive},
+		{Login: "vmail", Role: store.RoleUser, Status: store.UserActive, UnixUID: &uid},
+	} {
+		if err := f.db.CreateUser(f.ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.doctorCheck("account names"); !strings.HasPrefix(got, "warn: vmail: the name of a system account") || !strings.HasSuffix(got, "mp user rm vmail") {
+		t.Fatalf("%q", got)
+	}
+}
+
 // An ordinary account keeps to its own names: the panel's hostname and its
 // mail server's (a site there would receive the administrators' panel cookie,
 // which does not keep to a port), and nothing that is, or lies under, a site
@@ -543,4 +611,34 @@ func TestOwnPasswordNeedsTheCurrentOne(t *testing.T) {
 	// An administrator's reset of another account needs no current password.
 	f.login()
 	f.call(http.MethodPatch, "/users/alex", map[string]any{"password": "reset-by-admin-1"}, http.StatusOK, nil)
+}
+
+// New passwords keep to one rule (auth.CheckPassword), whoever sets them and
+// whichever way: the account itself, an administrator, root on the server.
+// One that is set already goes on signing in.
+func TestNewPasswordsAreNotTheFirstGuess(t *testing.T) {
+	f := newSiteFixture(t)
+	alex := f.alexWithPassword()
+	weak, err := auth.HashPassword("12345678")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.SetUserPassword(f.ctx, alex.ID, weak); err != nil {
+		t.Fatal(err)
+	}
+	a := f.signIn(caller{addr: "198.51.100.7"}, "alex", "12345678", "")
+	a.wants(t, "a password from before the rule", http.StatusOK, "")
+	own := caller{addr: "198.51.100.7", cookie: a.Result().Cookies()[0]}
+	admin := caller{addr: "198.51.100.8", cookie: f.cookie}
+	root := caller{peer: &peercred.Cred{UID: 0}}
+	for _, bad := range []string{"alexalex", "87654321", "        ", "aaaaaaaa", "short"} {
+		for what, c := range map[string]caller{"alex": own, "an administrator": admin, "root": root} {
+			f.as(c, http.MethodPatch, "/users/alex", map[string]any{"password": bad, "current_password": "12345678"}).
+				wants(t, what+" sets "+bad, http.StatusUnprocessableEntity, "")
+		}
+		f.as(admin, http.MethodPost, "/users", map[string]any{"login": "alexal", "password": strings.ReplaceAll(bad, "alexalex", "alexalalexal")}).
+			wants(t, "a new account with "+bad, http.StatusUnprocessableEntity, "")
+	}
+	f.as(own, http.MethodPatch, "/users/alex", map[string]any{"password": "alexalex", "current_password": "12345678"}).wants(t, "the reason", http.StatusUnprocessableEntity, "the password is the login; choose another one")
+	f.as(own, http.MethodPatch, "/users/alex", map[string]any{"password": "a-new-password", "current_password": "12345678"}).wants(t, "a password of its own", http.StatusOK, "")
 }

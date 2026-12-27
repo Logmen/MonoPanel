@@ -22,6 +22,7 @@ import (
 	"monopanel/internal/acme"
 	"monopanel/internal/agent"
 	"monopanel/internal/agent/confcheck"
+	"monopanel/internal/auth"
 	"monopanel/internal/config"
 	"monopanel/internal/mailpolicy"
 	"monopanel/internal/store"
@@ -813,5 +814,36 @@ func TestResetPasswordEndsTheSessions(t *testing.T) {
 	}
 	if _, err := db.GetSession(t.Context(), "of other"); err != nil {
 		t.Errorf("another account's session: %v", err)
+	}
+}
+
+// The setup keeps to the rule for new passwords. The password the
+// administrator has already is not a new one: a script that runs the setup
+// again with it goes on.
+func TestSetupPasswordRule(t *testing.T) {
+	had, err := auth.HashPasswordParams("12345678", auth.Params{Memory: 64, Time: 1, Threads: 1, SaltLen: 16, KeyLen: 32})
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := &store.User{Login: "admin", PasswordHash: had}
+	for _, c := range []struct {
+		existing *store.User
+		password string
+		ok       bool
+	}{
+		{nil, "", true},
+		{nil, "made-up-password", true},
+		{nil, "short", false},
+		{nil, "12345678", false},
+		{nil, "adminadmin", false},
+		{admin, "", true},
+		{admin, "12345678", true},
+		{admin, "87654321", false},
+		{admin, "made-up-password", true},
+		{&store.User{Login: "admin"}, "12345678", false},
+	} {
+		if err := newPasswordRefused(c.existing, "admin", c.password); (err == nil) != c.ok {
+			t.Errorf("%q, had one: %v: %v", c.password, c.existing != nil, err)
+		}
 	}
 }

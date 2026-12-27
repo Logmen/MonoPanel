@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 )
 
@@ -57,7 +58,26 @@ func scanUser(s scanner) (*User, error) {
 	return &u, nil
 }
 
-// CreateUser inserts a user and fills ID and timestamps.
+// FormerLogin is the name the jobs and the audit entries of a removed
+// account go by, one no login can have: they are found by the login, and the
+// next account of that login is somebody else. id 0 stands for entries from
+// before there was an account: somebody typed the name at the sign-in form.
+func FormerLogin(login string, id int64) string {
+	return login + "#" + strconv.FormatInt(id, 10)
+}
+
+// renameTraces moves the jobs and the audit entries that go by a login.
+func renameTraces(ctx context.Context, tx *sql.Tx, login, to string) error {
+	for _, q := range []string{`UPDATE jobs SET requested_by=? WHERE requested_by=?`, `UPDATE audit_log SET actor=? WHERE actor=?`} {
+		if _, err := tx.ExecContext(ctx, q, to, login); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CreateUser inserts a user and fills ID and timestamps. What goes by its
+// login already is not its own (FormerLogin) and gets out of its sight.
 func (d *DB) CreateUser(ctx context.Context, u *User) error {
 	if u.Role == "" {
 		u.Role = RoleUser
@@ -65,16 +85,29 @@ func (d *DB) CreateUser(ctx context.Context, u *User) error {
 	if u.Status == "" {
 		u.Status = UserActive
 	}
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 	ts := now()
-	err := d.sql.QueryRowContext(ctx, `INSERT INTO users(login, role, password_hash, email, unix_uid, unix_gid, home, shell, status, quota_mb, created_at, updated_at)
+	var id int64
+	err = tx.QueryRowContext(ctx, `INSERT INTO users(login, role, password_hash, email, unix_uid, unix_gid, home, shell, status, quota_mb, created_at, updated_at)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
-		u.Login, u.Role, nullStr(u.PasswordHash), nullStr(u.Email), nullIntPtr(u.UnixUID), nullIntPtr(u.UnixGID), nullStr(u.Home), boolInt(u.Shell), u.Status, nullIntPtr(u.QuotaMB), ts, ts).Scan(&u.ID)
+		u.Login, u.Role, nullStr(u.PasswordHash), nullStr(u.Email), nullIntPtr(u.UnixUID), nullIntPtr(u.UnixGID), nullStr(u.Home), boolInt(u.Shell), u.Status, nullIntPtr(u.QuotaMB), ts, ts).Scan(&id)
 	if err != nil {
 		if isUnique(err) {
 			return ErrExists
 		}
 		return err
 	}
+	if err := renameTraces(ctx, tx, u.Login, FormerLogin(u.Login, 0)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	u.ID = id
 	u.CreatedAt = Time(parseTime(ts))
 	u.UpdatedAt = u.CreatedAt
 	return nil
@@ -210,7 +243,9 @@ func (d *DB) SetUserPassword(ctx context.Context, id int64, hash string) error {
 // the same transaction and are returned: the scope names the login, and a
 // later account by the same login is another one. The whole token goes, even
 // if it has other scopes: a migration scope closes everything but /migrate
-// to it, and taken out alone it would leave a token without that limit.
+// to it, and taken out alone it would leave a token without that limit. The
+// account's jobs and audit entries stay, for administrators, under a name
+// that is not a login (FormerLogin).
 func (d *DB) DeleteUser(ctx context.Context, id int64) ([]*APIToken, error) {
 	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
@@ -240,12 +275,14 @@ func (d *DB) DeleteUser(ctx context.Context, id int64) ([]*APIToken, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id=?`, id)
-	if err != nil {
+	var login string
+	if err := tx.QueryRowContext(ctx, `DELETE FROM users WHERE id=? RETURNING login`, id).Scan(&login); errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	} else if err != nil {
 		return nil, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, ErrNotFound
+	if err := renameTraces(ctx, tx, login, FormerLogin(login, id)); err != nil {
+		return nil, err
 	}
 	return revoked, tx.Commit()
 }

@@ -2,6 +2,7 @@ package demo
 
 import (
 	"context"
+	"os/user"
 	"slices"
 	"testing"
 
@@ -53,6 +54,34 @@ func TestPretendMailListensWhereConfigured(t *testing.T) {
 	a.put("/etc/dovecot/dovecot.conf", "protocols = imap pop3 lmtp sieve\nlisten = 127.0.0.1, ::1\n", 0o644)
 	if a.reach("192.0.2.10", 993) || a.reach("192.0.2.10", 4190) {
 		t.Fatal("dovecot on the loopback still answers outside")
+	}
+}
+
+// The pretend server's unix accounts are its own: a login is free there
+// although the machine the demo is prepared on has a user of that name (the
+// developer's own, the example account's namesake), and taken once the
+// pretend server has it, by a user or by a group alone.
+func TestPretendUnixAccounts(t *testing.T) {
+	a := NewAgent(config.Default(), "", nil)
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, taken := a.unixAccount(me.Username); u != nil || taken {
+		t.Fatalf("%s of this machine is a user of the pretend one: %+v %v", me.Username, u, taken)
+	}
+	ctx := context.Background()
+	if _, err := a.ensureUnixUser(ctx, &agent.EnsureUnixUserRequest{Login: me.Username, Home: "/var/www/" + me.Username}); err != nil {
+		t.Fatal(err)
+	}
+	if u, taken := a.unixAccount(me.Username); u == nil || !taken || u.HomeDir != "/var/www/"+me.Username || u.Uid != "1001" {
+		t.Fatalf("the account the pretend server made: %+v %v", u, taken)
+	}
+	if _, err := a.ensureGroup(ctx, &agent.EnsureGroupRequest{Name: "staff2"}); err != nil {
+		t.Fatal(err)
+	}
+	if u, taken := a.unixAccount("staff2"); u != nil || !taken {
+		t.Fatalf("a group: %+v %v", u, taken)
 	}
 }
 

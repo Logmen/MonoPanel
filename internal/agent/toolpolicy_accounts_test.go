@@ -123,6 +123,33 @@ func TestEnsureUserPolicy(t *testing.T) {
 	}
 }
 
+// A hosting account that has the name of a service's own account does not
+// become it: vmail owns everybody's mail. An account somebody made for the
+// service by hand is taken as it is, with an ordinary uid too.
+func TestHostingAccountIsNoSystemAccount(t *testing.T) {
+	s := policyServer(t, debian13)
+	req := func() *EnsureUnixUserRequest {
+		return &EnsureUnixUserRequest{Login: "vmail", System: true, Home: mailStore, PrimaryGroup: "vmail"}
+	}
+	for _, c := range []struct {
+		uid, home string
+		ok        bool
+	}{
+		{"991", mailStore, true},
+		{"5000", "/var/vmail", true},
+		{"5000", "/home/vmail", true},
+		{"1007", s.cfg.WWWRoot + "/vmail", false},
+		{"1007", s.cfg.WWWRoot + "/x/../vmail", false},
+	} {
+		withAccounts(t, testAccount{"vmail", c.uid, c.uid, c.home, []string{"vmail"}})
+		err := s.checkEnsureUser(req())
+		var ae *Error
+		if c.ok != (err == nil) || !c.ok && (!errors.As(err, &ae) || ae.Status != http.StatusForbidden) {
+			t.Errorf("uid %s, home %s: %v", c.uid, c.home, err)
+		}
+	}
+}
+
 // Passwords, shadow hashes, removal, runas and crontabs are for the panel's
 // own accounts only.
 func TestAccountRPCsRefuseOthersThanClients(t *testing.T) {

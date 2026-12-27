@@ -19,9 +19,11 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -611,6 +613,19 @@ func (a *Agent) ensureUnixUser(_ context.Context, req *agent.EnsureUnixUserReque
 		}
 	}
 	return &agent.EnsureUnixUserResponse{UID: u.UID, GID: u.GID, Home: home, Created: true}, nil
+}
+
+// unixAccount is the pretend server's unix user of the name, and whether it
+// has a user or a group of it. The accounts of the machine the demo runs on —
+// a developer's own among them — are no part of it.
+func (a *Agent) unixAccount(name string) (*user.User, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if u, ok := a.st.Users[name]; ok {
+		return &user.User{Uid: strconv.Itoa(u.UID), Gid: strconv.Itoa(u.GID), Username: name, HomeDir: u.Home}, true
+	}
+	_, ok := a.st.Groups[name]
+	return nil, ok
 }
 
 func mergeGroups(have, add, remove []string) []string {

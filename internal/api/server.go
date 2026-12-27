@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/user"
 	"path"
 	"path/filepath"
 	"strings"
@@ -305,6 +306,10 @@ type Server struct {
 	// fail2banOwn are the host's own addresses the jails were last written
 	// with (followFail2banAddrs).
 	fail2banOwn atomic.Pointer[[]string]
+	// unixAccount finds a unix user of the host and says whether the host
+	// has a user or a group of the name (loginTaken); nil asks the host. The
+	// demo answers itself.
+	unixAccount func(name string) (u *user.User, taken bool)
 	// lookup resolves a name in public DNS; tests answer themselves.
 	lookup func(ctx context.Context, name string) ([]string, error)
 	// acmeProbe, acmeIssue and acmeRegister are the ACME client's HTTP-01
@@ -424,6 +429,11 @@ func (s *Server) SetHostIPv6s(fn func() []string) { s.hostIPv6s = fn }
 // SetIPv6 replaces whether the host can use IPv6 at all (tests, the demo,
 // whose pretend server has it whatever the container has).
 func (s *Server) SetIPv6(fn func() bool) { s.ipv6 = fn }
+
+// SetUnixAccounts overrides the lookup of the host's unix users and groups a
+// new account's login must not be one of. Intended for the demo, whose
+// pretend server has accounts of its own.
+func (s *Server) SetUnixAccounts(fn func(name string) (u *user.User, taken bool)) { s.unixAccount = fn }
 
 // SetLookup overrides the public DNS lookup. Intended for tests.
 func (s *Server) SetLookup(fn func(ctx context.Context, name string) ([]string, error)) {

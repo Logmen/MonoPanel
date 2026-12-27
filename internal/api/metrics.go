@@ -438,6 +438,9 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	for _, c := range s.sessionCookieChecks(actx) {
 		add(c)
 	}
+	if c := s.serviceNamesCheck(actx); c != nil {
+		add(*c)
+	}
 
 	web := s.profile.Web()
 	units := []string{web.NginxService}
