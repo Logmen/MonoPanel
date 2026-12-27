@@ -2,10 +2,14 @@ package confcheck
 
 import (
 	"fmt"
+	"os"
+	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"monopanel/internal/mailpolicy"
+	"monopanel/internal/phpmyadmin"
 )
 
 // postfix: the master runs as root and starts every daemon from
@@ -161,6 +165,7 @@ var (
 	postfixMapRe     = regexp.MustCompile(`^(hash|lmdb|btree|cdb|dbm):/etc/aliases$`)
 	postfixStaticRe  = regexp.MustCompile(`^static:([0-9]+)$`)
 	postfixCacheDBRe = regexp.MustCompile(`^(btree|lmdb|hash|cdb):(\$\{data_directory\}|\$data_directory|/var/lib/postfix)/[A-Za-z0-9_.-]+$`)
+	postfixSuffixRe  = regexp.MustCompile(`^[A-Za-z0-9%._:+-]*$`)
 )
 
 // postfixParam checks one parameter of main.cf or of a master.cf -o.
@@ -178,7 +183,7 @@ func (c *checker) postfixParam(k, v string) error {
 	if why, ok := postfixDenied[key]; ok {
 		return notAllowed(what, "%s", why)
 	}
-	if err := postfixTables(what, v); err != nil {
+	if err := postfixValue(key, what, v); err != nil {
 		return err
 	}
 	switch key {
@@ -203,6 +208,20 @@ func (c *checker) postfixParam(k, v string) error {
 			if e != "/var/log" && e != "/var/log/" && e != "/dev/stdout" {
 				return notAllowed(fmt.Sprintf("%s = %s", what, v), "it guards where postlogd writes as root: /var/log and /dev/stdout")
 			}
+		}
+	case "maillog_file_rotate_suffix":
+		if !postfixSuffixRe.MatchString(v) {
+			return notAllowed(fmt.Sprintf("%s = %s", what, v), "postfix logrotate, root's, moves the log to the name with it: a date format, no path")
+		}
+	case "bounce_template_file":
+		if p, ok := postfixOnePath(v); v != "" && (!ok || hasDotDot(p) || !postfixListFileRe.MatchString(p)) {
+			return notAllowed(fmt.Sprintf("%s = %s", what, v), "bounce opens the file as root and reports the lines it cannot use; it is in %s", postfixDir)
+		}
+	case "smtpd_sasl_path", "smtp_sasl_path", "lmtp_sasl_path":
+		// For Cyrus SASL it is the name of a configuration file, looked for
+		// in SASL's own directories.
+		if p, ok := postfixOnePath(v); v != "" && (!ok || hasDotDot(p)) {
+			return notAllowed(fmt.Sprintf("%s = %s", what, v), "with Cyrus SASL it names the configuration smtpd reads while it is root; it is one plain path that does not walk up")
 		}
 	case "alias_maps", "alias_database":
 		for _, e := range postfixList(v) {
@@ -239,75 +258,6 @@ func postfixList(v string) []string {
 	return strings.FieldsFunc(v, func(r rune) bool { return r == ' ' || r == '\t' || r == ',' })
 }
 
-// postfixFileTables are the lookup table types that read a file of their
-// own. Daemons open their tables in their start-up, as root, and some
-// report the lines they cannot parse (cidr quotes them): a table is in
-// /etc/postfix, /etc/aliases or postfix's data directory, like the panel's.
-var postfixFileTables = map[string]bool{
-	"btree": true, "cdb": true, "cidr": true, "dbm": true, "hash": true, "lmdb": true, "pcre": true, "regexp": true,
-	"sdbm": true, "texthash": true,
-}
-
-// postfixClientTables read a configuration file of their own and hand it
-// to a client library (MySQL's option files load plugins); the panel uses
-// none of them.
-var postfixClientTables = map[string]bool{
-	"ldap": true, "memcache": true, "mongodb": true, "mysql": true, "pgsql": true, "sqlite": true,
-}
-
-var postfixTablePathRe = regexp.MustCompile(`^(/etc/postfix/[A-Za-z0-9_./-]+|/etc/aliases|(\$\{data_directory\}|\$data_directory|/var/lib/postfix)/[A-Za-z0-9_.-]+)$`)
-
-// postfixTokens splits a value at blanks, commas and the braces of
-// inline:{…}, unionmap:{…} and pipemap:{…}; ${name} stays in its token.
-func postfixTokens(v string) []string {
-	var out []string
-	var cur strings.Builder
-	flush := func() {
-		if cur.Len() > 0 {
-			out = append(out, cur.String())
-			cur.Reset()
-		}
-	}
-	for i := 0; i < len(v); i++ {
-		switch ch := v[i]; {
-		case ch == '$' && i+1 < len(v) && v[i+1] == '{':
-			end := strings.IndexByte(v[i:], '}')
-			if end < 0 {
-				end = len(v) - i - 1
-			}
-			cur.WriteString(v[i : i+end+1])
-			i += end
-		case ch == ' ' || ch == '\t' || ch == ',' || ch == '{' || ch == '}':
-			flush()
-		default:
-			cur.WriteByte(ch)
-		}
-	}
-	flush()
-	return out
-}
-
-// postfixTables checks every "type:name" a value names, inside the braces
-// of inline:, unionmap: and pipemap: and behind proxy: too.
-func postfixTables(what, v string) error {
-	for _, t := range postfixTokens(v) {
-		for strings.HasPrefix(t, "proxy:") {
-			t = strings.TrimPrefix(t, "proxy:")
-		}
-		typ, name, ok := strings.Cut(t, ":")
-		switch {
-		case !ok:
-		case postfixClientTables[typ]:
-			return notAllowed(fmt.Sprintf("%s table %s", what, t), "the %s client reads the table's configuration file and the options it names (plugins included)", typ)
-		case postfixFileTables[typ]:
-			if hasDotDot(name) || !postfixTablePathRe.MatchString(name) {
-				return notAllowed(fmt.Sprintf("%s table %s", what, t), "the daemons open their tables as root and report lines they cannot parse; the tables are in /etc/postfix, /etc/aliases or the data directory")
-			}
-		}
-	}
-	return nil
-}
-
 // postfixDaemons are the programs of postfix's daemon_directory a
 // master.cf service may run. postlogd needs root to open the log, local,
 // virtual, pipe and spawn to switch to the recipient: only they may run
@@ -326,15 +276,97 @@ var postfixPrivileged = map[string]bool{"local": true, "virtual": true, "pipe": 
 // nginx's temp and cache directories and EL's php-fpm log directory, which
 // root follows symlinks in; EL's mysqld_pre_systemd and mysql_ssl_rsa_setup
 // create and chown files in mysql's data directory as root; dovecot's and
-// opendkim's accounts hold the mail secrets. The panel's master.cf has no
-// pipe or spawn service at all.
+// opendkim's accounts hold the mail secrets; polkit and D-Bus decide what
+// others may ask of root. No configuration file makes an exception for them.
+// The panel's master.cf has no pipe or spawn service at all.
 var pipeDeniedUsers = map[string]string{
 	"www-data": "root follows symlinks in the web server's directories",
 	"apache":   "root follows symlinks in the web server's directories",
 	"nginx":    "root follows symlinks in the web server's directories",
 	"mysql":    "root's MySQL start scripts follow symlinks in its data directory",
 	"dovecot":  "it holds dovecot's secrets", "dovenull": "it is dovecot's login account",
-	"opendkim": "it holds the DKIM keys",
+	"opendkim":      "it holds the DKIM keys",
+	"polkitd":       "it decides what others may ask of root",
+	"messagebus":    "it carries what others ask of root",
+	"dbus":          "it carries what others ask of root",
+	"_apt":          "apt, root's, installs what it has downloaded",
+	mailpolicy.User: "it is the mail policy's own account",
+	phpmyadmin.User: "it is phpMyAdmin's own account",
+}
+
+// pipeDenied says why no command may run as the account or with the group.
+func pipeDenied(name string) string {
+	if strings.HasPrefix(name, "systemd-") {
+		return "it is an account of systemd's services"
+	}
+	return pipeDeniedUsers[name]
+}
+
+// pipeAccount explains why a pipe or spawn service may not run its command
+// as v, an account with or without a group. The mail user and the panel's
+// accounts may be named: the panel makes and serves them anyway. Which of a
+// host's other system accounts is a step to root no list can tell, so one of
+// them runs a mail filter only when root has said so: in config.yaml
+// (agent.mail_filter_users), or in the master.cf that is in place already —
+// a filter an administrator's template has been running goes on running.
+func (c *checker) pipeAccount(command, v string) error {
+	u, g, _ := strings.Cut(v, ":")
+	if err := c.runAsAllowed(u); err != nil {
+		return fmt.Errorf("%s runs the command as that account: %w", command, err)
+	}
+	if err := c.groupAllowed(g); err != nil {
+		return err
+	}
+	if why := pipeDenied(u); why != "" {
+		return fmt.Errorf("%s runs the command as %s, and %s", command, u, why)
+	}
+	if why := pipeDenied(g); why != "" {
+		return fmt.Errorf("%s runs the command with the group %s, and %s", command, g, why)
+	}
+	if pipeAccountsInPlace()[v] {
+		return nil
+	}
+	db, err := c.accounts()
+	if err != nil {
+		return fmt.Errorf("cannot read the accounts to check %s: %v", u, err)
+	}
+	if u != vmailUser && c.panelAccount(u) != nil && !slices.Contains(c.l.MailFilterUsers, u) {
+		return fmt.Errorf("%s runs the command as the system account %s; a mail filter runs as %s, as an account of the panel, or as one root lists in agent.mail_filter_users of config.yaml", command, u, vmailUser)
+	}
+	if g != "" && !slices.Contains(db.groupsOf(db.users[u]), g) {
+		return fmt.Errorf("%s runs the command with the group %s, which %s is not in", command, g, u)
+	}
+	return nil
+}
+
+// pipeAccountsInPlace are the user= values of the pipe and spawn services of
+// the host's present master.cf.
+func pipeAccountsInPlace() map[string]bool {
+	b, err := os.ReadFile(path.Join(etcDir, "postfix/master.cf"))
+	if err != nil {
+		return nil
+	}
+	lines, err := postfixLogical(b)
+	if err != nil {
+		return nil
+	}
+	in := map[string]bool{}
+	for _, l := range lines {
+		f := blankFields(l.text)
+		if len(f) < 9 || (f[7] != "pipe" && f[7] != "spawn") {
+			continue
+		}
+		args, err := masterArgs(f[8:])
+		if err != nil {
+			continue
+		}
+		for _, a := range args {
+			if v, ok := strings.CutPrefix(a.attr, "user="); ok {
+				in[v] = true
+			}
+		}
+	}
+	return in
 }
 
 var (
@@ -398,18 +430,8 @@ func (c *checker) masterService(line string) error {
 				if !pipeUserRe.MatchString(v) {
 					return notAllowed(fmt.Sprintf("%s user=%s", what, v), "not an account name")
 				}
-				u, g, _ := strings.Cut(v, ":")
-				if err := c.runAsAllowed(u); err != nil {
-					return notAllowed(fmt.Sprintf("%s user=%s", what, v), "%s runs the command as that account: %v", command, err)
-				}
-				if err := c.groupAllowed(g); err != nil {
+				if err := c.pipeAccount(command, v); err != nil {
 					return notAllowed(fmt.Sprintf("%s user=%s", what, v), "%v", err)
-				}
-				if why := pipeDeniedUsers[u]; why != "" {
-					return notAllowed(fmt.Sprintf("%s user=%s", what, v), "%s runs the command as %s, and %s", command, u, why)
-				}
-				if why := pipeDeniedUsers[g]; why != "" {
-					return notAllowed(fmt.Sprintf("%s user=%s", what, v), "%s runs the command with the group %s, and %s", command, g, why)
 				}
 			case "argv":
 				if !strings.HasPrefix(v, "/") {

@@ -131,7 +131,7 @@ var privilegedGroups = map[string]bool{
 	"root": true, "sudo": true, "wheel": true, "admin": true, "adm": true, "docker": true, "lxd": true, "incus": true,
 	"incus-admin": true, "shadow": true, "disk": true, "systemd-journal": true, "kvm": true, "libvirt": true, "kmem": true,
 	"staff": true, "tty": true, "sys": true, "bin": true, "daemon": true, "utmp": true, "lpadmin": true, "crontab": true,
-	"ssl-cert": true, "mail": true,
+	"ssl-cert": true, "ssh_keys": true, "mail": true,
 }
 
 // groupAllowed explains why a group may not be handed to a process root
@@ -147,8 +147,15 @@ func (c *checker) groupAllowed(name string) error {
 		return fmt.Errorf("group %s is the API process's own", name)
 	}
 	if db, err := c.accounts(); err == nil {
-		if g, ok := db.groups[name]; ok && g.gid == 0 {
+		g, ok := db.groups[name]
+		if ok && g.gid == 0 {
 			return fmt.Errorf("group %s has root's gid 0", name)
+		}
+		// A daemon takes a number for the group that has it.
+		if gid, err := strconv.Atoi(name); err == nil && !ok {
+			if g, ok := db.byGID[gid]; gid == 0 || (ok && (privilegedGroups[g.name] || g.name == c.l.ServiceGroup)) {
+				return fmt.Errorf("group %s is root's or one that leads to it", name)
+			}
 		}
 	}
 	return nil

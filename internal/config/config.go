@@ -63,6 +63,11 @@ type Agent struct {
 	// configuration history: none of it is the API's to read or rearrange.
 	// Empty means DefaultAgentStateDir.
 	StateDir string `yaml:"state_dir,omitempty"`
+	// MailFilterUsers are the system accounts a mail filter may run as when a
+	// template of the administrator's adds one to postfix's master.cf (a pipe
+	// or spawn service). The mail user and the panel's accounts need no entry.
+	// It is root's to say: what the API writes cannot name an account.
+	MailFilterUsers []string `yaml:"mail_filter_users,omitempty"`
 }
 
 // DefaultAgentStateDir is the agent's own directory when the file names none.

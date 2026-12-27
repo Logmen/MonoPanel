@@ -144,6 +144,7 @@ func TestPanelConfigChangesOnlyThePanelKeys(t *testing.T) {
 		{"update.public_key": "QUFBQQ=="},
 		{"web.listen": ":9555", "update.public_key": "none"},
 		{"agent.extra_write_prefixes": "/"},
+		{"agent.mail_filter_users": "daemon"},
 		{"data_dir": "/tmp"},
 		{"web.tls_cert": "/tmp/x.pem"},
 	} {
