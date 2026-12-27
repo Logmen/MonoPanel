@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"runtime"
@@ -33,7 +34,8 @@ func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
 // eachProtocol runs a test over HTTP/1.1, as the CLI and a proxy speak to the
 // panel, and over HTTP/2, as browsers do: deadlines and broken-off bodies are
-// different things there.
+// different things there. The administrator signs in over each: a cookie need
+// not be good for both.
 func (f *siteFixture) eachProtocol(test func(t *testing.T, do func(ctx context.Context, method, path string, body io.Reader, size int64) (*http.Response, error))) {
 	h2 := httptest.NewUnstartedServer(f.s.Handler())
 	h2.EnableHTTP2 = true
@@ -41,6 +43,16 @@ func (f *siteFixture) eachProtocol(test func(t *testing.T, do func(ctx context.C
 	f.t.Cleanup(h2.Close)
 	for proto, srv := range map[string]*httptest.Server{"HTTP/1.1": f.ts, "HTTP/2.0": h2} {
 		f.t.Run(proto, func(t *testing.T) {
+			jar, err := cookiejar.New(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			browser := *srv.Client()
+			browser.Jar = jar
+			res, err := browser.Post(srv.URL+"/api/v1/auth/login", "application/json", strings.NewReader(`{"login":"admin","password":"secret-password"}`))
+			if body := text(t, res, err); res.StatusCode != http.StatusOK {
+				t.Fatalf("sign-in: %s %s", res.Status, body)
+			}
 			test(t, func(ctx context.Context, method, path string, body io.Reader, size int64) (*http.Response, error) {
 				req, err := http.NewRequestWithContext(ctx, method, srv.URL+"/api/v1"+path, body)
 				if err != nil {
@@ -50,8 +62,7 @@ func (f *siteFixture) eachProtocol(test func(t *testing.T, do func(ctx context.C
 					req.ContentLength = size
 				}
 				req.Header.Set("Content-Type", "application/octet-stream")
-				req.AddCookie(f.cookie)
-				res, err := srv.Client().Do(req)
+				res, err := browser.Do(req)
 				if err == nil && res.Proto != proto {
 					t.Fatalf("spoke %s", res.Proto)
 				}
