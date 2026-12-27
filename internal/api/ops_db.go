@@ -705,15 +705,23 @@ func (s *Server) ensureNativePassword(ctx context.Context, inst *store.DBInstanc
 // address of the X Protocol) reaches the file. It never restarts the server:
 // an update must not take the databases from every site, even for seconds.
 // MySQL reads the file at its next restart — a reboot, a package update,
-// mp db engine tune — and until then mp doctor says that one is due.
+// mp db engine tune — and until then mp doctor says that one is due. The
+// limit of connections per account is the exception: the running server gets
+// it as well (limitUserConnections).
 func (s *Server) refreshDBConfig(ctx context.Context) {
 	inst, err := s.db.GetDBInstance(ctx)
 	if err != nil || inst.Status != store.DBReady {
 		return
 	}
-	if err := s.writeDBConfig(ctx, inst, false); err != nil {
+	before := s.dbConfFile(inst)
+	_, due, _ := s.dbConfigPending(ctx, inst)
+	s.keepUserConnections(ctx, before)
+	after, err := s.applyDBConfig(ctx, inst, false)
+	if err != nil {
 		s.log.Warn("database config", "err", err)
+		return
 	}
+	s.limitUserConnections(ctx, inst, before, after, !due.IsZero())
 }
 
 // dbHost is what the panel's defaults depend on: the host's memory and the
@@ -730,21 +738,27 @@ func (s *Server) dbHost(ctx context.Context, inst *store.DBInstance) (ramMB int,
 // administrator's settings folded in, has mysqld validate it and restarts
 // the server.
 func (s *Server) writeDBConfig(ctx context.Context, inst *store.DBInstance, restart bool) error {
+	_, err := s.applyDBConfig(ctx, inst, restart)
+	return err
+}
+
+// applyDBConfig is writeDBConfig with the content of the file it wrote.
+func (s *Server) applyDBConfig(ctx context.Context, inst *store.DBInstance, restart bool) (conf string, err error) {
 	layout := osprofile.DB(s.profile, inst.Engine)
 	ramMB, slowLog, err := s.dbHost(ctx, inst)
 	if err != nil {
-		return err
+		return "", err
 	}
 	settings, _ := dbSettings(dbDefaults(ramMB, slowLog), s.dbOverrides(ctx))
-	conf, err := s.render.Render("mysql/monopanel.cnf.tmpl", render.MySQLConf{RAMMB: ramMB, Settings: settings, NativePassword: inst.NativePassword})
+	conf, err = s.render.Render("mysql/monopanel.cnf.tmpl", render.MySQLConf{RAMMB: ramMB, Settings: settings, NativePassword: inst.NativePassword})
 	if err != nil {
-		return err
+		return "", err
 	}
 	if s.profile.Family() == osprofile.FamilyRHEL {
 		// Debian's package ships /var/log/mysql; on EL the panel makes it, and
 		// the agent gives it the SELinux label mysqld expects.
 		if _, err := s.agent.EnsureDirs(ctx, &agent.EnsureDirsRequest{Dirs: []agent.DirSpec{{Path: path.Dir(layout.SlowLog), Mode: 0o750, Owner: "mysql", Group: "mysql"}}}); err != nil {
-			return err
+			return "", err
 		}
 	}
 	req := &agent.ApplyConfigSetRequest{Files: []agent.FileSpec{{Path: layout.ConfFile, Content: conf, Mode: 0o644}}, Origin: "db:config",
@@ -763,7 +777,7 @@ func (s *Server) writeDBConfig(ctx context.Context, inst *store.DBInstance, rest
 		req.Force = !changed.IsZero()
 	}
 	_, err = s.agent.ApplyConfigSet(ctx, req)
-	return err
+	return conf, err
 }
 
 // installDB installs Percona Server or MySQL Community 8.4 and configures

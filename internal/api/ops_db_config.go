@@ -28,6 +28,15 @@ import (
 
 const settingDBConfig = "db.config"
 
+// userConnectionsKey is the one setting of the file that the panel also gives
+// the running server (limitUserConnections).
+const userConnectionsKey = "max_user_connections"
+
+// settingDBConfigLive is the time of zz-monopanel.cnf when everything the
+// panel changed in it since MySQL started is in force in the running server
+// too: no restart is due for that file (dbConfigPending).
+const settingDBConfigLive = "db.config.live"
+
 // mysqldBinary validates the configuration before a restart; Percona and
 // MySQL install it here on every supported OS.
 const mysqldBinary = "/usr/sbin/mysqld"
@@ -134,6 +143,15 @@ func (s *Server) dbOverrides(ctx context.Context) map[string]string {
 	return out
 }
 
+// dbUserConnections is how many of MySQL's connections one of its accounts
+// holds at once: all but a fifth, and all but ten on a small server, which
+// stay for the others when one site opens connections without end. The number
+// is high on purpose: a server is often there for one busy site, and that
+// one must not meet a limit it has never had.
+func dbUserConnections(conns int) int {
+	return max(conns-max(conns/5, 10), conns/2, 1)
+}
+
 // dbDefaults are the panel's own settings for a host with this much memory.
 func dbDefaults(ramMB int, slowLog string) []render.MySQLSetting {
 	pool := max(ramMB/4, 128)
@@ -153,6 +171,8 @@ func dbDefaults(ramMB int, slowLog string) []render.MySQLSetting {
 		{Key: "innodb_flush_method", Value: "O_DIRECT"},
 		{Key: "innodb_flush_log_at_trx_commit", Value: "2"},
 		{Key: "max_connections", Value: fmt.Sprint(conns)},
+		{Key: userConnectionsKey, Value: fmt.Sprint(dbUserConnections(conns)), Comment: []string{
+			"One MySQL account holds at most these, the rest of max_connections stays for the others."}},
 		{Key: "table_open_cache", Value: "4000"},
 		{Key: "tmp_table_size", Value: "64M"},
 		{Key: "max_heap_table_size", Value: "64M"},
@@ -191,6 +211,10 @@ func dbSettings(defaults []render.MySQLSetting, overrides map[string]string) ([]
 	for _, d := range defaults {
 		key := dbKey(d.Key)
 		seen[key] = true
+		// The share of one account follows the number an administrator set.
+		if n, err := strconv.Atoi(custom["max_connections"]); key == userConnectionsKey && err == nil && n > 0 {
+			d.Value = fmt.Sprint(dbUserConnections(n))
+		}
 		src := "default"
 		if v, ok := custom[key]; ok && allowedDBKeys[key] {
 			d.Comment = []string{"set in the panel; the panel's value: " + d.Value}
