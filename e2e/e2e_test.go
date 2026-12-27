@@ -116,7 +116,7 @@ func (c *client) login(login, password string) {
 		c.t.Fatalf("login as %s: %d %s", login, res.StatusCode, raw)
 	}
 	for _, ck := range res.Cookies() {
-		if ck.Name == "mp_session" {
+		if ck.Name == "__Host-mp_session" && ck.Value != "" {
 			c.cookie = ck
 		}
 	}

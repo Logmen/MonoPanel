@@ -13,6 +13,7 @@ import (
 
 	"monopanel/internal/apitypes"
 	"monopanel/internal/auth"
+	"monopanel/internal/peercred"
 	"monopanel/internal/store"
 )
 
@@ -165,7 +166,7 @@ func TestTOTPSetupDoesNotDisable(t *testing.T) {
 	var setup struct {
 		Secret string `json:"secret"`
 	}
-	f.call(http.MethodPost, "/auth/totp/setup", nil, http.StatusOK, &setup)
+	f.call(http.MethodPost, "/auth/totp/setup", map[string]any{"password": "alex-password"}, http.StatusOK, &setup)
 	code, err := totp.GenerateCode(setup.Secret, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +185,76 @@ func TestTOTPSetupDoesNotDisable(t *testing.T) {
 	// The documented way still works: disable with the password, then set up.
 	f.call(http.MethodPost, "/auth/totp/disable", map[string]any{"password": "wrong"}, http.StatusUnauthorized, nil)
 	f.call(http.MethodPost, "/auth/totp/disable", map[string]any{"password": "alex-password"}, http.StatusOK, nil)
-	f.call(http.MethodPost, "/auth/totp/setup", nil, http.StatusOK, nil)
+	f.call(http.MethodPost, "/auth/totp/setup", map[string]any{"password": "alex-password"}, http.StatusOK, nil)
+}
+
+// Whoever sets 2FA up has its codes, and with them the sign-in: over a
+// session and with a token it takes the current password. Over the local
+// socket the system has authenticated the account.
+func TestTOTPSetupNeedsThePassword(t *testing.T) {
+	f := newSiteFixture(t)
+	alex := f.alexWithPassword()
+	in := f.signIn(caller{addr: "192.0.2.50"}, "alex", "alex-password", "")
+	in.wants(t, "alex signs in", http.StatusOK, "")
+	if err := f.db.CreateAPIToken(f.ctx, &store.APIToken{UserID: alex.ID, Name: "script", Hash: auth.HashToken("script")}); err != nil {
+		t.Fatal(err)
+	}
+	secret := func() string {
+		t.Helper()
+		enc, on, err := f.db.TOTP(f.ctx, alex.ID)
+		if err != nil || on {
+			t.Fatalf("2FA on: %v, %v", on, err)
+		}
+		return enc
+	}
+	const path, refusal = "/auth/totp/setup", "setting 2FA up needs your current password (password)"
+	for what, c := range map[string]caller{
+		"a session": {addr: "192.0.2.51", cookie: in.Result().Cookies()[0]},
+		"a token":   {addr: "192.0.2.52", token: "script"},
+	} {
+		before := secret()
+		f.as(c, http.MethodPost, path, nil).wants(t, what+" without a body", http.StatusForbidden, refusal)
+		f.as(c, http.MethodPost, path, map[string]any{}).wants(t, what+" without a password", http.StatusForbidden, refusal)
+		f.as(c, http.MethodPost, path, map[string]any{"password": "a-guess"}).wants(t, what+" with a wrong one", http.StatusForbidden, refusal)
+		if secret() != before {
+			t.Fatalf("%s: a refused setup left a secret", what)
+		}
+		f.as(c, http.MethodPost, path, map[string]any{"password": "alex-password"}).wants(t, what, http.StatusOK, "")
+		if after := secret(); after == "" || after == before {
+			t.Fatalf("%s: no new secret", what)
+		}
+	}
+	if n, last := f.denied("totp.setup"); n != 6 || last.Actor != "alex" {
+		t.Errorf("%d refusals noted, the last %+v", n, last)
+	}
+	before := secret()
+	shell := caller{peer: &peercred.Cred{UID: uint32(*alex.UnixUID), PID: 1}}
+	f.as(shell, http.MethodPost, path, nil).wants(t, "alex on the server", http.StatusOK, "")
+	if secret() == before {
+		t.Error("alex on the server: no new secret")
+	}
+
+	// An account without a password signs in nowhere yet: there is nothing
+	// for 2FA to guard.
+	if _, err := f.db.SQL().ExecContext(f.ctx, `UPDATE users SET password_hash = NULL WHERE id = ?`, alex.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.as(caller{addr: "192.0.2.52", token: "script"}, http.MethodPost, path, map[string]any{"password": "x"}).wants(t, "without a password at all", http.StatusUnprocessableEntity, "set it first")
+}
+
+// The scheme of an Authorization header may be written in any case.
+func TestBearerSchemeInAnyCase(t *testing.T) {
+	f := newSiteFixture(t)
+	alex := f.alexWithPassword()
+	if err := f.db.CreateAPIToken(f.ctx, &store.APIToken{UserID: alex.ID, Name: "script", Hash: auth.HashToken("script")}); err != nil {
+		t.Fatal(err)
+	}
+	for header, status := range map[string]int{
+		"Bearer script": http.StatusOK, "bearer script": http.StatusOK, "BEARER  script ": http.StatusOK,
+		"Basic script": http.StatusUnauthorized, "Bearerscript": http.StatusUnauthorized, "script": http.StatusUnauthorized, "Bearer": http.StatusUnauthorized, "Bearer ": http.StatusUnauthorized,
+	} {
+		f.as(caller{addr: "192.0.2.52", header: map[string]string{"Authorization": header}}, http.MethodGet, "/auth/me", nil).wants(t, header, status, "")
+	}
 }
 
 // A new password ends the account's other browser sessions; the session that

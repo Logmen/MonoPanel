@@ -22,7 +22,7 @@ func TestTOTPCodeSignsInOnce(t *testing.T) {
 	var setup struct {
 		Secret string `json:"secret"`
 	}
-	f.call(http.MethodPost, "/auth/totp/setup", nil, http.StatusOK, &setup)
+	f.call(http.MethodPost, "/auth/totp/setup", map[string]any{"password": "alex-password"}, http.StatusOK, &setup)
 	now := time.Now()
 	code := func(at time.Time) string {
 		t.Helper()

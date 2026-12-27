@@ -86,7 +86,8 @@ func TestPortBlocksKeepThePanelCookieFromPHP(t *testing.T) {
 				t.Fatalf("%d fastcgi_pass, but %d times %q:\n%s", passes, strings.Count(c.conf, want), want, c.conf)
 			}
 			def, keys, vals := nginxMap(t, c.conf, c.variable)
-			for _, tc := range []struct{ in, out string }{
+			type pair struct{ in, out string }
+			cases := []pair{
 				{"", ""},
 				{"roundcube_sessid=abc; pma_lang=en", "roundcube_sessid=abc; pma_lang=en"},
 				{"mp_session=SECRET", ""},
@@ -100,7 +101,17 @@ func TestPortBlocksKeepThePanelCookieFromPHP(t *testing.T) {
 				// no cookie at all rather than the real one behind it.
 				{"mp_session=DECOY; a=1; mp_session=SECRET", ""},
 				{"a=1; mp_session=DECOY; mp_session=SECRET", ""},
-			} {
+			}
+			if c.name == "phpmyadmin" { // the webmail's block names the cookies it passes on, or gets the name from the API (hidesSession)
+				cases = append(cases, []pair{
+					{"__Host-mp_session=SECRET", ""},
+					{"a=1; __Host-mp_session=SECRET; b=2", "a=1; b=2"},
+					{"x__Host-mp_session=1; a=2", "x__Host-mp_session=1; a=2"},
+					{"mp_session=DECOY; a=1; __Host-mp_session=SECRET", ""},
+					{"__Host-mp_session=SECRET; a=1; mp_session=DECOY", ""},
+				}...)
+			}
+			for _, tc := range cases {
 				got := applyMap(def, keys, vals, tc.in)
 				if got != tc.out {
 					t.Errorf("Cookie %q → PHP gets %q, want %q", tc.in, got, tc.out)

@@ -20,8 +20,8 @@ type APIToken struct {
 	CreatedAt  time.Time  `json:"created_at"`
 
 	// Console marks the token of one console command. It ends with the
-	// session (SessionID, which is the cookie's value: never shown) or the
-	// API token (ParentID) that started the command.
+	// session (SessionID) or the API token (ParentID) that started the
+	// command.
 	Console   bool   `json:"-"`
 	SessionID string `json:"-"`
 	ParentID  int64  `json:"-"`

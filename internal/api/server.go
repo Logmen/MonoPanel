@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 
 	"monopanel/internal/acme"
 	"monopanel/internal/agent"
+	"monopanel/internal/auth"
 	"monopanel/internal/buildinfo"
 	"monopanel/internal/config"
 	"monopanel/internal/jobs"
@@ -64,7 +66,20 @@ type Server struct {
 	api     huma.API
 	router  chi.Router
 	started time.Time
-	limiter *loginLimiter
+	// limiter holds back a client's sign-ins, accountLimit the wrong
+	// passwords of an account from places it is not known from,
+	// strangerLimit those of logins there is no account for — apart, so that
+	// made-up logins do not push an account's count out — and againLimit
+	// those of whoever is signed in (confirmPassword).
+	limiter, accountLimit, strangerLimit, againLimit *loginLimiter
+	// peerNotes bounds what refused calls of an account's sites to the local
+	// socket write into the audit log.
+	peerNotes *loginLimiter
+	// passwords runs argon2, a few at a time.
+	passwords *auth.Checker
+	// denials is where the lines fail2ban reads go (logDenied): stderr, the
+	// journal of the unit.
+	denials io.Writer
 	// mailProofLimit bounds the DNS lookups an account may ask for by adding
 	// mail domains (proveMailDomain).
 	mailProofLimit *loginLimiter
@@ -452,7 +467,9 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{cfg: cfg, db: db, agent: ag, jobs: runner, profile: profile, render: render.New(cfg.TemplatesDir), log: log, started: time.Now(), limiter: newLoginLimiter(8, time.Minute), mailProofLimit: newLoginLimiter(mailProofTries, time.Minute), doctorCheckLimit: 20 * time.Second,
+	s := &Server{cfg: cfg, db: db, agent: ag, jobs: runner, profile: profile, render: render.New(cfg.TemplatesDir), log: log, started: time.Now(), mailProofLimit: newLoginLimiter(mailProofTries, time.Minute), doctorCheckLimit: 20 * time.Second,
+		limiter: newLoginLimiter(clientTries, clientWindow), accountLimit: newLoginLimiter(accountTries, accountWindow), strangerLimit: newLoginLimiter(accountTries, accountWindow), againLimit: newLoginLimiter(againTries, accountWindow),
+		peerNotes: newLoginLimiter(10, time.Minute), passwords: auth.NewChecker(passwordSlots, passwordCrowd, passwordWait), denials: os.Stderr,
 		appSettle: 1500 * time.Millisecond, appSettlePoll: 250 * time.Millisecond}
 	if cfg.Log.AuditFile != "" {
 		db.SetAuditSink(s.auditFile(cfg.Log.AuditFile))
@@ -523,7 +540,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	hcfg.Servers = []*huma.Server{{URL: "/api/v1"}}
 	hcfg.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		"bearer":  {Type: "http", Scheme: "bearer", Description: "API token: mp token create"},
-		"session": {Type: "apiKey", In: "cookie", Name: sessionCookieName, Description: "Browser session"},
+		"session": {Type: "apiKey", In: "cookie", Name: sessionCookieSecureName, Description: "Browser session (" + sessionCookieName + " where the panel answers plain HTTP)"},
 	}
 	// Страница документации своя: huma тянет её скрипт с unpkg.com, а она
 	// живёт на origin панели, рядом с сессией администратора.

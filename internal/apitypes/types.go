@@ -732,6 +732,11 @@ type TOTPSetup struct {
 	URL    string `json:"url" doc:"otpauth:// URL for authenticator apps (render as QR)"`
 }
 
+// TOTPSetupRequest starts setting 2FA up.
+type TOTPSetupRequest struct {
+	Password string `json:"password,omitempty" maxLength:"1024" doc:"Your current password: required over a browser session or an API token (not over the local socket, where the system already knows who you are)"`
+}
+
 // TOTPCode confirms a code.
 type TOTPCode struct {
 	Code string `json:"code" minLength:"6" maxLength:"8"`
@@ -745,6 +750,7 @@ type TOTPDisable struct {
 // TOTPStatus reports whether 2FA is on.
 type TOTPStatus struct {
 	Enabled bool `json:"enabled"`
+	WasOff  bool `json:"was_off,omitempty" doc:"Answer to a reset: the account had no 2FA, nothing changed"`
 }
 
 // Webhook is a subscriber.

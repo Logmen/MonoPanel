@@ -460,7 +460,7 @@ func TestProvisionKeepsASuspension(t *testing.T) {
 	}
 	if alex.UnixUID != nil {
 		local := peercred.WithCred(f.ctx, &peercred.Cred{UID: uint32(*alex.UnixUID)})
-		if p := f.s.authenticateWith(local, "", func() string { return "" }); p != nil {
+		if p := f.s.authenticateWith(local, "", func() []*http.Cookie { return nil }); p != nil {
 			t.Errorf("the local socket lets the suspended alex in after the provision: %+v", p.Principal)
 		}
 	}

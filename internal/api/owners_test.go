@@ -93,8 +93,9 @@ func TestSocketTellsASuspendedAccountWhy(t *testing.T) {
 	f := newSiteFixture(t)
 	alex := f.alexWithPassword()
 	f.call(http.MethodPatch, "/users/alex", map[string]any{"status": "suspended"}, http.StatusOK, nil)
-	local := peercred.WithCred(f.ctx, &peercred.Cred{UID: uint32(*alex.UnixUID)})
-	if p := f.s.authenticateWith(local, "", func() string { return "" }); p != nil {
+	fakeProc(t, map[int][2]string{1: {"systemd", "0"}, 400: {"sshd", "1"}, 402: {"mp", "400"}})
+	local := peercred.WithCred(f.ctx, &peercred.Cred{UID: uint32(*alex.UnixUID), PID: 402})
+	if p := f.s.authenticateWith(local, "", func() []*http.Cookie { return nil }); p != nil {
 		t.Fatalf("the suspended alex is let in: %+v", p.Principal)
 	}
 	if msg := f.s.socketRefusal(local); !strings.Contains(msg, "the account alex is suspended") || !strings.Contains(msg, "mp user set alex --status active") {

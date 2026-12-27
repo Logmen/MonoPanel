@@ -235,7 +235,7 @@ func TestConsoleTokenEndsNoLaterThanItsCaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.db.CreateSession(f.ctx, &store.Session{ID: "ends-soon", UserID: admin.ID, ExpiresAt: soon}); err != nil {
+	if err := f.db.CreateSession(f.ctx, &store.Session{ID: auth.HashToken("ends-soon"), UserID: admin.ID, ExpiresAt: soon}); err != nil {
 		t.Fatal(err)
 	}
 	f.cookie = &http.Cookie{Name: sessionCookieName, Value: "ends-soon"}
@@ -265,7 +265,7 @@ func TestStartRemovesLeftoverTokens(t *testing.T) {
 	}
 	past, future := time.Now().Add(-time.Minute), time.Now().Add(20*time.Minute)
 	for _, tok := range []*store.APIToken{
-		{Name: "console 10:11:12", Console: true, SessionID: f.cookie.Value, ExpiresAt: &future},
+		{Name: "console 10:11:12", Console: true, SessionID: auth.HashToken(f.cookie.Value), ExpiresAt: &future},
 		{Name: "expired", ExpiresAt: &past},
 		{Name: "with a term", ExpiresAt: &future},
 		{Name: "billing"},
@@ -322,7 +322,7 @@ func TestConsoleStartAfterASignOut(t *testing.T) {
 	f := newSiteFixture(t)
 	waitingConsole(t)
 	f.s.beforeSession = func() {
-		if err := f.db.DeleteSession(f.ctx, f.cookie.Value); err != nil {
+		if err := f.db.DeleteSession(f.ctx, auth.HashToken(f.cookie.Value)); err != nil {
 			t.Error(err)
 		}
 	}

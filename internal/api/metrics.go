@@ -432,6 +432,9 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	if sb := ping.Sandbox; sb != nil {
 		add(resticSandboxCheck(sb))
 	}
+	for _, c := range s.sessionCookieChecks(actx) {
+		add(c)
+	}
 
 	web := s.profile.Web()
 	units := []string{web.NginxService}

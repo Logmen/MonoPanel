@@ -197,9 +197,11 @@ func (d *DB) userWritten(ctx context.Context, res sql.Result, id int64) error {
 	return ErrBeingRemoved
 }
 
-// SetUserPassword stores a new password hash.
+// SetUserPassword stores a new password hash. The code step that wrong
+// one-time codes closed is open again: they came from somebody who had the
+// old password.
 func (d *DB) SetUserPassword(ctx context.Context, id int64, hash string) error {
-	_, err := d.sql.ExecContext(ctx, `UPDATE users SET password_hash=?, updated_at=? WHERE id=?`, hash, now(), id)
+	_, err := d.sql.ExecContext(ctx, `UPDATE users SET password_hash=?, totp_misses=0, totp_closed_until=0, updated_at=? WHERE id=?`, hash, now(), id)
 	return err
 }
 
@@ -277,7 +279,8 @@ func (d *DB) UpdateUserChanges(ctx context.Context, id int64, c UserChanges) err
 		set, args = append(set, "status=?"), append(args, *c.Status)
 	}
 	if c.PasswordHash != nil {
-		set, args = append(set, "password_hash=?"), append(args, *c.PasswordHash)
+		// The code step opens again, as SetUserPassword says.
+		set, args = append(set, "password_hash=?", "totp_misses=0", "totp_closed_until=0"), append(args, *c.PasswordHash)
 	}
 	set = append(set, "updated_at=?")
 	args = append(args, now(), id, UserDeleting)

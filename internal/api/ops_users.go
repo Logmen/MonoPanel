@@ -153,19 +153,15 @@ func (s *Server) registerUserUpdate() {
 			// Your own password needs the current one: whoever holds a stolen
 			// session or token could otherwise set a new password and, with
 			// it, turn two-factor sign-in off. Over the local socket the system
-			// has already authenticated the account. Guessing is held back
-			// like sign-ins.
-			info := requestInfo(ctx)
-			if !s.limiter.allow(info.IP) {
-				return nil, huma.Error429TooManyRequests("too many attempts; try again in a minute")
-			}
-			if ok, _ := auth.VerifyPassword(b.CurrentPassword, u.PasswordHash); b.CurrentPassword == "" || !ok {
-				s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "user.password", Target: u.Login, IP: info.IP, Result: "denied"})
+			// has already authenticated the account.
+			if err := s.confirmPassword(ctx, u, b.CurrentPassword, "user.password", u.Login); errors.Is(err, errWrongPassword) {
 				return nil, huma.Error403Forbidden("changing your own password needs your current password (current_password)")
+			} else if err != nil {
+				return nil, err
 			}
 		}
 		if b.Password != "" {
-			h, err := auth.HashPassword(b.Password)
+			h, err := s.hashPassword(ctx, b.Password)
 			if err != nil {
 				return nil, err
 			}
@@ -196,6 +192,11 @@ func (s *Server) registerUserUpdate() {
 		}
 		// The change is in: a removal asked for from here on came after it,
 		// and takes the account with what it changed.
+		if b.Password != "" {
+			// The guesses so far were at the old one.
+			s.accountLimit.forget(u.Login)
+			s.againLimit.forget(againKey(nil, u.ID))
+		}
 		// A new password or a suspension ends the account's browser sessions;
 		// whoever changes their own password keeps the session they did it from.
 		// API tokens stay: they are separate credentials, revoked explicitly.

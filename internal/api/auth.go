@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -17,13 +16,13 @@ import (
 	"monopanel/internal/store"
 )
 
-const sessionCookieName = "mp_session"
-
 type principalKey struct{}
 
 // principal carries the authenticated caller plus session bookkeeping.
 type principal struct {
 	apitypes.Principal
+	// SessionID is the session as the database knows it: a hash of the
+	// cookie's value.
 	SessionID string
 	// ConsoleSession is the browser session a console's token belongs to: the
 	// command acts for whoever typed it there.
@@ -43,6 +42,15 @@ func (s *Server) authMiddleware(ctx huma.Context, next func(huma.Context)) {
 		ctx = huma.WithValue(ctx, principalKey{}, p)
 	}
 	op := ctx.Operation()
+	// A sign-in needs no session, and a page elsewhere could still send one
+	// to have the browser work in its author's account: with a cookie that
+	// SameSite does not hold back, a name of the same domain. Behind a proxy
+	// that puts its own name for the panel in Host the browser's word about
+	// the page is enough (Sec-Fetch-Site: no page can write that header).
+	if op.OperationID == "auth-login" && !sameOrigin(ctx) && ctx.Header("Sec-Fetch-Site") != "same-origin" {
+		huma.WriteErr(s.api, ctx, http.StatusForbidden, "cross-site request rejected: the sign-in form was not opened at the panel's own address") //nolint:errcheck // the error response itself is best effort
+		return
+	}
 	if len(op.Security) > 0 {
 		if p == nil {
 			if msg := s.socketRefusal(ctx.Context()); msg != "" {
@@ -89,26 +97,23 @@ func sameOrigin(ctx huma.Context) bool {
 }
 
 func (s *Server) authenticate(ctx huma.Context) *principal {
-	return s.authenticateWith(ctx.Context(), ctx.Header("Authorization"), func() string {
-		if c, err := huma.ReadCookie(ctx, sessionCookieName); err == nil {
-			return c.Value
-		}
-		return ""
-	})
+	return s.authenticateWith(ctx.Context(), ctx.Header("Authorization"), func() []*http.Cookie { return huma.ReadCookies(ctx) })
 }
 
 // authenticateRequest is authenticate for plain handlers outside huma (the
 // API reference and the specification).
 func (s *Server) authenticateRequest(r *http.Request) *principal {
-	return s.authenticateWith(r.Context(), r.Header.Get("Authorization"), func() string {
-		if c, err := r.Cookie(sessionCookieName); err == nil {
-			return c.Value
-		}
-		return ""
-	})
+	return s.authenticateWith(r.Context(), r.Header.Get("Authorization"), r.Cookies)
 }
 
-func (s *Server) authenticateWith(rctx context.Context, authorization string, sessionCookie func() string) *principal {
+// bearerToken is the token of an Authorization header, whose scheme may be
+// written in any case (RFC 9110).
+func bearerToken(authorization string) (string, bool) {
+	scheme, token, ok := strings.Cut(authorization, " ")
+	return strings.TrimSpace(token), ok && strings.EqualFold(scheme, "Bearer")
+}
+
+func (s *Server) authenticateWith(rctx context.Context, authorization string, cookies func() []*http.Cookie) *principal {
 	if cred, ok := peercred.FromContext(rctx); ok {
 		if cred.UID == 0 {
 			return &principal{Principal: apitypes.Principal{Login: "root", Role: store.RoleAdmin, Via: "peercred"}}
@@ -126,8 +131,8 @@ func (s *Server) authenticateWith(rctx context.Context, authorization string, se
 		}
 		return nil
 	}
-	if h := authorization; strings.HasPrefix(h, "Bearer ") {
-		tok, err := s.db.GetAPITokenByHash(rctx, auth.HashToken(strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))))
+	if token, ok := bearerToken(authorization); ok {
+		tok, err := s.db.GetAPITokenByHash(rctx, auth.HashToken(token))
 		if err != nil {
 			return nil
 		}
@@ -138,11 +143,7 @@ func (s *Server) authenticateWith(rctx context.Context, authorization string, se
 		go s.db.TouchAPIToken(context.Background(), tok.ID) //nolint:errcheck // last-used bookkeeping must not fail the request
 		return &principal{Principal: apitypes.Principal{UserID: u.ID, Login: u.Login, Role: u.Role, Via: "token", Scopes: tok.Scopes, TokenID: tok.ID, TokenName: tok.Name}, ConsoleSession: tok.SessionID, Expires: tok.ExpiresAt}
 	}
-	if v := sessionCookie(); v != "" {
-		sess, err := s.db.GetSession(rctx, v)
-		if err != nil {
-			return nil
-		}
+	if sess := s.sessionOf(rctx, cookies()); sess != nil {
 		u, err := s.db.GetUserByID(rctx, sess.UserID)
 		if err != nil || u.Status != store.UserActive {
 			return nil
@@ -223,42 +224,4 @@ func scopeAllowsOperation(scopes []string, op *huma.Operation) bool {
 		return true
 	}
 	return strings.HasPrefix(op.Path, "/migrate") && op.Method == http.MethodGet
-}
-
-// loginLimiter is a tiny fixed-window limiter: by address for the login
-// endpoint, by account for the lookups of a mail domain's proof.
-type loginLimiter struct {
-	mu     sync.Mutex
-	max    int
-	window time.Duration
-	hits   map[string]*hitWindow
-}
-
-type hitWindow struct {
-	start time.Time
-	n     int
-}
-
-func newLoginLimiter(max int, window time.Duration) *loginLimiter {
-	return &loginLimiter{max: max, window: window, hits: map[string]*hitWindow{}}
-}
-
-func (l *loginLimiter) allow(key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
-	w := l.hits[key]
-	if w == nil || now.Sub(w.start) > l.window {
-		w = &hitWindow{start: now}
-		l.hits[key] = w
-		if len(l.hits) > 10000 {
-			for k, v := range l.hits {
-				if now.Sub(v.start) > l.window {
-					delete(l.hits, k)
-				}
-			}
-		}
-	}
-	w.n++
-	return w.n <= l.max
 }

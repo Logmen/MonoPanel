@@ -353,6 +353,9 @@ func (s *Server) startupRefresh(ctx context.Context) {
 	// while one block still listens on an IPv6 address.
 	step(s.followIPv6)
 	step(s.refreshDefaultServers)
+	// The session's cookie has another name over HTTPS than before 0.9.18:
+	// the blocks on other ports of the panel's host keep it from PHP.
+	step(s.hideSessionOnPorts)
 	// The key exchange of nginx, sshd and the mail services (mp ssl
 	// policy): after the default servers, whose nginx -t it shares the
 	// host's state with.
@@ -474,6 +477,9 @@ func (s *Server) retryMoves(ctx context.Context) {
 	// plugin was not put in place.
 	s.closeMailTables(ctx)
 	s.webmailTellsVisitorsApart(ctx)
+	// And a server block that nginx did not take with the session's cookie
+	// kept from PHP.
+	s.hideSessionOnPorts(ctx)
 	// The jails follow the host's addresses.
 	s.followFail2banAddrs(ctx)
 	// A branch whose run of the package manager went on after the start.
