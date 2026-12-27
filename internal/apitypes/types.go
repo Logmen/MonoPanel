@@ -97,6 +97,8 @@ type CreateTokenRequest struct {
 	User          string   `json:"user,omitempty" pattern:"^[a-z_][a-z0-9_-]{0,31}$" doc:"Account the token acts as; another account for administrators only (an ordinary account may name only itself). Root on the local socket has no account of its own: without this the single administrator is used."`
 	Scopes        []string `json:"scopes,omitempty"`
 	ExpiresInDays int      `json:"expires_in_days,omitempty" minimum:"0" maximum:"3650"`
+	// CurrentPassword guards what outlives a browser session.
+	CurrentPassword string `json:"current_password,omitempty" maxLength:"1024" doc:"Your current password: required when a browser session makes the token, a command in the web console included; not over the local socket and not with an API token"`
 }
 
 // CreateTokenResponse returns the plaintext token exactly once.
@@ -1350,6 +1352,8 @@ type MigrationSizes struct {
 type MigrationGrantRequest struct {
 	Scope string `json:"scope" doc:"user:<login>"`
 	Hours int    `json:"hours,omitempty" minimum:"1" maximum:"168" doc:"Token lifetime in hours, 24 by default"`
+	// CurrentPassword is asked for as for any other token (CreateTokenRequest).
+	CurrentPassword string `json:"current_password,omitempty" maxLength:"1024" doc:"Your current password: required when a browser session asks, a command in the web console included; not over the local socket and not with an API token"`
 }
 
 // MigrationGrantResponse is shown once: the token is stored hashed.
@@ -1357,7 +1361,7 @@ type MigrationGrantResponse struct {
 	Token     string    `json:"token"`
 	Scope     string    `json:"scope"`
 	ExpiresAt time.Time `json:"expires_at"`
-	Command   string    `json:"command" doc:"Ready-to-run command for the target panel"`
+	Command   string    `json:"command" doc:"Command for the target panel; it asks for the token (or reads it from stdin)"`
 }
 
 // MigrationSourceRequest points the target panel at a source: another

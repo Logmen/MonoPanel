@@ -549,14 +549,14 @@ func TestJobEventsEndWithTheReader(t *testing.T) {
 		Token  string          `json:"token"`
 		Record *store.APIToken `json:"record"`
 	}
-	f.call(http.MethodPost, "/tokens", map[string]any{"name": "watch", "user": "alex"}, http.StatusCreated, &tok)
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "watch", "user": "alex", "current_password": "secret-password"}, http.StatusCreated, &tok)
 	revoked := open(tok.Token)
 	f.call(http.MethodDelete, "/tokens/"+itoa(tok.Record.ID), nil, http.StatusNoContent, nil)
 	ends("token revoked", revoked)
 
 	// A suspension leaves the token where it is: the account's status alone
 	// ends the stream.
-	f.call(http.MethodPost, "/tokens", map[string]any{"name": "watch-2", "user": "alex"}, http.StatusCreated, &tok)
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "watch-2", "user": "alex", "current_password": "secret-password"}, http.StatusCreated, &tok)
 	suspended := open(tok.Token)
 	if err := f.db.SetUserStatus(f.ctx, alex.ID, store.UserSuspended); err != nil {
 		t.Fatal(err)

@@ -213,7 +213,7 @@ func TestConsoleEndsWithItsAPIToken(t *testing.T) {
 		Token  string          `json:"token"`
 		Record *store.APIToken `json:"record"`
 	}
-	f.call(http.MethodPost, "/tokens", map[string]any{"name": "script"}, http.StatusCreated, &script)
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "script", "current_password": "secret-password"}, http.StatusCreated, &script)
 	run := f.startConsole(script.Token)
 	// The console's own token may start one too: the chain goes together.
 	nested := f.startConsole(run.token)

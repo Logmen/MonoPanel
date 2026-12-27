@@ -451,6 +451,7 @@ func TestCurrentPasswordTries(t *testing.T) {
 		{"a new password", http.MethodPatch, "/users/alex", "user.password", func(p string) map[string]any {
 			return map[string]any{"password": "alex-password-2", "current_password": p}
 		}, http.StatusForbidden},
+		{"a token", http.MethodPost, "/tokens", "token.create", func(p string) map[string]any { return map[string]any{"name": "x", "current_password": p} }, http.StatusForbidden},
 	} {
 		t.Run(c.what, func(t *testing.T) {
 			f := newSiteFixture(t)

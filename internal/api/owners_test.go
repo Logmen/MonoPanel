@@ -52,7 +52,7 @@ func TestAnotherAccountIsRefusedAlike(t *testing.T) {
 		t.Errorf("a site was made: %+v", sites)
 	}
 	// Its own login is accepted as none would be.
-	f.call(http.MethodPost, "/tokens", map[string]any{"name": "mine", "user": "alex"}, http.StatusCreated, nil)
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "mine", "user": "alex", "current_password": "alex-password"}, http.StatusCreated, nil)
 	f.call(http.MethodGet, "/tokens?user=alex", nil, http.StatusOK, nil)
 	f.call(http.MethodGet, "/users/alex/cron", nil, http.StatusOK, nil)
 }

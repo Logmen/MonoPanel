@@ -134,7 +134,7 @@ func TestAuthFlow(t *testing.T) {
 	}
 
 	// token creation + bearer auth
-	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/api/v1/tokens", strings.NewReader(`{"name":"cli","scopes":["admin"]}`))
+	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/api/v1/tokens", strings.NewReader(`{"name":"cli","scopes":["admin"],"current_password":"secret-password"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.AddCookie(cookie)
 	res, _ = http.DefaultClient.Do(req)

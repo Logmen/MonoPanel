@@ -59,7 +59,7 @@ func TestMigrationScopeIsForAdministrators(t *testing.T) {
 		f.call(http.MethodPost, "/tokens", map[string]any{"name": "esc", "scopes": []string{scope}}, http.StatusForbidden, nil)
 	}
 	// Labels stay free-form.
-	f.call(http.MethodPost, "/tokens", map[string]any{"name": "label", "scopes": []string{"billing"}}, http.StatusCreated, nil)
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "label", "scopes": []string{"billing"}, "current_password": "alex-password"}, http.StatusCreated, nil)
 
 	// A token forged before the fix (written straight into the table) opens
 	// nothing: the handlers want the administrator role, whatever the scope.
@@ -106,7 +106,7 @@ func TestMigrationScopeIsForAdministrators(t *testing.T) {
 	var created struct {
 		Token string `json:"token"`
 	}
-	f.call(http.MethodPost, "/tokens", map[string]any{"name": "own-move", "scopes": []string{"migrate:user:bob"}, "expires_in_days": 7}, http.StatusCreated, &created)
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "own-move", "scopes": []string{"migrate:user:bob"}, "expires_in_days": 7, "current_password": "secret-password"}, http.StatusCreated, &created)
 	if got := f.bearerGet(created.Token, "/migrate/plan?scope=user:bob"); got != http.StatusOK {
 		t.Fatalf("administrator's scoped token: %d", got)
 	}
@@ -116,7 +116,7 @@ func TestMigrationScopeIsForAdministrators(t *testing.T) {
 	var grant struct {
 		Token string `json:"token"`
 	}
-	f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:bob", "hours": 1}, http.StatusCreated, &grant)
+	f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:bob", "hours": 1, "current_password": "secret-password"}, http.StatusCreated, &grant)
 	if got := f.bearerGet(grant.Token, "/migrate/state?scope=user:bob"); got != http.StatusOK {
 		t.Fatalf("grant token: %d", got)
 	}
@@ -143,7 +143,7 @@ func TestMigrationStreamsAreAudited(t *testing.T) {
 	var grant struct {
 		Token string `json:"token"`
 	}
-	f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1}, http.StatusCreated, &grant)
+	f.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1, "current_password": "secret-password"}, http.StatusCreated, &grant)
 	if got := f.bearerGet(grant.Token, "/migrate/files?scope=user:alex&part=home"); got != http.StatusOK {
 		t.Fatalf("files stream: %d", got)
 	}
@@ -430,7 +430,7 @@ func TestMigrationScopeSpellings(t *testing.T) {
 	f := newSiteFixture(t)
 	for _, sc := range []string{" migrate:user:alex", "MIGRATE:user:alex", "Migrate:User:alex "} {
 		var res apitypes.CreateTokenResponse
-		f.call(http.MethodPost, "/tokens", map[string]any{"name": "m", "scopes": []string{sc}, "expires_in_days": 1}, http.StatusCreated, &res)
+		f.call(http.MethodPost, "/tokens", map[string]any{"name": "m", "scopes": []string{sc}, "expires_in_days": 1, "current_password": "secret-password"}, http.StatusCreated, &res)
 		if got := res.Record.Scopes; len(got) != 1 || !strings.HasPrefix(got[0], "migrate:") {
 			t.Errorf("%q stored as %q", sc, got)
 		}

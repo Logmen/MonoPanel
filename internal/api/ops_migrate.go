@@ -296,11 +296,19 @@ func (s *Server) registerMigrateSource() {
 			}
 			owner = admins[0].ID
 		}
+		term, err := s.callerTerm(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.confirmForToken(ctx, p, in.Body.CurrentPassword, "migrate.grant", u.Login); err != nil {
+			return nil, err
+		}
 		plain, err := auth.NewToken(24)
 		if err != nil {
 			return nil, err
 		}
 		exp := time.Now().Add(time.Duration(hours) * time.Hour)
+		exp = *notAfter(&exp, term)
 		rec := &store.APIToken{
 			UserID: owner, Name: "migration " + u.Login, Hash: auth.HashToken(plain),
 			Scopes: []string{store.MigrationScope(u.Login)}, ExpiresAt: &exp,
@@ -311,7 +319,9 @@ func (s *Server) registerMigrateSource() {
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "migrate.grant", Target: u.Login, IP: requestInfo(ctx).IP, Details: map[string]any{"hours": hours}})
 		return &migrateGrantOutput{Body: apitypes.MigrationGrantResponse{
 			Token: plain, Scope: "user:" + u.Login, ExpiresAt: exp,
-			Command: fmt.Sprintf("mp migrate plan --source https://%s --token %s --scope user:%s", s.panelAddress(ctx), plain, u.Login),
+			// Without the token: a command line is there for every account
+			// of the machine to read, and stays in the shell's history.
+			Command: fmt.Sprintf("mp migrate plan --source https://%s --scope user:%s --token-stdin", s.panelAddress(ctx), u.Login),
 		}}, nil
 	})
 

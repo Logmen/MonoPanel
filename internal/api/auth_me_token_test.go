@@ -18,7 +18,7 @@ func TestAuthMeNamesTheToken(t *testing.T) {
 		Token  string          `json:"token"`
 		Record *store.APIToken `json:"record"`
 	}
-	f.call(http.MethodPost, "/tokens", map[string]any{"name": "billing-sync", "user": "alex", "scopes": []string{"billing"}}, http.StatusCreated, &created)
+	f.call(http.MethodPost, "/tokens", map[string]any{"name": "billing-sync", "user": "alex", "scopes": []string{"billing"}, "current_password": "secret-password"}, http.StatusCreated, &created)
 
 	req, _ := http.NewRequestWithContext(f.ctx, http.MethodGet, f.ts.URL+"/api/v1/auth/me", nil)
 	req.Header.Set("Authorization", "Bearer "+created.Token)
