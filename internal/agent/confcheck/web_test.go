@@ -405,6 +405,54 @@ func TestPHPRefusals(t *testing.T) {
 		{"the idle pool merged in php-fpm.conf", phpMain, "[global]\nerror_log = syslog\n[www]\nlisten.acl_groups = nginx\n", []string{"[www]"}},
 		// php-fpm globs its includes: a wildcard in a directory matches "..".
 		{"main include climbing out", phpMain, "[global]\ninclude = /etc/php/8.4/fpm/pool.d/.*/.*/.*/.*/.*/var/lib/monopanel/*.conf\n", []string{"include", "file name alone"}},
+		// A tab ends the name of a setting, and another starts after it; a
+		// byte order mark belongs to the name.
+		{"setting after a tab", phpCLI, "x\tinclude_path = /tmp\n", []string{"line 1", "include_path"}},
+		{"setting after a tab in a pool", phpPool, goodPool + "x\tslowlog = /etc/cron.d/x\n", []string{"line 5"}},
+		{"pool after a tab", phpPool, goodPool + "x\tuser = root\n", nil},
+		{"setting after a tab in a comment that is none", phpCLI, "#\tinclude_path = /tmp\n", []string{"include_path"}},
+		{"setting after several tabs", phpCLI, "# see\tthe manual\tauto_prepend_file\t= /tmp/x.php\n", []string{"auto_prepend_file"}},
+		{"pool setting after a tab in a comment that is none", phpPool, goodPool + "#\tslowlog = /etc/cron.d/x\n", []string{"slowlog"}},
+		{"byte order mark", phpCLI, "\ufeffinclude_path = /tmp\n", []string{"line 1"}},
+		{"byte order mark before a section", phpPool, "\ufeff[global]\npid = /etc/passwd\n", nil},
+		{"blank in a name", phpCLI, "memory limit = 1\n", []string{"memory limit"}},
+		// Words the scanner turns into 1 or nothing are no names.
+		{"pool of the user yes", phpPool, "[example.com]\nuser = Yes\n", []string{"plain token"}},
+		{"pool of the user none", phpPool, "[example.com]\nuser = none\n", []string{"plain token"}},
+		{"pool of the group on", phpPool, "[example.com]\nuser = alex\ngroup = on\n", []string{"plain token"}},
+		// Xdebug's debugger runs what it is sent.
+		{"xdebug debugger", phpCLI, "xdebug.mode = debug\n", []string{"xdebug.mode", "develop"}},
+		{"xdebug debugger among other modes", phpFPM, "xdebug.mode = \"develop,debug\"\n", []string{"xdebug.mode"}},
+		{"xdebug profiler", phpFPM, "xdebug.mode = profile\n", []string{"xdebug.mode"}},
+		{"xdebug mode of a variable", phpFPM, "xdebug.mode = ${MODE}\n", []string{"xdebug.mode"}},
+		{"xdebug start", phpCLI, "xdebug.start_with_request = yes\n", []string{"xdebug.start_with_request"}},
+		{"xdebug client", phpRemi, "xdebug.client_host = 192.0.2.1\n", []string{"xdebug.client_host"}},
+		{"xdebug client by header", phpFPM, "xdebug.discover_client_host = 1\n", []string{"xdebug.discover_client_host"}},
+		{"xdebug cloud", phpCLI, "xdebug.cloud_id = x\n", []string{"xdebug.cloud_id"}},
+		{"xdebug 2", phpCLI, "xdebug.remote_enable = 1\n", []string{"xdebug.remote_enable"}},
+		{"xdebug 2 trace", phpCLI, "xdebug.auto_trace = 1\n", []string{"xdebug.auto_trace"}},
+		{"xdebug output directory", phpCLI, "XDEBUG.output_dir = /etc/cron.d\n", []string{"XDEBUG.output_dir"}},
+		// Files the root master reads for everyone.
+		{"opcache blacklist", phpFPM, "opcache.blacklist_filename = /etc/shadow\n", []string{"opcache.blacklist_filename", "/etc/shadow"}},
+		{"opcache blacklist quoted", phpFPM, "opcache.blacklist_filename = \"/root/.ssh/id_*\"\n", []string{"opcache.blacklist_filename"}},
+		{"opcache blacklist climbing out", phpRemi, "opcache.blacklist_filename = /etc/opt/remi/php84/../../../shadow\n", []string{"opcache.blacklist_filename"}},
+		{"opcache blacklist with a wildcard directory", phpRemi, "opcache.blacklist_filename = /etc/opt/remi/.*/.*/.*/shadow\n", []string{"opcache.blacklist_filename", "file name alone"}},
+		{"opcache blacklist joined", phpRemi, "opcache.blacklist_filename = /etc/php/x \"/../../shadow\"\n", []string{"opcache.blacklist_filename"}},
+		{"browscap", phpFPM, "browscap = /root/.my.cnf\n", []string{"browscap", "/root/.my.cnf"}},
+		{"yaconf", phpRemi, "yaconf.directory = /root\n", []string{"yaconf.directory"}},
+		{"snuffleupagus rules", phpRemi, "sp.configuration_file = /etc/shadow\n", []string{"sp.configuration_file"}},
+		{"jit debug", phpCLI, "opcache.jit_debug = 16\n", []string{"opcache.jit_debug"}},
+		{"output handler of an extension", phpCLI, "brotli.output_handler = system\n", []string{"brotli.output_handler"}},
+		{"grpc log", phpCLI, "grpc.log_filename = /etc/cron.d/x\n", []string{"grpc.log_filename"}},
+		{"mongodb trace", phpCLI, "mongodb.debug = /etc/cron.d\n", []string{"mongodb.debug"}},
+		// What a worker prints would go through the root master.
+		{"workers' output", phpPool, goodPool + "catch_workers_output = yes\n", []string{"\"catch_workers_output\" = yes", "line 5"}},
+		{"workers' output on", phpPool, goodPool + "catch_workers_output = On ; for the logs\n", []string{"catch_workers_output"}},
+		{"workers' output quoted", phpPool, goodPool + "catch_workers_output = 'on'\n", []string{"catch_workers_output"}},
+		{"workers' output 1", phpPool, goodPool + "catch_workers_output=1\n", []string{"catch_workers_output"}},
+		{"workers' output of a variable", phpPool, goodPool + "catch_workers_output = ${X}\n", []string{"catch_workers_output"}},
+		{"workers' output switched on after off", phpPool, goodPool + "catch_workers_output = no\ncatch_workers_output = true\n", []string{"line 6"}},
+		{"workers' output in the panel's own php-fpm.conf", phpMain, "[example.com]\ncatch_workers_output = yes\n", []string{"catch_workers_output"}},
 		{"main include of every pool directory", phpMain, "include=/etc/php/8.4/fpm/pool.d/*/*.conf\n", []string{"include"}},
 	})
 	// A site's pool with the name of a site whose first label is www is a
@@ -414,6 +462,16 @@ func TestPHPRefusals(t *testing.T) {
 	// there; a full path into it is as good as the bare name.
 	pass(t, phpRemi, "zend_extension = /opt/remi/php84/root/usr/lib64/php/modules/opcache.so\n")
 	pass(t, phpFPM, "zend_extension=/usr/lib/php/20240924/opcache.so\nopcache.lockfile_path = /tmp\nlog_errors = On\nsession.cookie_path = /\n")
+	// Off, however it is written, and what goes with it.
+	for _, off := range []string{"no", "No", "off", "false", "0", "'no'", "\"0\"", "no ; it is the master's"} {
+		pass(t, phpPool, goodPool+"catch_workers_output = "+off+"\ndecorate_workers_output = no\n")
+	}
+	pass(t, phpPool, goodPool+"php_admin_flag[fastcgi.logging] = off\nphp_admin_value[xdebug.mode] = debug\nphp_value[ xdebug.client_host ] = 127.0.0.1\nuser\t=\talex\n")
+	// Lines with # mean nothing to PHP, and what they say is nobody's.
+	pass(t, phpCLI, "# a comment of old\n#\tand one with a tab\n#include_path = /tmp\n# auto_prepend_file = /tmp/x\nmemory_limit\t= 256M\n#\tmax_input_time = 60\n")
+	pass(t, phpFPM, "zend_extension=xdebug.so\nxdebug.mode = develop,coverage\nxdebug.max_nesting_level = 512\nxdebug.var_display_max_depth = 5\nxdebug.show_local_vars = 1\n")
+	pass(t, phpFPM, "xdebug.mode=off\nopcache.jit_debug = 0\nopcache.blacklist_filename =\nbrowscap = /usr/share/browscap/browscap.ini\nopcache.jit = off\n")
+	pass(t, phpFPM, "opcache.blacklist_filename = /etc/php/8.4/fpm/opcache.blacklist\nbrowscap = \"/etc/php/browscap.ini\"\nsp.configuration_file = /etc/php/8.4/sp*.rules\n")
 }
 
 const (
