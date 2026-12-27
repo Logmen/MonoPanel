@@ -50,6 +50,26 @@ func splitChain(bundle []byte) (leaf, chain []byte) {
 	return leaf, chain
 }
 
+// certHosts splits the names a certificate carries into those a site, the
+// panel or its mail server can be called by and the rest. A SAN is whatever
+// text its maker put there: one of the rest does not keep a certificate from
+// being used for the others, and is not recorded among them — the names of
+// records end up as directories and in the configuration of the web server.
+func certHosts(info *acme.CertInfo) (hosts, rest []string) {
+	all := info.Names
+	if len(all) == 0 && info.Subject != "" {
+		all = []string{acme.NormalizeName(info.Subject)}
+	}
+	for _, n := range all {
+		if acme.ValidateCertName(n) == nil {
+			hosts = append(hosts, n)
+		} else {
+			rest = append(rest, shown(n))
+		}
+	}
+	return hosts, rest
+}
+
 func (s *Server) registerCertImport() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "certificates-import", Method: http.MethodPost, Path: "/certificates/import", Summary: "Install an existing certificate (PEM); Let's Encrypt certificates keep renewing via ACME", Tags: []string{"ssl"},
@@ -76,11 +96,11 @@ func (s *Server) importCertificatePEM(ctx context.Context, p *principal, req api
 	if err != nil {
 		return nil, huma.Error422UnprocessableEntity(err.Error())
 	}
-	names := info.Names
-	if len(names) == 0 && info.Subject != "" {
-		names = []string{acme.NormalizeName(info.Subject)}
-	}
+	names, unusable := certHosts(info)
 	if len(names) == 0 {
+		if len(unusable) > 0 {
+			return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("the certificate has no hostname or IP address among its names: %q", unusable[:min(len(unusable), 3)]))
+		}
 		return nil, huma.Error422UnprocessableEntity("certificate has no DNS names")
 	}
 	name := acme.NormalizeName(req.Name)
@@ -89,6 +109,9 @@ func (s *Server) importCertificatePEM(ctx context.Context, p *principal, req api
 		if info.Subject != "" && containsName(names, acme.NormalizeName(info.Subject)) {
 			name = acme.NormalizeName(info.Subject)
 		}
+	}
+	if err := acme.ValidateCertName(name); err != nil {
+		return nil, huma.Error422UnprocessableEntity("name: " + err.Error())
 	}
 	if !certCovers(names, name) {
 		return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("certificate does not cover %s (names: %s)", name, strings.Join(names, ", ")))
@@ -180,7 +203,11 @@ func (s *Server) importCertificatePEM(ctx context.Context, p *principal, req api
 		}
 	}
 	s.mailFollowsCert(ctx, c)
-	s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "cert.import", Target: name, IP: requestInfo(ctx).IP, Details: map[string]any{"names": names, "issuer": info.Issuer, "auto_renew": auto, "sites": req.Sites}})
+	details := map[string]any{"names": names, "issuer": info.Issuer, "auto_renew": auto, "sites": req.Sites}
+	if len(unusable) > 0 {
+		details["names_left_out"] = unusable[:min(len(unusable), 20)]
+	}
+	s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "cert.import", Target: name, IP: requestInfo(ctx).IP, Details: details})
 	// The answer says which sites took it: a wildcard goes to the sites it
 	// covers (reapplySitesForCert), not to every name under it.
 	s.decorateCertUsage(ctx, []*store.Certificate{c})

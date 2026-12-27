@@ -84,6 +84,10 @@ func UnknownDNSKeys(typ string, creds map[string]string) []string {
 // process environment.
 var dnsMu sync.Mutex
 
+// newNamecheap makes the provider that asks a service outside for this
+// server's address first; tests replace it.
+var newNamecheap = func() (challenge.Provider, error) { return namecheap.NewDNSProvider() }
+
 // dnsProvider builds a lego provider from credentials; the returned release
 // func restores the environment and must be deferred. A key the type does not
 // take — a panel up to 0.9.16 stored any — stays out of the environment and
@@ -103,6 +107,7 @@ func dnsProvider(typ string, creds map[string]string, logf func(string, ...any))
 		logf("DNS provider: the stored key %q is not a setting of %s and is left out", k, typ)
 	}
 	dnsMu.Lock()
+	inOrder.Store(newScrubber(creds, nil))
 	prev := map[string]*string{}
 	for k, v := range creds {
 		if slices.Contains(unknown, k) {
@@ -124,6 +129,7 @@ func dnsProvider(typ string, creds map[string]string, logf func(string, ...any))
 				os.Setenv(k, *old) //nolint:errcheck // provider env is swapped under the mutex above
 			}
 		}
+		inOrder.Store(nil)
 		dnsMu.Unlock()
 	}
 	var p challenge.Provider
@@ -140,7 +146,7 @@ func dnsProvider(typ string, creds map[string]string, logf func(string, ...any))
 	case "desec":
 		p, err = desec.NewDNSProvider()
 	case "namecheap":
-		p, err = namecheap.NewDNSProvider()
+		p, err = newNamecheap()
 	case "rfc2136":
 		p, err = rfc2136.NewDNSProvider()
 	}

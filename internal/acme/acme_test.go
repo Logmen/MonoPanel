@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -97,6 +98,76 @@ func TestWriteParseAndProbe(t *testing.T) {
 	}
 	if _, err := os.Stat(cp); !os.IsNotExist(err) {
 		t.Fatal("remove did not delete files")
+	}
+}
+
+// A certificate's files are written into the directory of its own name and
+// removed from there. What is no name — a certificate brings along what its
+// maker wrote — gets no directory, least of all another certificate's; a
+// record of such a name from an older version goes without taking anything.
+func TestCertificateNamesStayInTheirDirectory(t *testing.T) {
+	dir := t.TempDir()
+	m := New(filepath.Join(dir, "acme"), filepath.Join(dir, "webroot"), filepath.Join(dir, "data", "certs"), "test", nil)
+	names := []string{"victim.example.org", "*.example.org", "localhost", "under_score.example.org", "192.0.2.7", "2001:db8::7", "xn--e1afmkfd.kz", "Trailing.Example.org."}
+	files := map[string]string{}
+	for _, n := range names {
+		if err := ValidateCertName(n); err != nil {
+			t.Fatal(err)
+		}
+		cp, kp, _, err := m.WriteFiles(n, []byte("cert "+n), []byte("key "+n), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Dir(filepath.Dir(cp)) != m.CertsDir {
+			t.Fatalf("%s is written to %s", n, cp)
+		}
+		if files[cp] != "" {
+			t.Fatalf("%s is written where %s is", n, files[cp])
+		}
+		files[cp], files[kp] = "cert "+n, "key "+n
+	}
+	intact := func(when string) {
+		t.Helper()
+		found := 0
+		filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error { //nolint:errcheck // counted below
+			if err == nil && !d.IsDir() {
+				found++
+				if b, _ := os.ReadFile(p); string(b) != files[p] {
+					t.Errorf("%s: %s holds %q", when, p, b)
+				}
+			}
+			return nil
+		})
+		if found != len(files) {
+			t.Fatalf("%s: %d files, want %d", when, found, len(files))
+		}
+	}
+	intact("written")
+	for _, n := range []string{"", ".", "..", "/", "x/../victim.example.org", "../certs/victim.example.org", "x/..", "a/b.example.org", "_wildcard_.example.org", "x\x00.example.org",
+		"a b.example.org", "a;b.example.org", "victim.example.org/", "a..b", "-a.example.org", "f*.example.org", "*.*.example.org", "*", "\"a\".example.org", strings.Repeat("a", 64) + ".example.org", strings.Repeat("a.", 130) + "org"} {
+		if ValidateCertName(n) == nil {
+			t.Errorf("%q is taken for a name", n)
+		}
+		if _, _, _, err := m.WriteFiles(n, []byte("cert"), []byte("key"), []byte("chain")); err == nil || !strings.Contains(err.Error(), "neither a hostname nor an IP address") {
+			t.Errorf("%q: written, %v", n, err)
+		}
+		if err := m.Remove(n); err != nil {
+			t.Errorf("%q: its record cannot go: %v", n, err)
+		}
+	}
+	intact("after names that are none")
+	// A directory of its own goes, also under a name that is not taken now.
+	odd := filepath.Join(m.CertsDir, "my company ltd")
+	if err := os.MkdirAll(odd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range append(names, "My Company Ltd") {
+		if err := m.Remove(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if left, err := os.ReadDir(m.CertsDir); err != nil || len(left) != 0 {
+		t.Fatalf("left after the removal: %v %v", left, err)
 	}
 }
 
