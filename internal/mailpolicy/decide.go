@@ -66,11 +66,15 @@ const (
 	reasonHostname = "this server sends mail from its own host name only as the sender's own login"
 	// ReasonUnreadable refuses a From header with no domain in it at all.
 	ReasonUnreadable = "the From header cannot be read"
+	// ReasonEnvelope refuses an envelope sender whose domain cannot be told
+	// for sure (EnvelopeAddress).
+	ReasonEnvelope = "the envelope sender is not a plain address"
 )
 
 // Refusal is a refused message: what to answer, 550 5.7.1 <Text>.
 type Refusal struct {
-	// Address is the refused address ("" for an unreadable From).
+	// Address is the refused address ("" for an unreadable From or
+	// envelope sender).
 	Address Address
 	Text    string
 }

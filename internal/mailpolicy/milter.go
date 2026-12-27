@@ -108,7 +108,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 			milter.OptNoConnReply|milter.OptNoRcptReply|milter.OptNoHeaderReply),
 		milter.WithActions(0),
 		milter.WithMacroRequest(milter.StageConnect, []milter.MacroName{milter.MacroMTAFQDN, milter.MacroDaemonName, milter.MacroDaemonAddr, milter.MacroDaemonPort}),
-		milter.WithMacroRequest(milter.StageMail, []milter.MacroName{milter.MacroAuthAuthen}),
+		milter.WithMacroRequest(milter.StageMail, []milter.MacroName{milter.MacroAuthAuthen, milter.MacroMailAddr}),
 		milter.WithMacroRequest(milter.StageEOH, []milter.MacroName{milter.MacroQueueId}),
 		milter.WithReadTimeout(s.Idle),
 		milter.WithWriteTimeout(30*time.Second),
@@ -368,7 +368,8 @@ type session struct {
 	// message
 	ix           *Index
 	checksOK     bool
-	envelope     string
+	argument     string // of MAIL FROM, as the client wrote it
+	envelope     string // the address postfix read there (envelopeSender)
 	null         bool
 	auth         string
 	id           *Identity
@@ -421,7 +422,7 @@ func (s *session) Connect(host string, family string, port uint16, addr string, 
 }
 
 func (s *session) resetMessage() {
-	s.ix, s.checksOK, s.envelope, s.null, s.auth, s.id, s.queue = nil, false, "", false, "", nil, ""
+	s.ix, s.checksOK, s.argument, s.envelope, s.null, s.auth, s.id, s.queue = nil, false, "", "", false, "", nil, ""
 	s.headers, s.pickupUID, s.pickupSeen, s.sieve, s.redirectFrom = 0, 0, false, false, ""
 	s.recipients = 0
 	s.mark.SetSeed(markSeed)
@@ -430,7 +431,8 @@ func (s *session) resetMessage() {
 
 func (s *session) MailFrom(from string, _ string, m milter.Modifier) (*milter.Response, error) {
 	s.resetMessage()
-	s.envelope = strings.TrimSpace(from)
+	s.argument = strings.TrimSpace(from)
+	s.envelope = envelopeSender(s.argument, m)
 	s.null = s.envelope == "" || s.envelope == "<>"
 	s.auth = strings.TrimSpace(m.Get(milter.MacroAuthAuthen))
 	if !s.pickup && !s.local && s.auth == "" {
@@ -444,7 +446,22 @@ func (s *session) MailFrom(from string, _ string, m milter.Modifier) (*milter.Re
 	}
 	id := s.smtpIdentity()
 	s.id = &id
-	return s.decide(id, s.envelopeAddress(), nil, true)
+	return s.decide(id, true, nil, true)
+}
+
+// envelopeSender is the envelope sender the message goes out with, "" for
+// the null sender: {mail_addr}, the address postfix read out of the argument
+// of MAIL FROM. Postfix reads it as RFC 822 writes addresses — with
+// comments, blanks and quotes, which some mail programs count on
+// (strict_rfc821_envelopes is off, its default) —, and hands the argument
+// itself on as the client wrote it. Where the macro names no address it is
+// the argument: postfix leaves the macro empty for the null sender, and just
+// so when it could not look the address up.
+func envelopeSender(argument string, m milter.Macros) string {
+	if a := strings.TrimSpace(m.Get(milter.MacroMailAddr)); strings.Contains(a, "@") {
+		return a
+	}
+	return argument
 }
 
 // RcptTo counts the recipients postfix takes: those of an SMTP session as
@@ -514,11 +531,11 @@ func (s *session) Headers(m milter.Modifier) (*milter.Response, error) {
 		if s.id == nil {
 			return milter.RespContinue, nil
 		}
-		return s.decide(*s.id, nil, s.from, !s.fromBad)
+		return s.decide(*s.id, false, s.from, !s.fromBad)
 	}
 	id := s.pickupIdentity()
 	s.id = &id
-	return s.decide(id, s.envelopeAddress(), s.from, !s.fromBad)
+	return s.decide(id, true, s.from, !s.fromBad)
 }
 
 // EndOfMessage lets a message go that the policy found nothing against, as
@@ -535,31 +552,36 @@ func (s *session) Abort(milter.Modifier) error {
 	return nil
 }
 
-// envelopeAddress is the envelope sender to check, nil for the null sender.
-func (s *session) envelopeAddress() *Address {
-	if s.null {
-		return nil
-	}
-	host := ""
-	if s.ix != nil {
-		host = s.ix.Hostname()
-	}
-	a := EnvelopeAddress(s.envelope, host)
-	if a.Domain == "" {
-		return nil
-	}
-	return &a
-}
-
-// decide checks a message of id, and answers postfix: a refusal names the
-// address, a sender that is not root waits (tempfail) while no policy was
-// ever read.
-func (s *session) decide(id Identity, envelope *Address, from []Address, readable bool) (*milter.Response, error) {
+// decide checks a message of id — its From headers, and with withEnvelope
+// its envelope sender, which an SMTP session has checked at MAIL FROM — and
+// answers postfix: a refusal names the address, a sender that is not root
+// waits (tempfail) while no policy was ever read.
+//
+// Of the envelope sender it checks the address postfix read, and like a From
+// header every address the argument itself names: for an address at its own
+// host name whose local part leads on (user%domain, "user@domain") postfix
+// gives the one it leads to as {mail_addr}, and sends the message with the
+// one it was given.
+func (s *session) decide(id Identity, withEnvelope bool, from []Address, readable bool) (*milter.Response, error) {
 	if id.Kind == KindFree {
 		return milter.RespContinue, nil
 	}
 	if s.ix == nil {
 		return s.tempfail()
+	}
+	var envelope *Address
+	if withEnvelope && !s.null {
+		a, plain := EnvelopeAddress(s.envelope, s.ix.Hostname())
+		// Without an "@" or a domain the argument names nothing; with
+		// several and still nothing read, it names too many to tell.
+		named, ok := FromAddresses(s.argument)
+		if !plain || !ok && strings.Count(s.argument, "@") > 1 {
+			return s.refuse(id, &Refusal{Text: ReasonEnvelope})
+		}
+		if a.Domain != "" {
+			envelope = &a
+		}
+		from = append(named, from...)
 	}
 	if r := Check(s.ix, id, envelope, from, readable); r != nil {
 		return s.refuse(id, r)

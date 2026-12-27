@@ -1,6 +1,9 @@
 package mailpolicy
 
-import "strings"
+import (
+	"net/netip"
+	"strings"
+)
 
 // Address is an address the policy checks: its domain (NormalizeDomain's
 // form) and, as well as it can be told, its local part — which only the
@@ -240,22 +243,81 @@ func skipCFWS(s string, i int, ends []int32) int {
 // brackets): a source route goes, the domain is what follows the last "@".
 // An address without one — postfix appends @$myorigin to such a sender of
 // local mail — has the domain hostname.
-func EnvelopeAddress(sender, hostname string) Address {
+//
+// plain says whether the sender can be split so at all: its local part is a
+// run of atext and dots or one quoted string, and its domain is one
+// (plainDomain) or an address literal, which names no domain. Postfix takes
+// more than that — comments, blanks, a quoted domain — and leaves out what
+// is not the address; and of an address without "@" it makes one when the
+// local part has a "%" or a "!" (user%domain, domain!user). The domain of
+// such a sender need not be the one the message goes out with.
+func EnvelopeAddress(sender, hostname string) (a Address, plain bool) {
 	sender = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(sender), "<"), ">"))
 	if strings.HasPrefix(sender, "@") {
 		if i := strings.IndexByte(sender, ':'); i >= 0 {
 			sender = sender[i+1:]
 		}
 	}
+	local, domain := sender, ""
 	i := strings.LastIndexByte(sender, '@')
-	if i < 0 {
-		return Address{Local: unquote(sender), Domain: hostname}
+	if i >= 0 {
+		local, domain = sender[:i], sender[i+1:]
 	}
-	d, _ := NormalizeDomain(sender[i+1:])
-	if d == "" {
-		d = hostname
+	a = Address{Local: unquote(local), Domain: hostname}
+	plain = plainLocal(local) && (i >= 0 || !strings.ContainsAny(local, "%!"))
+	if d, ok := NormalizeDomain(domain); d != "" {
+		a.Domain = d
+		plain = plain && (ok && plainDomain(d) || addressLiteral(d))
 	}
-	return Address{Local: unquote(sender[:i]), Domain: d}
+	return a, plain
+}
+
+// plainLocal tells a local part that is a run of atext and dots or one
+// quoted string. An empty one is plain: the domain is what matters.
+func plainLocal(s string) bool {
+	if strings.HasPrefix(s, `"`) {
+		for i := 1; i < len(s); i++ {
+			switch s[i] {
+			case '\\':
+				i++
+			case '"':
+				return i == len(s)-1
+			}
+		}
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !localByte(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// plainDomain tells a domain in NormalizeDomain's form that consists of
+// labels of letters, digits, hyphens and underscores; one alone will do
+// (localhost).
+func plainDomain(d string) bool {
+	for _, l := range strings.Split(d, ".") {
+		if l == "" {
+			return false
+		}
+		for i := 0; i < len(l); i++ {
+			if l[i] >= 0x80 || !domainByte(l[i]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// addressLiteral tells an address literal in NormalizeDomain's form:
+// [192.0.2.1], [ipv6:2001:db8::1].
+func addressLiteral(d string) bool {
+	d, open := strings.CutPrefix(d, "[")
+	d, closed := strings.CutSuffix(d, "]")
+	ip, err := netip.ParseAddr(strings.TrimPrefix(d, "ipv6:"))
+	return open && closed && err == nil && ip.Zone() == ""
 }
 
 func unquote(s string) string {

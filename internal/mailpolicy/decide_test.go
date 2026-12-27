@@ -6,7 +6,7 @@ import (
 )
 
 func addr(s string) Address {
-	a := EnvelopeAddress(s, "mail.host.test")
+	a, _ := EnvelopeAddress(s, "mail.host.test")
 	return a
 }
 

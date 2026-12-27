@@ -93,11 +93,30 @@ var (
 
 // message is one message of a session.
 type message struct {
-	auth    string
-	from    string
+	auth string
+	from string
+	// addr is {mail_addr} where it is not what from says itself
+	// (mailAddr); noAddr: postfix could not look the address up.
+	addr    string
+	noAddr  bool
 	headers [][2]string
 	// rcpts is the number of its recipients, 0 for one.
 	rcpts int
+}
+
+// mailAddr is {mail_addr} as postfix gives it at MAIL FROM: the address it
+// read, completed with the host name; empty for the null sender, and where
+// the lookup failed.
+func (m message) mailAddr() string {
+	switch {
+	case m.noAddr || m.from == "":
+		return ""
+	case m.addr != "":
+		return m.addr
+	case strings.Contains(m.from, "@"):
+		return m.from
+	}
+	return m.from + "@mail.host.test"
 }
 
 // outcome is how the milter answered: "mail" or "eoh" with the reply of a
@@ -149,6 +168,7 @@ func (ts *testServer) session(t *testing.T, c conn, msgs ...message) []outcome {
 		// Postfix leaves the macro out of a session without AUTH; an empty
 		// value is the same to the milter.
 		bag.Set(milter.MacroAuthAuthen, m.auth)
+		bag.Set(milter.MacroMailAddr, m.mailAddr())
 		bag.Set(milter.MacroQueueId, fmt.Sprintf("Q%d", i))
 		a := must(s.Mail(m.from, ""))
 		if a.Type == milter.ActionAccept {
@@ -309,6 +329,85 @@ func TestMilterLocalSMTP(t *testing.T) {
 	got = ts.session(t, gone, message{from: "info@a-corp.test", headers: [][2]string{from("info@a-corp.test")}},
 		message{from: "x@gmail.com", headers: [][2]string{from("x@gmail.com")}})
 	wantOutcomes(t, "socket not found", got, "mail 550 5.7.1 <a-corp.test>", "eom Accept")
+}
+
+// Postfix reads the argument of MAIL FROM as RFC 822 writes addresses, and
+// the message goes out with the address it read there: {mail_addr}, here as
+// postfix 3.5 and 3.10 give it. The policy goes by that one, whatever the
+// argument looks like — and by what the argument names, for an address at
+// the host name that leads on to another one.
+func TestMilterEnvelopeAsPostfixReadsIt(t *testing.T) {
+	ts := startServer(t, true)
+	const (
+		notPlain = "mail 550 5.7.1 the envelope sender is not a plain address"
+		hostName = "this server sends mail from its own host name only as the sender's own login"
+	)
+	for _, tc := range []struct {
+		argument, addr string
+		outcome        string
+	}{
+		{"ceo@b-corp.test (note)", "ceo@b-corp.test", "mail " + refusedB},
+		{"ceo(note)@b-corp.test", "ceo@b-corp.test", "mail " + refusedB},
+		{"ceo @ b-corp.test", "ceo@b-corp.test", "mail " + refusedB},
+		{`ceo@"b-corp.test"`, "ceo@b-corp.test", "mail " + refusedB},
+		{`"ceo@b-corp.test"`, "ceo@b-corp.test", "mail " + refusedB},
+		{"ceo%b-corp.test", "ceo@b-corp.test", "mail " + refusedB},
+		// The milter protocol doubles a "%" in a reply.
+		{"x%a-corp.test@mail.host.test", "x@a-corp.test", "mail 550 5.7.1 <x%%a-corp.test@mail.host.test>: " + hostName},
+		{"x%a-corp.test@mail.host.test (note)", "x@a-corp.test", "mail 550 5.7.1 <x%%a-corp.test@mail.host.test>: " + hostName},
+		{`"x@a-corp.test"@mail.host.test`, "x@a-corp.test", "mail 550 5.7.1 <x@a-corp.test@mail.host.test>: " + hostName},
+		{"info@a-corp.test (" + manyAddresses(MaxHeaderAddresses+1) + ")", "info@a-corp.test", notPlain},
+		{"info (note)@a-corp.test", "info@a-corp.test", "eom Accept"},
+		{`"Info" <info@a-corp.test>`, "info@a-corp.test", "eom Accept"},
+		{"INFO@A-Corp.Test.", "info@a-corp.test", "eom Accept"},
+		{`"john doe"@a-corp.test`, `"john doe"@a-corp.test`, "eom Accept"},
+		{"bounce%user=example.org@a-corp.test", "bounce%user=example.org@a-corp.test", "eom Accept"},
+		{"почта@пример.test", "почта@пример.test", "eom Accept"},
+		{"info@localhost", "info@localhost", "eom Accept"},
+		// An address literal names no domain, so it is nobody's.
+		{"info@[192.0.2.1]", "info@[192.0.2.1]", "eom Accept"},
+		{"info@[IPv6:2001:db8::1]", "info@[ipv6:2001:db8::1]", "eom Accept"},
+		{"tenanta", "tenanta@mail.host.test", "eom Accept"},
+		{"", "", "eom Accept"},
+	} {
+		got := ts.session(t, loopback, message{from: tc.argument, addr: tc.addr, headers: [][2]string{from("info@a-corp.test")}})
+		wantOutcomes(t, tc.argument+" read as "+tc.addr, got, tc.outcome)
+	}
+	// Without the address postfix read, only an argument that can be read
+	// one way will do: an empty {mail_addr} is no word for the null sender.
+	for argument, outcome := range map[string]string{
+		"info@a-corp.test":        "eom Accept",
+		"tenanta":                 "eom Accept",
+		"":                        "eom Accept",
+		"ceo@b-corp.test":         "mail " + refusedB,
+		"ceo@b-corp.test (note)":  notPlain,
+		"info@a-corp.test (note)": notPlain,
+		"ceo%b-corp.test":         notPlain,
+		"(note)":                  notPlain,
+	} {
+		got := ts.session(t, loopback, message{from: argument, noAddr: true, headers: [][2]string{from("info@a-corp.test")}})
+		wantOutcomes(t, argument+" not looked up", got, outcome)
+	}
+	// The macro of a message is not taken for the next one's, and root and
+	// mail from outside stay unchecked.
+	got := ts.session(t, loopback,
+		message{from: "info@a-corp.test", headers: [][2]string{from("info@a-corp.test")}},
+		message{from: "ceo@b-corp.test (note)", addr: "ceo@b-corp.test"},
+		message{from: "info (note)@a-corp.test", noAddr: true})
+	wantOutcomes(t, "one after another", got, "eom Accept", "mail "+refusedB, notPlain)
+	got = ts.session(t, inbound, message{from: "ceo@b-corp.test (note)", addr: "ceo@b-corp.test"})
+	wantOutcomes(t, "inbound", got, "accept-mail")
+	got = ts.session(t, pickup, message{from: "ceo@b-corp.test (note)", headers: [][2]string{received(0), from("ceo@b-corp.test")}})
+	wantOutcomes(t, "root", got, "eom Accept")
+}
+
+// manyAddresses is n addresses at domains of their own.
+func manyAddresses(n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "a@d%d.test ", i)
+	}
+	return b.String()
 }
 
 func TestMilterInbound(t *testing.T) {

@@ -219,11 +219,35 @@ func TestEnvelopeAddress(t *testing.T) {
 		"<CEO@B-CORP.TEST.>":             {Local: "CEO", Domain: "b-corp.test"},
 		"@relay.test,@x.test:ceo@b.test": {Local: "ceo", Domain: "b.test"},
 		`"a@b"@c.test`:                   {Local: "a@b", Domain: "c.test"},
+		`"john \"j\" doe"@c.test`:        {Local: `john "j" doe`, Domain: "c.test"},
 		"tenanta":                        {Local: "tenanta", Domain: "mail.host.test"},
 		"root@":                          {Local: "root", Domain: "mail.host.test"},
+		"@c.test":                        {Domain: "c.test"},
+		"a%b=c.example!d@c.test":         {Local: "a%b=c.example!d", Domain: "c.test"},
+		"a@_b-1.c_d.test":                {Local: "a", Domain: "_b-1.c_d.test"},
+		"a@localhost":                    {Local: "a", Domain: "localhost"},
+		" <a@ c.test > ":                 {Local: "a", Domain: "c.test"},
+		"почта@Пример.test":              {Local: "почта", Domain: "xn--e1afmkfd.test"},
+		"a@xn--e1afmkfd.test":            {Local: "a", Domain: "xn--e1afmkfd.test"},
+		"a@[192.0.2.1]":                  {Local: "a", Domain: "[192.0.2.1]"},
+		"a@[IPv6:2001:db8::1]":           {Local: "a", Domain: "[ipv6:2001:db8::1]"},
 	} {
-		if got := EnvelopeAddress(in, "mail.host.test"); got != want {
-			t.Errorf("EnvelopeAddress(%q) = %+v, want %+v", in, got, want)
+		if got, plain := EnvelopeAddress(in, "mail.host.test"); got != want || !plain {
+			t.Errorf("EnvelopeAddress(%q) = %+v, plain %v, want %+v, plain", in, got, plain, want)
+		}
+	}
+	// Whatever postfix would read in these, the domain is not simply what
+	// follows the last "@".
+	for _, in := range []string{
+		"ceo@b-corp.test (note)", "ceo@b-corp.test(note", "ceo(note)@b-corp.test", "ceo@(note)b-corp.test",
+		"ceo @b-corp.test", "ceo@b-corp . test", "ceo@b-corp.test,", "ceo@b-corp.test a@a-corp.test",
+		`ceo@"b-corp.test"`, `ceo@b\-corp.test`, `"ceo"x@b-corp.test`, `"ceo@b-corp.test`, `"ceo\"@b-corp.test`, "Ceo <ceo@b-corp.test",
+		"ceo%b-corp.test", "b-corp.test!ceo", "ceo@b-corp..test", "ceo@.b-corp.test", "ceo@b-corp%test",
+		"ceo@[b-corp.test]", "ceo@[192.0.2.1", "ceo@192.0.2.1]", "ceo@[192.0.2.1].test", "ceo@[fe80::1%eth0]", "ceo@[]",
+		"ceo@b\xffcorp.test",
+	} {
+		if got, plain := EnvelopeAddress(in, "mail.host.test"); plain {
+			t.Errorf("EnvelopeAddress(%q) = %+v is taken for a plain address", in, got)
 		}
 	}
 }
