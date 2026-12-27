@@ -30,7 +30,8 @@ func suspendedMark(t *testing.T, db *DB, id int64) int {
 // An upgrade marks the sites suspended now, and those a failed apply or a
 // removal under way took the status from: the last word of the
 // administrators on them, since the site was made, is the suspension. What
-// is live stays live, and what failed without a suspension stays failed.
+// is live stays live, what failed without a suspension stays failed, and so
+// does what an apply had brought back before it failed.
 func TestMigrationSiteSuspended(t *testing.T) {
 	ctx := context.Background()
 	file := filepath.Join(t.TempDir(), "panel.db")
@@ -49,6 +50,14 @@ func TestMigrationSiteSuspended(t *testing.T) {
 	}
 	type said struct{ action, ts, result string }
 	const before, later, latest = "2026-02-01T10:00:00.123456789Z", "2026-03-02T10:00:00.123456789Z", "2026-03-03T10:00:00Z"
+	// The applies of the sites, and how they ended.
+	type applied struct{ ts, status, message string }
+	const page, live = " is suspended (503 stub, pool stopped)", "/ is live (PHP 8.4, PHP-FPM)"
+	applies := map[string][]applied{
+		"failed-stub.example.com":  {{later, JobDone, live}, {latest, JobDone, page}, {latest, JobFailed, "applying"}},
+		"served-since.example.com": {{latest, JobDone, live}},
+		"leaving-live.example.com": {{latest, JobDone, live}},
+	}
 	cases := []struct {
 		domain, status string
 		audit          []said
@@ -63,6 +72,8 @@ func TestMigrationSiteSuspended(t *testing.T) {
 		{"failed.example.com", SiteError, []said{{"site.update", later, "ok"}}, SiteError, 0},
 		{"live.example.com", SiteActive, []said{{"site.suspend", later, "ok"}}, SiteActive, 0},
 		{"leaving.example.com", SiteDeleting, []said{{"site.suspend", later, "ok"}, {"site.delete", latest, "ok"}}, SiteDeleting, 1},
+		{"served-since.example.com", SiteError, []said{{"site.suspend", later, "ok"}}, SiteError, 0},
+		{"leaving-live.example.com", SiteDeleting, []said{{"site.suspend", later, "ok"}}, SiteDeleting, 0},
 	}
 	for i, c := range cases {
 		if _, err := db.SQL().ExecContext(ctx, old, i+1, c.domain, c.status, "boom"); err != nil {
@@ -70,6 +81,11 @@ func TestMigrationSiteSuspended(t *testing.T) {
 		}
 		for _, a := range c.audit {
 			if _, err := db.SQL().ExecContext(ctx, `INSERT INTO audit_log(ts, actor, action, target, result) VALUES(?,'admin',?,?,?)`, a.ts, a.action, c.domain, a.result); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, a := range applies[c.domain] {
+			if _, err := db.SQL().ExecContext(ctx, `INSERT INTO jobs(type, payload, status, message, lock_key, created_at) VALUES('site.apply', '{}', ?, ?, ?, ?)`, a.status, "https://"+c.domain+a.message, "site:"+c.domain, a.ts); err != nil {
 				t.Fatal(err)
 			}
 		}
