@@ -123,6 +123,10 @@ type ownerSide struct {
 	dirs     map[string][]apitypes.FileEntry // path in the home → entries
 	runs     [][]string                      // login, then the fsop arguments
 	runFails string
+	// washed is what Roundcube's washer has to say, run after run
+	// (washWebmailHTML): PHP's error, or how much it changed. Nothing more
+	// is there to wash after that.
+	washed []string
 }
 
 func (o *ownerSide) hook(req agent.RunAsUserRequest) *agent.RunAsUserResponse {
@@ -145,6 +149,16 @@ func (o *ownerSide) hook(req agent.RunAsUserRequest) *agent.RunAsUserResponse {
 		return out(string(raw))
 	case "run":
 		o.runs = append(o.runs, append([]string{req.Login}, req.Args...))
+		if slices.Contains(req.Args, webmailWashPHP) {
+			answer := "washed 0"
+			if len(o.washed) > 0 {
+				answer, o.washed = o.washed[0], o.washed[1:]
+			}
+			if msg, failed := strings.CutPrefix(answer, "Error: "); failed {
+				return &agent.RunAsUserResponse{ExitCode: 1, Stderr: "Error: " + msg}
+			}
+			return out("PHP Deprecated: of an extension\n" + answer + "\n")
+		}
 		if o.runFails != "" {
 			return &agent.RunAsUserResponse{ExitCode: 1, Stderr: o.runFails}
 		}

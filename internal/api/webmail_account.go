@@ -501,6 +501,9 @@ func (s *Server) webmailTables(ctx context.Context, plan *webmailPlan) (webmailT
 	if triggers := strings.Fields(out); len(triggers) > 0 {
 		return t, fmt.Errorf("the tables of %s have triggers (%s), which are not Roundcube's and keep them from moving into another database: drop them, then run this again; the webmail stays where it is", was, strings.Join(shortList(triggers, 3), ", "))
 	}
+	if _, err := s.webmailTablesAsMade(ctx, was); err != nil {
+		return t, fmt.Errorf("%w; the webmail stays where it is", err)
+	}
 	t.version, t.take = version, was
 	return t, nil
 }
@@ -594,7 +597,13 @@ func (s *Server) moveWebmail(ctx context.Context, jc *jobs.Context, plan *webmai
 	if err := webmailOwnerStays(to); err != nil {
 		return stays(err)
 	}
+	l := s.layoutFor(site, to)
 	if tables.take != "" {
+		// The database is empty yet: whatever keeps PHP from its work in the
+		// new account stops the run here, where the webmail still runs.
+		if err := s.washWebmailHTML(ctx, jc.Logf, to, l); err != nil {
+			return stays(err)
+		}
 		if err := s.takeWebmailTables(ctx, jc.Logf, tables.take, tables.name); err != nil {
 			// Not one of them moved, and the webmail stays what it was —
 			// unless the answer alone was lost, or MySQL gives none: then a
@@ -612,6 +621,9 @@ func (s *Server) moveWebmail(ctx context.Context, jc *jobs.Context, plan *webmai
 		return again(err)
 	}
 	if err := s.cleanWebmailData(ctx, jc.Logf, tables.name); err != nil {
+		return again(err)
+	}
+	if err := s.washWebmailHTML(ctx, jc.Logf, to, l); err != nil {
 		return again(err)
 	}
 	if site.Mode == store.ModeApache {
@@ -644,13 +656,21 @@ func (s *Server) moveWebmail(ctx context.Context, jc *jobs.Context, plan *webmai
 // waits for whoever still reads them no longer than the panel waits for the
 // statement: one that went on alone would move them after the run gave up.
 func (s *Server) takeWebmailTables(ctx context.Context, logf func(string, ...any), from, to string) error {
-	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = %s AND TABLE_TYPE = 'BASE TABLE';\n", sqlString(from)))
+	// Counted as well: of a long answer the agent returns the end, and tables
+	// it leaves out would stay behind.
+	const tables = "FROM information_schema.TABLES WHERE TABLE_SCHEMA = %[1]s AND TABLE_TYPE = 'BASE TABLE';\n"
+	out, err := s.mysqlExec(ctx, fmt.Sprintf("SELECT COUNT(*) "+tables+"SELECT TABLE_NAME "+tables, sqlString(from)))
 	if err != nil {
 		return err
 	}
+	count, list, _ := strings.Cut(strings.TrimRight(out, "\n"), "\n")
+	names := strings.Split(list, "\n")
+	if n, err := strconv.Atoi(count); err != nil || n != len(names) {
+		return fmt.Errorf("the tables of %s do not move into %s: it holds too many of them to list", from, to)
+	}
 	quote := func(name string) string { return "`" + strings.ReplaceAll(name, "`", "``") + "`" }
 	var moves []string
-	for _, name := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+	for _, name := range names {
 		moves = append(moves, fmt.Sprintf("%s.%s TO %s.%s", quote(from), quote(name), quote(to), quote(name)))
 	}
 	if _, err := s.mysqlExec(ctx, "SET SESSION lock_wait_timeout = 60;\nRENAME TABLE "+strings.Join(moves, ", ")+";\n"); err != nil {

@@ -32,9 +32,25 @@ import (
 type accountsMySQL struct {
 	mu       sync.Mutex
 	dbs      map[string]map[string]string // database → table → content
-	views    map[string][]string
+	views    map[string][]string          // by database, as the three below
 	triggers map[string][]string
+	routines map[string][]string
+	events   map[string][]string
 	rows     map[string]map[int]string
+	users    map[string]int    // how many signed in, by database
+	grants   map[string]string // the database an account has, by account
+	// remade are lines of information_schema about tables somebody made over:
+	// they come in the place of Roundcube's own (made).
+	remade []string
+	// parents are tables that another one has a foreign key into.
+	parents []string
+	// asRoot are the views a statement of root's went through: what the
+	// account wrote into them ran with root's rights. swapped are tables that
+	// the account has a view in the place of as soon as they are made.
+	asRoot  []string
+	swapped []string
+	// as is the account of the batch that runs, "" for root.
+	as       string
 	longest  int               // answer about rows
 	accounts map[string]string // MySQL account on localhost → password
 	batches  []string
@@ -52,15 +68,25 @@ var (
 	mysqlChangeRe = regexp.MustCompile("^(?:UPDATE `([^`]+)`\\.`users` SET `preferences` = (?:NULL|X'([0-9a-f]*)') WHERE `user_id`|DELETE FROM `([^`]+)`\\.`searches` WHERE `search_id`) = ([0-9]+)$")
 )
 
+// mysqlSocketAuth stands for the password of an account that signs in by its
+// unix user, root.
+const mysqlSocketAuth = "auth_socket AS root"
+
 func (m *accountsMySQL) hook(req agent.ToolRequest) *agent.ToolResponse {
 	if req.Name != "mysql" {
 		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.as = ""
 	for _, a := range req.Args {
 		if user, ok := strings.CutPrefix(a, "--user="); ok {
-			if pw, ok := m.accounts[user]; ok && slices.Contains(req.Env, "MYSQL_PWD="+pw) {
+			pw, ok := m.accounts[user]
+			if ok && pw == mysqlSocketAuth && len(req.Env) == 0 {
+				m.as = user
+				break
+			}
+			if ok && pw != mysqlSocketAuth && slices.Contains(req.Env, "MYSQL_PWD="+pw) {
 				return &agent.ToolResponse{Output: "1\n"}
 			}
 			return &agent.ToolResponse{ExitCode: 1, Output: "ERROR 1045 (28000): Access denied for user '" + user + "'@'localhost' (using password: YES)"}
@@ -109,9 +135,14 @@ func (m *accountsMySQL) run(stmt string, use *string, rows *int) (string, error)
 		return strings.Join(names, "\n") + "\n"
 	}
 	has := func(re string) bool { return regexp.MustCompile(`(?i)` + re).MatchString(stmt) }
+	if m.as != "" && !has("^(SET|USE|CREATE TABLE|INSERT INTO) ") {
+		return "", fmt.Errorf("ERROR 1142 (42000): command denied to user '%s'@'localhost'", m.as)
+	}
 	switch {
 	case has(`^USE `):
-		*use = quoted[0]
+		if *use = quoted[0]; m.as != "" && m.grants[m.as] != *use {
+			return "", fmt.Errorf("ERROR 1044 (42000): Access denied for user '%s'@'localhost' to database '%s'", m.as, *use)
+		}
 	case has(`^CREATE TABLE `):
 		db := m.dbs[*use]
 		if db == nil {
@@ -120,8 +151,14 @@ func (m *accountsMySQL) run(stmt string, use *string, rows *int) (string, error)
 		if _, ok := db[quoted[0]]; ok {
 			return "", fmt.Errorf("ERROR 1050 (42S01): Table '%s' already exists", quoted[0])
 		}
-		db[quoted[0]] = "new"
+		if db[quoted[0]] = "new"; slices.Contains(m.swapped, quoted[0]) {
+			delete(db, quoted[0])
+			m.views[*use] = append(m.views[*use], quoted[0])
+		}
 	case has("^INSERT INTO `system`"):
+		if err := m.through(stmt, *use, "system"); err != nil {
+			return "", err
+		}
 		m.dbs[*use]["system"] = literals[1]
 	case has(`^CREATE DATABASE IF NOT EXISTS`):
 		if m.dbs[quoted[0]] == nil {
@@ -151,6 +188,20 @@ func (m *accountsMySQL) run(stmt string, use *string, rows *int) (string, error)
 		return "0\n", nil
 	case has(`FROM information_schema\.TRIGGERS`):
 		return lines(slices.Clone(m.triggers[literals[0]])), nil
+	case has(`FROM information_schema\.ROUTINES`):
+		return lines(slices.Clone(m.routines[literals[0]])), nil
+	case has(`FROM information_schema\.EVENTS`):
+		return lines(slices.Clone(m.events[literals[0]])), nil
+	case has(`^SELECT 'Roundcube'$`):
+		return "Roundcube\n", nil
+	case has(`^SELECT '(table|key|column)', TABLE_NAME`):
+		about, in := literals[0], literals[1:]
+		if about == "column" {
+			in = in[1:] // LOCATE('unsigned', …)
+		}
+		return lines(m.made(about, in[0], in[1:])), nil
+	case has(`^SELECT COUNT\(\*\) FROM information_schema\.TABLES`):
+		return fmt.Sprintf("%d\n", len(m.dbs[literals[0]])), nil
 	case has(`FROM information_schema\.TABLES`):
 		names := slices.Collect(maps.Keys(m.dbs[literals[0]]))
 		if !has(`TABLE_TYPE = 'BASE TABLE'`) {
@@ -158,6 +209,9 @@ func (m *accountsMySQL) run(stmt string, use *string, rows *int) (string, error)
 		}
 		return lines(names), nil
 	case has("^SELECT `value` FROM"):
+		if err := m.through(stmt, quoted[1], quoted[2]); err != nil {
+			return "", err
+		}
 		return m.dbs[quoted[1]]["system"] + "\n", nil
 	case has(`^RENAME TABLE `):
 		// All of it, or nothing.
@@ -222,6 +276,9 @@ func (m *accountsMySQL) run(stmt string, use *string, rows *int) (string, error)
 		}
 		m.rows["users"][id] = string(value)
 	case has(`^UPDATE IGNORE`):
+		if err := m.through(stmt, quoted[0], quoted[1]); err != nil {
+			return "", err
+		}
 		if *rows = 0; m.dbs[quoted[0]][quoted[1]] == literals[1] {
 			m.dbs[quoted[0]][quoted[1]], *rows = literals[0], 1
 		}
@@ -231,11 +288,23 @@ func (m *accountsMySQL) run(stmt string, use *string, rows *int) (string, error)
 		if _, ok := m.dbs[quoted[0]][quoted[1]]; !ok {
 			return "", fmt.Errorf("ERROR 1146 (42S02): Table '%s.%s' doesn't exist", quoted[0], quoted[1])
 		}
+		if slices.Contains(m.parents, quoted[1]) && !strings.Contains(m.batches[len(m.batches)-1], "SET SESSION foreign_key_checks = 0;\n") {
+			return "", fmt.Errorf("ERROR 1701 (42000): Cannot truncate a table referenced in a foreign key constraint")
+		}
 		m.dbs[quoted[0]][quoted[1]] = ""
 	case has(`^CREATE USER IF NOT EXISTS`):
 		if _, ok := m.accounts[literals[0]]; !ok {
 			m.accounts[literals[0]] = literals[2]
 		}
+	case has(`^CREATE USER .* IDENTIFIED WITH auth_socket AS 'root'$`):
+		m.accounts[literals[0]] = mysqlSocketAuth
+	case has(`^GRANT ALL PRIVILEGES ON `):
+		m.grants[literals[0]] = strings.ReplaceAll(quoted[0], `\_`, "_")
+	case has("^SELECT COUNT\\(\\*\\) FROM `"):
+		if err := m.through(stmt, quoted[0], quoted[1]); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%d\n", m.users[quoted[0]]), nil
 	case has(`^ALTER USER`):
 		if _, ok := m.accounts[literals[0]]; !ok {
 			return "", fmt.Errorf("ERROR 1396 (HY000): Operation ALTER USER failed for '%s'@'localhost'", literals[0])
@@ -248,6 +317,59 @@ func (m *accountsMySQL) run(stmt string, use *string, rows *int) (string, error)
 		return "", fmt.Errorf("the test's MySQL does not know: %s", stmt)
 	}
 	return "", nil
+}
+
+// through is a statement that names a table where the account has a view:
+// MySQL refuses it with an index hint, and without one runs what is in the
+// view, with the rights of whoever the statement is from.
+func (m *accountsMySQL) through(stmt, db, name string) error {
+	if !slices.Contains(m.views[db], name) {
+		return nil
+	}
+	if strings.Contains(stmt, "FORCE INDEX (PRIMARY)") {
+		return fmt.Errorf("ERROR 1176 (42000): Key 'PRIMARY' doesn't exist in table '%s'", name)
+	}
+	if m.as != "" {
+		return fmt.Errorf("ERROR 1142 (42000): command denied to user '%s'@'localhost'", m.as)
+	}
+	m.asRoot = append(m.asRoot, name)
+	return nil
+}
+
+// made is what information_schema says of those tables: as Roundcube makes
+// them, but for the lines of remade. MySQL and MariaDB each have their own
+// way to say that a column has no default, or an empty one.
+func (m *accountsMySQL) made(about, db string, names []string) []string {
+	var out []string
+	add := func(subject int, line string) {
+		if about != strings.SplitN(line, "\t", 2)[0] {
+			return
+		}
+		start := strings.Join(strings.Split(line, "\t")[:subject], "\t") + "\t"
+		for _, l := range m.remade {
+			if strings.HasPrefix(l, start) {
+				line = l
+			}
+		}
+		out = append(out, line)
+	}
+	for name := range m.dbs[db] {
+		if !slices.Contains(names, name) {
+			continue
+		}
+		add(2, "table\t"+name+"\tBASE TABLE\tInnoDB")
+		if name != "users" && name != "session" && name != "system" {
+			add(2, "key\t"+name+"\t"+db)
+		}
+		if id := webmailOwnTables[name]; id != "" {
+			add(3, "column\t"+name+"\t"+id+"\tint\t1\tPRI\tNULL\tauto_increment\tNULL")
+		}
+		add(3, "column\t"+name+"\tcreated\tdatetime\t0\t\tNULL\tDEFAULT_GENERATED\t1000-01-")
+		add(3, "column\t"+name+"\tpreferences\tlongtext\t0\t\tutf8mb4\t\tNULL")
+		add(3, "column\t"+name+"\torganization\tvarchar\t0\t\tutf8mb3\t\t")
+		add(3, "column\t"+name+"\tbcc\tvarchar\t0\t\tutf8mb4\t\t''")
+	}
+	return out
 }
 
 func (m *accountsMySQL) with(fn func(m *accountsMySQL)) {
@@ -276,7 +398,7 @@ func (m *accountsMySQL) refuse(part, msg string) {
 func newWebmailAccounts(t *testing.T) (*siteFixture, *accountsMySQL, *ownerSide) {
 	t.Helper()
 	f, _, home := newWebmailFixture(t)
-	my := &accountsMySQL{dbs: map[string]map[string]string{}, views: map[string][]string{}, triggers: map[string][]string{}, rows: map[string]map[int]string{}, accounts: map[string]string{}}
+	my := &accountsMySQL{dbs: map[string]map[string]string{}, views: map[string][]string{}, triggers: map[string][]string{}, rows: map[string]map[int]string{}, accounts: map[string]string{}, grants: map[string]string{}}
 	f.agent.ToolHook = my.hook
 	f.agent.StatWritten = true
 	systemAccounts(t)
