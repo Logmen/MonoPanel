@@ -613,42 +613,56 @@ func walkTree(ctx context.Context, top *treeEntry, visit func(*treeEntry) error)
 	return walkTreeDir(ctx, fd, path, visit)
 }
 
-// walkTreeDir visits what the directory fd (which it closes) holds.
+// walkTreeDir visits what the directory fd (which it closes) holds, a thousand
+// names at a time: an account's directory may hold millions of them.
 func walkTreeDir(ctx context.Context, fd int, path string, visit func(*treeEntry) error) error {
 	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
-	names, err := f.Readdirnames(-1)
-	if err != nil {
-		return nil //nolint:nilerr // an unreadable directory is skipped, not the whole tree
-	}
-	for _, name := range names {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		p := filepath.Join(path, name)
-		e, err := openTreeEntry(int(f.Fd()), name, p)
-		if err != nil || e == nil {
-			continue // vanished, or a symlink, a FIFO, a socket
-		}
-		sub := -1
-		if e.dir {
-			if sub, err = unix.Openat(int(f.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0); err != nil {
-				sub = -1
-			}
-		}
-		if err := visit(e); err != nil {
-			if sub >= 0 {
-				unix.Close(sub) //nolint:errcheck // a directory opened for reading
-			}
-			return err
-		}
-		if sub >= 0 {
-			if err := walkTreeDir(ctx, sub, p, visit); err != nil {
+	for {
+		// An unreadable directory is skipped, not the whole tree.
+		names, end := f.Readdirnames(1024)
+		for _, name := range names {
+			if err := walkTreeEntry(ctx, int(f.Fd()), name, filepath.Join(path, name), visit); err != nil {
 				return err
 			}
 		}
+		if end != nil || len(names) == 0 {
+			return nil
+		}
 	}
-	return nil
+}
+
+// walkTreeEntry visits name in the open directory dir and, when it is a
+// directory, what it holds. What lies deeper than a path can be long is left
+// out: every level keeps a descriptor open, and an account can nest without
+// end.
+func walkTreeEntry(ctx context.Context, dir int, name, p string, visit func(*treeEntry) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(p) >= unix.PathMax {
+		return nil
+	}
+	e, err := openTreeEntry(dir, name, p)
+	if err != nil || e == nil {
+		return nil //nolint:nilerr // vanished, or a symlink, a FIFO, a socket
+	}
+	sub := -1
+	if e.dir {
+		if sub, err = unix.Openat(dir, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0); err != nil {
+			sub = -1
+		}
+	}
+	if err := visit(e); err != nil {
+		if sub >= 0 {
+			unix.Close(sub) //nolint:errcheck // a directory opened for reading
+		}
+		return err
+	}
+	if sub < 0 {
+		return nil
+	}
+	return walkTreeDir(ctx, sub, p, visit)
 }
 
 // aclBatch collects entries that get the same setfacl operations and runs

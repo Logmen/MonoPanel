@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -389,6 +390,66 @@ func TestRemovePathsDoNotFollowSymlinks(t *testing.T) {
 	}
 	if _, err := os.Stat(victim); err != nil {
 		t.Fatal("the link's target went")
+	}
+}
+
+// Every entry of a tree is visited once, however many a directory holds, and
+// a nesting without end is left at the depth a path can have: each level keeps
+// a descriptor open.
+func TestWalkTreeOfManyAndDeep(t *testing.T) {
+	root := t.TempDir()
+	want := map[string]bool{root: true}
+	for i := range 2500 {
+		p := filepath.Join(root, fmt.Sprintf("f%d", i))
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want[p] = true
+	}
+	want[filepath.Join(root, "deep")] = true
+	if err := os.Mkdir(filepath.Join(root, "deep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.Open(filepath.Join(root, "deep"), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, p := strings.Repeat("d", 200), filepath.Join(root, "deep")
+	for range 40 { // twice the length a path can have
+		if err := unix.Mkdirat(fd, name, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sub, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		unix.Close(fd) //nolint:errcheck // a directory opened for reading
+		if err != nil {
+			t.Fatal(err)
+		}
+		fd = sub
+		if p = filepath.Join(p, name); len(p) < unix.PathMax {
+			want[p] = true
+		}
+	}
+	unix.Close(fd) //nolint:errcheck // a directory opened for reading
+
+	top, err := openTreeEntry(unix.AT_FDCWD, root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]int{}
+	if err := walkTree(context.Background(), top, func(e *treeEntry) error {
+		seen[e.path]++
+		e.close()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for p := range want {
+		if seen[p] != 1 {
+			t.Fatalf("%.80s was visited %d times", p, seen[p])
+		}
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("%d entries visited, want %d", len(seen), len(want))
 	}
 }
 
