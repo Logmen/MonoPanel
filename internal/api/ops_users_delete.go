@@ -141,9 +141,11 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 		return fail(err)
 	}
 	// The sites' trees stay in the home, which the purge removes below with
-	// the unix user — when there is one.
+	// the unix user — when there is one. A provision that failed halfway made
+	// it and did not get to say so in the record.
+	unixUser := u.UnixUID != nil || s.unixUserLeft(u.Login)
 	tree := treeKept
-	if p.Purge && u.UnixUID != nil {
+	if p.Purge && unixUser {
 		tree = treeWithHome
 	}
 	// The certificates named after the sites go once the sites are gone:
@@ -295,7 +297,7 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 	} else if n > 0 {
 		jc.Logf("valkey instances removed: %d", n)
 	}
-	if u.UnixUID != nil {
+	if unixUser {
 		if res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "crontab", Args: []string{"-r", "-u", u.Login}, TimeoutSeconds: 30}); err == nil && res.ExitCode == 0 {
 			jc.Logf("crontab removed")
 		}
@@ -308,7 +310,7 @@ func (s *Server) jobUserDelete(ctx context.Context, jc *jobs.Context) error {
 	}
 
 	jc.Progress(75, "unix account")
-	if u.UnixUID != nil {
+	if unixUser {
 		// Its Apache and its own php-fpm, their children the account's, stop
 		// before the account goes; the last of its sites above stopped it already, unless that
 		// failed.

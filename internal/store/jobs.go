@@ -543,6 +543,12 @@ func (d *DB) GetJob(ctx context.Context, id int64) (*Job, error) {
 	return scanJob(d.sql.QueryRowContext(ctx, `SELECT `+jobCols+` FROM jobs WHERE id=?`, id))
 }
 
+// LastJob returns the newest job of a type under a lock key; ErrNotFound when
+// there is none, or none any more (PruneJobs).
+func (d *DB) LastJob(ctx context.Context, typ, lockKey string) (*Job, error) {
+	return scanJob(d.sql.QueryRowContext(ctx, `SELECT `+jobCols+` FROM jobs WHERE lock_key=? AND type=? ORDER BY id DESC LIMIT 1`, lockKey, typ))
+}
+
 // ListJobs returns recent jobs (newest first), optionally filtered by status.
 func (d *DB) ListJobs(ctx context.Context, limit int, status string) ([]*Job, error) {
 	return d.ListJobsFiltered(ctx, JobFilter{Limit: limit, Status: status})

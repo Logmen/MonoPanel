@@ -59,6 +59,8 @@ mp config templates rm <шаблон>      # удалить переопреде
 
 mp user add <login> [--password …|--password-stdin|--generate] [--email …] [--role user|admin] [--shell] [--quota МБ]   # квота пока только хранится
 mp user set <login> [--password …|--password-stdin|--generate] [--current-password …|--current-password-stdin] [--email …] [--shell|--sftp-only] [--status active|suspended]   # свой пароль меняют с текущим (спрашивается в терминале)
+                                     # создание сорвалось (аккаунт в статусе pending) — новый пароль, --shell, --sftp-only или --status active доделывают его;
+                                     # не прошло переключение оболочки — та же команда повторяет его
 mp user list | show <login> | totp-reset <login>
 mp user rm <login> [--purge] [--yes]   # с сайтами, базами, почтовыми доменами (ящики и письма — и без --purge), cron, app-сервисами, Valkey;
                                      # --purge — и домашний каталог; без --purge дом и журналы сайтов остаются, но переходят к root (root:root, 0700):

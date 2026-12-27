@@ -1421,6 +1421,9 @@ func (a *Agent) respond(path string, body []byte) any {
 		// A hash set with chpasswd -e is what UnixShadow reads back later.
 		var req agent.SetUnixPasswordRequest
 		json.Unmarshal(body, &req) //nolint:errcheck // test double
+		if err := agent.CheckUnixPassword(req.Password); err != nil {
+			return &agent.Error{Status: http.StatusBadRequest, Message: err.Error()}
+		}
 		if req.Encrypted {
 			a.Shadow[req.Login] = req.Password
 		}

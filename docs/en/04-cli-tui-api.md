@@ -59,6 +59,8 @@ mp config templates rm <template>    # remove the override (the built-in is in e
 
 mp user add <login> [--password …|--password-stdin|--generate] [--email …] [--role user|admin] [--shell] [--quota MB]   # the quota is only stored for now
 mp user set <login> [--password …|--password-stdin|--generate] [--current-password …|--current-password-stdin] [--email …] [--shell|--sftp-only] [--status active|suspended]   # one's own password is changed with the current one (asked on a terminal)
+                                     # the creation failed (the account is pending) — a new password, --shell, --sftp-only or --status active finishes it;
+                                     # a switch of the shell did not go through — the same command repeats it
 mp user list | show <login> | totp-reset <login>
 mp user rm <login> [--purge] [--yes]   # with the sites, databases, mail domains (mailboxes and mail — without --purge too), cron, app services, Valkey;
                                      # --purge — the home too; without --purge the home and the site logs stay, but become root's (root:root, 0700):

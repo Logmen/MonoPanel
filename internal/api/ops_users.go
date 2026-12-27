@@ -92,8 +92,8 @@ func (s *Server) registerUsers() {
 			u.Role = store.RoleUser
 		}
 		if in.Body.Password != "" {
-			if err := auth.CheckPassword(u.Login, in.Body.Password); err != nil {
-				return nil, huma.Error422UnprocessableEntity(err.Error() + "; choose another one")
+			if err := checkNewPassword(u.Login, in.Body.Password, true); err != nil {
+				return nil, err
 			}
 			h, err := s.hashPassword(ctx, in.Body.Password)
 			if err != nil {
@@ -118,6 +118,21 @@ func (s *Server) registerUsers() {
 		}
 		return &createUserOutput{Status: http.StatusAccepted, Body: apitypes.UserWithJob{User: u, JobID: job.ID}}, nil
 	})
+}
+
+// checkNewPassword refuses a new password of an account before anything is
+// stored: by the panel's own rule and, for an account that has a unix user or
+// gets one, by the rule of SFTP and SSH as well. Refused by the host only
+// later, it would leave an account half made or with two passwords.
+func checkNewPassword(login, password string, unix bool) error {
+	err := auth.CheckPassword(login, password)
+	if err == nil && unix {
+		err = agent.CheckUnixPassword(password)
+	}
+	if err != nil {
+		return huma.Error422UnprocessableEntity(err.Error() + "; choose another one")
+	}
+	return nil
 }
 
 type updateUserInput struct {
@@ -150,9 +165,10 @@ func (s *Server) registerUserUpdate() {
 			return nil, accountBeingRemoved(u)
 		}
 		// Without its unix user yet: the provision of its creation waits,
-		// runs or failed, and takes a new shell or password from a provision
-		// after it.
-		unmade := u.UnixUID == nil && u.Status == store.UserPending
+		// runs or failed. A new password, a shell and its way into service
+		// go in with a provision after it, which makes what is missing. An
+		// administrator without one (mp setup makes it) has none to make.
+		unmade := u.UnixUID == nil && (u.Status == store.UserPending || u.Role == store.RoleUser)
 		// Only what the request changes goes in (UpdateUserChanges): a
 		// suspension or the provision's activation made since this read
 		// stays.
@@ -162,8 +178,8 @@ func (s *Server) registerUserUpdate() {
 			c.Email = &u.Email
 		}
 		if b.Password != "" {
-			if err := auth.CheckPassword(u.Login, b.Password); err != nil {
-				return nil, huma.Error422UnprocessableEntity(err.Error() + "; choose another one")
+			if err := checkNewPassword(u.Login, b.Password, unmade || u.UnixUID != nil); err != nil {
+				return nil, err
 			}
 		}
 		if b.Password != "" && p.UserID == u.ID {
@@ -192,16 +208,27 @@ func (s *Server) registerUserUpdate() {
 			c.PasswordHash = &h
 		}
 		if b.Status != "" {
+			// In service once its unix user is there, which the provision
+			// queued below sees to (ActivateUser), and not before.
 			u.Status = b.Status
+			if unmade && b.Status == store.UserActive {
+				u.Status = store.UserPending
+			}
 			c.Status = &u.Status
 		}
 		// The shell goes in with the provision that switches the host to it:
-		// one equal to the shell read writes nothing, and queues nothing.
+		// one equal to the shell read writes nothing, and queues nothing —
+		// unless that provision failed. The record says what was asked for,
+		// the host is as it was, and asking again is the way to repeat it.
 		reprovision := false
 		if b.Shell != nil && *b.Shell != u.Shell {
 			u.Shell = *b.Shell
 			c.Shell = &u.Shell
 			reprovision = true
+		} else if b.Shell != nil {
+			if reprovision, err = s.provisionFailed(ctx, u.Login); err != nil {
+				return nil, err
+			}
 		}
 		if s.beforeChangeWrite != nil {
 			s.beforeChangeWrite()
@@ -248,7 +275,7 @@ func (s *Server) registerUserUpdate() {
 		if b.Password != "" && unmade && s.secrets != nil {
 			payload.PasswordEnc, _ = s.secrets.Encrypt(b.Password)
 		}
-		if reprovision && (u.Role == store.RoleUser || u.UnixUID != nil || unmade) || payload.PasswordEnc != "" {
+		if reprovision && (u.Role == store.RoleUser || u.UnixUID != nil || unmade) || unmade && (b.Password != "" || b.Shell != nil || b.Status == store.UserActive) {
 			job, err := s.jobs.Enqueue(ctx, "user.provision", payload, jobs.WithLockKey("user:"+u.Login), jobs.WithRequestedBy(p.Login))
 			if err != nil {
 				return nil, err
@@ -279,6 +306,19 @@ func (s *Server) registerUserUpdate() {
 		}
 		return out, nil
 	})
+}
+
+// provisionFailed says whether the account's last provision did not go
+// through: failed, was cancelled, or is no longer on record.
+func (s *Server) provisionFailed(ctx context.Context, login string) (bool, error) {
+	j, err := s.db.LastJob(ctx, "user.provision", "user:"+login)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return j.Status == store.JobFailed || j.Status == store.JobCancelled, nil
 }
 
 type userProvisionPayload struct {
@@ -444,7 +484,15 @@ func (s *Server) jobUserProvision(ctx context.Context, jc *jobs.Context) error {
 		jc.Progress(100, "the account "+u.Login+" is being removed: nothing to provision")
 		return nil
 	}
-	return s.provisionUser(ctx, p, jc.Logf, jc.Progress)
+	if err := s.provisionUser(ctx, p, jc.Logf, jc.Progress); err != nil {
+		return err
+	}
+	// Made by a provision that brought no password: one after a failure, the
+	// password of the creation gone with it.
+	if u.UnixUID == nil && p.PasswordEnc == "" && u.PasswordHash != "" {
+		jc.Logf("warning: %s has no SFTP/SSH password yet: a new password (mp user set %s --password-stdin) sets both", u.Login, u.Login)
+	}
+	return nil
 }
 
 // provisionUser creates the unix side of an account: groups, user, home
@@ -597,20 +645,37 @@ func (s *Server) loginTaken(login string, back bool) string {
 	case s.serviceLogins()[login]:
 		return "the name of a system account or group the panel's services use"
 	}
-	account := s.unixAccount
-	if account == nil {
-		account = hostUnixAccount
-	}
-	u, taken := account(login)
+	u, taken := s.lookUnixAccount(login)
 	if u != nil {
 		if uid, err := strconv.Atoi(u.Uid); err == nil && uid < systemUIDMax() {
 			return fmt.Sprintf("a system account of this server (uid %d)", uid)
 		}
 	}
-	if !taken || back && u != nil && filepath.Clean(u.HomeDir) == filepath.Join(s.cfg.WWWRoot, login) {
+	if !taken || back && s.panelMade(u, login) {
 		return ""
 	}
 	return "a unix user or group with this name already exists on this server and is not a panel account"
+}
+
+// lookUnixAccount finds the host's unix user of the name (Server.unixAccount).
+func (s *Server) lookUnixAccount(name string) (*user.User, bool) {
+	if s.unixAccount != nil {
+		return s.unixAccount(name)
+	}
+	return hostUnixAccount(name)
+}
+
+// panelMade says whether a unix user is one as the panel makes them: its home
+// is the one the account gets.
+func (s *Server) panelMade(u *user.User, login string) bool {
+	return u != nil && filepath.Clean(u.HomeDir) == filepath.Join(s.cfg.WWWRoot, login)
+}
+
+// unixUserLeft says whether the host has the unix user of an account without
+// one on record: its provision made it and failed after that.
+func (s *Server) unixUserLeft(login string) bool {
+	u, _ := s.lookUnixAccount(login)
+	return s.panelMade(u, login)
 }
 
 // serviceNamesCheck is the doctor's line about hosting accounts of a name

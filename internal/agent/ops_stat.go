@@ -255,6 +255,25 @@ func (s *Server) readFile(_ context.Context, req *ReadFileRequest) (*ReadFileRes
 	return resp, nil
 }
 
+// maxUnixPassword is the longest password PAM takes (PAM_MAX_RESP_SIZE less
+// the closing NUL): chpasswd refuses a longer one.
+const maxUnixPassword = 511
+
+// CheckUnixPassword is the rule for a password of a unix user. The API asks
+// it before it stores one: what is refused here only after that would leave
+// an account half made, or with another password in the panel than for SFTP.
+func CheckUnixPassword(password string) error {
+	switch {
+	case len(password) < 8:
+		return errors.New("the password has fewer than 8 characters")
+	case len(password) > maxUnixPassword:
+		return fmt.Errorf("the password takes %d bytes: SFTP and SSH take no more than %d", len(password), maxUnixPassword)
+	case strings.ContainsAny(password, "\n\r\x00"):
+		return errors.New("the password has a line break or a NUL in it")
+	}
+	return nil
+}
+
 // setUnixPassword sets the SFTP/SSH password of one of the panel's clients
 // (internal/api/ops_users.go) or carries its hash over in a migration
 // (ops_migrate_import.go). Only the panel's accounts: chpasswd for root, an
@@ -263,8 +282,13 @@ func (s *Server) setUnixPassword(ctx context.Context, req *SetUnixPasswordReques
 	if !nameRe.MatchString(req.Login) || req.Login == "root" {
 		return nil, &Error{Status: http.StatusBadRequest, Message: "invalid login"}
 	}
-	if len(req.Password) < 8 || strings.ContainsAny(req.Password, "\n\r:\x00") {
-		return nil, &Error{Status: http.StatusBadRequest, Message: "password must be at least 8 characters without ':' or newlines"}
+	// chpasswd reads "login:password", and the password from the first colon
+	// to the end of the line: one of its own is no separator. A hash has none.
+	if err := CheckUnixPassword(req.Password); err != nil {
+		return nil, &Error{Status: http.StatusBadRequest, Message: err.Error()}
+	}
+	if req.Encrypted && strings.Contains(req.Password, ":") {
+		return nil, &Error{Status: http.StatusBadRequest, Message: "not a password hash"}
 	}
 	if _, err := s.panelAccount(req.Login); err != nil {
 		if errors.Is(err, errNoAccount) {
