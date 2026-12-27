@@ -766,66 +766,36 @@ func (s *Server) removePaths(ctx context.Context, req *RemovePathsRequest) (*Rem
 			return nil, &Error{Status: http.StatusForbidden, Message: err.Error()}
 		}
 	}
+	resp := &RemovePathsResponse{Removed: []string{}}
+	paths := req.Paths
+	if len(req.Validate) == 0 && len(req.Reload) == 0 {
+		// What is no configuration goes before the lock is taken: the
+		// messages of a mail domain take minutes to remove, and with them its
+		// DKIM keys, named by the same call, would hold up every change of a
+		// site.
+		var conf, other []string
+		for _, p := range paths {
+			if len(confAreasOf([]string{p}, nil, nil)) > 0 {
+				conf = append(conf, p)
+			} else {
+				other = append(other, p)
+			}
+		}
+		if err := s.removeEach(other, req.Recursive, resp); err != nil {
+			return nil, err
+		}
+		paths = conf
+	}
+	unlock, err := s.lockConf(ctx, paths, req.Validate, req.Reload)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := s.vetRootDaemonTrees(ctx, req.Reload, req.Validate); err != nil {
 		return nil, err
 	}
-	resp := &RemovePathsResponse{Removed: []string{}}
-	root := filepath.Clean(s.cfg.WWWRoot)
-	var guard *shareGuard
-	for _, raw := range req.Paths {
-		p := filepath.Clean(raw)
-		if !filepath.IsAbs(p) {
-			return nil, &Error{Status: http.StatusBadRequest, Message: "absolute path required: " + raw}
-		}
-		// /etc/monopanel/ is on the allow-list, and a recursive removal of it
-		// would take config.yaml and the secret key along.
-		if s.coversProtected(p) {
-			return nil, protectedErr(p)
-		}
-		var removed bool
-		var err error
-		switch {
-		case strings.HasPrefix(p, root+"/"):
-			// A symlink in the path stops the call, the last name included,
-			// as it always did below the web root — but for the one right
-			// under a home an account with a shell finds its shared folder
-			// by: that one goes itself (removeHomePath).
-			check := p
-			if rel := strings.TrimPrefix(p, root+"/"); strings.Count(rel, "/") == 1 && !strings.HasPrefix(rel, sharesDirName+"/") {
-				check = filepath.Dir(p)
-			}
-			if _, err := s.safeHomePath(check); err != nil {
-				return nil, &Error{Status: http.StatusForbidden, Message: err.Error()}
-			}
-			// A shared folder's mount point and the way to it stay while
-			// the agent knows a shared folder there: it is unbound first
-			// (sharemount.go).
-			if guard == nil {
-				g, release, gerr := s.holdShareGuard()
-				if gerr != nil {
-					return nil, gerr
-				}
-				defer release()
-				guard = g
-			}
-			if m, ok := guard.holding(p); ok {
-				return nil, guard.refuse("removing "+p, m)
-			}
-			removed, err = s.removeHomePath(root, p, req.Recursive)
-		case s.resticCacheEntry(p):
-			// the cache of a repository whose target the API forgot
-			removed, err = s.removeResticCache(p, req.Recursive)
-		case s.pathAllowed(p) || s.pathAllowed(p+"/"):
-			removed, err = s.removeRootPath(p, req.Recursive, s.managedDepth(p))
-		default:
-			return nil, &Error{Status: http.StatusForbidden, Message: "path not allowed: " + p}
-		}
-		if err != nil {
-			return nil, err
-		}
-		if removed {
-			resp.Removed = append(resp.Removed, p)
-		}
+	if err := s.removeEach(paths, req.Recursive, resp); err != nil {
+		return nil, err
 	}
 	for _, argv := range req.Validate {
 		if err := s.prepareValidator(argv); err != nil {
@@ -861,6 +831,69 @@ func (s *Server) removePaths(ctx context.Context, req *RemovePathsRequest) (*Rem
 		}
 	}
 	return resp, nil
+}
+
+// removeEach removes the paths in turn and adds the ones that were there to
+// resp.
+func (s *Server) removeEach(paths []string, recursive bool, resp *RemovePathsResponse) error {
+	root := filepath.Clean(s.cfg.WWWRoot)
+	var guard *shareGuard
+	for _, raw := range paths {
+		p := filepath.Clean(raw)
+		if !filepath.IsAbs(p) {
+			return &Error{Status: http.StatusBadRequest, Message: "absolute path required: " + raw}
+		}
+		// /etc/monopanel/ is on the allow-list, and a recursive removal of it
+		// would take config.yaml and the secret key along.
+		if s.coversProtected(p) {
+			return protectedErr(p)
+		}
+		var removed bool
+		var err error
+		switch {
+		case strings.HasPrefix(p, root+"/"):
+			// A symlink in the path stops the call, the last name included,
+			// as it always did below the web root — but for the one right
+			// under a home an account with a shell finds its shared folder
+			// by: that one goes itself (removeHomePath).
+			check := p
+			if rel := strings.TrimPrefix(p, root+"/"); strings.Count(rel, "/") == 1 && !strings.HasPrefix(rel, sharesDirName+"/") {
+				check = filepath.Dir(p)
+			}
+			if _, err := s.safeHomePath(check); err != nil {
+				return &Error{Status: http.StatusForbidden, Message: err.Error()}
+			}
+			// A shared folder's mount point and the way to it stay while
+			// the agent knows a shared folder there: it is unbound first
+			// (sharemount.go).
+			if guard == nil {
+				g, release, gerr := s.holdShareGuard()
+				if gerr != nil {
+					return gerr
+				}
+				defer release()
+				guard = g
+			}
+			if m, ok := guard.holding(p); ok {
+				return guard.refuse("removing "+p, m)
+			}
+			removed, err = s.removeHomePath(root, p, recursive)
+		case s.resticCacheEntry(p):
+			// the cache of a repository whose target the API forgot
+			removed, err = s.removeResticCache(p, recursive)
+		case s.pathAllowed(p) || s.pathAllowed(p+"/"):
+			removed, err = s.removeRootPath(p, recursive, s.managedDepth(p))
+		default:
+			return &Error{Status: http.StatusForbidden, Message: "path not allowed: " + p}
+		}
+		if err != nil {
+			return err
+		}
+		if removed {
+			resp.Removed = append(resp.Removed, p)
+		}
+	}
+	return nil
 }
 
 // removeHomePath removes p below the web root relative to its directory,

@@ -184,6 +184,13 @@ func TestMigrationSourceOfAMailDomainWithoutMail(t *testing.T) {
 	if err := read(); err != nil {
 		t.Errorf("no directory: %v", err)
 	}
+	// A mail store moved to another disk with a symlink the agent does not
+	// go through: whether there is mail is not known, and tar has to say so.
+	f.agent.StatLinks[mailBase] = "/srv/mail"
+	if err := read(); err == nil {
+		t.Error("the mail could not be got at, and nobody says so")
+	}
+	delete(f.agent.StatLinks, mailBase)
 	f.agent.Stat[mailBase+"/new.example.org"] = true
 	if err := read(); err == nil {
 		t.Error("tar failed on a directory that is there, and nobody says so")

@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 
+	"monopanel/internal/agent"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/store"
 )
@@ -193,7 +194,9 @@ const sendmailHops = 8
 // the alternatives (/etc/alternatives/mta → /usr/sbin/sendmail.postfix), on
 // Debian to ../lib/sendmail or to msmtp. A relative target counts from the
 // link's own directory. chain lists the hops; ok says a file is at the end
-// of them, not a dangling link, a loop or a directory.
+// of them, not a dangling link, a loop or a directory — or that they lead
+// to a program in a place the agent does not look at (/var/qmail/bin): root
+// chose it, and there is nothing to say against it.
 func (s *Server) sendmailTarget(ctx context.Context) (chain []string, ok bool, err error) {
 	p := sendmailBin
 	for range sendmailHops {
@@ -217,6 +220,9 @@ func (s *Server) sendmailTarget(ctx context.Context) (chain []string, ok bool, e
 		}
 		p = path.Clean(next)
 		chain = append(chain, p)
+		if !agent.StatAllowed(s.cfg, p) {
+			return chain, true, nil
+		}
 	}
 	return chain, false, nil
 }

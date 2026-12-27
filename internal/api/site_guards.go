@@ -2,13 +2,13 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path"
 	"regexp"
-	"slices"
 	"strings"
 
 	"monopanel/internal/agent"
@@ -335,19 +335,21 @@ func (s *Server) customPoolMoved(ctx context.Context, logf func(string, ...any),
 
 // rootLink is a symlink on the way from an account's home to the root of a
 // site that nginx does not follow: the link's owner is not the one of what
-// it leads to.
+// it leads to. inHome tells one the agent sees below the home, not one
+// behind another link.
 type rootLink struct {
 	path, target   string
 	owner, targets int
+	inHome         bool
 }
-
-// linkHops bounds a chain of symlinks, as the kernel does.
-const linkHops = 40
 
 // rootLinks are the symlinks on the way to a site's root that keep nginx
 // from serving it. The home itself is not looked at, as nginx does not: an
-// account cannot replace it.
-func (s *Server) rootLinks(ctx context.Context, l *siteLayout) ([]rootLink, error) {
+// account cannot replace it. Whether there is a link at all is the agent's
+// word, one call for a site; where one leads, which may be anywhere, is
+// looked at as the account (fsop links) — its answer is a report, not to be
+// trusted further than that.
+func (s *Server) rootLinks(ctx context.Context, u *store.User, l *siteLayout) ([]rootLink, error) {
 	at := path.Clean(l.home)
 	parts := strings.Split(strings.TrimPrefix(l.docroot, at+"/"), "/")
 	way := make([]string, len(parts))
@@ -358,48 +360,38 @@ func (s *Server) rootLinks(ctx context.Context, l *siteLayout) ([]rootLink, erro
 	if err != nil {
 		return nil, err
 	}
-	// No symlink, which is nearly every site: one call.
-	if !slices.ContainsFunc(res.Entries, func(e agent.StatEntry) bool { return e.Link != "" }) {
-		return nil, nil
-	}
-	stat := func(p string) (agent.StatEntry, error) {
-		res, err := s.agent.Stat(ctx, p)
-		if err != nil || len(res.Entries) == 0 {
-			return agent.StatEntry{}, err
+	inHome := map[string]int{}
+	for _, e := range res.Entries {
+		if e.Link != "" {
+			inHome[e.Path] = e.UID
 		}
-		return res.Entries[0], nil
+	}
+	if len(inHome) == 0 {
+		return nil, nil // nearly every site
+	}
+	raw, err := s.fsop(ctx, u, nil, "links", l.docroot)
+	if err != nil {
+		return nil, err
+	}
+	var links []apitypes.WayLink
+	if err := json.Unmarshal(raw, &links); err != nil {
+		return nil, fmt.Errorf("the links to %s: %w", l.docroot, err)
 	}
 	var out []rootLink
-	hops := 0
-	for _, name := range parts {
-		p := path.Join(at, name)
-		e, err := stat(p)
-		if err != nil {
-			return nil, err
+	for _, k := range links {
+		if k.TargetOwner < 0 {
+			err = fmt.Errorf("%s leads to %s, which %s cannot reach", shellWord(k.Path), shellWord(k.Target), u.Login)
+			continue
 		}
-		link := e
-		for e.Link != "" {
-			if hops++; hops > linkHops {
-				return out, nil
-			}
-			t := e.Link
-			if !path.IsAbs(t) {
-				t = path.Join(path.Dir(p), t)
-			}
-			p = path.Clean(t)
-			if e, err = stat(p); err != nil {
-				return nil, err
-			}
+		owner, seen := inHome[k.Path]
+		if !seen {
+			owner = k.Owner
 		}
-		if !e.Exists {
-			return out, nil // no root there: another matter
+		if owner != k.TargetOwner {
+			out = append(out, rootLink{path: k.Path, target: k.Target, owner: owner, targets: k.TargetOwner, inHome: seen})
 		}
-		if link.Link != "" && link.UID != e.UID {
-			out = append(out, rootLink{path: link.Path, target: p, owner: link.UID, targets: e.UID})
-		}
-		at = p
 	}
-	return out, nil
+	return out, err
 }
 
 // blockedRoots are the links of rootLinks of every site with a server block
@@ -426,10 +418,9 @@ func (s *Server) blockedRoots(ctx context.Context) (links, unread []string) {
 		if u == nil || u.UnixUID == nil || (site.Status != store.SiteActive && site.Status != store.SiteError) {
 			continue
 		}
-		found, err := s.rootLinks(ctx, s.layoutFor(site, u))
+		found, err := s.rootLinks(ctx, u, s.layoutFor(site, u))
 		if err != nil {
 			unread = append(unread, site.Domain+" ("+err.Error()+")")
-			continue
 		}
 		for _, l := range found {
 			if !seen[l.path] {
@@ -455,7 +446,12 @@ func rootLinkHint(site *store.Site, u *store.User, l rootLink, names map[int]str
 	if l.targets != *u.UnixUID {
 		return fmt.Sprintf("%s — not a directory of the account %s: put one of its own there", at, u.Login)
 	}
-	return fmt.Sprintf("%s — chown -h %s:%s %s has nginx follow it (gnuchown -h on Ubuntu 26.04, whose chown goes to what the link leads to); a directory with the data mounted on it (mount --bind) in place of the link also lets mp site apply through", at, u.Login, u.Login, shellWord(l.path))
+	const mounted = "a directory with the data mounted on it (mount --bind) in place of the link also lets mp site apply through"
+	if !l.inHome {
+		// Known from the account's side only: no command to paste with it.
+		return fmt.Sprintf("%s — nginx follows it once it belongs to %s itself (chown -h); %s", at, u.Login, mounted)
+	}
+	return fmt.Sprintf("%s — chown -h %s:%s %s has nginx follow it (gnuchown -h on Ubuntu 26.04, whose chown goes to what the link leads to); %s", at, u.Login, u.Login, shellWord(l.path), mounted)
 }
 
 // rootLinksCheck is the doctor's "site links" line, nil when there is

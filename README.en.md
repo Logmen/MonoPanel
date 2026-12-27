@@ -188,7 +188,7 @@ Under each heading are that area's `mp` commands.
 
 ### Backups
 
-`mp backup target add|list|rm`, `mp backup run|list|snapshots|restore`
+`mp backup target add|set|list|rm`, `mp backup run|list|snapshots|restore`
 
 - restic in local, SFTP, S3, B2 or REST: files, MySQL dumps and a copy of panel.db.
 - Retention by days, weeks and months, a daily or weekly schedule at a set time (changeable on an existing repository); restore into `/var/lib/monopanel-agent/restore/<snapshot>` (root's alone) or in place.
@@ -203,6 +203,7 @@ Under each heading are that area's `mp` commands.
 
 - File operations run through `monopanel fsop` behind a helper that drops privileges irreversibly; paths are relative to the account's home.
 - `extract` unpacks zip, tar and tar.gz and prints how many files and directories it made and how many entries it skipped: the panel makes none of the symbolic and hard links, devices and FIFOs an archive holds. An archive with an entry that would land outside the destination (`../..`, an absolute name), or one that cannot be read to its end, is refused whole — before anything is written. `chmod` sets setuid, setgid and sticky too (`2770`, `1777`), and the listing shows them in the mode; `size` of a missing path is an error, and an empty directory is `0`.
+- `put` and `get` stream the file, and the panel's memory does not depend on its size: a download has no limit, an upload takes up to 10 GB per file, up to four transfers per account run at a time (an administrator in its files has four more), and a command that finds no place waits for its turn. A file is replaced only once the new one has come whole, and keeps its mode; a symlink stays a symlink — the file it leads to is written. A download that breaks off is an error, and `get` leaves no half of a file.
 - The web UI has a file manager with an editor: browsing, drag-and-drop upload, permissions, archive extraction. Files are edited in the VS Code editor (Monaco): highlighting for php, html, css, js, sql, yaml and ini, find and replace, multiple cursors, folding, F1 for the command palette.
 - A site's Files tab opens at its docroot.
 

@@ -460,6 +460,9 @@ func (s *Server) webmailSiteFree(ctx context.Context, owner *store.User, site *s
 	if err != nil {
 		return fmt.Errorf("look at %s: %w", l.siteRoot, err)
 	}
+	if len(st.Entries) == 1 && st.Entries[0].Blocked != "" {
+		return fmt.Errorf("look at %s: %s", l.siteRoot, st.Entries[0].Blocked)
+	}
 	if len(st.Entries) != 1 || !st.Entries[0].Exists {
 		return nil
 	}
@@ -681,6 +684,9 @@ func (s *Server) keptRoundcubeConfig(ctx context.Context, c mailConfig, site *st
 		st, err := s.agent.Stat(ctx, file)
 		if err != nil {
 			return roundcubeKept{}, fmt.Errorf("look for %s: %w", file, err)
+		}
+		if len(st.Entries) == 1 && st.Entries[0].Blocked != "" {
+			return roundcubeKept{}, fmt.Errorf("look for %s: %s", file, st.Entries[0].Blocked)
 		}
 		if len(st.Entries) != 1 || !st.Entries[0].Exists || st.Entries[0].IsDir {
 			continue

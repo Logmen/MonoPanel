@@ -114,6 +114,10 @@ type Agent struct {
 	// FailStatus is the HTTP status of a Fail answer (default 502), e.g. 422
 	// for a configuration a validator refused.
 	FailStatus map[string]int
+	// Config is the configuration of the server under test, for what depends
+	// on its directories: the paths agent.Stat answers for. The default one
+	// unless a test sets it, before the first call.
+	Config config.Config
 	// Stat answers agent.Stat for these paths as existing files; a path with
 	// a trailing "/" is reported as a directory. Unknown paths do not exist.
 	Stat map[string]bool
@@ -245,6 +249,9 @@ type Agent struct {
 	NftTable string
 	// ToolHook, when set, may answer a tool call itself (nil = default).
 	ToolHook func(req agent.ToolRequest) *agent.ToolResponse
+	// ToolRefuses, when set, holds a tool call to the agent's rules: what it
+	// says is the refusal (403), "" lets the call through.
+	ToolRefuses func(req agent.ToolRequest) string
 	// MissingTools are not installed: a tool call answers as the agent does
 	// ("tool not installed: <name>", 400) until a package of the tool's
 	// name is installed.
@@ -259,6 +266,14 @@ type Agent struct {
 	// RunAsHook answers a run-as-user call (fsop) itself; nil means exit 0
 	// with no output.
 	RunAsHook func(req agent.RunAsUserRequest) *agent.RunAsUserResponse
+	// FileReadHook answers a file's download (/v1/files/read): its content
+	// and its size, or the agent's refusal. A content shorter than its size
+	// breaks off, as the agent's does. nil: every file is there and empty.
+	FileReadHook func(req agent.FileTransferRequest) (content io.Reader, size int64, refusal *agent.Error)
+	// FileWriteHook takes the content of an upload (/v1/files/write), or
+	// refuses it, before it was sent when it reads none of it. nil: all of
+	// it is read and dropped.
+	FileWriteHook func(req agent.FileTransferRequest, content io.Reader) (n int64, refusal *agent.Error)
 	// Dirs answers agent.ListDir: directory path -> names inside it.
 	DirEntries map[string][]string
 	// Kept answers agent.KeptFiles: what the web root holds that no
@@ -311,11 +326,12 @@ const unitDir = "/etc/systemd/system"
 // API through config/apply, paths/remove or dirs/ensure: systemd's trees (the
 // units go through /v1/units/*), systemd-tmpfiles' configuration (the
 // php-fpm socket directory comes with the package), the API's own data
-// directory (it writes there itself) and the agent's own directory. The fake
+// directory (it writes there itself), the agent's own directory and the
+// overrides of the configuration templates (mp config templates). The fake
 // refuses them too, so that a call site still using them fails its test.
 func refused(p string) bool {
 	p = filepath.Clean(p)
-	for _, t := range []string{"/etc/systemd", "/run/systemd", "/usr/lib/systemd", "/lib/systemd", "/etc/tmpfiles.d", config.Default().DataDir, config.DefaultAgentStateDir} {
+	for _, t := range []string{"/etc/systemd", "/run/systemd", "/usr/lib/systemd", "/lib/systemd", "/etc/tmpfiles.d", config.Default().DataDir, config.DefaultAgentStateDir, config.Default().TemplatesDir} {
 		if p == t || strings.HasPrefix(p, t+"/") {
 			return true
 		}
@@ -375,6 +391,7 @@ func Start(t *testing.T) *Agent {
 		unixUsers:    map[string]bool{},
 		Fail:         map[string]string{},
 		ServiceFails: map[string]string{},
+		Config:       config.Default(),
 		Stat:         map[string]bool{},
 		StatLinks:    map[string]string{},
 		ReadFile:     map[string]string{},
@@ -520,6 +537,9 @@ func (a *Agent) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		json.NewEncoder(w).Encode(agent.StreamResponse{}) //nolint:errcheck // test double
 		return
+	case "/v1/files/read", "/v1/files/write":
+		a.transfer(w, r)
+		return
 	}
 	body, _ := readAll(r)
 	a.mu.Lock()
@@ -605,6 +625,55 @@ func (a *Agent) handle(w http.ResponseWriter, r *http.Request) {
 
 // respond builds a plausible success answer and records the side effects a
 // real agent would have performed.
+// transfer answers a file transfer as agent.Transfers does.
+func (a *Agent) transfer(w http.ResponseWriter, r *http.Request) {
+	spec, _ := base64.StdEncoding.DecodeString(r.Header.Get("X-Stream-Spec"))
+	if r.URL.Path == "/v1/files/read" {
+		spec, _ = readAll(r)
+	}
+	var req agent.FileTransferRequest
+	json.Unmarshal(spec, &req) //nolint:errcheck // test double
+	a.mu.Lock()
+	a.calls = append(a.calls, Call{Path: r.URL.Path, Body: spec})
+	read, write := a.FileReadHook, a.FileWriteHook
+	a.mu.Unlock()
+	refuse := func(e *agent.Error) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(e.Status)
+		json.NewEncoder(w).Encode(e) //nolint:errcheck // test double
+	}
+	if r.URL.Path == "/v1/files/write" {
+		if write == nil {
+			write = func(_ agent.FileTransferRequest, content io.Reader) (int64, *agent.Error) {
+				n, err := io.Copy(io.Discard, content)
+				if err != nil {
+					return 0, &agent.Error{Status: http.StatusBadRequest, Message: "the upload broke off", Output: err.Error()}
+				}
+				return n, nil
+			}
+		}
+		n, refusal := write(req, r.Body)
+		if refusal != nil {
+			refuse(refusal)
+			return
+		}
+		json.NewEncoder(w).Encode(agent.FileWriteResponse{Bytes: n}) //nolint:errcheck // test double
+		return
+	}
+	content, size := io.Reader(strings.NewReader("")), int64(0)
+	if read != nil {
+		var refusal *agent.Error
+		if content, size, refusal = read(req); refusal != nil {
+			refuse(refusal)
+			return
+		}
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	if n, _ := io.CopyN(w, content, size); n < size {
+		panic(http.ErrAbortHandler)
+	}
+}
+
 func (a *Agent) respond(path string, body []byte) any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -653,6 +722,9 @@ func (a *Agent) respond(path string, body []byte) any {
 		// Like the agent: the units to reload or restart pass the service
 		// policy before anything is written.
 		if err := agent.CheckReloads(req.Reload, req.Restart, req.TryReload); err != nil {
+			return err
+		}
+		if err := agent.CheckRestore(req.Restore); err != nil {
 			return err
 		}
 		for _, f := range req.Files {
@@ -1180,6 +1252,14 @@ func (a *Agent) respond(path string, body []byte) any {
 		var req agent.ToolRequest
 		json.Unmarshal(body, &req) //nolint:errcheck // test double
 		a.tools = append(a.tools, req)
+		if a.ToolRefuses != nil {
+			if why := a.ToolRefuses(req); why != "" {
+				return &agent.Error{Status: http.StatusForbidden, Message: why}
+			}
+		}
+		if req.Check {
+			return agent.ToolResponse{}
+		}
 		if a.MissingTools[req.Name] {
 			return &agent.Error{Status: http.StatusBadRequest, Message: "tool not installed: " + req.Name}
 		}
@@ -1228,10 +1308,18 @@ func (a *Agent) respond(path string, body []byte) any {
 	case "/v1/stat":
 		var req agent.StatRequest
 		json.Unmarshal(body, &req) //nolint:errcheck // test double
+		// Like the agent: it answers for the panel's trees alone.
+		if err := agent.CheckStat(a.Config, req.Paths...); err != nil {
+			return err
+		}
 		entries := make([]agent.StatEntry, 0, len(req.Paths))
 		for _, p := range req.Paths {
 			if t, ok := a.ModTime[p]; ok {
 				entries = append(entries, agent.StatEntry{Path: p, Exists: true, Size: int64(len(a.ReadFile[p])), Mode: "-rw-r-----", ModTime: t.UTC().Format(time.RFC3339)})
+				continue
+			}
+			if link := a.linkOnWay(p); link != "" {
+				entries = append(entries, agent.StatEntry{Path: p, Blocked: "a symlink is in the way: refusing " + link})
 				continue
 			}
 			if t, ok := a.StatLinks[p]; ok {
@@ -1946,6 +2034,20 @@ func (a *Agent) symlinkOnWay(p string) string {
 
 func (a *Agent) belowWebRoot(p string) bool {
 	return strings.HasPrefix(filepath.Clean(p), filepath.Clean(a.UnitHost.WWWRoot)+"/")
+}
+
+// linkOnWay is the symlink on the way to p, below the web root or in place of
+// the mail store, which the agent does not go through, "" when there is none.
+func (a *Agent) linkOnWay(p string) string {
+	link := ""
+	for d := filepath.Dir(filepath.Clean(p)); a.belowWebRoot(d) || strings.HasPrefix(d, "/var/mail/"); d = filepath.Dir(d) {
+		_, there := a.StatLinks[d]
+		_, made := a.symlinks[d]
+		if there || made {
+			link = d
+		}
+	}
+	return link
 }
 
 // rootsAlone tells a directory spec that leaves it root's and writable by

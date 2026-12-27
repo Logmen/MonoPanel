@@ -169,6 +169,9 @@ type toolCall struct {
 	run string
 	// idle asks for the lowest priority (ToolRequest.Idle).
 	idle bool
+	// check asks whether the tool may run, and does not run it
+	// (ToolRequest.Check).
+	check bool
 }
 
 type toolPolicy func(s *Server, c *toolCall) (*toolPlan, error)
@@ -227,6 +230,9 @@ func (s *Server) planTool(c *toolCall) (*toolPlan, error) {
 	// it waiting for the disk. Only du, which holds nothing, runs idle.
 	if c.idle && c.name != "du" {
 		return nil, notAllowed("idle priority for "+c.name, "only du runs at idle priority (the measurings of the sites' trees)")
+	}
+	if c.check && c.name != "restic" {
+		return nil, notAllowed("a check of "+c.name, "the panel asks only whether restic may run (the doctor's look at the backup targets)")
 	}
 	plan, err := pol(s, c)
 	if err != nil {

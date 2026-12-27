@@ -202,7 +202,8 @@ func nftHasInclude(line string) bool { return nftIncludeRe.MatchString(line) }
 var nftRedirectRe = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])(nat|route|dnat|snat|masquerade|redirect|tproxy|dup|fwd|queue|output|prerouting|postrouting|ingress|egress)([^A-Za-z0-9_]|$)`)
 
 // The panel's own tree in /etc/monopanel: template overrides (read by the
-// API, which renders them, and checked when what it renders is applied),
+// API, which renders them, and checked when what it renders is applied;
+// they come here with a restore in place alone, the agent writes none),
 // the root-only EnvironmentFiles of the app units (their variables reach
 // the account's own process) and the SELinux module semodule loads.
 
@@ -236,7 +237,7 @@ func checkMonopanelEtc(_ *checker, p string, content []byte) error {
 		}
 		return nil
 	}
-	return notAllowed("writing "+p, "the panel writes templates/, apps/*.env and selinux/*.cil there")
+	return notAllowed("writing "+p, "the panel writes apps/*.env and selinux/*.cil there, and a restore templates/")
 }
 
 // composer: /usr/local/bin is on root's PATH, so the wrapper is root's

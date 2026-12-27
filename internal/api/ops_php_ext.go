@@ -148,7 +148,7 @@ func (s *Server) missingModules(ctx context.Context, layout *osprofile.PHPLayout
 		if !ini.read {
 			values = []string{ini.name + ".so"}
 		}
-		cands[ini.name] = moduleCandidates(layout.ExtensionDir, values, ini.name, shown)
+		cands[ini.name] = s.moduleFiles(layout.ExtensionDir, values, ini.name, shown)
 		paths = append(paths, cands[ini.name]...)
 	}
 	exists, ok := s.statExisting(ctx, paths)
@@ -159,7 +159,7 @@ func (s *Server) missingModules(ctx context.Context, layout *osprofile.PHPLayout
 	var reread []extIni
 	for _, ini := range inis {
 		if len(cands[ini.name]) == 0 || slices.ContainsFunc(cands[ini.name], func(p string) bool { return exists[p] }) {
-			continue // no extension line (settings alone), a path PHP resolves elsewhere, or there
+			continue // no extension line (settings alone), a path nobody here can look at, or there
 		}
 		if !ini.read {
 			reread = append(reread, ini)
@@ -179,7 +179,7 @@ func (s *Server) missingModules(ctx context.Context, layout *osprofile.PHPLayout
 			continue // not known what it loads
 		}
 		delete(shown, ini.name)
-		cands[ini.name] = moduleCandidates(layout.ExtensionDir, extLineValues(f.Content), ini.name, shown)
+		cands[ini.name] = s.moduleFiles(layout.ExtensionDir, extLineValues(f.Content), ini.name, shown)
 		paths = append(paths, cands[ini.name]...)
 	}
 	if exists, ok = s.statExisting(ctx, paths); !ok {
@@ -210,6 +210,17 @@ func (s *Server) statExisting(ctx context.Context, paths []string) (map[string]b
 		}
 	}
 	return exists, true
+}
+
+// moduleFiles is moduleCandidates for what the agent is asked about, nil
+// when one of the files lies where it does not look: an administrator's ini
+// may name any path, and of that extension there is nothing to tell.
+func (s *Server) moduleFiles(dir string, values []string, name string, shown map[string]string) []string {
+	files := moduleCandidates(dir, values, name, shown)
+	if slices.ContainsFunc(files, func(p string) bool { return !agent.StatAllowed(s.cfg, p) }) {
+		return nil
+	}
+	return files
 }
 
 // moduleCandidates are the files PHP tries for the values of an ini's

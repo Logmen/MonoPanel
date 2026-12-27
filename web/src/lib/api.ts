@@ -83,9 +83,16 @@ async function fail(res: Response): Promise<never> {
   throw new ApiError(res.status, data?.detail || data?.title || text || res.statusText, data?.errors, waitOf(res));
 }
 
-export async function apiText(path: string): Promise<string> {
+// apiText читает текст не длиннее max байт, null — если файл больше: у
+// символьной ссылки в списке стоит её собственная длина, а не длина файла,
+// и узнать её можно только из ответа.
+export async function apiText(path: string, max: number): Promise<string | null> {
   const res = await fetch('/api/v1' + safePath(path), { credentials: 'same-origin' });
   if (!res.ok) await fail(res);
+  if (Number(res.headers.get('Content-Length')) > max) {
+    await res.body?.cancel();
+    return null;
+  }
   return res.text();
 }
 

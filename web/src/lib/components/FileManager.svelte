@@ -244,7 +244,8 @@
     if (e.size > editLimit) { notify(t('files.tooLarge', { size: bytes(editLimit) }), 'err'); return; }
     closeEditor();
     try {
-      const body = await apiText(`/files/content?${q(join(cwd, e.name))}`);
+      const body = await apiText(`/files/content?${q(join(cwd, e.name))}`, editLimit);
+      if (body === null) { notify(t('files.tooLarge', { size: bytes(editLimit) }), 'err'); return; }
       // Нулевой байт — верный признак, что это не текст.
       if (body.indexOf('\u0000') >= 0) { notify(t('files.binaryFile'), 'err'); return; }
       original = text = body;
@@ -258,7 +259,7 @@
     saving = true;
     try {
       if (text === '') {
-        // Пустое тело PUT не принимает — опустошение файла идёт отдельной операцией.
+        // Опустошить файл — отдельная операция: touch с force.
         await api('/files/op', { method: 'POST', json: { user, op: 'touch', path: join(cwd, editing), force: true } });
       } else {
         await apiPutRaw(`/files/content?${q(join(cwd, editing))}`, text);

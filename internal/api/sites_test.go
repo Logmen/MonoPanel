@@ -67,6 +67,7 @@ func newFixture(t *testing.T, tweak func(*config.Config)) *siteFixture {
 	if tweak != nil {
 		tweak(&cfg)
 	}
+	fake.Config = cfg
 	db, err := store.Open(ctx, filepath.Join(cfg.DataDir, "panel.db"))
 	if err != nil {
 		t.Fatal(err)

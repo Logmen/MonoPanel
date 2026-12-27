@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"monopanel/internal/agent"
+	"monopanel/internal/apitypes"
 	"monopanel/internal/store"
 	"monopanel/templates"
 )
@@ -521,7 +523,7 @@ func TestWebmailOverrideIsGuarded(t *testing.T) {
 func TestDoctorNamesTheLinksNginxDoesNotFollow(t *testing.T) {
 	f := newSiteFixture(t)
 	const www = "/var/www/alex/data/www/"
-	for _, d := range []string{"moved.example.com", "own.example.com", "plain.example.com", "other.example.com", "deep.example.com"} {
+	for _, d := range []string{"moved.example.com", "own.example.com", "plain.example.com", "other.example.com", "deep.example.com", "far.example.com"} {
 		body := map[string]any{"domain": d, "user": "alex", "php_version": "8.4", "ssl": "none"}
 		if d == "deep.example.com" {
 			body["docroot"] = "public"
@@ -535,23 +537,37 @@ func TestDoctorNamesTheLinksNginxDoesNotFollow(t *testing.T) {
 	if err := f.db.CreateUser(f.ctx, &store.User{Login: "maria", Role: store.RoleUser, Status: store.UserActive, UnixUID: &uid, UnixGID: &uid, Home: "/var/www/maria"}); err != nil {
 		t.Fatal(err)
 	}
+	// The agent tells the links in the home and whose they are; where they
+	// lead is the account's own look.
 	f.agent.StatLinks = map[string]string{
 		www + "moved.example.com": "/disk2/alex/moved", // root's, to a directory of alex's
 		www + "own.example.com":   "../other",          // alex's own
 		www + "other.example.com": "/var/www/maria/data/www/shop",
 		www + "deep.example.com":  "/disk2/step", // through another link, and one below it
-		"/disk2/step":             "deep",
-		"/disk2/deep/public":      "/disk2/alex/public",
+		www + "far.example.com":   "/root/site",
 	}
-	f.agent.Stat = map[string]bool{"/disk2/alex/moved/": true, "/var/www/alex/data/other/": true, "/var/www/maria/data/www/shop/": true, "/disk2/deep/": true, "/disk2/alex/public/": true}
-	f.agent.StatUID = map[string]int{
-		"/disk2/alex/moved": 1500, www + "own.example.com": 1500, "/var/www/alex/data/other": 1500,
-		www + "other.example.com": 1500, "/var/www/maria/data/www/shop": 1501, "/disk2/deep": 0, "/disk2/alex/public": 1500,
+	f.agent.StatUID = map[string]int{www + "own.example.com": 1500, www + "other.example.com": 1500, www + "far.example.com": 1500}
+	seen := map[string][]apitypes.WayLink{
+		www + "moved.example.com": {{Path: www + "moved.example.com", Target: "/disk2/alex/moved", TargetOwner: 1500}},
+		// The agent's word on a link in the home goes before this one's.
+		www + "own.example.com":   {{Path: www + "own.example.com", Target: "/var/www/alex/data/other", Owner: 0, TargetOwner: 1500}},
+		www + "other.example.com": {{Path: www + "other.example.com", Target: "/var/www/maria/data/www/shop", Owner: 1500, TargetOwner: 1501}},
+		www + "deep.example.com/public": {
+			{Path: www + "deep.example.com", Target: "/disk2/deep", Owner: 0, TargetOwner: 0},
+			{Path: "/disk2/deep/public", Target: "/disk2/alex/public", Owner: 0, TargetOwner: 1500},
+		},
+		www + "far.example.com": {{Path: www + "far.example.com", Target: "/root/site", Owner: 1500, TargetOwner: -1}},
 	}
-	for p := range f.agent.Stat {
-		if d, ok := strings.CutSuffix(p, "/"); ok {
-			f.agent.StatUID[p] = f.agent.StatUID[d]
+	f.agent.RunAsHook = func(req agent.RunAsUserRequest) *agent.RunAsUserResponse {
+		if len(req.Args) != 2 || req.Args[0] != "links" {
+			return nil
 		}
+		links, ok := seen[req.Args[1]]
+		if !ok || req.Login != "alex" {
+			t.Errorf("a look at %q as %s", req.Args[1], req.Login)
+		}
+		b, _ := json.Marshal(links)
+		return &agent.RunAsUserResponse{StdoutBase64: base64.StdEncoding.EncodeToString(b)}
 	}
 	got := f.doctorCheck("site links")
 	for _, want := range []string{
@@ -559,15 +575,16 @@ func TestDoctorNamesTheLinksNginxDoesNotFollow(t *testing.T) {
 		"moved.example.com: " + www + "moved.example.com, a symlink of root, leads to /disk2/alex/moved of alex — chown -h alex:alex " + www + "moved.example.com has nginx follow it (gnuchown -h on Ubuntu 26.04",
 		"mount --bind",
 		"other.example.com: " + www + "other.example.com, a symlink of alex, leads to /var/www/maria/data/www/shop of maria — not a directory of the account alex",
-		"deep.example.com: /disk2/deep/public, a symlink of root, leads to /disk2/alex/public of alex",
+		"deep.example.com: /disk2/deep/public, a symlink of root, leads to /disk2/alex/public of alex — nginx follows it once it belongs to alex itself",
+		"not looked at: far.example.com (" + www + "far.example.com leads to /root/site, which alex cannot reach)",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in\n%s", want, got)
 		}
 	}
-	for _, not := range []string{"own.example.com:", "plain.example.com", "/disk2/step"} {
+	for _, not := range []string{"own.example.com:", "plain.example.com", "/disk2/step", "alex:alex /disk2"} {
 		if strings.Contains(got, not) {
-			t.Errorf("names %q, which nginx serves:\n%s", not, got)
+			t.Errorf("names %q:\n%s", not, got)
 		}
 	}
 	logs := f.logged()

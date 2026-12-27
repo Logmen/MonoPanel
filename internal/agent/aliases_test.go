@@ -81,38 +81,24 @@ func TestNewaliasesMakesMissingAliases(t *testing.T) {
 	}
 }
 
-// withRestorecon stands a program in for restorecon that writes what it was
-// asked to relabel, one line per run, into the file it returns.
-func withRestorecon(t *testing.T) (calls string) {
-	t.Helper()
-	dir := t.TempDir()
-	calls = filepath.Join(dir, "calls")
-	bin := filepath.Join(dir, "restorecon")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$*\" >> '"+calls+"'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	old := restoreconBin
-	restoreconBin = bin
-	t.Cleanup(func() { restoreconBin = old })
-	return calls
-}
-
 // On SELinux the /etc/aliases the agent makes gets the policy's label
 // (etc_aliases_t on EL, which newaliases and local(8) read; a file made in
-// /etc has etc_t): restorecon on it, once it is there. A file that was
+// /etc has etc_t), once it is there. A file that was
 // there keeps its label — nothing relabels it —, and without SELinux
 // nothing runs.
 func TestNewaliasesRelabelsWhatItMakes(t *testing.T) {
-	calls := withRestorecon(t)
+	calls := withLabels(t, "")
 	p := filepath.Join(t.TempDir(), "aliases")
 	withAliasesFile(t, p)
 	run, seen := newaliasesPlanOn(t, alma9)
 	if _, err := run(); err != nil {
 		t.Fatal(err)
 	}
-	b, _ := os.ReadFile(calls)
-	if string(b) != "-F "+p+"\n" {
-		t.Errorf("restorecon over the made file: %q", b)
+	if got := calls(); len(got) != 1 || got[0] != "file "+p {
+		t.Errorf("labels looked up for the made file: %q", got)
+	}
+	if got := labelOf(t, p); got != webLabel {
+		t.Errorf("label of the made file: %q", got)
 	}
 	if len(*seen) != 1 || (*seen)[0] != aliasesMinimum {
 		t.Errorf("newaliases saw %q", *seen)
@@ -122,8 +108,8 @@ func TestNewaliasesRelabelsWhatItMakes(t *testing.T) {
 	if _, err := run(); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := os.ReadFile(calls); string(b) != "-F "+p+"\n" {
-		t.Errorf("restorecon over a file that was there: %q", b)
+	if got := calls(); len(got) != 1 {
+		t.Errorf("labels looked up for a file that was there: %q", got)
 	}
 
 	// No SELinux: nothing.
@@ -136,8 +122,8 @@ func TestNewaliasesRelabelsWhatItMakes(t *testing.T) {
 	if _, err := os.Lstat(q); err != nil {
 		t.Fatalf("not made on Debian: %v", err)
 	}
-	if b, _ := os.ReadFile(calls); string(b) != "-F "+p+"\n" {
-		t.Errorf("restorecon without SELinux: %q", b)
+	if got := calls(); len(got) != 1 {
+		t.Errorf("labels looked up without SELinux: %q", got)
 	}
 }
 

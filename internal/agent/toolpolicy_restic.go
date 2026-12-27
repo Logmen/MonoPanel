@@ -5,12 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -204,7 +204,9 @@ func resticPattern(p string) string {
 // resticEnv vets the repository's environment: the repository, its password
 // and the credentials of its backend. A *_COMMAND variable runs a program,
 // a *_FILE one has root read a file of the caller's choosing (restic prints
-// a repository read from one), and the cache is the agent's own.
+// a repository read from one), the two that name certificates are held to
+// files with certificates that an administrator put in their place
+// (holdsCertificates), and the cache is the agent's own.
 func (s *Server) resticEnv(env []string) ([]string, error) {
 	out := make([]string, 0, len(env)+1)
 	repo := ""
@@ -224,6 +226,16 @@ func (s *Server) resticEnv(env []string) ([]string, error) {
 			return nil, notAllowed("the environment variable "+k, "it runs a program as root")
 		case strings.HasSuffix(k, "_FILE"), strings.HasPrefix(k, "RESTIC_FROM_"), k == "AWS_PROFILE", k == "GOOGLE_APPLICATION_CREDENTIALS":
 			return nil, notAllowed("the environment variable "+k, "it has root read a file or a profile of its own")
+		case k == "RESTIC_CACERT" && v != "":
+			for _, p := range strings.Split(v, ",") { // as restic reads it
+				if !s.holdsCertificates(p, false) {
+					return nil, notAllowed(k+" "+strconv.Quote(p), "it has to be a file with CA certificates where only root can put one: copy it below /etc/ssl/certs, or /etc/pki/tls/certs on Enterprise Linux, and give the target the new path with mp backup target set <name> --env "+k+"=<file>")
+				}
+			}
+		case k == "RESTIC_TLS_CLIENT_CERT" && v != "":
+			if !s.holdsCertificates(v, true) {
+				return nil, notAllowed(k+" "+strconv.Quote(v), "it has to be a file with a client certificate and its key where only root can put one: copy it below /etc/ssl/certs, or /etc/pki/tls/certs on Enterprise Linux, readable by root alone, and give the target the new path with mp backup target set <name> --env "+k+"=<file>")
+			}
 		case k == "RESTIC_CACHE_DIR":
 			continue // the agent's own cache below
 		case k == "RESTIC_REPOSITORY":
@@ -235,6 +247,121 @@ func (s *Server) resticEnv(env []string) ([]string, error) {
 		return nil, err
 	}
 	return append(out, "RESTIC_CACHE_DIR="+s.resticCacheDir()), nil
+}
+
+// certFileMax bounds what holdsCertificates reads: a system's whole bundle of
+// CAs is some 500 KB.
+const certFileMax = 8 << 20
+
+// holdsCertificates tells a file root's restic may be told to read
+// certificates from, with a private key among them for a client's: one that
+// holds them, in a place where neither the API nor an account can put one or
+// swap it — the directories on the way are held to the rules of root's own
+// writes (dirTrust), and links are followed where root made them. That
+// leaves out every other file of root's, whose first lines restic might
+// quote in an error. Why a file is not one of these is not told: the API
+// would learn what there is where it cannot look.
+func (s *Server) holdsCertificates(p string, withKey bool) bool {
+	f, err := s.openAdminFile(p)
+	if err != nil {
+		s.log.Warn("restic: a certificate file is refused", "path", p, "err", err)
+		return false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, certFileMax))
+	if err != nil {
+		s.log.Warn("restic: a certificate file is refused", "path", p, "err", err)
+		return false
+	}
+	certs, key := false, false
+	for {
+		var block *pem.Block
+		if block, raw = pem.Decode(raw); block == nil {
+			break
+		}
+		certs = certs || block.Type == "CERTIFICATE"
+		key = key || strings.HasSuffix(block.Type, "PRIVATE KEY")
+	}
+	return certs && (key || !withKey)
+}
+
+// openAdminFile opens the regular file p for reading when it was root who put
+// it there: no account and no process of the panel may rearrange a directory
+// on the way, and the last one takes entries from root alone, or the file is
+// root's (rootPut).
+func (s *Server) openAdminFile(p string) (*os.File, error) {
+	for range maxSymlinks {
+		if !filepath.IsAbs(p) {
+			return nil, errors.New("not an absolute path")
+		}
+		p = filepath.Clean(p)
+		f, target, err := s.openAdminEntry(p)
+		if err != nil || f != nil {
+			return f, err
+		}
+		p = target
+	}
+	return nil, &os.PathError{Op: "open", Path: p, Err: unix.ELOOP}
+}
+
+// openAdminEntry is a step of openAdminFile: the file p, or what p, a symlink
+// of root's, leads to.
+func (s *Server) openAdminEntry(p string) (f *os.File, target string, err error) {
+	trust := s.trust()
+	w, err := walkDir("/", filepath.Dir(p), walkOpts{trust: trust, follow: followAll, uid: -1, gid: -1})
+	if err != nil {
+		return nil, "", err
+	}
+	defer w.close()
+	target, link, err := w.trustedLink(trust, filepath.Base(p))
+	if err != nil {
+		return nil, "", err
+	}
+	if link {
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(w.resolved, target)
+		}
+		return nil, target, nil
+	}
+	fd, err := unix.Openat(w.fd, filepath.Base(p), unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, "", &os.PathError{Op: "open", Path: p, Err: err}
+	}
+	f = os.NewFile(uintptr(fd), p)
+	var st, dir unix.Stat_t
+	if err = unix.Fstat(fd, &st); err == nil {
+		err = unix.Fstat(w.fd, &dir)
+	}
+	switch {
+	case err != nil:
+	case st.Mode&unix.S_IFMT != unix.S_IFREG:
+		err = errNotPlainFile
+	case !trust.rootPut(w.resolved, &dir, &st):
+		err = fmt.Errorf("%w: %s (uid %d) lies where others than root can put files", errUntrusted, p, st.Uid)
+	}
+	if err != nil {
+		f.Close()
+		return nil, "", err
+	}
+	return f, "", nil
+}
+
+// rootPut tells that root put the file st into the directory dir, whose path
+// is p and which root goes through (dirTrust.check). In root's sticky
+// directories others have files of their own: everybody in /tmp, the API in
+// the run and the log directory. A group the distribution lets write there
+// (Debian's staff below /usr/local) is an administrator's, and its members'
+// files are their own just the same.
+func (t *dirTrust) rootPut(p string, dir, st *unix.Stat_t) bool {
+	switch {
+	case !t.rootOwned(dir.Uid):
+		return false
+	case dir.Mode&0o022 == 0:
+		return true
+	case !t.rootOwned(st.Uid):
+		return false
+	}
+	return dir.Mode&unix.S_ISVTX != 0 || dir.Mode&0o002 == 0 && groupWriteAllowed(p, dir.Gid)
 }
 
 // checkResticRepository accepts the backends the panel offers, by the rules
@@ -327,13 +454,8 @@ func (s *Server) relabelTrees(ctx context.Context, paths []string, out io.Writer
 	if s.profile.MAC() != "selinux" {
 		return
 	}
-	bin, err := resolveTool("restorecon")
-	if err != nil {
-		return
-	}
-	res, err := exec.CommandContext(ctx, bin, append([]string{"-RF", "-i"}, paths...)...).CombinedOutput()
-	if err != nil {
-		fmt.Fprintf(out, "in place: restorecon: %v %s\n", err, strings.TrimSpace(string(res)))
+	if err := s.relabel(&labelRun{ctx: ctx, recursive: true, force: true, missingOK: true}, paths...); err != nil {
+		fmt.Fprintf(out, "in place: SELinux labels: %v\n", err)
 	}
 }
 

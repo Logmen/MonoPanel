@@ -2379,10 +2379,10 @@ func (s *Server) removeSiteConfig(ctx context.Context, jc *jobs.Context, site *s
 }
 
 // pathGone tells that the agent finds nothing at p. Not knowing — the agent
-// did not answer — is not gone.
+// did not answer, or a symlink stands in the way — is not gone.
 func (s *Server) pathGone(ctx context.Context, p string) bool {
 	st, err := s.agent.Stat(ctx, p)
-	return err == nil && len(st.Entries) == 1 && !st.Entries[0].Exists
+	return err == nil && len(st.Entries) == 1 && !st.Entries[0].Exists && st.Entries[0].Blocked == ""
 }
 
 // removeSitePaths takes a site's configuration away for removeSiteConfig,

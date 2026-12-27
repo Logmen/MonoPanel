@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -267,7 +268,7 @@ func TestToolPolicyAcceptsThePanelsCallsDebian(t *testing.T) {
 		// (firewalldFollowPorts); firewalldClosable has the last word.
 		{"firewalld close the panel's old port", tc(modeTool, "firewall-cmd", "-q", "--permanent", "--remove-port=9443/tcp")},
 		{"firewalld close the webmail's port at runtime", tc(modeTool, "firewall-cmd", "-q", "--remove-port=2096/tcp")},
-		{"valkey clients", tc(modeTool, "valkey-cli", "-s", "/run/monopanel-valkey/bitrix-sessions/valkey.sock", "INFO", "clients")},
+		{"valkey clients", tc(modeTool, "valkey-cli", "-s", "/run/monopanel-valkey/bob-sessions/valkey.sock", "INFO", "clients")},
 		{"valkey keyspace", tc(modeTool, "valkey-cli", "-s", "/run/monopanel-valkey/alex-cache/valkey.sock", "INFO", "keyspace")},
 		// metrics.go, ops_apps.go
 		{"journal", tc(modeTool, "journalctl", "-u", "nginx.service", "-n", "200", "--no-pager", "-o", "short-iso")},
@@ -477,6 +478,8 @@ func TestToolPolicyRefusesTheRest(t *testing.T) {
 		{"restic from password command", withEnv(tc(modeTool, "restic", "init"), append(repo, "RESTIC_FROM_PASSWORD_COMMAND=sh")...)},
 		{"restic repository file", withEnv(tc(modeTool, "restic", "init"), "RESTIC_REPOSITORY_FILE=/etc/shadow", "RESTIC_PASSWORD=x")},
 		{"restic password file", withEnv(tc(modeTool, "restic", "init"), append(repo, "RESTIC_PASSWORD_FILE=/etc/shadow")...)},
+		{"restic ca of root's files", withEnv(tc(modeTool, "restic", "init"), append(repo, "RESTIC_CACERT=/etc/shadow")...)},
+		{"restic client certificate of root's files", withEnv(tc(modeTool, "restic", "init"), append(repo, "RESTIC_TLS_CLIENT_CERT=/etc/shadow")...)},
 		{"restic rclone env", withEnv(tc(modeTool, "restic", "init"), append(repo, "RCLONE_CONFIG=/tmp/x")...)},
 		{"restic preload", withEnv(tc(modeTool, "restic", "init"), append(repo, "LD_PRELOAD=/tmp/x.so")...)},
 		{"restic aws profile", withEnv(tc(modeTool, "restic", "init"), append(repo, "AWS_PROFILE=root")...)},
@@ -615,6 +618,11 @@ func TestToolPolicyRefusesTheRest(t *testing.T) {
 		{"valkey keys", tc(modeTool, "valkey-cli", "-s", "/run/monopanel-valkey/alex-cache/valkey.sock", "KEYS", "*")},
 		{"valkey flushall", tc(modeTool, "valkey-cli", "-s", "/run/monopanel-valkey/alex-cache/valkey.sock", "FLUSHALL")},
 		{"valkey info all", tc(modeTool, "valkey-cli", "-s", "/run/monopanel-valkey/alex-cache/valkey.sock", "INFO")},
+		// It runs as the account the socket is of, and only as a client.
+		{"valkey of nobody", tc(modeTool, "valkey-cli", "-s", "/run/monopanel-valkey/gone-cache/valkey.sock", "INFO", "clients")},
+		{"valkey of root", tc(modeTool, "valkey-cli", "-s", "/run/monopanel-valkey/root-cache/valkey.sock", "INFO", "clients")},
+		{"valkey of an administrator", tc(modeTool, "valkey-cli", "-s", "/run/monopanel-valkey/admin-cache/valkey.sock", "INFO", "clients")},
+		{"valkey of the panel", tc(modeTool, "valkey-cli", "-s", "/run/monopanel-valkey/monopanel-cache/valkey.sock", "INFO", "clients")},
 		{"firewalld reload", tc(modeTool, "firewall-cmd", "-q", "--reload")},
 		{"firewalld complete reload", tc(modeTool, "firewall-cmd", "-q", "--complete-reload")},
 		{"firewalld runtime no ports", tc(modeTool, "firewall-cmd", "-q")},
@@ -864,4 +872,31 @@ func TestOpenDirNoFollowTrustsOnlyRootsSymlinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	unix.Close(fd)
+}
+
+// What an instance holds is asked with its account's rights: the directory of
+// the socket is the account's, which may have put another socket there.
+func TestValkeyCLIRunsAsTheAccount(t *testing.T) {
+	s := policyServer(t, debian13)
+	withAccounts(t, standardAccounts(s)...)
+	sock := "/run/monopanel-valkey/alex-cache/valkey.sock"
+	call := tc(modeTool, "valkey-cli", "-s", sock, "INFO", "keyspace")
+	plan, err := s.planTool(&call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.close()
+	if plan.confine == nil {
+		t.Fatal("valkey-cli runs as root")
+	}
+	run, err := plan.confine(t.Context(), "/usr/bin/valkey-cli", plan.args, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.done()
+	self, _ := os.Executable()
+	want := []string{"helper", "--uid", "1001", "--gid", "1001", "--no-new-privs", "--", "/usr/bin/valkey-cli", "-s", sock, "INFO", "keyspace"}
+	if run.path != self || !slices.Equal(run.args, want) {
+		t.Errorf("%s %q, want %q", run.path, run.args, want)
+	}
 }

@@ -95,7 +95,8 @@ type ApplyConfigSetRequest struct {
 	// Restore lists paths whose SELinux label is restored after validation
 	// and before the reload: a validator run by the agent creates files
 	// (nginx -t makes the pid file) with the agent's label, which the
-	// service's confined domain may not open. Ignored without SELinux.
+	// service's confined domain may not open. Ignored without SELinux, and
+	// refused for any other path than those of CheckRestore.
 	Restore []string `json:"restore,omitempty"`
 	// Origin is recorded in logs/history (e.g. "site:example.com").
 	Origin string `json:"origin,omitempty"`
@@ -466,6 +467,11 @@ type ToolRequest struct {
 	// for minutes and must not slow the sites down meanwhile. Only du takes
 	// it (planTool).
 	Idle bool `json:"idle,omitempty"`
+	// Check asks for the policy's word alone: nothing runs, and the answer
+	// is empty, or the refusal a run would end with. The doctor asks it of
+	// every backup target (internal/api/doctor_backup.go). Only restic takes
+	// it (planTool).
+	Check bool `json:"check,omitempty"`
 }
 
 // ToolResponse returns the exit status and output.
@@ -490,6 +496,10 @@ type StatEntry struct {
 	GID     int    `json:"gid"`
 	ModTime string `json:"mod_time,omitempty"`
 	Link    string `json:"link,omitempty"` // a symlink's target
+	// Blocked says why nothing is known of the path, Exists included:
+	// something on the way to it is a symlink the agent does not follow
+	// below the web root, or no directory.
+	Blocked string `json:"blocked,omitempty"`
 }
 
 // StatResponse lists the entries.

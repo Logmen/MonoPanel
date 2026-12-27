@@ -59,8 +59,11 @@ func TestBackupSnapshotsShowTheHost(t *testing.T) {
 // do — without it the API got an empty target in its path.
 func TestBackupCommandsRefuseMissingInput(t *testing.T) {
 	f := newFakeAPI(t, map[string]fakeResp{})
-	if _, err := mp(t, "", "backup", "target", "set", "t1"); exitCode(err) != 2 || !strings.Contains(err.Error(), "--keep-daily") {
+	if _, err := mp(t, "", "backup", "target", "set", "t1"); exitCode(err) != 2 || !strings.Contains(err.Error(), "--keep-daily") || !strings.Contains(err.Error(), "--env") {
 		t.Errorf("target set without a change: %v (exit %d), want exit code 2", err, exitCode(err))
+	}
+	if _, err := mp(t, "", "backup", "target", "set", "t1", "--env", "RESTIC_CACERT"); exitCode(err) != 2 || !strings.Contains(err.Error(), "KEY=VALUE") {
+		t.Errorf("target set with a name alone: %v (exit %d), want exit code 2", err, exitCode(err))
 	}
 	if _, err := mp(t, "", "backup", "ls", "abcdef01"); err == nil || !strings.Contains(err.Error(), `"target"`) {
 		t.Errorf("ls without --target: %v", err)

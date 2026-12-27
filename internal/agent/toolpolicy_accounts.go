@@ -302,11 +302,14 @@ func (s *Server) checkEnsureClient(req *EnsureUnixUserRequest, existing *user.Us
 
 // fsopCommands are the subcommands of monopanel fsop the API runs as a client
 // (internal/api/ops_files.go, cms.go, ops_mail_webmail.go,
-// migrate_foreign.go, and tail for the logs of a site that has not moved
-// yet, metrics.go).
+// migrate_foreign.go, app-paths for ops_apps.go, links for site_guards.go,
+// and tail for the logs of a site that has not moved yet, metrics.go). send
+// and receive are not among them: a file's content goes through /v1/files/*
+// (ops_transfer.go), not through an answer in memory.
 var fsopCommands = map[string]bool{
 	"list": true, "mkdir": true, "rm": true, "mv": true, "chmod": true, "read": true,
 	"tail": true, "write": true, "extract": true, "run": true, "touch": true, "size": true,
+	"app-paths": true, "links": true,
 }
 
 // hardlinksProtected tells whether the kernel stops users from linking files

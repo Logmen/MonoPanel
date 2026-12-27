@@ -267,7 +267,13 @@ as well — going to a path or to a site's directory, and a folder's size on req
 symlink to a directory opens as a directory. A path for renaming and extraction works as
 in a shell: without a leading `/` (`dir/new.php`, `../x.php`) it starts at the open
 folder, with one at the home directory; it never goes above the home. Modification
-times are in the browser's zone, as are the panel's other dates. An administrator picks the account, and on
+times are in the browser's zone, as are the panel's other dates. A file of any size can be
+downloaded and one of up to 10 GB uploaded; the panel's memory does not depend on the size.
+Up to four transfers per account run at a time, and an administrator at work in an
+account's files has four of their own: one more waits for a moment and then asks to try
+again. A download paused in the browser for more than a minute is broken off. An uploaded file, or one saved in the editor, takes the place of the old one
+only once it has come whole, and keeps its mode; a symlink stays a symlink: the file it
+leads to is written. A download that breaks off shows as failed in the browser. An administrator picks the account, and on
 a site's page the "Files" tab opens straight at its docroot.
 
 ![File editor on Monaco](img/editor.webp)
@@ -439,8 +445,9 @@ Backups go to restic repositories — a local directory, SFTP, S3, B2 or a REST 
 with a schedule (daily or weekly at a set time of the server's clock — its zone is shown
 next to it, and the next run in the browser's time; a run missed while the server was off
 happens once it is up; backing up the whole server, an account, a site or a database as a
-run by hand does; the pencil button changes it and the retention on an existing
-repository) or manual runs and retention by days, weeks and months — after each run, for each scope (server, account, site,
+run by hand does; the pencil button changes it, the retention and the storage's variables on an
+existing repository: only the variables named, and `KEY=` with nothing after it removes its
+own) or manual runs and retention by days, weeks and months — after each run, for each scope (server, account, site,
 database) on its own; once the account, site or database a repository's schedule backs up is
 deleted, the schedule is turned off (by hand; the scope stays, and a schedule is turned on again only with a scope the
 panel has), and the audit log says so; the repository password is generated and shown once, and the S3, B2 and REST
@@ -484,8 +491,11 @@ are how many paths it lacks and which. For SFTP, root's key and the server's ent
 (`ssh-keyscan -H <host> >> /root/.ssh/known_hosts`): the agent has `/root` read-only, and
 ssh refuses an unknown host key. S3/B2/REST credentials go in the target's variables, and
 a private CA for a REST server goes into the system store (`update-ca-certificates` /
-`update-ca-trust`): root's own files such as `~/.aws/credentials`, or a `RESTIC_CACERT`
-outside the system directories, are out of the sandbox's reach. A local repository is a
+`update-ca-trust`): root's own files such as `~/.aws/credentials` are out of the
+sandbox's reach, and the file `RESTIC_CACERT` or `RESTIC_TLS_CLIENT_CERT` names has to lie
+where only root writes and to hold certificates (a directory in `/etc/ssl/certs` will do, in
+`/etc/pki/tls/certs` on Enterprise Linux); a run with another one is refused, and `mp doctor`
+names such a target with the commands that mend it. A local repository is a
 directory of restic's own (such as `/var/backups/monopanel`): the agent refuses one that
 holds other files too, and the panel registers none with a space in its path, in the
 system's directories (`/run`, `/etc`, `/root` …), in the web root or the web root itself. When `mp doctor` says a backup follows the symlinks in the trees

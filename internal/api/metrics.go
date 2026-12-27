@@ -701,6 +701,10 @@ func (s *Server) doctor(ctx context.Context) apitypes.Doctor {
 	if c := s.keptFilesCheck(actx); c != nil {
 		add(*c)
 	}
+	// The repositories restic does not run for (doctor_backup.go).
+	for _, c := range s.backupTargetChecks(actx) {
+		add(c)
+	}
 	// The template overrides against this version's models.
 	for _, c := range s.templateChecks() {
 		add(c)

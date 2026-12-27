@@ -32,8 +32,9 @@
   const restoreDir = '/var/lib/monopanel-agent/restore';
   const blank = () => ({ name: '', type: 'local', repository: repoExample.local, password: '', env: '', keep_daily: 7, keep_weekly: 4, keep_monthly: 3, kind: 'daily', at: '03:00', day: 'sun', scopeKind: 'server' as ScopeKind, scopeArg: '' });
   let form = $state(blank());
-  // The name of the repository being edited: then only the schedule and the
-  // retention change (PATCH), the rest of the form is shown as it is.
+  // The name of the repository being edited: then only the schedule, the
+  // retention and the variables given change (PATCH), the rest of the form
+  // is shown as it is.
   let editing = $state<string | null>(null);
   const dayKeys = { mon: 'backups.day_mon', tue: 'backups.day_tue', wed: 'backups.day_wed', thu: 'backups.day_thu', fri: 'backups.day_fri', sat: 'backups.day_sat', sun: 'backups.day_sun' } as const;
   type Day = keyof typeof dayKeys;
@@ -89,17 +90,18 @@
   function closeForm() { showForm = false; editing = null; form = blank(); }
   async function create(e: Event) {
     e.preventDefault(); error = '';
-    if (editing) {
-      const body = { schedule: scheduleOf(form) || 'none', schedule_scope: scopeValue(form), keep_daily: Number(form.keep_daily) || 0, keep_weekly: Number(form.keep_weekly) || 0, keep_monthly: Number(form.keep_monthly) || 0 };
-      try { const r: any = await api(`/backups/targets/${encodeURIComponent(editing)}`, { method: 'PATCH', json: body }); notify(t('backups.updated', { name: r.target.name, schedule: scheduleText(r.target.schedule, r.target.schedule_zone) })); closeForm(); await loadTargets(); } catch (e) { fail(e); }
-      return;
-    }
     const env: Record<string, string> = {};
     for (const raw of form.env.split('\n')) {
       const l = raw.trim(); if (!l) continue;
       const i = l.indexOf('=');
       if (i < 1) { fail(t('backups.envBad', { line: l })); return; }
       env[l.slice(0, i).trim()] = l.slice(i + 1).trim();
+    }
+    if (editing) {
+      const body: Record<string, unknown> = { schedule: scheduleOf(form) || 'none', schedule_scope: scopeValue(form), keep_daily: Number(form.keep_daily) || 0, keep_weekly: Number(form.keep_weekly) || 0, keep_monthly: Number(form.keep_monthly) || 0 };
+      if (Object.keys(env).length) body.env = env;
+      try { const r: any = await api(`/backups/targets/${encodeURIComponent(editing)}`, { method: 'PATCH', json: body }); notify(t('backups.updated', { name: r.target.name, schedule: scheduleText(r.target.schedule, r.target.schedule_zone) })); closeForm(); await loadTargets(); } catch (e) { fail(e); }
+      return;
     }
     const body: Record<string, unknown> = { name: form.name.trim(), type: form.type, repository: form.repository.trim(), schedule: scheduleOf(form), schedule_scope: scopeValue(form), keep_daily: Number(form.keep_daily) || 0, keep_weekly: Number(form.keep_weekly) || 0, keep_monthly: Number(form.keep_monthly) || 0 };
     if (form.password) body.password = form.password;
@@ -203,7 +205,7 @@
     {#if form.kind !== 'manual'}<div><label class="label" for="sk">{t('backups.scheduleScope')}</label><select id="sk" class="input" value={form.scopeKind} onchange={(e) => setFormScope(e.currentTarget.value as ScopeKind)}>{#each scopeKinds as k}<option value={k}>{t(kindLabel[k])}</option>{/each}</select>
       {#if form.scopeKind !== 'server'}<input class="input font-mono mt-1" list="sched-scope-options" bind:value={form.scopeArg} required aria-label={t(argLabel[form.scopeKind])} placeholder={t(argLabel[form.scopeKind])} /><datalist id="sched-scope-options">{#each scopeOptions[form.scopeKind] ?? [] as o}<option value={o}></option>{/each}</datalist>{/if}</div>{/if}
     <div class="md:col-span-2"><span class="label">{t('backups.keep')}</span><div class="grid grid-cols-3 gap-1"><input class="input" type="number" min="0" max="365" bind:value={form.keep_daily} aria-label={t('backups.keepDaily')} title={t('backups.keepDaily')} /><input class="input" type="number" min="0" max="104" bind:value={form.keep_weekly} aria-label={t('backups.keepWeekly')} title={t('backups.keepWeekly')} /><input class="input" type="number" min="0" max="120" bind:value={form.keep_monthly} aria-label={t('backups.keepMonthly')} title={t('backups.keepMonthly')} /></div><p class="text-[11px] text-muted mt-1">{t('backups.keepHint')}</p></div>
-    {#if !editing}<div class="md:col-span-3"><label class="label" for="e">{t('backups.envVars')}</label><textarea id="e" class="input font-mono h-16" bind:value={form.env} placeholder={envExample[form.type] || 'KEY=VALUE'}></textarea><p class="text-[11px] text-muted mt-1">{t('backups.envHint')}</p></div>{/if}
+    <div class="md:col-span-3"><label class="label" for="e">{t('backups.envVars')}</label><textarea id="e" class="input font-mono h-16" bind:value={form.env} placeholder={envExample[form.type] || 'KEY=VALUE'}></textarea><p class="text-[11px] text-muted mt-1">{editing ? t('backups.envEditHint') : t('backups.envHint')}</p></div>
     <div class="md:pt-5 flex gap-2">{#if editing}<button class="btn btn-primary">{t('common.save')}</button><button type="button" class="btn" onclick={closeForm}>{t('common.cancel')}</button>{:else}<button class="btn btn-primary">{t('common.add')}</button>{/if}</div>
   </form>
 {/if}

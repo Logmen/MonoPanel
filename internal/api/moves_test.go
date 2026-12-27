@@ -153,6 +153,7 @@ func heldPanel(t *testing.T, wait time.Duration) (db *store.DB, runner *jobs.Run
 	logs = &logBuffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	fake := agenttest.Start(t)
+	fake.Config = cfg
 	sock, listen := absentAgent(t, fake)
 	runner = jobs.NewRunner(db, 2, log)
 	s := New(cfg, db, agent.NewClient(sock), runner, profile, log)

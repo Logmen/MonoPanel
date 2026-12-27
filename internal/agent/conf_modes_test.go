@@ -173,8 +173,28 @@ func TestHelperArgv(t *testing.T) {
 		"touch": "helper --uid 1001 --gid 1002 --no-new-privs -- /usr/bin/monopanel fsop touch x",
 		"run":   "helper --uid 1001 --gid 1002 -- /usr/bin/monopanel fsop run x",
 	} {
-		if got := strings.Join(helperArgv("/usr/bin/monopanel", u, []string{args, "x"}), " "); got != want {
+		if got := strings.Join(helperArgv("/usr/bin/monopanel", u, nil, []string{args, "x"}), " "); got != want {
 			t.Errorf("%q, want %q", got, want)
+		}
+	}
+	if got, want := strings.Join(helperArgv("/usr/bin/monopanel", u, []string{"alex", "devs"}, []string{"app-paths", "/usr/bin/node", "/x"}), " "),
+		"helper --uid 1001 --gid 1002 --groups alex,devs --no-new-privs -- /usr/bin/monopanel fsop app-paths /usr/bin/node /x"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// An app runs with all the groups of its account, and so does the look at
+// what it runs; the file manager has the account's own group alone.
+func TestAppPathsAreCheckedWithTheAccountsGroups(t *testing.T) {
+	s := policyServer(t, debian13)
+	withAccounts(t, testAccount{login: "alex", uid: "1001", gid: "1002", home: filepath.Join(s.cfg.WWWRoot, "alex"), groups: []string{"alex", "devs"}})
+	for command, want := range map[string]bool{"app-paths": true, "list": false, "read": false, "run": false} {
+		cmd, err := s.accountFsop(t.Context(), "alex", command, "/x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(strings.Join(cmd.Args, " "), " --groups alex,devs "); got != want {
+			t.Errorf("%s: %q", command, cmd.Args)
 		}
 	}
 }

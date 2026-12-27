@@ -43,7 +43,13 @@ func TestPrepareAndServe(t *testing.T) {
 	}
 	defer os.RemoveAll(run)
 	dir := t.TempDir()
-	o := Options{Dir: filepath.Join(dir, "demo"), WWW: filepath.Join(dir, "www"), Run: run, PanelAddr: freeAddr(t), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	// In the place of the monopanel binary: all the seed asks of it is
+	// whether what an app names is there.
+	self := filepath.Join(dir, "monopanel")
+	if err := os.WriteFile(self, []byte("#!/bin/sh\n[ \"$1 $2\" = 'fsop app-paths' ] && [ -f \"$3\" ] && [ -d \"$4\" ]\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	o := Options{Dir: filepath.Join(dir, "demo"), WWW: filepath.Join(dir, "www"), Run: run, PanelAddr: freeAddr(t), Self: self, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	if err := Prepare(ctx, o); err != nil {
 		t.Fatal(err)
 	}

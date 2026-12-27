@@ -723,14 +723,18 @@ type BackupTargetRequest struct {
 	ScheduleScope string `json:"schedule_scope,omitempty" maxLength:"300" doc:"what the schedule backs up: server (the default), user:<login>, site:<domain> or db:<name>"`
 }
 
-// BackupTargetUpdate changes what a target keeps and when it runs; a field
-// left out stays.
+// BackupTargetUpdate changes what a target keeps, when it runs and the
+// variables its storage is reached with; a field left out stays.
 type BackupTargetUpdate struct {
 	Schedule      *string `json:"schedule,omitempty" maxLength:"32" doc:"daily HH:MM, weekly <mon…sun> HH:MM (the server's time), or none for by hand only"`
 	ScheduleScope *string `json:"schedule_scope,omitempty" maxLength:"300" doc:"what the schedule backs up: server, user:<login>, site:<domain> or db:<name>"`
 	KeepDaily     *int    `json:"keep_daily,omitempty" minimum:"0" maximum:"365"`
 	KeepWeekly    *int    `json:"keep_weekly,omitempty" minimum:"0" maximum:"104"`
 	KeepMonthly   *int    `json:"keep_monthly,omitempty" minimum:"0" maximum:"120"`
+	// Env changes the variables named in it and leaves the others: a new
+	// key of the storage, or another place of a certificate, needs neither
+	// the repository's password nor the other secrets once more.
+	Env map[string]string `json:"env,omitempty" doc:"variables to set, such as AWS_SECRET_ACCESS_KEY; an empty value removes one, those not named stay"`
 }
 
 // BackupTargetResponse returns the target and, once, a generated password.
@@ -873,6 +877,17 @@ type FileExtract struct {
 	Dirs         int `json:"dirs" doc:"directory entries of the archive"`
 	SkippedLinks int `json:"skipped_links" doc:"symbolic and hard links in the archive: never created"`
 	SkippedOther int `json:"skipped_other" doc:"devices, FIFOs and other special entries: never created"`
+}
+
+// WayLink is a symlink on the way from an account's home to a directory of
+// its, as the account sees it (monopanel fsop links).
+type WayLink struct {
+	Path   string `json:"path"`   // where the link is, the links before it resolved
+	Target string `json:"target"` // what it leads to in the end
+	Owner  int    `json:"owner"`  // the link's own uid
+	// TargetOwner is the uid of what it leads to, -1 when the account cannot
+	// reach that.
+	TargetOwner int `json:"target_owner"`
 }
 
 // UserUpdateRequest changes account settings.

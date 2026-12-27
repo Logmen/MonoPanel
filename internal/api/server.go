@@ -128,6 +128,9 @@ type Server struct {
 	fpmFirst          map[string]*sync.Mutex
 	fpmFirstWait      time.Duration
 	countPoolRequests func(dir string) int
+	// transferPatience is how long a file transfer waits for each piece of
+	// transferStep bytes the client sends or takes (pace).
+	transferPatience time.Duration
 	// apacheWait is how long an account's Apache that has just started may
 	// take to answer on its address before nginx is sent there; apacheDial
 	// connects to it (tests answer elsewhere).
@@ -535,6 +538,7 @@ func New(cfg config.Config, db *store.DB, ag *agent.Client, runner *jobs.Runner,
 	// pools listen and the removed ones stop.
 	s.poolSocketWait, s.nginxWait, s.apacheWait = 40*time.Second, 15*time.Second, apacheWaitDefault
 	s.poolReleaseWait = poolReleaseWaitDefault
+	s.transferPatience = transferPatienceDefault
 	s.fpmReexecMargin, s.fpmReexecCap, s.fpmReexecSettle = fpmReexecMarginDefault, fpmReexecCapDefault, fpmReexecSettleDefault
 	s.poolListens, s.poolSocketUID = unixListening, socketUID
 	s.fpmFirstWait, s.countPoolRequests = fpmControlWait, poolRequests

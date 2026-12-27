@@ -438,7 +438,10 @@ func (s *Server) registerMigrateSource() {
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: principalFrom(ctx).Login, Action: "migrate.files", Target: u.Login, IP: requestInfo(ctx).IP, Details: details})
 		if in.Part == "mail" {
-			if st, err := s.agent.Stat(ctx, dir); err == nil && len(st.Entries) == 1 && !st.Entries[0].Exists {
+			// Only a directory known not to be there: of one the agent could
+			// not get to (Blocked) tar says why, and no mail is left behind
+			// unnoticed.
+			if st, err := s.agent.Stat(ctx, dir); err == nil && len(st.Entries) == 1 && !st.Entries[0].Exists && st.Entries[0].Blocked == "" {
 				return &huma.StreamResponse{Body: emptyArchive}, nil
 			}
 		}

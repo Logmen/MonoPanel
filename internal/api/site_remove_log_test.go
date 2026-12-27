@@ -132,3 +132,34 @@ func TestSiteRemovalKeepsTheOldLineWhenStatFails(t *testing.T) {
 		t.Fatalf("a Stat that failed: %s %s\n%s", job.Status, job.Error, job.Log)
 	}
 }
+
+// Where a symlink of the account's stands in the way the agent does not look,
+// and says so. That is not "nothing there": the removal of a site must not
+// say it kept no files, nor the webmail take a site for empty or start a new
+// configuration beside the one in use.
+func TestASymlinkInTheWayIsNotAbsence(t *testing.T) {
+	f := newSiteFixture(t)
+	f.createSite(map[string]any{"domain": "a.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	site, err := f.db.GetSiteByDomain(f.ctx, "a.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alex, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const link = "/var/www/alex/data/www"
+	f.agent.SetSymlink(link, "/srv/www")
+	l := f.s.layoutFor(site, alex)
+	if err := f.s.webmailSiteFree(f.ctx, alex, site, l); err == nil || !strings.Contains(err.Error(), "refusing "+link) {
+		t.Errorf("the webmail's look at the site: %v", err)
+	}
+	if k, err := f.s.keptRoundcubeConfig(f.ctx, mailConfig{}, site, alex, l); err == nil || !strings.Contains(err.Error(), "refusing "+link) {
+		t.Errorf("the webmail's look for its configuration: %+v %v", k, err)
+	}
+	var ref apitypes.JobRef
+	f.call(http.MethodDelete, "/sites/a.example.com", nil, http.StatusAccepted, &ref)
+	if job := f.waitJob(ref.JobID); job.Status != store.JobDone || !strings.Contains(job.Log, "a.example.com: files kept in "+l.siteRoot+"\n") {
+		t.Errorf("the removal: %s %s\n%s", job.Status, job.Error, job.Log)
+	}
+}

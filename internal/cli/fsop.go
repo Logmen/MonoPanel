@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http/httputil"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -86,7 +88,8 @@ func fsopCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return os.MkdirAll(p, 0o755)
+		newFileUmask()
+		return os.MkdirAll(p, 0o777)
 	}}
 	rm := &cobra.Command{Use: "rm <path>...", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		for _, a := range args {
@@ -128,18 +131,31 @@ func fsopCmd() *cobra.Command {
 		}
 		return chmodPath(p, uint32(mode))
 	}}
+	// Absolute paths, as they stand in the unit: the program is the system's
+	// more often than not.
+	appPaths := &cobra.Command{Use: "app-paths <program> <workdir> [<env file>]", Args: cobra.RangeArgs(2, 3), RunE: func(cmd *cobra.Command, args []string) error {
+		return checkAppPaths(args[0], args[1], append(args, "")[2])
+	}}
+	links := &cobra.Command{Use: "links <path>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		p, err := inside(args[0])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(linksOnWay(root(), p))
+	}}
 	read := &cobra.Command{Use: "read <path>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		p, err := inside(args[0])
 		if err != nil {
 			return err
 		}
-		f, err := os.Open(p)
+		return readFile(p, fsopReadMax, os.Stdout)
+	}}
+	send := &cobra.Command{Use: "send <path>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		p, err := inside(args[0])
 		if err != nil {
 			return err
 		}
-		defer f.Close()
-		_, err = io.Copy(os.Stdout, io.LimitReader(f, 512<<20))
-		return err
+		return sendFile(p, os.Stdout)
 	}}
 	tail := &cobra.Command{Use: "tail <path> <bytes>", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		p, err := inside(args[0])
@@ -157,19 +173,33 @@ func fsopCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		tmp, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".upload-*")
+		newFileUmask()
+		_, err = saveFile(p, untilDone(cmd.Context(), os.Stdin), save{perm: 0o666})
+		return err
+	}}
+	// receive takes the content in HTTP's chunked coding: a sender that went
+	// away closes the pipe like one that is done, and only the end mark says
+	// that all of it came.
+	var expected int64
+	receive := &cobra.Command{Use: "receive <path>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		p, err := inside(args[0])
 		if err != nil {
 			return err
 		}
-		if _, err := io.Copy(tmp, os.Stdin); err != nil {
-			tmp.Close()
-			os.Remove(tmp.Name())
+		newFileUmask()
+		// An agent that went away is an error of the write below, not the end
+		// of this process with its temporary file left.
+		signal.Ignore(syscall.SIGPIPE)
+		_, err = saveFile(p, httputil.NewChunkedReader(untilDone(cmd.Context(), os.Stdin)), save{perm: 0o666, size: expected, begin: func() error {
+			_, err := fmt.Println("ready")
 			return err
+		}})
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return errors.New(T("загрузка оборвалась, ничего не сохранено", "the upload broke off, nothing was saved"))
 		}
-		tmp.Chmod(0o644) //nolint:errcheck // best effort; the caller reports the real failure
-		tmp.Close()
-		return os.Rename(tmp.Name(), p)
+		return err
 	}}
+	receive.Flags().Int64Var(&expected, "size", 0, "how many bytes are going to come, when known")
 	var strip int
 	extract := &cobra.Command{Use: "extract <archive> <dest>", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		arc, err := inside(args[0])
@@ -215,8 +245,9 @@ func fsopCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		newFileUmask()
 		// O_EXCL: создание пустого файла не должно затирать существующий.
-		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
 		if err != nil {
 			if os.IsExist(err) {
 				return fmt.Errorf(T("%s уже существует", "%s already exists"), filepath.Base(p))
@@ -238,9 +269,15 @@ func fsopCmd() *cobra.Command {
 		fmt.Println(total)
 		return nil
 	}}
-	c.AddCommand(list, mkdir, touch, rm, mv, chmod, read, tail, write, extract, run, size)
+	c.AddCommand(list, mkdir, touch, rm, mv, chmod, appPaths, links, read, send, tail, write, receive, extract, run, size)
 	return c
 }
+
+// newFileUmask has the files and directories the file manager makes come out
+// as 0644 and 0755, whatever umask the agent runs with. Where a directory has
+// a default access list — a shared folder —, the kernel takes that instead:
+// what one side makes there, the other can write.
+func newFileUmask() { syscall.Umask(0o022) }
 
 // unixMode is the mode of an entry as chmod takes it, special bits included:
 // os.FileMode keeps setuid, setgid and sticky in bits of their own, and
@@ -250,6 +287,71 @@ func unixMode(info os.FileInfo) uint32 {
 		return st.Mode & 0o7777
 	}
 	return uint32(info.Mode().Perm())
+}
+
+// checkAppPaths looks at what an app service names, as the account the
+// service runs as. One answer for what is not there, what the account may not
+// reach and what is of the wrong kind: whoever sets up an app learns nothing
+// the account could not find out itself.
+func checkAppPaths(program, workdir, envFile string) error {
+	for _, f := range []struct {
+		field, path, kind string
+		dir               bool
+	}{{"command", program, "program", false}, {"workdir", workdir, "directory", true}, {"env_file", envFile, "file", false}} {
+		if f.path == "" {
+			continue
+		}
+		if st, err := os.Stat(f.path); err != nil || st.IsDir() != f.dir {
+			return fmt.Errorf("%s: %s: no such %s, or the account cannot reach it", f.field, f.path, f.kind)
+		}
+	}
+	return nil
+}
+
+// linksOnWay are the symlinks on the way from home to p, below it, and where
+// each of them leads. The way ends where nothing is there, or where the
+// account does not get any further.
+func linksOnWay(home, p string) []apitypes.WayLink {
+	out := []apitypes.WayLink{}
+	at := home
+	for _, name := range strings.FieldsFunc(strings.TrimPrefix(p, home), func(r rune) bool { return r == '/' }) {
+		here := filepath.Join(at, name)
+		st, err := os.Lstat(here)
+		if err != nil {
+			break
+		}
+		if st.Mode()&os.ModeSymlink == 0 {
+			at = here
+			continue
+		}
+		link := apitypes.WayLink{Path: here, Owner: ownerOf(st), TargetOwner: -1}
+		link.Target, err = filepath.EvalSymlinks(here)
+		if err == nil {
+			st, err = os.Lstat(link.Target)
+		}
+		if err == nil {
+			link.TargetOwner = ownerOf(st)
+			out = append(out, link)
+			at = link.Target
+			continue
+		}
+		if errors.Is(err, os.ErrPermission) {
+			// Its text is all the account knows.
+			if link.Target, err = os.Readlink(here); err == nil && !filepath.IsAbs(link.Target) {
+				link.Target = filepath.Join(at, link.Target)
+			}
+			out = append(out, link)
+		}
+		break
+	}
+	return out
+}
+
+func ownerOf(st os.FileInfo) int {
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+		return int(sys.Uid)
+	}
+	return -1
 }
 
 // chmodPath gives p the raw unix mode, special bits included: os.Chmod takes
@@ -302,10 +404,9 @@ type fsopTailOut struct {
 
 // fsopTail writes the last n bytes of the regular file at p, read as the
 // account (the logs a site of an older panel still writes into its data/logs,
-// which root does not read for it). A FIFO or a device the account put
-// there is refused, and O_NONBLOCK keeps a FIFO from holding the open.
+// which root does not read for it).
 func fsopTail(p string, n int64, w io.Writer) error {
-	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, st, err := openRegular(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return json.NewEncoder(w).Encode(fsopTailOut{Missing: true})
 	}
@@ -313,13 +414,6 @@ func fsopTail(p string, n int64, w io.Writer) error {
 		return err
 	}
 	defer f.Close() //nolint:errcheck // read-only
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if !st.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", filepath.Base(p))
-	}
 	b := make([]byte, min(n, st.Size()))
 	k, err := f.ReadAt(b, st.Size()-int64(len(b)))
 	if err != nil && !errors.Is(err, io.EOF) {

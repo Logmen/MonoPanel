@@ -2,9 +2,12 @@ package demo
 
 import (
 	"context"
+	"os"
 	"os/user"
+	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"monopanel/internal/agent"
 	"monopanel/internal/config"
@@ -106,5 +109,45 @@ func TestPretendPHPPackageBringsItsModule(t *testing.T) {
 	}
 	if st, _ := a.stat(ctx, &agent.StatRequest{Paths: []string{so}}); st.Entries[0].Exists {
 		t.Fatal("the module stays after the package's removal")
+	}
+}
+
+// An upload that breaks off ends its fsop with a word, not by killing it: the
+// temporary file is its own to remove.
+func TestDemoTellsFsopToStop(t *testing.T) {
+	cfg := config.Default()
+	cfg.WWWRoot = t.TempDir()
+	home := filepath.Join(cfg.WWWRoot, "alex")
+	self := filepath.Join(t.TempDir(), "monopanel")
+	if err := os.WriteFile(self, []byte("#!/bin/sh\ntrap 'rm part; exit 1' TERM\n: > part\nwhile :; do sleep 0.05; done\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAgent(cfg, self, nil)
+	a.st.Users["alex"] = &unixUser{Home: home}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cmd, err := a.fsop(ctx, "alex", "receive", "--", "x")
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := filepath.Join(home, "part")
+	for range 500 {
+		if _, err := os.Stat(part); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := cmd.Wait(); err == nil {
+		t.Error("it went on to its end")
+	}
+	if _, err := os.Stat(part); err == nil {
+		t.Error("it was killed: the part of the upload is still there")
 	}
 }

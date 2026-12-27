@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -33,6 +34,9 @@ type Server struct {
 	// panelMu serialises edits of config.yaml: each one reads the file,
 	// changes some keys and writes it back.
 	panelMu sync.Mutex
+	// confLocks keep the calls that change or check the configuration of one
+	// daemon apart (conflock.go).
+	confLocks confLocks
 	// siteLogTreeErr is why the agent's start did not finish taking the site
 	// log tree over and clearing it, nil once it did (roottrees.go);
 	// siteLogTreeMu guards it.
@@ -118,6 +122,8 @@ type Server struct {
 	// repoServers are the servers the package manager's runs download from
 	// where a repository has one per region (repo_server.go).
 	repoServers repoServers
+	// transfers are the file manager's downloads and uploads.
+	transfers Transfers
 }
 
 // NewServer builds an agent.
@@ -131,6 +137,7 @@ func NewServer(cfg config.Config, profile osprofile.Profile, log *slog.Logger) *
 		landlock: abi, landlockErr: err, sandboxExe: "/proc/self/exe", resticCache: resticCacheDir, resticTmp: resticTmpDir, restoreRoot: RestoreDir,
 		apacheLegacySites: confcheck.ApacheLegacySites, sshdUnits: systemdSSHD}
 	s.closedDirs, s.poolDirs = s.closedConfDirs, s.phpPoolDirs
+	s.transfers.Helper, s.transfers.Log = s.accountFsop, log
 	return s
 }
 
@@ -180,17 +187,39 @@ func (s *Server) Handler() http.Handler {
 	// Потоки идут мимо handle(): у них тело — это данные, а не JSON.
 	r.Post("/v1/stream/out", s.streamOut)
 	r.Post("/v1/stream/in", s.streamIn)
+	r.Post("/v1/files/read", s.transfers.Read)
+	r.Post("/v1/files/write", s.transfers.Write)
 	return r
+}
+
+// maxRequest bounds the JSON of a request, which is held in memory. The
+// largest the API sends are generated files of a few megabytes: the lists of
+// a mail server, a country's networks in the firewall. The content of files
+// and dumps comes as a stream.
+const maxRequest = 32 << 20
+
+// decodeRequest reads the JSON of a request, none when it has no body.
+func decodeRequest(w http.ResponseWriter, r *http.Request, req any) error {
+	if r.ContentLength == 0 {
+		return nil
+	}
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequest)).Decode(req)
+	var tooLarge *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooLarge):
+		return &Error{Status: http.StatusRequestEntityTooLarge, Message: fmt.Sprintf("the request is larger than %d MB", maxRequest>>20)}
+	case err != nil:
+		return &Error{Status: http.StatusBadRequest, Message: "bad request: " + err.Error()}
+	}
+	return nil
 }
 
 func handle[Req, Resp any](fn func(context.Context, *Req) (*Resp, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req Req
-		if r.ContentLength != 0 {
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				writeErr(w, &Error{Status: http.StatusBadRequest, Message: "bad request: " + err.Error()})
-				return
-			}
+		if err := decodeRequest(w, r, &req); err != nil {
+			writeStreamErr(w, err)
+			return
 		}
 		resp, err := fn(r.Context(), &req)
 		if err != nil {
@@ -315,7 +344,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		return c.UID == 0 || (serviceUID >= 0 && int(c.UID) == serviceUID)
 	}
 	srv := &http.Server{Handler: s.Handler(), ConnContext: peercred.ConnContext, ReadHeaderTimeout: 10 * time.Second}
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -324,6 +355,10 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	s.log.Info("agent listening", "socket", sock, "family", s.profile.Family(), "os", s.profile.Release().PrettyName)
 	err = srv.Serve(&peercred.Listener{Listener: ln, Allow: allow})
 	if errors.Is(err, http.ErrServerClosed) {
+		// Serve returns as the shutdown begins. The calls under way get
+		// their time: one cut off between writing a configuration and
+		// putting the old one back would leave what its check refused.
+		<-stopped
 		return nil
 	}
 	return err

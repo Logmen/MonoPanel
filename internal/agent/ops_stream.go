@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,8 +100,8 @@ func writeStreamErr(w http.ResponseWriter, err error) {
 // status line is long gone.
 func (s *Server) streamOut(w http.ResponseWriter, r *http.Request) {
 	var req StreamRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, &Error{Status: http.StatusBadRequest, Message: "bad request: " + err.Error()})
+	if err := decodeRequest(w, r, &req); err != nil {
+		writeStreamErr(w, err)
 		return
 	}
 	plan, cmd, _, cancel, err := s.streamPlan(r.Context(), &req, modeStreamOut)
@@ -160,14 +159,9 @@ func (s *Server) streamOut(w http.ResponseWriter, r *http.Request) {
 // answers with its exit status. The specification travels in a header so the
 // body stays exactly what the tool reads.
 func (s *Server) streamIn(w http.ResponseWriter, r *http.Request) {
-	raw, err := base64.StdEncoding.DecodeString(r.Header.Get("X-Stream-Spec"))
-	if err != nil {
-		writeErr(w, &Error{Status: http.StatusBadRequest, Message: "X-Stream-Spec: " + err.Error()})
-		return
-	}
 	var req StreamRequest
-	if err := json.Unmarshal(raw, &req); err != nil {
-		writeErr(w, &Error{Status: http.StatusBadRequest, Message: "X-Stream-Spec: " + err.Error()})
+	if err := decodeSpec(r, &req); err != nil {
+		writeStreamErr(w, err)
 		return
 	}
 	plan, cmd, rctx, cancel, err := s.streamPlan(r.Context(), &req, modeStreamIn)

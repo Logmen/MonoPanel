@@ -158,6 +158,64 @@ func TestBackupTargetInTheDataDirectoryKeepsRunning(t *testing.T) {
 	}
 }
 
+// The variables of a target change one by one, without its other secrets being
+// given again: the ones named, an empty one going away. The audit log has
+// their names alone.
+func TestBackupTargetVariablesChange(t *testing.T) {
+	f := newSiteFixture(t)
+	r := &resticCalls{}
+	var env []string
+	f.agent.ToolHook = func(req agent.ToolRequest) *agent.ToolResponse {
+		env = slices.DeleteFunc(slices.Clone(req.Env), func(e string) bool { return strings.HasPrefix(e, "RESTIC_CACHE_DIR=") })
+		return r.hook(req)
+	}
+	const repo = "s3:https://s3.example.com/bucket"
+	f.call(http.MethodPost, "/backups/targets", map[string]any{"name": "s3", "type": "s3", "repository": repo, "password": "secret", "schedule": "daily 03:00",
+		"env": map[string]string{"AWS_ACCESS_KEY_ID": "k", "AWS_SECRET_ACCESS_KEY": "old", "AWS_DEFAULT_REGION": "eu"}}, http.StatusCreated, nil)
+	change := func(want int, body map[string]any) {
+		t.Helper()
+		f.call(http.MethodPatch, "/backups/targets/s3", body, want, nil)
+	}
+	runsWith := func(want ...string) {
+		t.Helper()
+		f.call(http.MethodGet, "/backups/targets/s3/snapshots", nil, http.StatusOK, nil)
+		if want = append([]string{"RESTIC_REPOSITORY=" + repo, "RESTIC_PASSWORD=secret"}, want...); !slices.Equal(env, want) {
+			t.Errorf("restic runs with %q, want %q", env, want)
+		}
+	}
+	runsWith("AWS_ACCESS_KEY_ID=k", "AWS_DEFAULT_REGION=eu", "AWS_SECRET_ACCESS_KEY=old")
+	change(http.StatusOK, map[string]any{"env": map[string]string{"AWS_SECRET_ACCESS_KEY": "new=1", "AWS_DEFAULT_REGION": "", "AWS_SESSION_TOKEN": "t"}})
+	runsWith("AWS_ACCESS_KEY_ID=k", "AWS_SECRET_ACCESS_KEY=new=1", "AWS_SESSION_TOKEN=t")
+	change(http.StatusOK, map[string]any{"keep_daily": 3})
+	for _, env := range []map[string]string{{"RESTIC_PASSWORD": "x"}, {"RESTIC_REPOSITORY": "/srv/x"}, {"aws": "x"}, {"AWS_SESSION_TOKEN": "a\nb"}} {
+		change(http.StatusUnprocessableEntity, map[string]any{"env": env})
+	}
+	// Nor one the agent would not run restic with, whatever comes along.
+	f.agent.ToolRefuses = func(req agent.ToolRequest) string {
+		if slices.Contains(req.Env, "RESTIC_CACERT=/srv/open/ca.crt") {
+			return "RESTIC_CACERT is not allowed: copy it"
+		}
+		return ""
+	}
+	var problem struct{ Detail string }
+	f.call(http.MethodPatch, "/backups/targets/s3", map[string]any{"env": map[string]string{"RESTIC_CACERT": "/srv/open/ca.crt", "AWS_SESSION_TOKEN": ""}}, http.StatusUnprocessableEntity, &problem)
+	if problem.Detail != "RESTIC_CACERT is not allowed: copy it" {
+		t.Errorf("a certificate the agent does not take: %q", problem.Detail)
+	}
+	runsWith("AWS_ACCESS_KEY_ID=k", "AWS_SECRET_ACCESS_KEY=new=1", "AWS_SESSION_TOKEN=t")
+	change(http.StatusOK, map[string]any{"env": map[string]string{"AWS_ACCESS_KEY_ID": "", "AWS_SECRET_ACCESS_KEY": "", "AWS_SESSION_TOKEN": ""}})
+	runsWith()
+	entries, _ := f.db.ListAudit(f.ctx, store.AuditFilter{Action: "backup.target.env"})
+	if len(entries) != 2 || entries[1].Target != "s3" || fmt.Sprint(entries[1].Details) != "map[variables:[AWS_DEFAULT_REGION AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN]]" {
+		t.Errorf("audit: %+v", entries)
+	}
+	var list []*store.BackupTarget
+	f.call(http.MethodGet, "/backups/targets", nil, http.StatusOK, &list)
+	if len(list) != 1 || list[0].KeepDaily != 3 || list[0].KeepWeekly != 4 || list[0].Schedule != "daily 03:00" {
+		t.Errorf("the rest of the target: %+v", list[0])
+	}
+}
+
 // A target is found by its name before its id, and the jobs find theirs by
 // the id they were queued with: a target named "1" of an older panel, which
 // took names of digits alone, neither takes the backups of the target whose

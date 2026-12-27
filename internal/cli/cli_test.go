@@ -351,8 +351,8 @@ func TestFilesTouchRmPut(t *testing.T) {
 	}
 	wantBody(t, f.call(t, "POST", "/files/op"), map[string]any{"user": "alex", "op": "rm", "path": "a", "paths": []any{"b/c", "d"}})
 
-	// an empty upload is not accepted by the API: an empty file becomes a
-	// forced touch, an empty stdin an error (it must not empty the file)
+	// an empty file becomes a forced touch, which older panels take as well;
+	// an empty stdin is an error (it must not empty the file)
 	f = newFakeAPI(t, f.routes)
 	empty := filepath.Join(t.TempDir(), "empty")
 	if err := os.WriteFile(empty, nil, 0o600); err != nil {
@@ -1235,6 +1235,7 @@ func TestParityFlags(t *testing.T) {
 		"POST /certificates":                  {status: 202, body: map[string]any{"certificate": map[string]any{"id": 1, "name": "example.com"}, "job_id": 9}},
 		"POST /sites/example.com/tls/issue":   {status: 202, body: map[string]any{"certificate": map[string]any{"id": 1, "name": "example.com"}, "job_id": 9}},
 		"POST /ssl/panel/issue":               {status: 202, body: map[string]any{"certificate": map[string]any{"id": 1, "name": "example.com"}, "job_id": 9}},
+		"PATCH /backups/targets/t1":           {body: map[string]any{"target": map[string]any{"name": "t1"}}},
 		"POST /backups/targets":               {status: 201, body: map[string]any{"target": map[string]any{"name": "t1"}}},
 		"PATCH /mail/mailboxes/a@example.com": {body: map[string]any{}},
 		"POST /mail/mailboxes":                {status: 201, body: map[string]any{"mailbox": map[string]any{"address": "a@example.com"}}},
@@ -1280,6 +1281,12 @@ func TestParityFlags(t *testing.T) {
 		{"", []string{"--no-wait", "ssl", "panel", "issue", "--ca", "letsencrypt"}, "POST", "/ssl/panel/issue", "", map[string]any{"ca": "letsencrypt"}},
 		{"AWS_ACCESS_KEY_ID=k\nAWS_SECRET_ACCESS_KEY=s\n", []string{"--json", "backup", "target", "add", "t1", "--type", "s3", "--repo", "s3:https://s3.example.com/b", "--env-stdin"}, "POST", "/backups/targets", "",
 			map[string]any{"name": "t1", "type": "s3", "repository": "s3:https://s3.example.com/b", "keep_daily": float64(7), "keep_weekly": float64(4), "keep_monthly": float64(3), "env": map[string]any{"AWS_ACCESS_KEY_ID": "k", "AWS_SECRET_ACCESS_KEY": "s"}}},
+		// The variables of a target that is there: the ones named change.
+		{"", []string{"--json", "backup", "target", "set", "t1", "--env", "RESTIC_CACERT=/etc/ssl/certs/backup-t1/ca.crt", "--env", "AWS_PROFILE="}, "PATCH", "/backups/targets/t1", "",
+			map[string]any{"env": map[string]any{"RESTIC_CACERT": "/etc/ssl/certs/backup-t1/ca.crt", "AWS_PROFILE": ""}}},
+		{"AWS_SECRET_ACCESS_KEY=s=x\n", []string{"--json", "backup", "target", "set", "t1", "--env-stdin", "--keep-daily", "3"}, "PATCH", "/backups/targets/t1", "",
+			map[string]any{"keep_daily": float64(3), "env": map[string]any{"AWS_SECRET_ACCESS_KEY": "s=x"}}},
+		{"", []string{"--json", "backup", "target", "set", "t1", "--schedule", "none"}, "PATCH", "/backups/targets/t1", "", map[string]any{"schedule": "none"}},
 		{"mail-pass-1\n", []string{"mail", "box", "set", "a@example.com", "--password-stdin"}, "PATCH", "/mail/mailboxes/a@example.com", "", map[string]any{"password": "mail-pass-1"}},
 		{"mail-pass-2\n", []string{"mail", "box", "add", "a@example.com", "--password-stdin"}, "POST", "/mail/mailboxes", "", map[string]any{"address": "a@example.com", "password": "mail-pass-2"}},
 		{"", []string{"mail", "box", "add", "a@example.com", "--quota", "0"}, "POST", "/mail/mailboxes", "", map[string]any{"address": "a@example.com", "quota_mb": float64(0)}},

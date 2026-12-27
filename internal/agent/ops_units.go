@@ -1003,8 +1003,7 @@ func (s *Server) applyUnit(ctx context.Context, req *ApplyUnitRequest) (*ApplyUn
 	// test's unprivileged agent can write it too).
 	changed, err := tx.write(FileSpec{Path: p, Mode: 0o644}, []byte(req.Content), s.unitFollow())
 	if err != nil {
-		tx.rollback()
-		return nil, walkErr("write "+p, err)
+		return nil, tx.undo(walkErr("write "+p, err))
 	}
 	tx.commitHistory()
 	if changed {

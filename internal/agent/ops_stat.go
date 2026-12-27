@@ -14,32 +14,147 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
+
+	"monopanel/internal/config"
 )
 
-func (s *Server) stat(_ context.Context, req *StatRequest) (*StatResponse, error) {
-	resp := &StatResponse{Entries: make([]StatEntry, 0, len(req.Paths))}
-	for _, raw := range req.Paths {
-		p := filepath.Clean(raw)
-		if !filepath.IsAbs(p) {
-			return nil, &Error{Status: http.StatusBadRequest, Message: "absolute path required"}
+// statTrees are the places /v1/stat tells the API about besides the web
+// root, the mail store and the panel's log and run directories (statRoots):
+// the configuration the panel writes or takes apart, and the software it
+// looks for. An entry that ends in "/" is all that lies below it, any other
+// one that path alone. The API asks nothing about the rest of the disk —
+// root's home, /proc, the account databases, other services' data —, so
+// their sizes, times and links are not told either.
+var statTrees = []string{
+	"/etc/aliases", "/etc/aliases.db", "/etc/aliases.lmdb",
+	"/etc/alternatives/", // where /usr/sbin/sendmail leads on EL
+	"/etc/apache2/", "/etc/httpd/",
+	"/etc/apt/keyrings/", "/etc/apt/sources.list.d/",
+	"/etc/my.cnf.d/", "/etc/mysql/",
+	"/etc/nginx/monopanel/",
+	"/etc/opendkim/",
+	"/etc/opt/remi/", "/etc/php/",
+	"/etc/postfix/monopanel/",
+	"/opt/", "/usr/", // PHP and its modules, Sphinx, composer, wp-cli, sendmail
+}
+
+// statRoots are the trees of the panel's in which others than root make
+// entries: the accounts in their homes, the mail server in its store, the
+// API right in the log and the run directory.
+func statRoots(cfg config.Config) []string {
+	return []string{filepath.Clean(cfg.WWWRoot), mailStore, filepath.Clean(cfg.LogDir), filepath.Clean(cfg.RunDir)}
+}
+
+// StatAllowed tells whether /v1/stat answers for the path p with this
+// configuration. The API asks it about a path it did not choose itself, the
+// module an ini names or what a link leads to, before it puts one into a call.
+func StatAllowed(cfg config.Config, p string) bool {
+	if !filepath.IsAbs(p) {
+		return false
+	}
+	p = filepath.Clean(p)
+	for _, root := range statRoots(cfg) {
+		if below(p, root) {
+			return true
 		}
-		e := StatEntry{Path: p}
-		st, err := os.Lstat(p)
-		if err == nil {
-			e.Exists, e.IsDir, e.Size, e.Mode = true, st.IsDir(), st.Size(), st.Mode().String()
-			e.ModTime = st.ModTime().UTC().Format(time.RFC3339)
-			if sys, ok := st.Sys().(*syscall.Stat_t); ok {
-				e.UID, e.GID = int(sys.Uid), int(sys.Gid)
-			}
-			if st.Mode()&os.ModeSymlink != 0 {
-				e.Link, _ = os.Readlink(p)
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
+	}
+	for _, t := range statTrees {
+		if p == t || strings.HasSuffix(t, "/") && below(p, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckStat refuses a call of /v1/stat that names a path StatAllowed does
+// not; the agent's doubles hold their callers to it as well.
+func CheckStat(cfg config.Config, paths ...string) error {
+	for _, p := range paths {
+		if !filepath.IsAbs(p) {
+			return &Error{Status: http.StatusBadRequest, Message: "absolute path required"}
+		}
+		if !StatAllowed(cfg, p) {
+			return &Error{Status: http.StatusForbidden, Message: "path not allowed: " + filepath.Clean(p) + " is in none of the trees the panel looks at"}
+		}
+	}
+	return nil
+}
+
+func (s *Server) stat(_ context.Context, req *StatRequest) (*StatResponse, error) {
+	if err := CheckStat(s.cfg, req.Paths...); err != nil {
+		return nil, err
+	}
+	resp := &StatResponse{Entries: make([]StatEntry, 0, len(req.Paths))}
+	for _, p := range req.Paths {
+		e, err := s.statEntry(filepath.Clean(p))
+		if err != nil {
 			return nil, err
 		}
 		resp.Entries = append(resp.Entries, e)
 	}
 	return resp, nil
+}
+
+// statEntry looks at one path: its directory is opened name by name, and
+// what is there is not followed. Where others than root make entries
+// (statRoots) no symlink is followed on the way at all, and what stands in
+// the way is the answer for this path alone (StatEntry.Blocked): a call asks
+// about all accounts at once, and one of them must not leave the panel
+// without the others. Elsewhere root's own symlinks are followed
+// (openDirTrusted), and what cannot be looked at fails the call.
+func (s *Server) statEntry(p string) (StatEntry, error) {
+	e := StatEntry{Path: p}
+	var dir int
+	var err error
+	shared := false
+	for _, root := range statRoots(s.cfg) {
+		if shared = below(p, root); shared {
+			dir, err = openDirBelow(root, filepath.Dir(p), false, 0)
+			break
+		}
+	}
+	if !shared {
+		dir, err = openDirTrusted(filepath.Dir(p))
+	}
+	if err == nil {
+		err = e.look(dir)
+		unix.Close(dir) //nolint:errcheck // a directory opened for reading
+	}
+	switch {
+	case err == nil, errors.Is(err, os.ErrNotExist):
+		return e, nil
+	case shared:
+		e.Blocked = err.Error()
+		return e, nil
+	case errors.Is(err, errSymlinkComponent):
+		return e, &Error{Status: http.StatusForbidden, Message: "look at " + p + ": " + err.Error()}
+	}
+	return e, &Error{Message: "look at " + p, Output: err.Error()}
+}
+
+// look fills in what the entry's name is in its directory, opened as dir.
+func (e *StatEntry) look(dir int) error {
+	fd, err := unix.Openat(dir, filepath.Base(e.Path), unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return &os.PathError{Op: "stat", Path: e.Path, Err: err}
+	}
+	f := os.NewFile(uintptr(fd), e.Path)
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	e.Exists, e.IsDir, e.Size, e.Mode = true, st.IsDir(), st.Size(), st.Mode().String()
+	e.ModTime = st.ModTime().UTC().Format(time.RFC3339)
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+		e.UID, e.GID = int(sys.Uid), int(sys.Gid)
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		e.Link, _ = readlinkat(fd, "") // the link opened, not a name in dir
+	}
+	return nil
 }
 
 // nginxSiteConfRe is a site's generated server block.

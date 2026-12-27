@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -110,25 +111,97 @@ func (s *Server) resticEnv(t *store.BackupTarget) ([]string, error) {
 		return nil, err
 	}
 	env := []string{"RESTIC_REPOSITORY=" + t.Repository, "RESTIC_PASSWORD=" + pw, "RESTIC_CACHE_DIR=" + filepath.Join(s.cfg.DataDir, "backups", "cache")}
-	if t.EnvEnc != "" {
-		raw, err := s.secrets.Decrypt(t.EnvEnc)
-		if err != nil {
-			return nil, err
-		}
-		var m map[string]string
-		if err := json.Unmarshal([]byte(raw), &m); err != nil {
-			return nil, err
-		}
-		keys := make([]string, 0, len(m))
-		for k := range m {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			env = append(env, k+"="+m[k])
-		}
+	m, err := s.targetEnv(t)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		env = append(env, k+"="+m[k])
 	}
 	return env, nil
+}
+
+// targetEnv is the extra environment a target was given.
+func (s *Server) targetEnv(t *store.BackupTarget) (map[string]string, error) {
+	m := map[string]string{}
+	if t.EnvEnc == "" {
+		return m, nil
+	}
+	raw, err := s.secrets.Decrypt(t.EnvEnc)
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &m)
+	}
+	return m, err
+}
+
+// changeTargetEnv sets the variables of change in a target's extra
+// environment, or removes one that is empty there. The rest stays. One the
+// agent would not run restic with is refused here: nobody would hear of it
+// before the next backup. A registration takes it, as it always did: a script
+// may put the certificate there afterwards.
+func (s *Server) changeTargetEnv(ctx context.Context, t *store.BackupTarget, change map[string]string) error {
+	if err := checkTargetEnv(change); err != nil {
+		return err
+	}
+	if s.secrets == nil {
+		return huma.Error422UnprocessableEntity("secret key unavailable; run mp setup")
+	}
+	env, err := s.targetEnv(t)
+	if err != nil {
+		return err
+	}
+	for _, k := range slices.Sorted(maps.Keys(change)) {
+		if change[k] == "" {
+			delete(env, k)
+			continue
+		}
+		if why := s.resticRefusal(ctx, resticVar(k, change[k])...); why != "" {
+			return huma.Error422UnprocessableEntity(why)
+		}
+		env[k] = change[k]
+	}
+	t.EnvEnc, err = s.sealTargetEnv(env)
+	return err
+}
+
+// sealTargetEnv is a target's extra environment as the database keeps it, ""
+// for none.
+func (s *Server) sealTargetEnv(env map[string]string) (string, error) {
+	if len(env) == 0 {
+		return "", nil
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		return "", err
+	}
+	return s.secrets.Encrypt(string(raw))
+}
+
+// checkTargetEnv refuses what a target's extra environment may not hold.
+func checkTargetEnv(env map[string]string) error {
+	for k, v := range env {
+		if !envKeyRe.MatchString(k) {
+			return huma.Error422UnprocessableEntity("invalid env key " + k)
+		}
+		if strings.ContainsAny(v, "\n\x00") {
+			return huma.Error422UnprocessableEntity("env " + k + ": its value is not one line, and restic would never run with it")
+		}
+		// The panel sets these itself (resticEnv), and one in the extra
+		// environment would win: RESTIC_REPOSITORY would send the runs
+		// to a repository the checks of a target never saw (the panel's
+		// data directory), with the target listing another, and
+		// RESTIC_PASSWORD would make the password the panel keeps — and
+		// says it generated — not the one that opens it.
+		switch k {
+		case "RESTIC_REPOSITORY":
+			return huma.Error422UnprocessableEntity("env RESTIC_REPOSITORY: the panel sets it from the target's repository; give the repository with --repo")
+		case "RESTIC_PASSWORD":
+			return huma.Error422UnprocessableEntity("env RESTIC_PASSWORD: the panel sets it from the target's password; give it with --password-stdin")
+		case "RESTIC_CACHE_DIR":
+			return huma.Error422UnprocessableEntity("env RESTIC_CACHE_DIR: the panel keeps restic's cache in a directory of its own")
+		}
+	}
+	return nil
 }
 
 func (s *Server) restic(ctx context.Context, env []string, timeout int, args ...string) (*agent.ToolResponse, error) {
@@ -205,24 +278,8 @@ func (s *Server) registerBackups() {
 		if keepDaily == 0 && keepWeekly == 0 && keepMonthly == 0 {
 			return nil, huma.Error422UnprocessableEntity(keepNothing)
 		}
-		for k := range b.Env {
-			if !envKeyRe.MatchString(k) {
-				return nil, huma.Error422UnprocessableEntity("invalid env key " + k)
-			}
-			// The panel sets these itself (resticEnv), and one in the extra
-			// environment would win: RESTIC_REPOSITORY would send the runs
-			// to a repository the checks above never saw (the panel's data
-			// directory), with the target listing another, and
-			// RESTIC_PASSWORD would make the password the panel keeps — and
-			// says it generated — not the one that opens it.
-			switch k {
-			case "RESTIC_REPOSITORY":
-				return nil, huma.Error422UnprocessableEntity("env RESTIC_REPOSITORY: the panel sets it from the target's repository; give the repository with --repo")
-			case "RESTIC_PASSWORD":
-				return nil, huma.Error422UnprocessableEntity("env RESTIC_PASSWORD: the panel sets it from the target's password; give it with --password-stdin")
-			case "RESTIC_CACHE_DIR":
-				return nil, huma.Error422UnprocessableEntity("env RESTIC_CACHE_DIR: the panel keeps restic's cache in a directory of its own")
-			}
+		if err := checkTargetEnv(b.Env); err != nil {
+			return nil, err
 		}
 		password := b.Password
 		generated := false
@@ -234,12 +291,9 @@ func (s *Server) registerBackups() {
 		if err != nil {
 			return nil, err
 		}
-		envEnc := ""
-		if len(b.Env) > 0 {
-			raw, _ := json.Marshal(b.Env)
-			if envEnc, err = s.secrets.Encrypt(string(raw)); err != nil {
-				return nil, err
-			}
+		envEnc, err := s.sealTargetEnv(b.Env)
+		if err != nil {
+			return nil, err
 		}
 		t := &store.BackupTarget{Name: b.Name, Type: b.Type, Repository: b.Repository, PasswordEnc: pwEnc, EnvEnc: envEnc, KeepDaily: keepDaily, KeepWeekly: keepWeekly, KeepMonthly: keepMonthly, Schedule: schedule, ScheduleScope: scope, Enabled: true}
 		if err := s.db.CreateBackupTarget(ctx, t); err != nil {
@@ -258,7 +312,7 @@ func (s *Server) registerBackups() {
 	})
 
 	huma.Register(s.api, huma.Operation{
-		OperationID: "backup-targets-update", Method: http.MethodPatch, Path: "/backups/targets/{ref}", Summary: "Change a target's schedule and retention", Tags: []string{"backups"}, Security: secured, Metadata: adminOnly,
+		OperationID: "backup-targets-update", Method: http.MethodPatch, Path: "/backups/targets/{ref}", Summary: "Change a target's schedule, retention and variables", Tags: []string{"backups"}, Security: secured, Metadata: adminOnly,
 	}, func(ctx context.Context, in *targetUpdateInput) (*targetOutput, error) {
 		p := principalFrom(ctx)
 		t, err := s.loadTarget(ctx, in.Ref)
@@ -307,8 +361,17 @@ func (s *Server) registerBackups() {
 		if t.KeepDaily == 0 && t.KeepWeekly == 0 && t.KeepMonthly == 0 {
 			return nil, huma.Error422UnprocessableEntity(keepNothing)
 		}
+		if len(b.Env) > 0 {
+			if err := s.changeTargetEnv(ctx, t, b.Env); err != nil {
+				return nil, err
+			}
+		}
 		if err := s.db.UpdateBackupTargetSettings(ctx, t, changed); err != nil {
 			return nil, err
+		}
+		if len(b.Env) > 0 {
+			// The names alone: the values are credentials.
+			s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "backup.target.env", Target: t.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"variables": slices.Sorted(maps.Keys(b.Env))}})
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "backup.target.update", Target: t.Name, IP: requestInfo(ctx).IP, Details: map[string]any{"schedule": t.Schedule, "scope": t.ScheduleScope, "keep": fmt.Sprintf("%d/%d/%d", t.KeepDaily, t.KeepWeekly, t.KeepMonthly)}})
 		forClients(t)

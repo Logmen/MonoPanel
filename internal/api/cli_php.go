@@ -163,6 +163,8 @@ func (s *Server) cliPHPCheck(ctx context.Context) *apitypes.Check {
 	for i, e := range st.Entries {
 		a := accounts[i]
 		switch {
+		case e.Blocked != "":
+			warn = append(warn, a.u.Login+": data/bin/php was not looked at: "+e.Blocked)
 		case !e.Exists:
 			warn = append(warn, a.u.Login+": no data/bin/php, mp site apply <a site of it> makes it")
 		case e.Link == a.want.CLIBinary:
@@ -170,14 +172,21 @@ func (s *Server) cliPHPCheck(ctx context.Context) *apitypes.Check {
 			warn = append(warn, a.u.Login+": data/bin/php is not a symlink")
 		default:
 			off[i] = e.Link
-			targets = append(targets, e.Link)
+			// The account may have put the link there itself: the agent is
+			// asked about a program of the system, not about whatever path
+			// the link names.
+			if agent.StatAllowed(s.cfg, e.Link) {
+				targets = append(targets, e.Link)
+			}
 		}
 	}
-	if len(targets) > 0 {
-		there := map[string]bool{}
-		if ts, err := s.agent.Stat(ctx, targets...); err == nil {
-			for _, e := range ts.Entries {
-				there[e.Path] = e.Exists
+	if len(off) > 0 {
+		gone := map[string]bool{}
+		if len(targets) > 0 {
+			if ts, err := s.agent.Stat(ctx, targets...); err == nil {
+				for _, e := range ts.Entries {
+					gone[e.Path] = !e.Exists && e.Blocked == ""
+				}
 			}
 		}
 		for i := range accounts {
@@ -186,7 +195,7 @@ func (s *Server) cliPHPCheck(ctx context.Context) *apitypes.Check {
 				continue
 			}
 			a := accounts[i]
-			if !there[path.Clean(target)] {
+			if gone[path.Clean(target)] {
 				fail = append(fail, a.u.Login+": data/bin/php points at "+target+", which is gone: its cron jobs with php fail; mp site apply <a site of it> relinks it")
 				continue
 			}

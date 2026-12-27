@@ -130,3 +130,24 @@ func TestCLIPHPMovesOffARemovedBranch(t *testing.T) {
 		t.Errorf("apply did not relink: %q", got)
 	}
 }
+
+// Where an account's own link leads is asked of the agent for a program of
+// the system alone: any other path is told as it stands, and keeps the panel
+// from no other account.
+func TestCLIPHPLinkOfAnAccount(t *testing.T) {
+	f := newSiteFixture(t)
+	f.secondAccount("bob")
+	f.createSite(map[string]any{"domain": "a.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	f.createSite(map[string]any{"domain": "b.example.com", "user": "bob", "php_version": "8.4", "ssl": "none"})
+	f.agent.SetSymlink("/var/www/bob/data/bin/php", "/usr/bin/php7.0")
+	for _, target := range []string{"/root/.bash_history", "../../../../root/x", "php"} {
+		f.agent.SetSymlink(cliLink, target)
+		got := f.doctorCheck("cli php")
+		if !strings.Contains(got, "alex: data/bin/php is "+target+", its sites run PHP 8.4") {
+			t.Errorf("a link to %s: %q", target, got)
+		}
+		if !strings.HasPrefix(got, "fail: bob: data/bin/php points at /usr/bin/php7.0, which is gone") {
+			t.Errorf("another account's link beside one to %s: %q", target, got)
+		}
+	}
+}
