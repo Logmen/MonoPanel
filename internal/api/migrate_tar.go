@@ -43,6 +43,12 @@ import (
 // A variable, so a test need not write gigabytes.
 var migrateTarHoleBudget int64 = 4 << 30
 
+// migrateTarLinkBudget is how much the filter keeps of the names of an
+// archive's symlinks: it remembers every one, since nothing may go through
+// them. A tree with a dozen node projects has some hundred thousand, tens of
+// megabytes. A variable, so a test need not make that many.
+var migrateTarLinkBudget = 128 << 20
+
 // What a source's archive that is not whole is called. Go's tar reader ends the
 // same way at the end mark (two zero blocks) and where the stream just stops
 // between two members, so the filter tells them apart (countingReader.ended).
@@ -57,6 +63,12 @@ type migrateTarStats struct {
 	first   string // the first member left out, for the job log
 	// confined keeps symlinks below their own directory (the mail store).
 	confined bool
+	// owner is the login of the account whose home the archive is of, on a
+	// MonoPanel source that sends the folders other accounts share with it
+	// along ("" for any other archive); shares are the ones found: left out
+	// (sharedDir).
+	owner  string
+	shares []tarShare
 	// home is where the tree is unpacked: an absolute symlink target below it
 	// becomes relative (see tarHomeLink).
 	home string
@@ -70,8 +82,12 @@ type migrateTarStats struct {
 // reader is the clean stream. done is closed once the filter is finished with
 // src and the stats are final.
 func migrateTar(src io.Reader, confined bool, home string) (out io.ReadCloser, stats *migrateTarStats, done <-chan struct{}) {
+	return (&migrateTarStats{confined: confined, home: home}).start(src)
+}
+
+// start is migrateTar with what st says about the archive.
+func (st *migrateTarStats) start(src io.Reader) (io.ReadCloser, *migrateTarStats, <-chan struct{}) {
 	pr, pw := io.Pipe()
-	st := &migrateTarStats{confined: confined, home: home}
 	fin := make(chan struct{})
 	go func() {
 		defer close(fin)
@@ -79,6 +95,33 @@ func migrateTar(src io.Reader, confined bool, home string) (out io.ReadCloser, s
 		pw.CloseWithError(st.err) //nolint:errcheck // a pipe's CloseWithError never fails
 	}()
 	return pr, st, fin
+}
+
+// tarShare is a folder of another account in the archive of a home.
+type tarShare struct{ name, owner string }
+
+// sharedDir tells whether a member is a folder that another account of the
+// source shares with this one, by what the panel makes of it (ops_shares.go):
+// a directory right in the home, never data, with the setgid bit, the login
+// and the group of the account that owns its site. In the home of an account
+// without a shell the folder is mounted, and the archive of an older panel
+// follows it: its files are the other account's, and unpacked here they would
+// become this one's. A folder of the web server's or another service's is no
+// account's: the site's own, made for it to write to.
+func (st *migrateTarStats) sharedDir(name string, h *tar.Header) bool {
+	return st.owner != "" && h.Typeflag == tar.TypeDir && name != "." && name != "data" && !strings.Contains(name, "/") && h.Mode&0o2000 != 0 &&
+		h.Uname != "" && h.Uname == h.Gname && h.Uid >= systemUIDMax() && h.Uname != st.owner
+}
+
+// inShare names the left out shared folder a path lies in, if any.
+func (st *migrateTarStats) inShare(name string) string {
+	top, _, _ := strings.Cut(name, "/")
+	for _, sh := range st.shares {
+		if sh.name == top {
+			return top
+		}
+	}
+	return ""
 }
 
 func (st *migrateTarStats) drop(name, why string) {
@@ -133,6 +176,14 @@ func (st *migrateTarStats) copy(src io.Reader, dst io.Writer) error {
 	in := &countingReader{r: src}
 	tr, tw := tar.NewReader(in), tar.NewWriter(dst)
 	links := map[string]bool{} // symlinks seen so far: nothing goes through them
+	room := migrateTarLinkBudget
+	remember := func(link string) error {
+		if room -= len(link) + 64; room < 0 {
+			return fmt.Errorf("the source's archive: it has more symlinks than the panel keeps in mind (%d MiB of names, the last %s): move the directory that holds them by hand", migrateTarLinkBudget>>20, shown(link))
+		}
+		links[link] = true
+		return nil
+	}
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) && !in.ended {
@@ -161,6 +212,12 @@ func (st *migrateTarStats) copy(src io.Reader, dst io.Writer) error {
 			st.drop(h.Name, "inside the symlink "+under)
 			continue
 		}
+		if st.sharedDir(name, h) {
+			st.shares = append(st.shares, tarShare{name, h.Uname})
+		}
+		if st.inShare(name) != "" {
+			continue // named as a whole (migrateFiles)
+		}
 		out := &tar.Header{Name: h.Name, ModTime: h.ModTime, Mode: h.Mode & 0o777}
 		switch h.Typeflag {
 		case tar.TypeReg, tar.TypeGNUSparse:
@@ -183,15 +240,20 @@ func (st *migrateTarStats) copy(src io.Reader, dst io.Writer) error {
 				target = tarHomeLink(st.home, name, target)
 				if !tarTreeLink(name, target) {
 					st.drop(h.Name, "a symlink to "+shown(h.Linkname)+", outside the tree")
-					links[name] = true // what was meant to go through it stays out too
+					// What was meant to go through it stays out too.
+					if err := remember(name); err != nil {
+						return err
+					}
 					continue
 				}
 			}
 			out.Typeflag, out.Linkname = tar.TypeSymlink, target
-			links[name] = true
+			if err := remember(name); err != nil {
+				return err
+			}
 		case tar.TypeLink:
 			target, ok := tarMemberPath(h.Linkname)
-			if !ok || tarUnderLink(target, links) != "" {
+			if !ok || tarUnderLink(target, links) != "" || st.inShare(target) != "" {
 				st.drop(h.Name, "a hard link to "+shown(h.Linkname))
 				continue
 			}

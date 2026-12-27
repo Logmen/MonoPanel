@@ -54,9 +54,16 @@ type migrateVet struct {
 	skipped map[any]string
 	// account says the account itself is refused: nothing is imported.
 	account bool
+	// older is a source that is a MonoPanel up to 0.9.17 (olderMonoPanel).
+	older bool
 	// auth is the authentication of each database account (name@host),
 	// parsed when the bundle carries the secrets.
 	auth map[string]dbAuth
+	// rights is what an account of a database (its entry in the bundle) may
+	// do there, where the source says it (rightsOf); rightsUnsaid is an older
+	// MonoPanel, which says it of none.
+	rights       map[*store.DBUser]dbPrivs
+	rightsUnsaid bool
 	// rebase moves the old home of an account from a MonoPanel source to its
 	// home here, in app paths and cron commands.
 	rebase [][2]string
@@ -135,7 +142,7 @@ func issueLine(i apitypes.MigrationIssue) string {
 // imports exactly that. The secrets are checked when the bundle carries them:
 // the plan has none, the run has them.
 func (s *Server) vetBundle(ctx context.Context, req apitypes.MigrationSourceRequest, b *apitypes.MigrationBundle, login string) *migrateVet {
-	v := &migrateVet{refused: map[any]string{}, skipped: map[any]string{}, auth: map[string]dbAuth{}}
+	v := &migrateVet{refused: map[any]string{}, skipped: map[any]string{}, auth: map[string]dbAuth{}, rights: map[*store.DBUser]dbPrivs{}}
 	if b.User == nil {
 		v.account = true
 		// Kind "user" is what another login (--as) fixes; this is not.
@@ -152,6 +159,7 @@ func (s *Server) vetBundle(ctx context.Context, req apitypes.MigrationSourceRequ
 	b.Mailboxes = nonNil(v, b.Mailboxes, "mail", "mailbox")
 	b.MailAliases = nonNil(v, b.MailAliases, "mail", "mail alias")
 
+	v.older = (req.Panel == "" || req.Panel == "monopanel") && olderMonoPanel(b)
 	s.vetAccount(ctx, v, req, b, login)
 	var ownerID int64 // an account the bundle merges into keeps its own names
 	if u, err := s.db.GetUserByLogin(ctx, login); err == nil {
@@ -211,11 +219,32 @@ func toolOutput(s string) string {
 	return strings.Join(lines, " / ")
 }
 
+// said is what a tool of the source printed, as an error quotes it: one line,
+// and not all of it.
+func said(s string) string { return clip(toolOutput(s), 500) }
+
+// cleanErr is an error of the move as a single entry of the job log and of an
+// answer: what failed may quote the source, and nothing of the source starts
+// a line that would read as the panel's own. Its cause stays.
+func cleanErr(err error) error {
+	if err == nil || toolOutput(err.Error()) == err.Error() {
+		return err
+	}
+	return &lineError{err}
+}
+
+type lineError struct{ err error }
+
+func (e *lineError) Error() string { return toolOutput(e.err.Error()) }
+func (e *lineError) Unwrap() error { return e.err }
+
 // shown is a value of the source as a message quotes it: one line, short.
-func shown(s string) string {
-	s = cleanText(s, false)
-	if r := []rune(s); len(r) > 80 {
-		s = string(r[:79]) + "…"
+func shown(s string) string { return clip(cleanText(s, false), 80) }
+
+// clip cuts a text to so many characters, the last one a mark that it was.
+func clip(s string, most int) string {
+	if r := []rune(s); len(r) > most {
+		s = string(r[:most-1]) + "…"
 	}
 	return s
 }
@@ -399,6 +428,12 @@ func (s *Server) serviceLogins() map[string]bool {
 	return out
 }
 
+// olderMonoPanel tells a MonoPanel source up to 0.9.17 by what its state
+// lacks: whether the account signs in with two-factor authentication. Such a
+// panel does not say what its database accounts may do either, and sends the
+// folders shared with the account along with its home (sharedDir).
+func olderMonoPanel(b *apitypes.MigrationBundle) bool { return b.TOTPEnabled == nil }
+
 // ------------------------------------------------------------ account ----
 
 func (s *Server) vetAccount(ctx context.Context, v *migrateVet, req apitypes.MigrationSourceRequest, b *apitypes.MigrationBundle, login string) {
@@ -447,6 +482,16 @@ func (s *Server) vetAccount(ctx context.Context, v *migrateVet, req apitypes.Mig
 	}
 	if u.Shell {
 		v.warn("user", shown(login), "the account arrives with SSH shell access, as it has on the source", "keep it to SFTP: mp user set "+shown(login)+" --shell=false")
+	}
+	if u.Status == store.UserSuspended {
+		v.warn("user", shown(login), "the account is suspended on the source and arrives suspended", "lift it here when it is time: mp user set "+shown(login)+" --status active")
+	}
+	switch {
+	case b.TOTPEnabled != nil && *b.TOTPEnabled:
+		v.warn("user", shown(login), "the account signs in with two-factor authentication on the source, which does not move: here the password alone signs it in until its owner sets 2FA up again", "tell the owner: Settings → Two-factor authentication in the panel, or mp totp setup")
+	case v.older:
+		// Not worth a warning for every account of an older panel.
+		b.Notes = append(b.Notes, "the source, an older MonoPanel, does not say whether the account signs in with two-factor authentication; if it does, 2FA does not move: here the password alone signs it in until its owner sets it up again")
 	}
 	if sec := b.Secrets; sec != nil {
 		if sec.PanelPassword != "" {
@@ -637,6 +682,9 @@ func (s *Server) vetSites(ctx context.Context, v *migrateVet, b *apitypes.Migrat
 			v.refuse(site, "site", target, dup)
 			continue
 		}
+		if siteSuspended(site) {
+			v.warn("site", target, "the site is suspended on the source and arrives suspended: visitors get the placeholder page", "lift it here when it is time: mp site unsuspend "+site.Domain)
+		}
 		// The site comes: the plan names the php_ini values it comes
 		// without, or with another, only now — a site refused above does
 		// not come at all.
@@ -649,6 +697,11 @@ func (s *Server) vetSites(ctx context.Context, v *migrateVet, b *apitypes.Migrat
 	}
 	return names
 }
+
+// siteSuspended tells whether a site of the bundle is suspended on the
+// source. The suspension is an administrator's decision about the site, and
+// so it comes along; a source that has no such thing says nothing.
+func siteSuspended(site *store.Site) bool { return site.Status == store.SiteSuspended }
 
 // vetSite holds one site to the sites-create rules and puts this host's
 // addresses in place of the source's: the old server's IPs mean nothing here,
@@ -800,7 +853,8 @@ var (
 )
 
 // importAccountPrefix names the account a database that arrives without one
-// of its own is loaded as, and keeps (keepImportAccount).
+// of its own is loaded as, and keeps (keepImportAccount). It is the database's
+// from then on, and the next move takes it along like any other.
 const importAccountPrefix = "mpimp_"
 
 // grantDBEscaper keeps a database name literal in a database-level GRANT.
@@ -853,6 +907,11 @@ func (s *Server) vetDatabases(ctx context.Context, v *migrateVet, b *apitypes.Mi
 	seen := map[string]bool{}
 	accounts := map[string]bool{} // name@host the bundle creates
 	var native []string           // accounts the source says use mysql_native_password
+	given := map[dbAccountKey]*apitypes.MigrationDBGrant{}
+	for i := range b.DatabaseGrants {
+		g := &b.DatabaseGrants[i]
+		given[dbAccountKey{g.Database, g.Account}] = g
+	}
 	for _, d := range b.Databases {
 		target := shown(d.Name)
 		_, lookupErr := s.db.GetDatabaseByName(ctx, d.Name)
@@ -884,8 +943,8 @@ func (s *Server) vetDatabases(ctx context.Context, v *migrateVet, b *apitypes.Mi
 			switch {
 			case !migrateDBUserRe.MatchString(acc.Name):
 				v.refuse(acc, "database", d.Name, fmt.Sprintf("account %s: the name must match %s", who, migrateDBUserRe))
-			case mysqlSystemUsers[acc.Name] || strings.HasPrefix(acc.Name, importAccountPrefix):
-				v.refuse(acc, "database", d.Name, "account "+who+": a system account of MySQL or the panel")
+			case mysqlSystemUsers[acc.Name]:
+				v.refuse(acc, "database", d.Name, "account "+who+": a system account of MySQL")
 			case !migrateDBHostRe.MatchString(acc.Host):
 				v.refuse(acc, "database", d.Name, fmt.Sprintf("account %s: the host must match %s", who, migrateDBHostRe))
 			case !localDBHosts[acc.Host]:
@@ -919,6 +978,10 @@ func (s *Server) vetDatabases(ctx context.Context, v *migrateVet, b *apitypes.Mi
 			}
 			v.auth[key] = a
 		}
+		v.vetDBRights(b, d, given)
+	}
+	if v.rightsUnsaid {
+		b.Notes = append(b.Notes, "the source does not say which rights its database accounts have, as an older MonoPanel does not: each arrives with all rights on its database; if one should only read, take the rest back here by hand: REVOKE, in mysql as root")
 	}
 	// Such a hash needs the plugin, which MySQL 8.4 keeps off: switching it on
 	// restarts the server for every account on it.

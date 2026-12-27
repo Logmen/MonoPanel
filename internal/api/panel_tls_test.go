@@ -198,7 +198,7 @@ func TestMigrationSSHKeyExchange(t *testing.T) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	c, err := dialSSH(ctx, fmt.Sprintf("root@%s", ln.Addr()), "source-password", "")
+	c, err := dialSSH(ctx, fmt.Sprintf("root@%s", ln.Addr()), "source-password", "", ssh.FingerprintSHA256(signer.PublicKey()))
 	if err != nil {
 		t.Fatalf("a source with mlkem768x25519-sha256 alone: %v", err)
 	}

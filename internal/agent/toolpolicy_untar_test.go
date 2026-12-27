@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -330,6 +331,84 @@ func TestStreamOutTarFromThePinnedDirectory(t *testing.T) {
 	}
 	if !names["./data/www/index.php"] || names["./data/logs/old.log"] {
 		t.Fatalf("archive: %v", names)
+	}
+}
+
+// The archive of a home stops in front of the folders other accounts share
+// with it: they are mounted there, and their files belong to a site of
+// somebody else. The agent knows them itself — from its records, and from the
+// units an older panel left. A folder of the account's own that merely looks
+// like one goes along, and so does a disk the administrator mounted in the
+// home: what lies on it is the account's.
+func TestStreamOutTarLeavesSharedFoldersOut(t *testing.T) {
+	if _, err := resolveTool("tar"); err != nil {
+		t.Skip("no tar")
+	}
+	h := newShareHost(t)
+	s, home := h.s, h.home
+	files := map[string]bool{ // in the home, and whether they belong to the archive
+		"data/www/index.php": true, "data/upload/own.jpg": true, "upload2/own.jpg": true, "uploads.txt": true,
+		"upload/theirs.jpg": false, "upload/deep/er/theirs.jpg": false, "legacy/theirs.jpg": false, "odd[1]/theirs.jpg": false, "odd1/own.jpg": true,
+		"disk/own.iso": true, "data/www/big/own.mp4": true,
+	}
+	for name := range files {
+		mkdirs(t, filepath.Dir(filepath.Join(home, name)))
+		if err := os.WriteFile(filepath.Join(home, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, where := range []string{filepath.Join(home, "upload"), filepath.Join(home, "odd[1]"), filepath.Join(h.www, "other", "data")} {
+		h.placeShare(t, where)
+	}
+	h.placeUnit(t, filepath.Join(home, "legacy"))
+	for _, where := range []string{filepath.Join(home, "data"), filepath.Join(home, "data", "www", "big"), filepath.Join(home, "disk")} {
+		unit := "[Unit]\nDescription=The media of guest\n\n[Mount]\nWhat=/dev/disk/by-label/media\nWhere=" + where + "\nType=ext4\n\n[Install]\nWantedBy=multi-user.target\n"
+		if err := os.WriteFile(filepath.Join(s.unitDir, mountUnitName(where)), []byte(unit), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := s.planTool(&toolCall{name: "tar", mode: modeStreamOut, args: []string{"--create", "--file", "-", "--directory", home, "--sparse", "--warning=no-file-changed", "--warning=no-file-removed", "--exclude=./data/logs", "."}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.close()
+	if got := plan.args[len(plan.args)-1]; got != "." {
+		t.Errorf("the member comes last, after every option: %q", plan.args)
+	}
+	cmd := exec.Command("tar", plan.args...)
+	cmd.ExtraFiles = plan.files
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("tar %q: %v", plan.args, err)
+	}
+	got := map[string]bool{}
+	for tr := tar.NewReader(bytes.NewReader(out)); ; {
+		m, err := tr.Next()
+		if err != nil {
+			break
+		}
+		got[strings.TrimPrefix(m.Name, "./")] = true
+	}
+	for name, want := range files {
+		if got[name] != want {
+			t.Errorf("%s in the archive: %v, want %v", name, got[name], want)
+		}
+	}
+	for _, dir := range []string{"upload/", "legacy/"} {
+		if got[dir] {
+			t.Errorf("the mount point %s is in the archive: the receiving panel mounts a folder of its own there", dir)
+		}
+	}
+
+	// What it cannot know, it does not guess.
+	if err := os.RemoveAll(s.unitDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.unitDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.planTool(&toolCall{name: "tar", mode: modeStreamOut, args: []string{"--create", "--file", "-", "--directory", home, "--sparse", "--warning=no-file-changed", "--warning=no-file-removed", "."}}); err == nil {
+		t.Error("a home was archived without knowing the mount points in it")
 	}
 }
 

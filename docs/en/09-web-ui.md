@@ -505,7 +505,10 @@ The "Move an account here" tab is for the new server. The source is another Mono
 (the address, the account and the token; an `mp migrate plan …` line pasted into the
 address field fills the form by itself), FASTPANEL or BitrixVM (ssh as root: a password,
 a private key or both, and for BitrixVM the domain of the main site), and, if needed,
-another login here. "Check" shows the dry run and changes nothing: what stands in the way
+another login here. For a sign-in with a password the page first shows the fingerprint of
+the ssh host key the old server answered with, and the command that prints it there: the
+password goes out only after "It is the same, continue", and from then on the move deals
+with that key alone. "Check" shows the dry run and changes nothing: what stands in the way
 — with a link to where it is fixed — warnings, the source's notes, the fingerprint of its
 ssh host key, the sites (their own nginx directives behind the "own nginx" button: the
 panel will not apply them but keep them for review), databases (each with the site it
@@ -513,7 +516,8 @@ will go with here), mail, certificates, the
 whole crontab that will move, app services and Valkey. "Move the account" queues the job,
 and once it is done the page gives `curl --resolve` and `hosts` lines for checking the
 sites before the DNS switch; for an account from a foreign panel it reminds you to set a
-password for signing in to the panel.
+password for signing in to the panel, and it says so when the account arrived suspended or
+had 2FA, which does not move.
 
 ## Console
 

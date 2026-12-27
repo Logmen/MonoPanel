@@ -47,10 +47,18 @@ func TestSecretFlags(t *testing.T) {
 		{"key", "ed25519 public key in base64", false},
 		{"key", "file with the private key", false},
 		{"current-password", "the current password", true},
+		{"host-key", "fingerprint of the source's ssh host key, SHA256:…", false},
 	} {
 		if got := secretFlag(c.name, c.usage); got != c.want {
 			t.Errorf("secretFlag(%q, %q) = %v", c.name, c.usage, got)
 		}
+	}
+	// A fingerprint typed blind could not be compared, in Russian either.
+	was := i18n.RU()
+	t.Cleanup(func() { i18n.Set(map[bool]string{true: "ru", false: "en"}[was]) })
+	i18n.Set("ru")
+	if secretFlag("host-key", "отпечаток ssh-ключа хоста источника, SHA256:…") {
+		t.Error("--host-key is masked in Russian")
 	}
 }
 

@@ -7,7 +7,7 @@ export type Panel = 'monopanel' | 'fastpanel' | 'bitrixvm';
 
 export type Issue = { kind: string; target?: string; text: string; fix?: string };
 
-export type PlanUser = { login: string; email?: string; shell: boolean; quota_mb?: number | null; home?: string; unix_uid?: number | null };
+export type PlanUser = { login: string; email?: string; status?: string; shell: boolean; quota_mb?: number | null; home?: string; unix_uid?: number | null };
 
 export type PlanSite = {
   domain: string;
@@ -53,6 +53,7 @@ export type Bundle = {
   scope: string;
   generated: string;
   user: PlanUser;
+  totp_enabled?: boolean;
   sites: PlanSite[] | null;
   site_nginx?: Record<string, string> | null;
   databases: PlanDatabase[] | null;
@@ -67,6 +68,8 @@ export type Bundle = {
   notes?: string[] | null;
 };
 
-export type Plan = { bundle: Bundle; login: string; conflicts: Issue[] | null; warnings: Issue[] | null; ok: boolean };
+// host_key: the ssh host key the plan was read from (a source read over ssh);
+// the run is given it, so that the job deals with the same server.
+export type Plan = { bundle: Bundle; login: string; host_key?: string; conflicts: Issue[] | null; warnings: Issue[] | null; ok: boolean };
 
 export type Grant = { token: string; scope: string; expires_at: string; command: string };

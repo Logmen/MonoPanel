@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -133,6 +134,12 @@ func (s *Server) buildMigrationBundle(ctx context.Context, u *store.User, withSe
 		d.SiteID = nil
 	}
 	b.DatabaseSites = true
+	b.DatabaseGrants = databaseGrants(b.Databases, func(name, host string) ([]string, error) { return s.showGrants(ctx, name, host) })
+	_, totp, err := s.db.TOTP(ctx, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	b.TOTPEnabled = &totp
 	if b.Cron, err = s.db.ListCronJobs(ctx, u.ID); err != nil {
 		return nil, err
 	}
@@ -199,6 +206,14 @@ func (s *Server) buildMigrationBundle(ctx context.Context, u *store.User, withSe
 
 	home := s.homeOf(u)
 	b.Sizes.FilesBytes = s.duBytes(ctx, home)
+	shares, err := s.db.ListShares(ctx, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range s.sharesInHome(u, shares) {
+		// du walked into the mounted folder; its files stay behind.
+		b.Sizes.FilesBytes = max(b.Sizes.FilesBytes-s.duBytes(ctx, home+"/"+name), 0)
+	}
 	for _, d := range b.Databases {
 		b.Sizes.Databases[d.Name] = d.SizeBytes
 	}
@@ -212,6 +227,13 @@ func (s *Server) buildMigrationBundle(ctx context.Context, u *store.User, withSe
 		b.Notes = append(b.Notes, "Valkey instances will arrive without data: the cache and sessions start from scratch")
 	}
 	b.Notes = append(b.Notes, "site logs and the data/tmp directory are not moved")
+	if len(shares) > 0 {
+		list := make([]string, len(shares))
+		for i, sh := range shares {
+			list[i] = sh.Name + " (" + sh.Path + " of " + sh.Domain + ")"
+		}
+		b.Notes = append(b.Notes, "folders that sites of other accounts share with this one are not moved, their files go with those sites: "+strings.Join(list, ", ")+"; give the account its access on the new server again with mp user share add")
+	}
 
 	if withSecrets {
 		sec := &apitypes.MigrationSecrets{
@@ -249,6 +271,19 @@ func (s *Server) buildMigrationBundle(ctx context.Context, u *store.User, withSe
 		b.Secrets = sec
 	}
 	return b, nil
+}
+
+// sharesInHome are the names, in the home of u, of the shared folders mounted
+// there: those of an account without a shell. One with a shell has a symlink
+// in its place, which leads out of the home and is not followed.
+func (s *Server) sharesInHome(u *store.User, shares []*store.Share) []string {
+	var names []string
+	for _, sh := range shares {
+		if name, ok := strings.CutPrefix(s.shareBindFor(u, sh.Name, u.Shell).mount, s.homeOf(u)+"/"); ok {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // envNames keeps the names of an app service's variables: their values are
@@ -353,8 +388,18 @@ func (s *Server) registerMigrateSource() {
 			return nil, err
 		}
 		dir := s.homeOf(u)
-		excludes := migrateExcludes
-		if in.Part == "mail" {
+		excludes := slices.Clone(migrateExcludes)
+		if in.Part != "mail" {
+			// A folder a site of another account shares with this one is
+			// mounted in its home; the grant is for this account's files.
+			shares, err := s.db.ListShares(ctx, u.ID)
+			if err != nil {
+				return nil, err
+			}
+			for _, name := range s.sharesInHome(u, shares) {
+				excludes = append(excludes, "./"+name)
+			}
+		} else {
 			domain, derr := s.db.GetMailDomain(ctx, in.Domain)
 			if derr != nil || domain.UserID != u.ID {
 				return nil, huma.Error404NotFound("the mail domain does not belong to this account")

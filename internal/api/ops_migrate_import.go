@@ -68,12 +68,18 @@ type migrateHTTP struct {
 	base  string
 	token string
 	http  *http.Client
+	// older is a panel up to 0.9.17 (olderMonoPanel), known once its state
+	// was read.
+	older bool
 }
 
 // openMigrateSource picks the adapter for the request and connects to it.
 func (s *Server) openMigrateSource(ctx context.Context, req apitypes.MigrationSourceRequest) (migrateSource, error) {
 	switch req.Panel {
 	case "", "monopanel":
+		if req.HostKey != "" {
+			return nil, huma.Error422UnprocessableEntity("host_key is the ssh host key of a source read over ssh (fastpanel, bitrixvm); a MonoPanel source is known by its TLS certificate")
+		}
 		return newMigrateHTTP(req)
 	case "fastpanel":
 		return s.openFastpanel(ctx, req)
@@ -143,22 +149,24 @@ func (m *migrateHTTP) get(ctx context.Context, path string, query url.Values) (*
 			to.RawQuery = ""
 			target = to.String()
 		}
-		return nil, fmt.Errorf("the source redirects (%s) to %s, and the token goes to no other address: give the address of the panel itself", res.Status, shown(target))
+		return nil, fmt.Errorf("the source redirects (%s) to %s, and the token goes to no other address: give the address of the panel itself", shown(res.Status), shown(target))
 	}
 	if res.StatusCode >= 400 {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 		res.Body.Close()
-		msg := strings.TrimSpace(string(body))
+		// The answer's words are the source's, or of whatever stands before
+		// it: a proxy says it in a page of its own.
+		msg := string(body)
 		var problem struct {
 			Detail string `json:"detail"`
 		}
 		if json.Unmarshal(body, &problem) == nil && problem.Detail != "" {
-			msg = toolOutput(problem.Detail)
+			msg = problem.Detail
 		}
 		if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
-			return nil, fmt.Errorf("the source rejected the token (%s): issue a new one with mp migrate grant", res.Status)
+			return nil, fmt.Errorf("the source rejected the token (%s): issue a new one with mp migrate grant", shown(res.Status))
 		}
-		return nil, fmt.Errorf("the source answered %s: %s", res.Status, msg)
+		return nil, fmt.Errorf("the source answered %s: %s", shown(res.Status), said(msg))
 	}
 	return res, nil
 }
@@ -191,6 +199,7 @@ func (m *migrateHTTP) bundle(ctx context.Context, scope string, withSecrets bool
 	if b.Panel == "" || (b.Panel[0] >= '0' && b.Panel[0] <= '9') {
 		b.Panel = strings.TrimSpace("MonoPanel " + b.Panel)
 	}
+	m.older = olderMonoPanel(&b)
 	return &b, nil
 }
 
@@ -356,6 +365,9 @@ func (s *Server) migrationPlan(ctx context.Context, req apitypes.MigrationSource
 type migratePayload struct {
 	apitypes.MigrationSourceRequest
 	Login string `json:"login"`
+	// HostKeySeen: nobody confirmed the source's ssh host key; HostKey is
+	// the one the run met, and the job takes no other.
+	HostKeySeen bool `json:"host_key_seen,omitempty"`
 	// Учётные данные ssh лежат в задаче только зашифрованными.
 	PasswordEnc string `json:"password_enc,omitempty"`
 	KeyEnc      string `json:"key_enc,omitempty"`
@@ -363,8 +375,18 @@ type migratePayload struct {
 
 // sealMigratePayload moves the ssh credentials of a foreign source into the
 // encrypted fields: the jobs table must never hold a root password in the open.
-func (s *Server) sealMigratePayload(req apitypes.MigrationSourceRequest, login string) (migratePayload, error) {
+//
+// hostKey is the ssh host key the source answered the run with ("" for a
+// source of another kind). The job opens a connection of its own, hours later
+// when it waits for another one, and holds it to the same key. Where nobody
+// confirmed that key the private key alone has signed in: it is all the job
+// needs, and the password goes no further than here.
+func (s *Server) sealMigratePayload(req apitypes.MigrationSourceRequest, login, hostKey string) (migratePayload, error) {
 	p := migratePayload{MigrationSourceRequest: req, Login: login}
+	if hostKey != "" && req.HostKey == "" {
+		p.HostKey, p.HostKeySeen = hostKey, true
+		req.Password, p.Password = "", ""
+	}
 	if req.Password == "" && req.Key == "" {
 		return p, nil
 	}
@@ -413,9 +435,11 @@ func (s *Server) registerMigrateImport() {
 		defer src.close()
 		b, err := src.bundle(ctx, in.Body.Scope, false)
 		if err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+			return nil, huma.Error502BadGateway(cleanErr(err).Error())
 		}
-		return &migratePlanOutput{Body: s.migrationPlan(ctx, in.Body, b)}, nil
+		plan := s.migrationPlan(ctx, in.Body, b)
+		plan.HostKey = sourceHostKey(src)
+		return &migratePlanOutput{Body: plan}, nil
 	})
 
 	huma.Register(s.api, huma.Operation{
@@ -429,7 +453,7 @@ func (s *Server) registerMigrateImport() {
 		defer src.close()
 		b, err := src.bundle(ctx, in.Body.Scope, false)
 		if err != nil {
-			return nil, huma.Error502BadGateway(err.Error())
+			return nil, huma.Error502BadGateway(cleanErr(err).Error())
 		}
 		plan := s.migrationPlan(ctx, in.Body, b)
 		if !plan.OK {
@@ -439,7 +463,7 @@ func (s *Server) registerMigrateImport() {
 			}
 			return nil, huma.Error409Conflict("migration not started: " + first.Text)
 		}
-		payload, err := s.sealMigratePayload(in.Body, plan.Login)
+		payload, err := s.sealMigratePayload(in.Body, plan.Login, sourceHostKey(src))
 		if err != nil {
 			return nil, err
 		}
@@ -450,13 +474,23 @@ func (s *Server) registerMigrateImport() {
 		if err != nil {
 			return nil, err
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "migrate.run", Target: plan.Login, IP: requestInfo(ctx).IP, Details: map[string]any{"source": in.Body.Source, "scope": in.Body.Scope}})
+		details := map[string]any{"source": in.Body.Source, "scope": in.Body.Scope}
+		if payload.HostKey != "" {
+			details["host_key"], details["host_key_confirmed"] = payload.HostKey, !payload.HostKeySeen
+		}
+		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "migrate.run", Target: plan.Login, IP: requestInfo(ctx).IP, Details: details})
 		return &jobRefOutput{Status: http.StatusAccepted, Body: apitypes.JobRef{JobID: job.ID}}, nil
 	})
 }
 
-// jobMigrateRun takes an account over: account, files, databases, state.
+// jobMigrateRun takes an account over. What it ends with goes into the job's
+// record, its log and to whoever follows it, and may quote the source.
 func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
+	return cleanErr(s.migrateAccount(ctx, jc))
+}
+
+// migrateAccount does the move: account, files, databases, state.
+func (s *Server) migrateAccount(ctx context.Context, jc *jobs.Context) error {
 	var p migratePayload
 	if err := jc.Unmarshal(&p); err != nil {
 		return err
@@ -488,6 +522,15 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 		return errors.New("the source sent no account")
 	}
 	jc.Logf("source: %s (%s), account %s → %s", b.Hostname, b.Panel, shown(b.User.Login), p.Login)
+	if p.HostKey == "" {
+		// Queued by 0.9.17 or older, whose jobs know of no host key: it has
+		// signed in with the private key, and to whom is said here.
+		p.HostKey = sourceHostKey(src)
+		p.HostKeySeen = p.HostKey != ""
+	}
+	if p.HostKeySeen {
+		jc.Logf("warning: nobody confirmed the source's ssh host key %s: this account comes from whatever server answered with it. Compare it with what the old server prints for its keys (ssh-keygen -lf /etc/ssh/ssh_host_…_key.pub); mp migrate run --host-key takes the confirmed one only", p.HostKey)
+	}
 	// A note may span lines; each gets the mark, so a note cannot pass for
 	// a line of the import itself ("refused: …", "database … moved").
 	for _, n := range b.Notes {
@@ -513,9 +556,15 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 	if v.isRefused(secretPanel) {
 		hash = ""
 	}
+	// Suspended on the source is suspended here, from the first moment on: no
+	// step of the move lifts it (ActivateUser), nor does one that breaks off.
+	suspended := b.User.Status == store.UserSuspended
 	u := &store.User{
 		Login: p.Login, Role: store.RoleUser, Email: b.User.Email, Shell: b.User.Shell,
 		QuotaMB: b.User.QuotaMB, PasswordHash: hash, Status: store.UserPending,
+	}
+	if suspended {
+		u.Status = store.UserSuspended
 	}
 	if err := s.db.CreateUser(ctx, u); err != nil {
 		return fmt.Errorf("account %s: %w", p.Login, err)
@@ -532,7 +581,7 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 		jc.Logf("the SFTP password did not move: mp user set %s --generate", u.Login)
 	default:
 		if err := s.agent.SetUnixPasswordHash(ctx, u.Login, b.Secrets.UnixShadow); err != nil {
-			jc.Logf("warning: the SFTP password was not moved: %v", err)
+			jc.Logf("warning: the SFTP password was not moved: %v", cleanErr(err))
 		} else {
 			jc.Logf("panel and SFTP passwords moved as hashes: the user signs in with the same ones")
 		}
@@ -563,7 +612,7 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 			continue
 		}
 		if err := s.migrateDatabase(ctx, jc, src, p, u, d, v, legacy, created); err != nil {
-			jc.Logf("database %s: %v", d.Name, err)
+			jc.Logf("database %s: %v", d.Name, cleanErr(err))
 			failed++
 			var part *partialDatabase
 			if errors.As(err, &part) {
@@ -580,7 +629,7 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 	var moved []*store.Site
 	for _, site := range sites {
 		if err := s.migrateSite(ctx, jc, u, site, b.SiteNginx[site.Domain]); err != nil {
-			jc.Logf("site %s: %v", site.Domain, err)
+			jc.Logf("site %s: %v", site.Domain, cleanErr(err))
 			failed++
 			continue
 		}
@@ -598,7 +647,7 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 			continue
 		}
 		if err := s.importCertificate(ctx, u, cert); err != nil {
-			jc.Logf("certificate %s: %v", cert.Name, err)
+			jc.Logf("certificate %s: %v", cert.Name, cleanErr(err))
 			continue
 		}
 		if cert.NotAfter != nil {
@@ -608,12 +657,12 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 		}
 	}
 	if err := src.settle(ctx, jc, u); err != nil {
-		jc.Logf("warning: %v", err)
+		jc.Logf("warning: %v", cleanErr(err))
 	}
 	for _, site := range moved {
 		job, err := s.jobs.Enqueue(ctx, "site.apply", sitePayload{SiteID: siteID(ctx, s, site.Domain)}, jobs.WithLockKey("site:"+site.Domain), jobs.WithRequestedBy(jc.RequestedBy))
 		if err != nil {
-			jc.Logf("site %s: %v", site.Domain, err)
+			jc.Logf("site %s: %v", site.Domain, cleanErr(err))
 			continue
 		}
 		jc.Logf("site %s: job #%d applies the configuration", site.Domain, job.ID)
@@ -626,7 +675,7 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 			continue
 		}
 		if err := s.db.CreateCronJob(ctx, &store.CronJob{UserID: u.ID, Schedule: j.Schedule, Command: j.Command, Comment: j.Comment, Enabled: j.Enabled}); err != nil {
-			jc.Logf("cron: %v", err)
+			jc.Logf("cron: %v", cleanErr(err))
 			failed++
 			continue
 		}
@@ -634,7 +683,7 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 	}
 	if cron > 0 {
 		if err := s.applyCrontab(ctx, u); err != nil {
-			jc.Logf("crontab: %v", err)
+			jc.Logf("crontab: %v", cleanErr(err))
 		} else {
 			jc.Logf("cron jobs moved: %d", cron)
 		}
@@ -660,7 +709,7 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 			move, moved = s.importAppCommand(&app, jc.Logf)
 		}
 		if err := s.db.CreateApp(ctx, &app); err != nil {
-			jc.Logf("app %s: %v", a.Name, err)
+			jc.Logf("app %s: %v", a.Name, cleanErr(err))
 			failed++
 			continue
 		}
@@ -671,14 +720,14 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 		// Its unit, switched off: without it mp app start found no unit
 		// until the API's next start wrote it (refreshAppUnits).
 		if _, err := s.writeApp(ctx, &app); err != nil {
-			jc.Logf("app %s: its unit: %v; mp app set %s --user %s writes it again", app.Name, err, app.Name, app.Login)
+			jc.Logf("app %s: its unit: %v; mp app set %s --user %s writes it again", app.Name, cleanErr(err), app.Name, app.Login)
 			continue
 		}
 		units++
 	}
 	if units > 0 {
 		if _, err := s.agent.Service(ctx, "", "daemon-reload"); err != nil {
-			jc.Logf("app services: daemon-reload: %v", err)
+			jc.Logf("app services: daemon-reload: %v", cleanErr(err))
 		}
 	}
 	if apps > 0 {
@@ -695,13 +744,13 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 				}
 				inst := &store.ValkeyInstance{UserID: u.ID, Login: u.Login, Purpose: src.Purpose, MemoryMB: src.MemoryMB}
 				if err := s.db.CreateValkey(ctx, inst); err != nil {
-					jc.Logf("valkey %s: %v", src.Purpose, err)
+					jc.Logf("valkey %s: %v", src.Purpose, cleanErr(err))
 					failed++
 					continue
 				}
 				made++
 				if _, err := s.applyValkey(ctx, inst, l); err != nil {
-					jc.Logf("valkey %s: %v", inst.Name(), err)
+					jc.Logf("valkey %s: %v", inst.Name(), cleanErr(err))
 				}
 			}
 			jc.Logf("Valkey instances created: %d; the cache and sessions start from scratch", made)
@@ -711,21 +760,24 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 	jc.Progress(92, "mail")
 	mailFailed, err := s.migrateMail(ctx, jc, src, p, u, b, v)
 	if err != nil {
-		jc.Logf("mail: %v", err)
+		jc.Logf("mail: %v", cleanErr(err))
 	}
 	failed += mailFailed
 
-	// The account came in pending and its provision above made it active,
-	// as for an account made here: a move that breaks off halfway leaves an
-	// account its administrator can take on from. This activates only one
-	// still pending (ActivateUser) and so changes nothing of what was asked
-	// for during the move: a suspension stays, and so does a removal, which
-	// waits under the account's key and must find the account being removed.
+	// The account came in pending, unless it is suspended on the source, and
+	// its provision above made it active, as for an account made here: a move
+	// that breaks off halfway leaves an account its administrator can take on
+	// from. This activates only one still pending (ActivateUser) and so
+	// changes nothing of what was asked for during the move: a suspension
+	// stays, and so does a removal, which waits under the account's key and
+	// must find the account being removed.
 	switch status, err := s.db.ActivateUser(ctx, u.ID); {
 	case errors.Is(err, store.ErrBeingRemoved):
 		jc.Logf("the account %s is being removed: it stays so, and its removal takes what moved", u.Login)
 	case err != nil:
 		return err
+	case status == store.UserSuspended && suspended:
+		jc.Logf("the account %s is suspended, as on the source: mp user set %s --status active lifts it", u.Login, u.Login)
 	case status == store.UserSuspended:
 		jc.Logf("the account %s was suspended during the move: it stays suspended", u.Login)
 	}
@@ -735,7 +787,14 @@ func (s *Server) jobMigrateRun(ctx context.Context, jc *jobs.Context) error {
 			mailboxes++
 		}
 	}
-	jc.Progress(100, fmt.Sprintf("account %s moved: %d sites, %d databases, %d mailboxes", p.Login, len(moved), len(imported), mailboxes))
+	result := fmt.Sprintf("account %s moved: %d sites, %d databases, %d mailboxes", p.Login, len(moved), len(imported), mailboxes)
+	if suspended {
+		result += "; it is suspended, as on the source"
+	}
+	if b.TOTPEnabled != nil && *b.TOTPEnabled {
+		result += "; its two-factor authentication did not move: the password alone signs it in until its owner sets 2FA up again"
+	}
+	jc.Progress(100, result)
 	jc.Logf("DNS still points at the source. Check the sites at this server's IP, then switch the records.")
 	if n := len(v.conflicts) + failed; n > 0 {
 		msg := fmt.Sprintf("account %s moved incompletely: %d problem(s) — values of the source this panel refuses, or items that failed to import; see the log", p.Login, n)
@@ -814,8 +873,14 @@ func (s *Server) migrateFiles(ctx context.Context, jc *jobs.Context, src migrate
 	// tar -x runs as root: only files, directories and links reach it, and
 	// in the mail store, where every Maildir is vmail's, no link leads out of
 	// its directory (see migrate_tar.go). An absolute link target the source
-	// rewrote to this home stays as a relative one.
-	clean, st, done := migrateTar(body, part == "mail", dest)
+	// rewrote to this home stays as a relative one. What other accounts share
+	// with this one on another MonoPanel is not sent; an older one sends it,
+	// and it is left out here.
+	filter := &migrateTarStats{confined: part == "mail", home: dest}
+	if m, ok := src.(*migrateHTTP); ok && m.older && part != "mail" {
+		filter.owner = strings.TrimPrefix(p.Scope, "user:")
+	}
+	clean, st, done := filter.start(body)
 	out, err := s.agent.StreamIn(ctx, &agent.StreamRequest{Name: "tar", Args: args}, clean)
 	clean.Close()
 	body.Close()
@@ -836,6 +901,9 @@ func (s *Server) migrateFiles(ctx context.Context, jc *jobs.Context, src migrate
 	}
 	if err != nil {
 		return err
+	}
+	for _, sh := range st.shares {
+		jc.Logf("warning: the folder %s in the home is one the account %s of the source shares with this one: its files are not this account's and stayed there; give the account its access here again with mp user share add", shown(sh.name), shown(sh.owner))
 	}
 	if st.dropped > 0 {
 		jc.Logf("%s: %d members of the source's archive left out (only files, directories and links inside the tree are taken), the first: %s", part, st.dropped, st.first)
@@ -896,7 +964,7 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 				jc.Logf("database %s: switching mysql_native_password on for its accounts, MySQL restarts once", d.Name)
 			}
 			if err := s.ensureNativePassword(ctx, inst); err != nil {
-				jc.Logf("mysql_native_password for %s: %v", d.Name, err)
+				jc.Logf("mysql_native_password for %s: %v", d.Name, cleanErr(err))
 			}
 		}
 	}
@@ -907,7 +975,9 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 	// and gets its own authentication back right after.
 	var loader *store.DBUser
 	for _, acc := range accounts {
-		if acc.Host == "localhost" {
+		// One that may do less could not make the tables, and the views and
+		// triggers that name it as their definer would not work.
+		if acc.Host == "localhost" && v.rightsOf(acc) == allDBPrivs {
 			loader = acc
 			break
 		}
@@ -933,12 +1003,18 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 			// No IF NOT EXISTS: an account that is not ours is never changed.
 			sql = fmt.Sprintf("CREATE USER %s %s;\n", account, a.clause(legacy))
 		}
-		grant := fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO %s;\n", grantDB(d.Name), account)
+		grant := ""
+		if rights := v.rightsOf(acc); rights != 0 {
+			grant = fmt.Sprintf("GRANT %s ON %s.* TO %s;\n", strings.Join(rights.names(), ", "), grantDB(d.Name), account)
+		}
 		// The plan refused accounts MySQL had; one made since — by hand,
 		// between the plan and this run — fails the CREATE below, and is
 		// not the move's to record.
 		there := !created[key] && s.mysqlAccountExists(ctx, acc.Name, acc.Host)
-		_, err := s.mysqlExec(ctx, sql+grant)
+		var err error
+		if sql+grant != "" {
+			_, err = s.mysqlExec(ctx, sql+grant)
+		}
 		if passwordPolicyRefused(err) && acc != loader && !created[key] {
 			if hashed, ok, herr := a.hashedClause(legacy); herr != nil {
 				err = herr
@@ -967,8 +1043,11 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 		name = loader.Name
 	} else {
 		// A database without an account of this host gets one of the panel's
-		// making to load the dump as.
+		// making to load the dump as. Beside accounts of the database's own no
+		// site signs in as it: old PHP is no reason then to give it the plugin
+		// that takes a restart of MySQL.
 		name = importAccountPrefix + randomHex(4)
+		legacy = legacy && len(accounts) == 0
 		if _, err := s.mysqlExec(ctx, fmt.Sprintf("CREATE USER %[1]s %[2]s;\nGRANT ALL PRIVILEGES ON %[3]s.* TO %[1]s;\n", sqlAccount(name, "localhost"), loaderAuth, grantDB(d.Name))); err != nil {
 			// Its name is made up just now: one MySQL has after the CREATE
 			// ran and the GRANT failed is the move's, and recorded it goes
@@ -1003,7 +1082,7 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 			accErr = fmt.Errorf("account %s@localhost did not get its password back after the load, it still signs in only for root on this server (auth_socket): set its password with mp db passwd %s and put it into the site's settings: %w", loader.Name, d.Name, err)
 		}
 	} else {
-		accErr = s.keepImportAccount(ctx, jc, row, name, legacy)
+		accErr = s.keepImportAccount(ctx, jc, row, name, legacy, len(accounts) > 0)
 	}
 	if loadErr != nil {
 		if accErr != nil {
@@ -1034,7 +1113,7 @@ const loaderAuth = "IDENTIFIED WITH auth_socket AS 'root'"
 // plugin as soon as the account is made: mp db passwd sets its password, and
 // mp db rm drops it along with the database — which an auth_socket record
 // would break, as passwd renders IDENTIFIED WITH <plugin> BY for each one.
-func (s *Server) keepImportAccount(ctx context.Context, jc *jobs.Context, row *store.Database, name string, legacy bool) error {
+func (s *Server) keepImportAccount(ctx context.Context, jc *jobs.Context, row *store.Database, name string, legacy, others bool) error {
 	pw, err := auth.NewPassword(24)
 	if err != nil {
 		return err
@@ -1047,7 +1126,7 @@ func (s *Server) keepImportAccount(ctx context.Context, jc *jobs.Context, row *s
 				jc.Logf("database %s: switching mysql_native_password on for its account, MySQL restarts once", row.Name)
 			}
 			if err := s.ensureNativePassword(ctx, inst); err != nil {
-				jc.Logf("mysql_native_password for %s: %v", row.Name, err)
+				jc.Logf("mysql_native_password for %s: %v", row.Name, cleanErr(err))
 			}
 		}
 	}
@@ -1055,6 +1134,10 @@ func (s *Server) keepImportAccount(ctx context.Context, jc *jobs.Context, row *s
 	// stays on auth_socket for root, and mp db passwd gives it a password.
 	if _, err := s.mysqlExec(ctx, fmt.Sprintf("ALTER USER %s %s;", sqlAccount(name, "localhost"), a.clause(legacy))); err != nil {
 		return fmt.Errorf("account %s@localhost that loaded the dump: it still signs in only for root on this server (auth_socket), mp db passwd %s sets its password: %w", name, row.Name, err)
+	}
+	if others {
+		jc.Logf("database %s came without an account that has all rights on it here: the account %s@localhost it was loaded as stays beside its own, with a password nobody knows: its views, routines and triggers belong to it", row.Name, name)
+		return nil
 	}
 	jc.Logf("database %s came without an account of its own here: the account %s@localhost it was loaded as stays its account, with a password nobody knows; set one: mp db passwd %s", row.Name, name, row.Name)
 	return nil
@@ -1137,7 +1220,10 @@ func (s *Server) migrateSite(ctx context.Context, jc *jobs.Context, u *store.Use
 	}
 	site.Aliases = names
 	site.ID, site.UserID, site.Login, site.CertificateID, site.CertPinned = 0, u.ID, u.Login, nil, false
-	site.Status, site.LastError = store.SitePending, ""
+	site.LastError = ""
+	if site.Status = store.SitePending; siteSuspended(src) {
+		site.Status = store.SiteSuspended // its first apply here makes the placeholder page
+	}
 	// Sessions stay in Valkey only where PHP can reach it: the instance
 	// itself comes later in this job, from the bundle.
 	if site.SessionStore == store.SessionStoreValkey {
@@ -1146,7 +1232,7 @@ func (s *Server) migrateSite(ctx context.Context, jc *jobs.Context, u *store.Use
 			jc.Logf("%s: PHP sessions switch to files: there is no Valkey here (mp stack install valkey, mp valkey add sessions, mp site set --sessions valkey)", site.Domain)
 		} else if why, err := s.redisNotLoaded(ctx, site.PHPVersion); err != nil || why != "" {
 			if err != nil {
-				why = "cannot be checked (" + err.Error() + ")"
+				why = "cannot be checked (" + said(err.Error()) + ")"
 			}
 			site.SessionStore = ""
 			jc.Logf("%s: PHP sessions switch to files: here the redis extension of PHP %s %s (mp php ext enable %s redis, then mp site set %s --sessions valkey)", site.Domain, site.PHPVersion, why, site.PHPVersion, site.Domain)
@@ -1160,12 +1246,15 @@ func (s *Server) migrateSite(ctx context.Context, jc *jobs.Context, u *store.Use
 	}
 	if strings.TrimSpace(custom) != "" && len(custom) <= maxMigratedNginx {
 		if file, err := s.saveMigratedNginx(ctx, &site, u, custom); err != nil {
-			jc.Logf("site %s: the custom nginx directives of the source were not saved for review: %v", site.Domain, err)
+			jc.Logf("site %s: the custom nginx directives of the source were not saved for review: %v", site.Domain, cleanErr(err))
 		} else {
 			jc.Logf("site %s: the custom nginx directives of the source are not applied; saved for review as %s (mp site nginx %s --set %s)", site.Domain, file, site.Domain, file)
 		}
 	}
 	jc.Logf("site %s (PHP %s, mode %s)", site.Domain, site.PHPVersion, site.Mode)
+	if siteSuspended(src) {
+		jc.Logf("site %s is suspended, as on the source: mp site unsuspend %s", site.Domain, site.Domain)
+	}
 	return nil
 }
 
@@ -1209,7 +1298,7 @@ func (s *Server) migrateMail(ctx context.Context, jc *jobs.Context, src migrateS
 			err = s.whileMailReceives(ctx, create)
 		}
 		if err != nil {
-			jc.Logf("mail domain %s: %v", d.Name, err)
+			jc.Logf("mail domain %s: %v", d.Name, cleanErr(err))
 			failed++
 			continue
 		}
@@ -1220,7 +1309,7 @@ func (s *Server) migrateMail(ctx context.Context, jc *jobs.Context, src migrateS
 			continue
 		}
 		if err := s.migrateFiles(ctx, jc, src, p, u, "mail", d.Name, ""); err != nil {
-			jc.Logf("mail %s: messages not moved: %v", d.Name, err)
+			jc.Logf("mail %s: messages not moved: %v", d.Name, cleanErr(err))
 		}
 	}
 	boxes, aliases := 0, 0
@@ -1247,7 +1336,7 @@ func (s *Server) migrateMail(ctx context.Context, jc *jobs.Context, src migrateS
 			DomainID: row.ID, LocalPart: box.LocalPart, Address: box.Address, Name: box.Name,
 			PasswordHash: hash, QuotaMB: box.QuotaMB, Active: box.Active,
 		}); err != nil {
-			jc.Logf("mailbox %s: %v", box.Address, err)
+			jc.Logf("mailbox %s: %v", box.Address, cleanErr(err))
 			failed++
 			continue
 		}
@@ -1259,7 +1348,7 @@ func (s *Server) migrateMail(ctx context.Context, jc *jobs.Context, src migrateS
 			continue
 		}
 		if err := s.db.CreateMailAlias(ctx, &store.MailAlias{DomainID: row.ID, Source: a.Source, Destination: a.Destination, Active: a.Active}); err != nil {
-			jc.Logf("alias %s: %v", a.Address, err)
+			jc.Logf("alias %s: %v", a.Address, cleanErr(err))
 			failed++
 			continue
 		}

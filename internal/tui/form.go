@@ -385,7 +385,8 @@ func flagField(path string, fl *pflag.Flag) *field {
 
 // secretFlag tells the flags whose value must not be shown: passwords,
 // tokens, secrets, DNS credentials, a private key given as text (a key file
-// path or a public key is fine to show).
+// path or a public key is fine to show, and a fingerprint is there to be
+// compared).
 func secretFlag(name, usage string) bool {
 	base := name
 	if i := strings.LastIndexByte(name, '-'); i >= 0 {
@@ -397,7 +398,7 @@ func secretFlag(name, usage string) bool {
 	case "key":
 		// The usage is in the language of the terminal, like these words.
 		u := strings.ToLower(usage)
-		for _, w := range []string{"file", "path", "public", "~/", T("файл", "file"), T("путь", "path"), T("публичн", "public")} {
+		for _, w := range []string{"file", "path", "public", "~/", T("файл", "file"), T("путь", "path"), T("публичн", "public"), T("отпечат", "fingerprint")} {
 			if strings.Contains(u, w) {
 				return false
 			}

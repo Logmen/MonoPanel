@@ -68,7 +68,7 @@ func TestSetOutboundCarriesEveryRequest(t *testing.T) {
 			_, err := fx.s.acme.Issue(ctx, acme.IssueRequest{Names: []string{"example.com"}, Email: "admin@example.com", Directory: "https://ca.example.net/directory"})
 			return err
 		}},
-		{"", func() error { _, err := dialSSH(ctx, "root@"+ln.Addr().String(), "x", ""); return err }},
+		{"", func() error { _, err := dialSSH(ctx, "root@"+ln.Addr().String(), "x", "", ""); return err }},
 	} {
 		asked = nil
 		err := c.ask()

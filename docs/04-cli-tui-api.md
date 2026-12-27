@@ -292,8 +292,10 @@ mp mail webmail <домен> --user <login> [--php …] [--port 2096]   # Roundc
 
 mp migrate grant user:<login> [--hours 24]   # на источнике: токен на один аккаунт, только чтение; подробно — 07-migration.md
 mp migrate plan | run --source https://old:8443 --token …|--token-stdin --scope user:<login> [--as <login>] [--insecure]
-mp migrate plan | run --from fastpanel|bitrixvm --source root@old.example.com[:22] [--key …|--password-stdin]
+mp migrate plan | run --from fastpanel|bitrixvm --source root@old.example.com[:22] [--key …|--password-stdin] [--host-key SHA256:…]
                       [--scope user:<login>] [--domain …] [--as <login>]   # --domain — основной сайт BitrixVM
+                                     # --host-key — отпечаток ssh-ключа старого сервера; с паролем обязателен: в терминале его
+                                     # спросят, в скрипте без него — код выхода 2, и пароль не отправляется (07 §6)
 
 mp service status [unit] | start | stop | reload | restart | reload-or-restart | enable | disable <unit>
                                      # экземпляры шаблонов (кроме monopanel-apache@<логин>

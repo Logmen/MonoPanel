@@ -37,6 +37,11 @@ func (s *Server) planTar(c *toolCall) (*toolPlan, error) {
 // [--newer-mtime=…] . (internal/api/ops_migrate.go). tar runs as root and
 // reads everything: the directory must be a home or a mail domain, and it is
 // handed to tar as a descriptor the agent opened without following a symlink.
+// A folder another account shares with this one is mounted inside its home
+// (sharebind.go), and a mount of the same file system stops no tar: the agent
+// leaves out every shared folder it knows there, whatever the request
+// excludes. A mount of the administrator's own in a home — a disk for its
+// data, say — holds the account's files, and they go along.
 // --to-command, --checkpoint-action, -I, --rsh-command, --info-script, -f to
 // a file, -T, -P and the like are not among the options.
 func (s *Server) planTarCreate(c *toolCall) (*toolPlan, error) {
@@ -64,18 +69,31 @@ func (s *Server) planTarCreate(c *toolCall) (*toolPlan, error) {
 	if !cleanAbs(dir) || !(below(dir, s.cfg.WWWRoot) || below(dir, mailStore)) || s.inRestoreArea(dir) {
 		return nil, notAllowed("archiving "+dir, "the panel archives a home or a mail domain")
 	}
+	args := append([]string{}, a[:len(a)-1]...)
+	args[4] = "/proc/self/fd/3"
 	root := s.cfg.WWWRoot
 	if below(dir, mailStore) {
 		root = mailStore
+	} else {
+		g, err := s.loadShareGuard()
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range g.mounts {
+			if below(m, dir) && s.knowsShareAt(m) {
+				args = append(args, "--exclude=./"+tarLiteral.Replace(strings.TrimPrefix(m, dir+"/")))
+			}
+		}
 	}
 	fd, err := openDirBelow(root, dir, false, 0)
 	if err != nil {
 		return nil, notAllowed("archiving "+dir, err.Error())
 	}
-	args := append([]string{}, a...)
-	args[4] = "/proc/self/fd/3"
-	return &toolPlan{args: args, files: []*os.File{fdFile(fd, dir)}}, nil
+	return &toolPlan{args: append(args, "."), files: []*os.File{fdFile(fd, dir)}}, nil
 }
+
+// tarLiteral quotes a path for --exclude, which takes a wildcard pattern.
+var tarLiteral = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
 
 // planTarExtract: the extractions of the panel —
 //

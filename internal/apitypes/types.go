@@ -1293,6 +1293,17 @@ type MigrationBundle struct {
 	// (cms_database), as the upgrade to 0.9.16 links them on a server.
 	DatabaseSites bool `json:"database_sites,omitempty" doc:"Each database names its site (databases[].site, by domain; none when empty): a MonoPanel of 0.9.16 or later. In a plan, databases[].site is the site here the database will be linked with"`
 
+	// DatabaseGrants is what each account of the databases may do in its
+	// database: the receiving panel gives it that and no more. A source that
+	// does not say it, an older MonoPanel, gets its accounts all rights.
+	DatabaseGrants []MigrationDBGrant `json:"database_grants,omitempty" doc:"The rights of the database accounts, one entry per database and account. Absent: the source does not say, and each account arrives with all rights on its database"`
+
+	// TOTPEnabled tells whether the account signs in with a one-time code as
+	// well. The secret of it does not move: the receiving panel says that the
+	// password alone signs the account in there. Nil is a source that does
+	// not say, an older MonoPanel or another panel.
+	TOTPEnabled *bool `json:"totp_enabled,omitempty" doc:"Two-factor sign-in is on for the account; it is not moved, so the account signs in on the new panel with the password alone until it is set up again. Absent: the source does not say"`
+
 	// Secrets travel only over an authenticated channel and only when the
 	// receiving side asks for the full state: без них пришлось бы менять всем
 	// пароли, а с ними переезд остаётся незаметным для пользователей.
@@ -1300,6 +1311,14 @@ type MigrationBundle struct {
 
 	Sizes MigrationSizes `json:"sizes"`
 	Notes []string       `json:"notes,omitempty" doc:"What is not moved and why"`
+}
+
+// MigrationDBGrant is what one database account may do in one database.
+type MigrationDBGrant struct {
+	Database   string   `json:"database"`
+	Account    string   `json:"account" doc:"name@host"`
+	Privileges []string `json:"privileges" doc:"Its rights on the database, as GRANT names them: ALL PRIVILEGES for all of them, none when empty"`
+	Left       []string `json:"left,omitempty" doc:"Rights it has besides those on the whole database, which are not moved: server | tables | routines | roles | grant_option | proxy | other"`
 }
 
 // MigrationSecrets carries hashes, never plaintext: панель и сама не знает
@@ -1354,6 +1373,15 @@ type MigrationGrantResponse struct {
 	Command   string    `json:"command" doc:"Ready-to-run command for the target panel"`
 }
 
+// The refusal to send a password to a source whose ssh host key nobody has
+// confirmed carries that key in the error details, under these locations: its
+// SHA256 fingerprint and its kind as ssh-keygen names it (ED25519). Repeating
+// the request with the fingerprint as host_key confirms it.
+const (
+	MigrationHostKey     = "source.host_key"
+	MigrationHostKeyKind = "source.host_key_kind"
+)
+
 // MigrationSourceRequest points the target panel at a source: another
 // MonoPanel over its API, or a foreign panel read over ssh.
 type MigrationSourceRequest struct {
@@ -1368,8 +1396,13 @@ type MigrationSourceRequest struct {
 	Insecure bool `json:"insecure,omitempty"`
 	// Доступ по ssh для чужих панелей: пароль root и/или приватный ключ PEM.
 	// В задачу они попадают зашифрованными и стираются вместе с ней.
-	Password string `json:"password,omitempty" doc:"SSH password (foreign panels)"`
+	Password string `json:"password,omitempty" doc:"SSH password (foreign panels); it goes only to a server whose key host_key confirms"`
 	Key      string `json:"key,omitempty" doc:"SSH private key in PEM (foreign panels)"`
+	// HostKey is the source's ssh host key as an administrator has confirmed
+	// it: every connection of the move takes this key and no other. The plan
+	// names the key it met (MigrationPlan.HostKey); a password needs one
+	// confirmed before anything is sent (MigrationHostKey).
+	HostKey string `json:"host_key,omitempty" pattern:"^(SHA256:[A-Za-z0-9+/]{43})?$" doc:"Foreign panels: SHA256 fingerprint of the source's ssh host key, as ssh-keygen -lf prints it there; every connection of the move accepts this key only. Required with password"`
 	// Domain даёт имя основному сайту BitrixVM: в его nginx стоит server_name _.
 	Domain string `json:"domain,omitempty" doc:"BitrixVM: domain of the main site if its nginx config has none"`
 }
@@ -1381,6 +1414,9 @@ type MigrationPlan struct {
 	Conflicts []MigrationIssue `json:"conflicts"`
 	Warnings  []MigrationIssue `json:"warnings"`
 	OK        bool             `json:"ok" doc:"The migration can start"`
+	// HostKey is the ssh host key the plan was read from: sent with the run
+	// (MigrationSourceRequest.HostKey), it ties the move to this server.
+	HostKey string `json:"host_key,omitempty" doc:"Foreign panels: SHA256 fingerprint of the ssh host key the source answered with; send it as host_key with the run"`
 }
 
 // MigrationIssue is one thing that blocks or complicates the move.

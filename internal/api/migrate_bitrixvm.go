@@ -74,9 +74,9 @@ func (s *Server) openBitrixVM(ctx context.Context, req apitypes.MigrationSourceR
 	if req.As != "" {
 		login = req.As
 	}
-	conn, err := dialSSH(ctx, req.Source, req.Password, req.Key)
+	conn, err := dialSource(ctx, req)
 	if err != nil {
-		return nil, huma.Error502BadGateway(err.Error())
+		return nil, err
 	}
 	src := &bitrixVMSource{foreignSource: foreignSource{s: s, conn: conn, req: req, login: login, home: path.Join(s.cfg.WWWRoot, login)}}
 	if !conn.exists(ctx, "/etc/nginx/bx") || !conn.exists(ctx, bitrixHome) {
@@ -107,7 +107,7 @@ func (b *bitrixVMSource) inventory(ctx context.Context) error {
 			continue // push server, status pages: nothing to serve from disk
 		}
 		if !strings.HasPrefix(root, bitrixHome+"/") {
-			b.skipped = append(b.skipped, fmt.Sprintf("%s skipped: root %s is outside %s", path.Base(c), root, bitrixHome))
+			b.skipped = append(b.skipped, fmt.Sprintf("%s skipped: root %s is outside %s", shown(path.Base(c)), shown(root), bitrixHome))
 			continue
 		}
 		site := byRoot[root]
@@ -421,6 +421,10 @@ func (b *bitrixVMSource) readDBSettings(ctx context.Context, root string) bxDB {
 
 func (b *bitrixVMSource) bundle(ctx context.Context, _ string, withSecrets bool) (*apitypes.MigrationBundle, error) {
 	if err := b.inventory(ctx); err != nil {
+		// A list cut off for its size reads as one with nothing in it.
+		if over := b.conn.tooMuch(); over != nil {
+			err = over
+		}
 		return nil, err
 	}
 	home, shell, hash, err := b.unixAccount(ctx, "bitrix")
@@ -493,6 +497,7 @@ func (b *bitrixVMSource) bundle(ctx context.Context, _ string, withSecrets bool)
 			}
 		}
 	}
+	out.DatabaseGrants = databaseGrants(out.Databases, func(name, host string) ([]string, error) { return b.showGrants(ctx, name, host) })
 	out.Cron = b.crontab(ctx, "bitrix")
 	rootJobs, rootNotes := b.rootCron(ctx, out.Cron)
 	out.Cron = append(out.Cron, rootJobs...)
@@ -506,7 +511,7 @@ func (b *bitrixVMSource) bundle(ctx context.Context, _ string, withSecrets bool)
 	out.Notes = append(out.Notes, cronNotes(out.Cron)...)
 	for _, site := range b.sites {
 		if site.cache != "" {
-			out.Notes = append(out.Notes, "site "+site.domain+": the Bitrix cache is "+site.cache+". Check that it works here (memcached: mp stack install memcached; the cluster cache needs the cluster module and its tables) or switch to files in bitrix/.settings.php: with a broken cache the templates recompute everything on every hit and tie up all the php-fpm processes")
+			out.Notes = append(out.Notes, "site "+site.domain+": the Bitrix cache is "+shown(site.cache)+". Check that it works here (memcached: mp stack install memcached; the cluster cache needs the cluster module and its tables) or switch to files in bitrix/.settings.php: with a broken cache the templates recompute everything on every hit and tie up all the php-fpm processes")
 		}
 		if n := len(site.hardcoded); n > 0 {
 			list := site.hardcoded
@@ -547,6 +552,9 @@ func (b *bitrixVMSource) bundle(ctx context.Context, _ string, withSecrets bool)
 		"the account has no web-panel password: mp user set "+b.login+" --generate")
 	if withSecrets {
 		out.Secrets = &apitypes.MigrationSecrets{UnixShadow: hash, DBUsers: plain, Mailboxes: map[string]string{}, DKIM: map[string]string{}}
+	}
+	if err := b.conn.tooMuch(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

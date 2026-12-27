@@ -248,12 +248,7 @@ func TestSourceQueriesSetTheMode(t *testing.T) {
 		asked = append(asked, cmd)
 		return "", 0
 	}
-	conn, err := dialSSH(t.Context(), "root@"+remote.addr, remote.password, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.close()
-	src := &foreignSource{conn: conn}
+	src := &foreignSource{conn: remote.dial(t.Context())}
 	if _, err := src.dbAccounts(t.Context(), `o'brien\`); err != nil {
 		t.Fatal(err)
 	}

@@ -24,7 +24,7 @@ func (s *Server) handOverTree(ctx context.Context, jc *jobs.Context, dir, owner,
 	}
 	switch {
 	case err != nil:
-		jc.Logf("warning: what was unpacked into %s before the failure stays root's: %v", dir, err)
+		jc.Logf("warning: what was unpacked into %s before the failure stays root's: %v", dir, cleanErr(err))
 	case ch.Changed > 0:
 		jc.Logf("%d objects unpacked into %s before the failure handed to %s", ch.Changed, dir, owner)
 	}

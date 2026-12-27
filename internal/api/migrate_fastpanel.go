@@ -8,12 +8,13 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
-	_ "modernc.org/sqlite" // FASTPANEL's own database is SQLite; read with the same driver the panel uses
+	"modernc.org/sqlite" // FASTPANEL's own database is SQLite; read with the same driver the panel uses
 
 	"monopanel/internal/apitypes"
 	"monopanel/internal/store"
@@ -37,10 +38,39 @@ const (
 	fastpanelCerts = "/var/www/httpd-cert"
 )
 
+// What the panel takes of FASTPANEL's database: the file itself, which goes
+// to the disk, the text its rows bring into memory, and the time of one query.
+// The file is the source's down to its schema: a view in the place of a table
+// has no end to count on. Variables, so a test need not go that far.
+var (
+	maxFastpanelDB     int64 = 1 << 30
+	maxFastpanelText   int64 = 64 << 20
+	fastpanelQueryTime       = 30 * time.Second
+)
+
+// maxFastpanelValue is the longest single value read from it: a rendered
+// nginx configuration, a certificate with its chain.
+const maxFastpanelValue = 4 << 20
+
+// sqliteLimitLength is SQLITE_LIMIT_LENGTH: the longest string or blob a
+// connection makes or reads.
+const sqliteLimitLength = 0
+
+// bigTemp is where a large temporary file goes: /tmp is memory on several
+// systems, /var/tmp is the disk. The unit's PrivateTmp gives the panel one of
+// its own, which goes with the service.
+const bigTemp = "/var/tmp"
+
 type fastpanelSource struct {
 	foreignSource
-	db      *sql.DB
-	dbFile  string
+	db    *sql.Conn
+	pool  *sql.DB
+	dbDir string
+	text  int64 // what take counted
+	// broken is why the database could not be read to the end: too much text,
+	// or a query without an end. Some readers take what they cannot read for
+	// what is not there, so bundle asks at the end.
+	broken  error
 	account *fpAccount
 	sites   []*fpSite
 }
@@ -52,6 +82,15 @@ type fpAccount struct {
 	shell    bool
 	quotaMB  *int
 	dataRoot string // /var/www/<login>
+	status   string
+}
+
+// fastpanelOff are the statuses that mean switched off for a site or an
+// account of FASTPANEL: it arrives suspended. Any other but active is passed
+// on in words.
+var fastpanelOff = map[string]bool{
+	"disabled": true, "inactive": true, "suspended": true, "blocked": true, "locked": true,
+	"off": true, "stopped": true, "deactivated": true, "paused": true,
 }
 
 type fpSite struct {
@@ -73,9 +112,9 @@ type fpSite struct {
 }
 
 func (s *Server) openFastpanel(ctx context.Context, req apitypes.MigrationSourceRequest) (migrateSource, error) {
-	conn, err := dialSSH(ctx, req.Source, req.Password, req.Key)
+	conn, err := dialSource(ctx, req)
 	if err != nil {
-		return nil, huma.Error502BadGateway(err.Error())
+		return nil, err
 	}
 	if !conn.exists(ctx, fastpanelDB) {
 		conn.close()
@@ -83,13 +122,13 @@ func (s *Server) openFastpanel(ctx context.Context, req apitypes.MigrationSource
 	}
 	src := &fastpanelSource{foreignSource: foreignSource{s: s, conn: conn, req: req}}
 	if err := src.fetchDB(ctx); err != nil {
-		conn.close()
-		return nil, huma.Error502BadGateway(err.Error())
+		src.close()
+		return nil, huma.Error502BadGateway(cleanErr(err).Error())
 	}
 	if req.Scope == "" || scopeLogin(req.Scope) == "" {
-		logins, _ := src.accounts(ctx)
+		logins := src.accounts(ctx)
 		src.close()
-		return nil, huma.Error422UnprocessableEntity("name the account to move: --scope user:<login>; the source has: " + strings.Join(logins, ", "))
+		return nil, huma.Error422UnprocessableEntity("name the account to move: --scope user:<login>; the source has: " + logins)
 	}
 	src.login = scopeLogin(req.Scope)
 	if req.As != "" {
@@ -102,98 +141,194 @@ func (s *Server) openFastpanel(ctx context.Context, req apitypes.MigrationSource
 // fetchDB takes a consistent copy of the panel database (python's backup
 // API replays the WAL), so the rest reads locally.
 func (f *fastpanelSource) fetchDB(ctx context.Context) error {
-	script := `import sqlite3,sys,os,tempfile
+	script := `import shutil,sqlite3,sys,os,tempfile
 src=sqlite3.connect("file:` + fastpanelDB + `?mode=ro",uri=True)
 fd,p=tempfile.mkstemp()
 os.close(fd)
 dst=sqlite3.connect(p)
 src.backup(dst)
 dst.close()
-sys.stdout.buffer.write(open(p,"rb").read())
-os.unlink(p)`
-	out, _, err := f.conn.exec(ctx, "python3 -c "+shq(script))
+copy=open(p,"rb")
+os.unlink(p)
+shutil.copyfileobj(copy,sys.stdout.buffer)`
+	dir, err := os.MkdirTemp(bigTemp, "mp-fastpanel-")
 	if err != nil {
-		// No python: take the raw file; the WAL may hold the newest rows,
-		// so copy it alongside where it exists.
-		raw, rerr := f.conn.readFile(ctx, fastpanelDB)
-		if rerr != nil {
+		dir, err = os.MkdirTemp("", "mp-fastpanel-")
+	}
+	if err != nil {
+		return err
+	}
+	f.dbDir = dir // removed by close
+	file := filepath.Join(dir, "fastpanel2.db")
+	if err := f.copyTo(ctx, file, "python3 -c "+shq(script)); errors.Is(err, errFastpanelDBSize) {
+		return err
+	} else if err != nil {
+		// No python: take the file as it lies there; its newest rows may
+		// still be in the WAL.
+		if rerr := f.copyTo(ctx, file, "cat -- "+shq(fastpanelDB)); errors.Is(rerr, errFastpanelDBSize) {
+			return rerr
+		} else if rerr != nil {
 			return fmt.Errorf("the FASTPANEL database cannot be read: %w", err)
 		}
-		out = raw
 	}
-	tmp, err := os.CreateTemp("", "fastpanel-*.db")
+	// The schema is not to be trusted: its views call no function that does
+	// anything but compute.
+	pool, err := sql.Open("sqlite", "file:"+file+"?mode=ro&_pragma=trusted_schema(0)")
 	if err != nil {
 		return err
 	}
-	if _, err := tmp.WriteString(out); err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return err
+	f.pool = pool
+	// One connection for everything: the limit is the connection's own.
+	if f.db, err = pool.Conn(ctx); err == nil {
+		if _, err = sqlite.Limit(f.db, sqliteLimitLength, maxFastpanelValue); err == nil {
+			err = f.db.PingContext(ctx)
+		}
 	}
-	tmp.Close()
-	f.dbFile = tmp.Name()
-	db, err := sql.Open("sqlite", "file:"+f.dbFile+"?mode=ro")
 	if err != nil {
-		os.Remove(f.dbFile)
-		return err
-	}
-	if err := db.PingContext(ctx); err != nil {
-		db.Close()
-		os.Remove(f.dbFile)
 		return fmt.Errorf("FASTPANEL database: %w", err)
 	}
-	f.db = db
 	return nil
+}
+
+var errFastpanelDBSize = errors.New("the FASTPANEL database is larger than the panel takes")
+
+// copyTo writes what a command of the old server prints into a file here, as
+// it comes and up to maxFastpanelDB.
+func (f *fastpanelSource) copyTo(ctx context.Context, file, cmd string) error {
+	out, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	body, err := f.conn.stream(ctx, cmd)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	n, err := io.Copy(out, io.LimitReader(body, maxFastpanelDB+1))
+	if n > maxFastpanelDB {
+		return fmt.Errorf("%w (%d MB)", errFastpanelDBSize, maxFastpanelDB>>20)
+	}
+	if err != nil {
+		return err
+	}
+	return out.Close()
 }
 
 func (f *fastpanelSource) close() {
 	if f.db != nil {
-		f.db.Close()
+		f.db.Close() //nolint:errcheck // a copy that was only read
 	}
-	if f.dbFile != "" {
-		os.Remove(f.dbFile)
+	if f.pool != nil {
+		f.pool.Close()
+	}
+	if f.dbDir != "" {
+		os.RemoveAll(f.dbDir) //nolint:errcheck // the unit's own /var/tmp goes with the unit at the latest
 	}
 	f.foreignSource.close()
 }
 
-func (f *fastpanelSource) accounts(ctx context.Context) ([]string, error) {
-	return f.strings(ctx, `SELECT username FROM panel_account ORDER BY username`)
+// take counts text read from the panel database against what it may bring;
+// a row costs something even when it is empty.
+func (f *fastpanelSource) take(values ...string) error {
+	f.text += 64
+	for _, v := range values {
+		f.text += int64(len(v))
+	}
+	if f.text > maxFastpanelText && f.broken == nil {
+		f.broken = fmt.Errorf("the FASTPANEL database lists more than %d MB of sites, databases and certificates: not an account's settings", maxFastpanelText>>20)
+	}
+	return f.broken
+}
+
+// timely gives a query its time; done, with what it ended with, says when
+// that was not enough.
+func (f *fastpanelSource) timely(ctx context.Context) (qctx context.Context, done func(error) error) {
+	qctx, cancel := context.WithTimeout(ctx, fastpanelQueryTime)
+	return qctx, func(err error) error {
+		defer cancel()
+		if err != nil && qctx.Err() != nil && ctx.Err() == nil {
+			f.broken = fmt.Errorf("a query of the FASTPANEL database did not end in %s: its tables are not what FASTPANEL makes", fastpanelQueryTime)
+			return f.broken
+		}
+		return err
+	}
+}
+
+// accounts names the logins of the source for a message.
+func (f *fastpanelSource) accounts(ctx context.Context) string {
+	logins, err := f.strings(ctx, `SELECT username FROM panel_account ORDER BY username`)
+	if err != nil {
+		return "(" + said(err.Error()) + ")"
+	}
+	more := ""
+	if n := len(logins); n > maxLoginsNamed {
+		logins, more = logins[:maxLoginsNamed], fmt.Sprintf(" and %d more", n-maxLoginsNamed)
+	}
+	for i, l := range logins {
+		logins[i] = shown(l)
+	}
+	return strings.Join(logins, ", ") + more
+}
+
+// maxLoginsNamed is how many of the source's logins a message lists.
+const maxLoginsNamed = 100
+
+// rows runs a query against the panel database and gives each row to scan.
+func (f *fastpanelSource) rows(ctx context.Context, scan func(*sql.Rows) error, query string, args ...any) (err error) {
+	ctx, done := f.timely(ctx)
+	defer func() { err = done(err) }()
+	rows, err := f.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// row reads the one row of a query into dst.
+func (f *fastpanelSource) row(ctx context.Context, dst []any, query string, args ...any) error {
+	ctx, done := f.timely(ctx)
+	return done(f.db.QueryRowContext(ctx, query, args...).Scan(dst...))
 }
 
 // strings runs a one-column query against the panel database.
 func (f *fastpanelSource) strings(ctx context.Context, query string, args ...any) ([]string, error) {
-	rows, err := f.db.QueryContext(ctx, query, args...)
+	var out []string
+	err := f.rows(ctx, func(rows *sql.Rows) error {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return err
+		}
+		out = append(out, v)
+		return f.take(v)
+	}, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var v string
-		if err := rows.Scan(&v); err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // idNames runs an (id, name) query against the panel database.
 func (f *fastpanelSource) idNames(ctx context.Context, query string, args ...any) (ids []int64, names []string, err error) {
-	rows, err := f.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
+	err = f.rows(ctx, func(rows *sql.Rows) error {
 		var id int64
 		var name string
 		if err := rows.Scan(&id, &name); err != nil {
-			return nil, nil, err
+			return err
 		}
 		ids, names = append(ids, id), append(names, name)
+		return f.take(name)
+	}, query, args...)
+	if err != nil {
+		return nil, nil, err
 	}
-	return ids, names, rows.Err()
+	return ids, names, nil
 }
 
 // inventory reads the account and its sites from the panel database.
@@ -205,15 +340,22 @@ func (f *fastpanelSource) inventory(ctx context.Context) error {
 	acc := &fpAccount{login: login}
 	var ssh int
 	var quota sql.NullInt64
-	err := f.db.QueryRowContext(ctx, `SELECT id, COALESCE(home_dir,''), COALESCE(ssh_access,0), COALESCE(quota_value,0) FROM panel_account WHERE username=?`, login).Scan(&acc.id, &acc.home, &ssh, &quota)
+	err := f.row(ctx, []any{&acc.id, &acc.home, &ssh, &quota}, `SELECT id, COALESCE(home_dir,''), COALESCE(ssh_access,0), COALESCE(quota_value,0) FROM panel_account WHERE username=?`, login)
 	if errors.Is(err, sql.ErrNoRows) {
-		logins, _ := f.accounts(ctx)
-		return fmt.Errorf("FASTPANEL has no account %s; it has: %s", login, strings.Join(logins, ", "))
+		return fmt.Errorf("FASTPANEL has no account %s; it has: %s", shown(login), f.accounts(ctx))
 	}
 	if err != nil {
 		return err
 	}
 	acc.shell = ssh != 0
+	// Not every FASTPANEL has the column: without it the account is not
+	// known to be suspended, and arrives active.
+	if err := f.row(ctx, []any{&acc.status}, `SELECT COALESCE(status,'') FROM panel_account WHERE id=?`, acc.id); err != nil && f.broken != nil {
+		return f.broken
+	}
+	if err := f.take(acc.status); err != nil {
+		return err
+	}
 	if quota.Valid && quota.Int64 > 0 {
 		mb := int(quota.Int64 >> 20)
 		acc.quotaMB = &mb
@@ -225,16 +367,14 @@ func (f *fastpanelSource) inventory(ctx context.Context) error {
 	}
 	f.account = acc
 	cliPHP := f.phpVersion(ctx, "php")
-	rows, err := f.db.QueryContext(ctx, `SELECT id, domain, COALESCE(index_dir,''), COALESCE(https_redirect,0), COALESCE(http2,1), COALESCE(certificate_id,0), COALESCE(status,''), COALESCE(manual_changes,0) FROM site WHERE owner_id=? ORDER BY lower(domain)`, acc.id)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
+	err = f.rows(ctx, func(rows *sql.Rows) error {
 		site := &fpSite{}
 		var https, http2, manual int
 		var indexDir string
 		if err := rows.Scan(&site.id, &site.domain, &indexDir, &https, &http2, &site.certID, &site.status, &manual); err != nil {
+			return err
+		}
+		if err := f.take(site.domain, indexDir, site.status); err != nil {
 			return err
 		}
 		site.https, site.http2, site.manual = https != 0, http2 != 0, manual != 0
@@ -252,20 +392,26 @@ func (f *fastpanelSource) inventory(ctx context.Context) error {
 			}
 		}
 		f.sites = append(f.sites, site)
-	}
-	if err := rows.Err(); err != nil {
+		return nil
+	}, `SELECT id, domain, COALESCE(index_dir,''), COALESCE(https_redirect,0), COALESCE(http2,1), COALESCE(certificate_id,0), COALESCE(status,''), COALESCE(manual_changes,0) FROM site WHERE owner_id=? ORDER BY lower(domain)`, acc.id)
+	if err != nil {
 		return err
 	}
 	for _, site := range f.sites {
 		if names, err := f.strings(ctx, `SELECT name FROM virtualhost_aliases WHERE site_id=? ORDER BY name`, site.id); err == nil {
 			site.aliases = append(site.aliases, names...)
+		} else if f.broken != nil {
+			return f.broken // a panel without the table has no aliases
 		}
 		_, site.aliases = hostDomains(append([]string{site.domain}, site.aliases...))
 		site.mode, site.php, site.backend = store.ModeFPM, "", ""
 		var handler, version, kind, addr string
 		var port int
-		err := f.db.QueryRowContext(ctx, `SELECT COALESCE(handler,''), COALESCE(handler_version,''), COALESCE(type,''), COALESCE(addr,''), COALESCE(port,0) FROM website_backends WHERE frontend_id=? ORDER BY main DESC, id LIMIT 1`, site.id).Scan(&handler, &version, &kind, &addr, &port)
+		err := f.row(ctx, []any{&handler, &version, &kind, &addr, &port}, `SELECT COALESCE(handler,''), COALESCE(handler_version,''), COALESCE(type,''), COALESCE(addr,''), COALESCE(port,0) FROM website_backends WHERE frontend_id=? ORDER BY main DESC, id LIMIT 1`, site.id)
 		if err == nil {
+			if err := f.take(version, addr); err != nil {
+				return err
+			}
 			// php_fpm is nginx → PHP-FPM like ours; fcgi and mod_php mean
 			// Apache behind nginx.
 			switch {
@@ -328,6 +474,12 @@ func (f *fastpanelSource) bundle(ctx context.Context, _ string, withSecrets bool
 		Certificates: []apitypes.MigrationCert{}, Notes: []string{f.fingerprintNote()},
 	}
 	out.User = &store.User{Login: acc.login, Role: store.RoleUser, Shell: acc.shell && shell != "" && !strings.HasSuffix(shell, "nologin"), QuotaMB: acc.quotaMB, Home: acc.home}
+	switch {
+	case fastpanelOff[strings.ToLower(acc.status)]:
+		out.User.Status = store.UserSuspended // the plan says so (vetAccount)
+	case acc.status != "" && acc.status != "active" && acc.status != "enabled":
+		out.Notes = append(out.Notes, fmt.Sprintf("the account %s has the status %s in FASTPANEL", shown(acc.login), shown(acc.status)))
+	}
 	var plain map[string]string
 	if withSecrets {
 		plain = map[string]string{}
@@ -340,14 +492,17 @@ func (f *fastpanelSource) bundle(ctx context.Context, _ string, withSecrets bool
 		if row.Preset == presetBitrix {
 			row.ClientMaxBody = "256m"
 		}
-		if site.status != "" && site.status != "active" && site.status != "enabled" {
-			out.Notes = append(out.Notes, fmt.Sprintf("site %s has the status %s in FASTPANEL", site.domain, site.status))
+		switch {
+		case fastpanelOff[strings.ToLower(site.status)]:
+			row.Status = store.SiteSuspended // the plan says so (vetSites)
+		case site.status != "" && site.status != "active" && site.status != "enabled":
+			out.Notes = append(out.Notes, fmt.Sprintf("site %s has the status %s in FASTPANEL", shown(site.domain), shown(site.status)))
 		}
 		if site.manual {
-			out.Notes = append(out.Notes, fmt.Sprintf("site %s: its nginx configs were edited by hand in FASTPANEL; compare them after the move", site.domain))
+			out.Notes = append(out.Notes, fmt.Sprintf("site %s: its nginx configs were edited by hand in FASTPANEL; compare them after the move", shown(site.domain)))
 		}
 		if len(site.allowFrom) > 0 {
-			out.Notes = append(out.Notes, fmt.Sprintf("site %s: the nginx allow-list becomes allow_from (%s)", site.domain, strings.Join(site.allowFrom, ", ")))
+			out.Notes = append(out.Notes, fmt.Sprintf("site %s: the nginx allow-list becomes allow_from (%s)", shown(site.domain), strings.Join(site.allowFrom, ", ")))
 		}
 		out.Sites = append(out.Sites, row)
 		out.Sizes.FilesBytes += f.duBytes(ctx, site.siteDir)
@@ -362,6 +517,7 @@ func (f *fastpanelSource) bundle(ctx context.Context, _ string, withSecrets bool
 		return nil, err
 	}
 	out.Databases = dbs
+	out.DatabaseGrants = databaseGrants(dbs, func(name, host string) ([]string, error) { return f.showGrants(ctx, name, host) })
 	for _, d := range dbs {
 		out.Sizes.Databases[d.Name] = d.SizeBytes
 	}
@@ -375,6 +531,9 @@ func (f *fastpanelSource) bundle(ctx context.Context, _ string, withSecrets bool
 		"the account has no web-panel password (FASTPANEL signs people in with the unix password): mp user set "+f.login+" --generate")
 	if withSecrets {
 		out.Secrets = &apitypes.MigrationSecrets{UnixShadow: hash, DBUsers: plain, Mailboxes: map[string]string{}, DKIM: map[string]string{}}
+	}
+	if err := errors.Join(f.broken, f.conn.tooMuch()); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -426,16 +585,11 @@ func (f *fastpanelSource) databaseSites(ctx context.Context, ownerID int64) map[
 	for _, site := range f.sites {
 		arriving[site.id] = site.domain
 	}
-	rows, err := f.db.QueryContext(ctx, `SELECT d.id, s.id, COALESCE(s.domain,'') FROM db d JOIN site s ON s.id=d.site_id WHERE d.owner_id=?`, ownerID)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
+	err := f.rows(ctx, func(rows *sql.Rows) error {
 		var id, site int64
 		var domain string
-		if rows.Scan(&id, &site, &domain) != nil {
-			continue
+		if err := rows.Scan(&id, &site, &domain); err != nil {
+			return nil //nolint:nilerr // a row of another shape links nothing
 		}
 		if own, ok := arriving[site]; ok {
 			domain = own
@@ -443,8 +597,9 @@ func (f *fastpanelSource) databaseSites(ctx context.Context, ownerID int64) map[
 		if domain = strings.ToLower(strings.TrimSpace(domain)); domain != "" {
 			out[id] = domain
 		}
-	}
-	if rows.Err() != nil {
+		return f.take(domain)
+	}, `SELECT d.id, s.id, COALESCE(s.domain,'') FROM db d JOIN site s ON s.id=d.site_id WHERE d.owner_id=?`, ownerID)
+	if err != nil {
 		// A read that broke off links none rather than some.
 		return map[int64]string{}
 	}
@@ -457,8 +612,8 @@ func (f *fastpanelSource) databaseSites(ctx context.Context, ownerID int64) map[
 func (f *fastpanelSource) certificate(ctx context.Context, id int64, domain string, withSecrets bool) (apitypes.MigrationCert, bool) {
 	var name, cert, chain, key, kind string
 	var enabled int
-	err := f.db.QueryRowContext(ctx, `SELECT COALESCE(name,''), COALESCE(certificate,''), COALESCE(chain,''), COALESCE(private_key,''), COALESCE(type,''), COALESCE(enabled,1) FROM certificate WHERE id=?`, id).Scan(&name, &cert, &chain, &key, &kind, &enabled)
-	if err != nil || enabled == 0 {
+	err := f.row(ctx, []any{&name, &cert, &chain, &key, &kind, &enabled}, `SELECT COALESCE(name,''), COALESCE(certificate,''), COALESCE(chain,''), COALESCE(private_key,''), COALESCE(type,''), COALESCE(enabled,1) FROM certificate WHERE id=?`, id)
+	if err != nil || enabled == 0 || f.take(name, cert, chain, key) != nil {
 		return apitypes.MigrationCert{}, false
 	}
 	if strings.TrimSpace(cert) == "" && name != "" {
@@ -482,7 +637,7 @@ func (f *fastpanelSource) certificate(ctx context.Context, id int64, domain stri
 // but the allow-list inside it is worth keeping.
 func (f *fastpanelSource) renderedNginx(ctx context.Context, site *fpSite) string {
 	var frontend sql.NullString
-	if err := f.db.QueryRowContext(ctx, `SELECT frontend FROM virtualhost_configuration WHERE virtualhost_id=?`, site.id).Scan(&frontend); err != nil || !frontend.Valid {
+	if err := f.row(ctx, []any{&frontend}, `SELECT frontend FROM virtualhost_configuration WHERE virtualhost_id=?`, site.id); err != nil || !frontend.Valid {
 		return ""
 	}
 	return frontend.String
@@ -509,7 +664,7 @@ func allowFromNginx(text string) []string {
 
 func (f *fastpanelSource) mailboxCount(ctx context.Context, ownerID int64) int {
 	var n int
-	f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mailboxes WHERE owner_id=?`, ownerID).Scan(&n) //nolint:errcheck // счётчик только для заметки
+	f.row(ctx, []any{&n}, `SELECT COUNT(*) FROM mailboxes WHERE owner_id=?`, ownerID) //nolint:errcheck // счётчик только для заметки
 	return n
 }
 

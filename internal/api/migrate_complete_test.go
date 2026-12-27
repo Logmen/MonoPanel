@@ -340,12 +340,7 @@ func TestSSHStreamClosedHere(t *testing.T) {
 	hold := make(chan struct{})
 	t.Cleanup(func() { close(hold) })
 	remote.handler = func(string) (string, int) { <-hold; return "", 0 }
-	conn, err := dialSSH(t.Context(), "root@"+remote.addr, remote.password, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.close()
-	body, err := conn.stream(t.Context(), "tar -cf - www")
+	body, err := remote.dial(t.Context()).stream(t.Context(), "tar -cf - www")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +430,7 @@ func TestMigrationFromFastpanelFailsWithItsTools(t *testing.T) {
 			var ref struct {
 				JobID int64 `json:"job_id"`
 			}
-			target.call(http.MethodPost, "/migrate/run", map[string]any{"panel": "fastpanel", "source": "root@" + remote.addr, "password": remote.password, "scope": "user:shop"}, http.StatusAccepted, &ref)
+			target.call(http.MethodPost, "/migrate/run", map[string]any{"panel": "fastpanel", "source": "root@" + remote.addr, "password": remote.password, "host_key": remote.fingerprint, "scope": "user:shop"}, http.StatusAccepted, &ref)
 			job := target.waitJob(ref.JobID)
 			checkMoveJob(t, job, c.status, c.errs, c.log, c.never)
 			mu.Lock()
