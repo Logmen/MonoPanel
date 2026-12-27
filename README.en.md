@@ -280,7 +280,7 @@ Under each heading are that area's `mp` commands.
 `mp migrate grant|plan|run`
 
 - A whole account moves to another MonoPanel server. The source issues a token scoped to one account and only ever reads; the target reports conflicts first (`plan` changes nothing) and then takes the account.
-- Files and dumps stream straight through; panel, SFTP, MySQL and mailbox passwords travel as hashes, so users never notice the move.
+- Files and dumps stream straight through; panel, SFTP, MySQL and mailbox passwords travel as hashes, so users never notice the move. What is suspended arrives suspended, database accounts keep the rights they had; two-factor authentication is set up again, and the dry run says so.
 - Only an administrator issues a migration token. In the web UI — the Migration page: a token for another panel, the dry run and the move from MonoPanel, FASTPANEL and BitrixVM.
 - More in [docs/en/07-migration.md](docs/en/07-migration.md).
 
@@ -288,7 +288,7 @@ Under each heading are that area's `mp` commands.
 
 `mp migrate plan|run --from bitrixvm|fastpanel`
 
-- The same dry run and move, but from a foreign server over ssh (password or key); the source is only read.
+- The same dry run and move, but from a foreign server over ssh (password or key); the source is only read. The password goes only to a server whose ssh key you have confirmed: `mp` asks on a terminal, a script says `--host-key SHA256:…`.
 - BitrixVM: sites from `/etc/nginx/bx`, database credentials from `.settings.php`; link-site symlinks and the paths in `dbconn.php` and cron are rewritten for the new home.
 - FASTPANEL: the account, sites, PHP backends, databases with their password hashes, allow-lists, certificates and cron from its database and files.
 - The CMS preset is detected from the site's files.

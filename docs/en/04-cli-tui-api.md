@@ -300,8 +300,10 @@ mp mail webmail <domain> --user <login> [--php …] [--port 2096]   # Roundcube 
 
 mp migrate grant user:<login> [--hours 24]   # on the source: a token for one account, read-only; details in 07-migration.md
 mp migrate plan | run --source https://old:8443 --token …|--token-stdin --scope user:<login> [--as <login>] [--insecure]
-mp migrate plan | run --from fastpanel|bitrixvm --source root@old.example.com[:22] [--key …|--password-stdin]
+mp migrate plan | run --from fastpanel|bitrixvm --source root@old.example.com[:22] [--key …|--password-stdin] [--host-key SHA256:…]
                       [--scope user:<login>] [--domain …] [--as <login>]   # --domain — the main BitrixVM site
+                                     # --host-key — the fingerprint of the old server's ssh key; required with a password: on a
+                                     # terminal mp asks about it, a script without it gets exit code 2 and no password is sent (07 §6)
 
 mp service status [unit] | start | stop | reload | restart | reload-or-restart | enable | disable <unit>
                                      # template instances (but monopanel-apache@<login>
