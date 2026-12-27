@@ -64,7 +64,8 @@ type webmailPayload struct {
 	// Own moves a webmail that is there into an account of its own.
 	Own        bool   `json:"own,omitempty"`
 	PHPVersion string `json:"php_version,omitempty"`
-	Port       int    `json:"port,omitempty"`
+	// Port, when named: 0 takes the webmail off its port.
+	Port *int `json:"port,omitempty"`
 }
 
 // jobWebmailInstall unpacks Roundcube into a site of the panel, creates its
@@ -115,8 +116,8 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	}
 	l := s.layoutFor(site, owner)
 	port := c.WebmailPort
-	if p.Port != 0 {
-		port = p.Port
+	if p.Port != nil {
+		port = *p.Port
 	}
 	// Read before anything changes: a configuration that is there but cannot
 	// be read stops the run instead of being replaced by a new password and key.
@@ -359,12 +360,13 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	// is the run's. The removal of the webmail's site — of the one it moves
 	// from, too — takes the site out of them under the same lock
 	// (forgetWebmail).
-	former := c.Webmail
+	former, formerPort := c.Webmail, 0
 	var cookies []string
 	c, err = s.changeMailConfig(ctx, func(cur *mailConfig) {
 		cur.Webmail, cur.WebmailVersion, cur.WebmailServer = site.Domain, roundcubeVersion, host
-		if p.Port != 0 {
-			cur.WebmailPort = p.Port
+		formerPort = cur.WebmailPort
+		if p.Port != nil {
+			cur.WebmailPort = *p.Port
 		}
 		// An overridden template may name Roundcube's cookies otherwise.
 		cookies = addWebmailCookies(cur, configuredCookies(conf))
@@ -391,7 +393,7 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	// once it is through (MailAfter). Queued beside it, mail.apply could
 	// write the block first, and the port answered 404 or 502 until the
 	// site's apply finished (minutes, on a host whose packages were slow).
-	applyJob, err := s.jobs.Enqueue(ctx, "site.apply", sitePayload{SiteID: site.ID, MailAfter: c.WebmailPort != 0}, jobs.WithLockKey("site:"+site.Domain), jobs.WithRequestedBy(jc.RequestedBy))
+	applyJob, err := s.jobs.Enqueue(ctx, "site.apply", sitePayload{SiteID: site.ID, MailAfter: c.WebmailPort != 0 || formerPort != 0}, jobs.WithLockKey("site:"+site.Domain), jobs.WithRequestedBy(jc.RequestedBy))
 	if err != nil {
 		return err
 	}
@@ -401,6 +403,9 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 		// opens its port only while they do.
 		s.firewallFollowsMail(ctx, jc.Logf)
 		jc.Logf("and then at https://%s:%d/, with the mail server's name and certificate: no separate DNS record is needed", c.Hostname, c.WebmailPort)
+	} else if formerPort != 0 {
+		s.firewallFollowsMail(ctx, jc.Logf)
+		jc.Logf("and port %d of the mail server's name answers no more", formerPort)
 	}
 	jc.Progress(100, "Roundcube "+roundcubeVersion+" installed")
 	return nil

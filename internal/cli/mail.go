@@ -734,6 +734,7 @@ func mailAliasCmd() *cobra.Command {
 
 func webmailCmd() *cobra.Command {
 	var req apitypes.WebmailRequest
+	var port int
 	c := &cobra.Command{Use: "webmail <domain>", Short: T("поставить Roundcube отдельным сайтом панели, переустановить или перенести его", "install Roundcube as a separate panel site, reinstall it or move it"), Args: cobra.ExactArgs(1), Long: T(
 		`Ставит Roundcube сайтом панели в аккаунт, который создаёт для него одного:
 без shell и без пароля. Конфигурацию вебпочты — ключ её сессий и базу с
@@ -762,6 +763,9 @@ interrupted.`), RunE: func(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		req.Domain = args[0]
+		if cmd.Flags().Changed("port") {
+			req.Port = &port
+		}
 		res, err := cl.InstallWebmail(cmd.Context(), req)
 		if err != nil {
 			return err
@@ -777,6 +781,6 @@ interrupted.`), RunE: func(cmd *cobra.Command, args []string) error {
 	c.Flags().StringVar(&req.User, "user", "", T("аккаунт для новой вебпочты (по умолчанию панель создаёт отдельный)", "account for a new webmail (by default the panel makes one for it alone)"))
 	c.Flags().BoolVar(&req.OwnAccount, "own-account", false, T("перенести установленную вебпочту этого домена в отдельный аккаунт, с контактами и настройками", "move the installed webmail of this domain into an account of its own, with its contacts and settings"))
 	c.Flags().StringVar(&req.PHPVersion, "php", "", T("версия PHP (по умолчанию самая новая установленная)", "PHP version (defaults to the newest installed)"))
-	c.Flags().IntVar(&req.Port, "port", 0, T("открыть вебпочту ещё и на этом порту почтового хоста (например 2096) — без своей записи в DNS", "also serve webmail on this port of the mail host (e.g. 2096) — no DNS record of its own"))
+	c.Flags().IntVar(&port, "port", 0, T("открыть вебпочту ещё и на этом порту почтового хоста (например 2096) — без своей записи в DNS; 0 убирает её с порта", "also serve webmail on this port of the mail host (e.g. 2096) — no DNS record of its own; 0 takes it off its port"))
 	return c
 }

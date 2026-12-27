@@ -1088,6 +1088,21 @@ func TestWebmailPortFollowsTheFirewall(t *testing.T) {
 		text, _ := f.agent.File(nftRulesPath)
 		t.Fatalf("the webmail's port 2097 is not open in the firewall:\n%s", text)
 	}
+	// A run that names no port keeps it; port 0 takes the webmail off it, the
+	// server block and the firewall's port included, and not only the setting.
+	webmailDone(t, f, home, map[string]any{"domain": "webmail.example.com"})
+	if c := f.s.loadMailConfig(f.ctx); c.WebmailPort != 2097 || !open() {
+		t.Fatalf("a run without a port: port %d, open %v", c.WebmailPort, open())
+	}
+	_, job := webmailDone(t, f, home, map[string]any{"domain": "webmail.example.com", "port": 0})
+	block, there := f.agent.File(f.s.webmailConfPath())
+	if c := f.s.loadMailConfig(f.ctx); c.WebmailPort != 0 || open() || there || strings.Contains(job.Log, ":2097/") {
+		t.Fatalf("port 0: port %d, open %v, block %v %q\n%s", c.WebmailPort, open(), there, block, job.Log)
+	}
+	webmailDone(t, f, home, map[string]any{"domain": "webmail.example.com", "port": 2097})
+	if !open() {
+		t.Fatal("the port does not open again")
+	}
 	f.deleteSite("webmail.example.com")
 	if open() {
 		text, _ := f.agent.File(nftRulesPath)

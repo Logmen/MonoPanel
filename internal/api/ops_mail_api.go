@@ -926,8 +926,8 @@ func (s *Server) registerMail() {
 				return nil, huma.Error422UnprocessableEntity(err.Error())
 			}
 		}
-		if payload.Port != 0 && payload.Port != c.WebmailPort {
-			if err := s.webmailPortError(ctx, c, payload.Port); err != nil {
+		if payload.Port != nil && *payload.Port != 0 && *payload.Port != c.WebmailPort {
+			if err := s.webmailPortError(ctx, c, *payload.Port); err != nil {
 				return nil, huma.Error422UnprocessableEntity(err.Error())
 			}
 		}

@@ -1377,7 +1377,7 @@ type WebmailRequest struct {
 	PHPVersion string `json:"php_version,omitempty"`
 	// Port публикует вебпочту ещё и на порту почтового хоста — тогда для неё
 	// не нужны ни своя запись в DNS, ни свой сертификат.
-	Port int `json:"port,omitempty" minimum:"0" maximum:"65535"`
+	Port *int `json:"port,omitempty" minimum:"0" maximum:"65535" doc:"Also serve the webmail on this port of the mail host; 0 takes it off its port, left out keeps what is set"`
 }
 
 // WebmailJob is the job that installs the webmail, and whose it will be.
