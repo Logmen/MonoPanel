@@ -1309,56 +1309,17 @@ func (s *Server) vetApps(v *migrateVet, b *apitypes.MigrationBundle, home string
 	}
 }
 
-// vetApp is validateApp without the look at the files, which are still on the
-// source when the plan runs: the AppRequest rules, values that cannot reshape
-// the unit file (unitValue — ExecStartPre=+… on a line of its own would run as
-// root), an absolute executable, the working directory and the environment
-// file inside the home (systemd reads EnvironmentFile as root and hands its
-// lines to the app), KEY=value pairs.
+// vetApp holds an app service of the bundle to the rules of the API: the
+// AppRequest rules and appRules. Values cannot reshape the unit file
+// (unitValue — ExecStartPre=+… on a line of its own would run as root), and
+// the environment file, a word of the unit's command line, cannot put another
+// program into it. The look at the files is left out: they are still on the
+// source when the plan runs.
 func (s *Server) vetApp(home string, a *store.App) error {
 	if err := joinProblems(s.requestProblems(apitypes.AppRequest{Name: a.Name, Description: a.Description, Command: a.Command, WorkDir: a.WorkDir, EnvFile: a.EnvFile, Env: a.Env, Restart: a.Restart})); err != nil {
 		return err
 	}
-	if !appNameRe.MatchString(a.Name) {
-		return errors.New("name must match " + appNameRe.String())
-	}
-	a.Command = strings.TrimSpace(a.Command)
-	if a.Command == "" || len(a.Command) > 1000 || strings.ContainsAny(a.Command, "\n\r") {
-		return errors.New("command must be one line up to 1000 characters")
-	}
-	for _, f := range [][2]string{{"description", a.Description}, {"command", a.Command}, {"workdir", a.WorkDir}, {"env_file", a.EnvFile}} {
-		if err := unitValue(f[0], f[1]); err != nil {
-			return err
-		}
-	}
-	if exe := strings.Fields(a.Command)[0]; !path.IsAbs(exe) {
-		return errors.New("command must start with an absolute path")
-	}
-	if a.WorkDir == "" {
-		a.WorkDir = path.Join(home, "data")
-	}
-	a.WorkDir = path.Clean(a.WorkDir)
-	if !path.IsAbs(a.WorkDir) || !insideHome(home, a.WorkDir) {
-		return errors.New("workdir must be an absolute path inside " + home)
-	}
-	if a.EnvFile != "" {
-		a.EnvFile = path.Clean(a.EnvFile)
-		if !path.IsAbs(a.EnvFile) || !insideHome(home, a.EnvFile) {
-			return errors.New("env_file must be an absolute path inside " + home)
-		}
-	}
-	for _, e := range a.Env {
-		if !envPairRe.MatchString(e) {
-			return fmt.Errorf("env: %q must look like KEY=value (no double quotes)", shown(e))
-		}
-		if err := unitValue("env", e); err != nil {
-			return err
-		}
-	}
-	if a.Restart == "" {
-		a.Restart = "always"
-	}
-	return nil
+	return appRules(home, a)
 }
 
 // vetValkey holds the instances to valkey-put: a purpose of the two the

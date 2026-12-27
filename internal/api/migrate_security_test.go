@@ -189,6 +189,10 @@ func evilBundle(t *testing.T, bad, secrets bool) *apitypes.MigrationBundle {
 			&store.App{Name: "desc", Command: "/var/www/evil/data/app/run", Description: "x\nExecStartPre=+/bin/sh -c id"},
 			&store.App{Name: "../x", Command: "/var/www/evil/data/app/run"},
 			&store.App{Name: "env", Command: "/var/www/evil/data/app/run", Env: []string{"A=1\nExecStart=/bin/sh"}},
+			// A word of the unit's command line, which would name another
+			// program than the one the panel shows.
+			&store.App{Name: "args", Command: "/var/www/evil/data/app/run", EnvFile: "/var/www/evil/.env -- /var/www/evil/other"},
+			&store.App{Name: "workdir", Command: "/var/www/evil/data/app/run", WorkDir: "/var/www/evil/data/%n"},
 		)
 		b.Valkey = append(b.Valkey,
 			&store.ValkeyInstance{Purpose: "../../etc/x", MemoryMB: 64},
@@ -298,6 +302,8 @@ func TestMigrationPlanRefusesMaliciousMonoPanelBundle(t *testing.T) {
 		{"app", "desc", "description must not contain line breaks"},
 		{"app", "../x", "name: expected string to match pattern"},
 		{"app", "env", "must look like KEY=value"},
+		{"app", "args", "env_file: a path without blanks"},
+		{"app", "workdir", "workdir: a path without %"},
 		{"valkey", "../../etc/x", "the purpose must be cache or sessions"},
 		{"valkey", "sessions", "memory_mb: expected number <= 8192"},
 		{"mail", "../../etc", "domain must look like example.com"},

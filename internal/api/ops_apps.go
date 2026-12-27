@@ -99,13 +99,12 @@ func unitValue(field, v string) error {
 	return nil
 }
 
-// validateApp checks paths (inside the home), the executable and env pairs.
-// What it says of a path that is not there and of one the account may not
-// reach is the same.
-func (s *Server) validateApp(ctx context.Context, u *store.User, a *store.App) error {
-	home := s.homeOf(u)
+// appRules are the rules of an app service that need no look at its files: a
+// move, whose plan is made while they are still on the source, holds the apps
+// it brings to the same ones (vetApp).
+func appRules(home string, a *store.App) error {
 	if !appNameRe.MatchString(a.Name) {
-		return errors.New("name must match ^[a-z0-9][a-z0-9_-]{0,31}$")
+		return errors.New("name must match " + appNameRe.String())
 	}
 	if utf8.RuneCountInString(a.Description) > 120 {
 		return errors.New("description: at most 120 characters")
@@ -121,7 +120,7 @@ func (s *Server) validateApp(ctx context.Context, u *store.User, a *store.App) e
 	}
 	exe := strings.Fields(a.Command)[0]
 	if !path.IsAbs(exe) {
-		return errors.New("command must start with an absolute path (e.g. /var/www/" + u.Login + "/data/venv/bin/gunicorn or /usr/bin/node)")
+		return errors.New("command must start with an absolute path (e.g. " + home + "/data/venv/bin/gunicorn or /usr/bin/node)")
 	}
 	if a.WorkDir == "" {
 		a.WorkDir = path.Join(home, "data")
@@ -150,7 +149,7 @@ func (s *Server) validateApp(ctx context.Context, u *store.User, a *store.App) e
 	}
 	for _, e := range a.Env {
 		if !envPairRe.MatchString(e) {
-			return fmt.Errorf("env: %q must look like KEY=value (no double quotes)", e)
+			return fmt.Errorf("env: %q must look like KEY=value (no double quotes)", shown(e))
 		}
 		if err := unitValue("env", e); err != nil {
 			return err
@@ -163,6 +162,17 @@ func (s *Server) validateApp(ctx context.Context, u *store.User, a *store.App) e
 	default:
 		return errors.New("restart must be always, on-failure or no")
 	}
+	return nil
+}
+
+// validateApp checks paths (inside the home), the executable and env pairs.
+// What it says of a path that is not there and of one the account may not
+// reach is the same.
+func (s *Server) validateApp(ctx context.Context, u *store.User, a *store.App) error {
+	if err := appRules(s.homeOf(u), a); err != nil {
+		return err
+	}
+	exe := strings.Fields(a.Command)[0]
 	// The account looks for itself, as it will run the command: root sees
 	// what is in other homes and in root's own directories.
 	paths := []string{"app-paths", exe, a.WorkDir}
