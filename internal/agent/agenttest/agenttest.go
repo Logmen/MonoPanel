@@ -1158,6 +1158,9 @@ func (a *Agent) respond(path string, body []byte) any {
 	case "/v1/dir/list":
 		var req agent.ListDirRequest
 		json.Unmarshal(body, &req) //nolint:errcheck // test double
+		if err := agent.CheckListDir(req.Path); err != nil {
+			return err
+		}
 		out := agent.ListDirResponse{Entries: []agent.ListDirEntry{}}
 		for _, name := range a.DirEntries[req.Path] {
 			out.Entries = append(out.Entries, agent.ListDirEntry{Name: name})

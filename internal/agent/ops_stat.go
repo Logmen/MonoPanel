@@ -358,17 +358,22 @@ var listDirAllowed = []*regexp.Regexp{
 	regexp.MustCompile(`^/etc/opendkim/keys/[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`),
 }
 
-func (s *Server) listDir(_ context.Context, req *ListDirRequest) (*ListDirResponse, error) {
-	p := filepath.Clean(req.Path)
-	ok := false
+// CheckListDir refuses a call of /v1/dir/list for a directory whose names the
+// API is not told; the agent's doubles hold their callers to it as well.
+func CheckListDir(p string) error {
+	p = filepath.Clean(p)
 	for _, re := range listDirAllowed {
 		if re.MatchString(p) {
-			ok = true
-			break
+			return nil
 		}
 	}
-	if !ok {
-		return nil, &Error{Status: http.StatusForbidden, Message: "directory not allowed: " + p}
+	return &Error{Status: http.StatusForbidden, Message: "directory not allowed: " + p}
+}
+
+func (s *Server) listDir(_ context.Context, req *ListDirRequest) (*ListDirResponse, error) {
+	p := filepath.Clean(req.Path)
+	if err := CheckListDir(p); err != nil {
+		return nil, err
 	}
 	entries, err := os.ReadDir(p)
 	if err != nil {
