@@ -36,6 +36,11 @@ type FileTransferRequest struct {
 	// Size is what an upload is going to bring, 0 when its sender does not
 	// know: one the disk has no room for is refused before it begins.
 	Size int64 `json:"size,omitempty"`
+	// By is who moves the file, when it is not the account itself: the
+	// administrator, by login. Their transfers take places of their own
+	// (maxAccountTransfers), so that an account's downloads do not keep the
+	// administrator out of its files, nor the other way round.
+	By string `json:"by,omitempty"`
 }
 
 // FileWriteResponse says how much an upload brought.
@@ -47,10 +52,19 @@ type FileWriteResponse struct {
 // for as long as its client takes, and one account must not hold them all.
 // One that finds no place waits a little before it is refused: a script that
 // moves many small files side by side gets through as it always did.
+//
+// None has a time limit: a large file over a slow line takes hours. It is the
+// API that ends one whose client has stopped (its transferPatience), after a
+// minute. One in which nothing has moved for much longer than that waits for
+// its file: the file system may be one the account mounted itself, or a file
+// server that is gone, and would keep a place and a process for good. How much
+// longer is for a large file that has come whole and is on its way to a slow
+// disk.
 const (
 	maxTransfers        = 16
 	maxAccountTransfers = 4
 	transferWait        = 10 * time.Second
+	transferStall       = 30 * time.Minute
 )
 
 // Transfers serves the file transfers.
@@ -61,22 +75,24 @@ type Transfers struct {
 	Helper func(ctx context.Context, login string, args ...string) (*exec.Cmd, error)
 	Log    *slog.Logger
 
-	wait time.Duration // for a place; transferWait when 0
+	wait  time.Duration // for a place; transferWait when 0
+	stall time.Duration // without a movement; transferStall when 0
 
-	mu        sync.Mutex
-	running   int
-	byAccount map[string]int
-	freed     chan struct{} // closed when a transfer ends
+	mu      sync.Mutex
+	running int
+	byWhom  map[string]int
+	freed   chan struct{} // closed when a transfer ends
 }
 
-// enter takes a place for a transfer of the account, which leave gives back.
-func (t *Transfers) enter(ctx context.Context, login string) (leave func(), err error) {
+// enter takes a place for a transfer, which leave gives back.
+func (t *Transfers) enter(ctx context.Context, req *FileTransferRequest) (leave func(), err error) {
+	who := cmp.Or(req.By, req.Login)
 	patience := time.NewTimer(cmp.Or(t.wait, transferWait))
 	defer patience.Stop()
 	for {
-		freed, refused := t.take(login)
+		freed, refused := t.take(who)
 		if refused == nil {
-			return func() { t.leave(login) }, nil
+			return func() { t.leave(who) }, nil
 		}
 		select {
 		case <-freed:
@@ -89,32 +105,43 @@ func (t *Transfers) enter(ctx context.Context, login string) (leave func(), err 
 }
 
 // take takes a place at once, or says why there is none and what to wait for.
-func (t *Transfers) take(login string) (freed <-chan struct{}, refused error) {
+func (t *Transfers) take(who string) (freed <-chan struct{}, refused error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.freed == nil {
-		t.freed, t.byAccount = make(chan struct{}), map[string]int{}
+		t.freed, t.byWhom = make(chan struct{}), map[string]int{}
 	}
 	switch {
-	case t.byAccount[login] >= maxAccountTransfers:
-		return t.freed, &Error{Status: http.StatusTooManyRequests, Message: fmt.Sprintf("%d file transfers of %s are running already: wait for one of them to end", maxAccountTransfers, login)}
+	case t.byWhom[who] >= maxAccountTransfers:
+		return t.freed, &Error{Status: http.StatusTooManyRequests, Message: fmt.Sprintf("%d file transfers of %s are running already: wait for one of them to end", maxAccountTransfers, who)}
 	case t.running >= maxTransfers:
 		return t.freed, &Error{Status: http.StatusServiceUnavailable, Message: fmt.Sprintf("%d file transfers are running on this server already: try again in a minute", maxTransfers)}
 	}
 	t.running++
-	t.byAccount[login]++
+	t.byWhom[who]++
 	return nil, nil
 }
 
-func (t *Transfers) leave(login string) {
+func (t *Transfers) leave(who string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.running--
-	if t.byAccount[login]--; t.byAccount[login] == 0 {
-		delete(t.byAccount, login)
+	if t.byWhom[who]--; t.byWhom[who] == 0 {
+		delete(t.byWhom, who)
 	}
 	close(t.freed)
 	t.freed = make(chan struct{})
+}
+
+// watch is the context a transfer's helper runs in: it ends once nothing has
+// moved for transferStall. The transfer calls moved whenever something did.
+func (t *Transfers) watch(parent context.Context) (ctx context.Context, moved, cancel func()) {
+	stall := cmp.Or(t.stall, transferStall)
+	ctx, end := context.WithCancelCause(parent)
+	timer := time.AfterFunc(stall, func() {
+		end(fmt.Errorf("nothing has moved for %s: the file system it is on does not answer", stall))
+	})
+	return ctx, func() { timer.Reset(stall) }, func() { timer.Stop(); end(nil) }
 }
 
 // Read streams a file out. fsop send says how long the file is before its
@@ -128,13 +155,13 @@ func (t *Transfers) Read(w http.ResponseWriter, r *http.Request) {
 		writeStreamErr(w, err)
 		return
 	}
-	leave, err := t.enter(r.Context(), req.Login)
+	leave, err := t.enter(r.Context(), &req)
 	if err != nil {
 		writeStreamErr(w, err)
 		return
 	}
 	defer leave()
-	ctx, cancel := context.WithTimeout(r.Context(), StreamLimit)
+	ctx, moved, cancel := t.watch(r.Context())
 	defer cancel()
 	cmd, err := t.Helper(ctx, req.Login, "send", "--", req.Path)
 	if err != nil {
@@ -157,13 +184,13 @@ func (t *Transfers) Read(w http.ResponseWriter, r *http.Request) {
 		if !errors.Is(err, io.EOF) {
 			cancel() // it says something else and may go on for long
 		}
-		writeErr(w, helperFailed(cmd.Wait(), stderr))
+		writeErr(w, helperFailed(ctx, cmd.Wait(), stderr))
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.WriteHeader(http.StatusOK)
-	n, copyErr := io.CopyN(w, in, size)
+	n, copyErr := io.CopyN(w, &watchedReader{r: in, moved: moved}, size)
 	// Nobody waits for more than it announced.
 	out.Close() //nolint:errcheck // the reading end of a pipe
 	waitErr := cmd.Wait()
@@ -173,7 +200,7 @@ func (t *Transfers) Read(w http.ResponseWriter, r *http.Request) {
 	// A receiver that went away is no news; a helper that gave less than it
 	// announced is.
 	if errors.Is(copyErr, io.EOF) {
-		t.Log.Warn("a file transfer broke off", "login", req.Login, "path", req.Path, "sent", n, "size", size, "err", waitErr, "helper", strings.TrimSpace(stderr.String()))
+		t.Log.Warn("a file transfer broke off", "login", req.Login, "path", req.Path, "sent", n, "size", size, "err", cmp.Or(stalled(ctx), waitErr), "helper", strings.TrimSpace(stderr.String()))
 	}
 	panic(http.ErrAbortHandler)
 }
@@ -206,13 +233,13 @@ func (t *Transfers) Write(w http.ResponseWriter, r *http.Request) {
 		writeStreamErr(w, err)
 		return
 	}
-	leave, err := t.enter(r.Context(), req.Login)
+	leave, err := t.enter(r.Context(), &req)
 	if err != nil {
 		writeStreamErr(w, err)
 		return
 	}
 	defer leave()
-	ctx, cancel := context.WithTimeout(r.Context(), StreamLimit)
+	ctx, moved, cancel := t.watch(r.Context())
 	defer cancel()
 	args := []string{"receive"}
 	if req.Size > 0 {
@@ -239,10 +266,10 @@ func (t *Transfers) Write(w http.ResponseWriter, r *http.Request) {
 	select {
 	case <-ready.said:
 	case err := <-ended:
-		writeErr(w, helperFailed(err, stderr))
+		writeErr(w, helperFailed(ctx, err, stderr))
 		return
 	}
-	body := &watchedBody{r: r.Body}
+	body := &watchedReader{r: r.Body, moved: moved}
 	pipe := bufio.NewWriterSize(stdin, 64*1024)
 	chunks := httputil.NewChunkedWriter(pipe)
 	n, err := io.Copy(chunks, body)
@@ -258,7 +285,7 @@ func (t *Transfers) Write(w http.ResponseWriter, r *http.Request) {
 	case body.err != nil:
 		writeErr(w, &Error{Status: http.StatusBadRequest, Message: "the upload broke off", Output: body.err.Error()})
 	case waitErr != nil:
-		writeErr(w, helperFailed(waitErr, stderr))
+		writeErr(w, helperFailed(ctx, waitErr, stderr))
 	case err != nil:
 		writeErr(w, &Error{Status: http.StatusInternalServerError, Message: "file helper: " + err.Error()})
 	default:
@@ -280,9 +307,21 @@ func decodeSpec(r *http.Request, req any) error {
 	return nil
 }
 
+// stalled is why a transfer was ended in which nothing moved, nil when it was
+// not.
+func stalled(ctx context.Context) error {
+	if why := context.Cause(ctx); !errors.Is(why, ctx.Err()) {
+		return why
+	}
+	return nil
+}
+
 // helperFailed is the answer for a file helper that did not do its work: 422
 // with its own words, which the file manager shows.
-func helperFailed(err error, stderr *tailBuffer) *Error {
+func helperFailed(ctx context.Context, err error, stderr *tailBuffer) *Error {
+	if why := stalled(ctx); why != nil {
+		return &Error{Status: http.StatusInternalServerError, Message: "file helper: " + why.Error()}
+	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && ee.Exited() {
 		return &Error{Status: http.StatusUnprocessableEntity, Message: "the file helper failed", Output: strings.TrimSpace(stderr.String()), ExitCode: ee.ExitCode()}
@@ -306,15 +345,18 @@ func (f *firstWord) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// watchedBody remembers why a body ended, when not by its end: a copy that
-// failed does not say which of its two sides did.
-type watchedBody struct {
-	r   io.Reader
-	err error
+// watchedReader is what a transfer moves: it says whenever some of it did,
+// and remembers why it ended, when not by its end — a copy that failed does
+// not say which of its two sides did.
+type watchedReader struct {
+	r     io.Reader
+	moved func()
+	err   error
 }
 
-func (b *watchedBody) Read(p []byte) (int, error) {
+func (b *watchedReader) Read(p []byte) (int, error) {
 	n, err := b.r.Read(p)
+	b.moved()
 	if err != nil && !errors.Is(err, io.EOF) {
 		b.err = err
 	}

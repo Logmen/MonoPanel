@@ -72,7 +72,7 @@ func (s *Server) registerFileTransfers() {
 		if err != nil {
 			return nil, err
 		}
-		f, err := s.agent.FileRead(ctx, &agent.FileTransferRequest{Login: u.Login, Path: in.Path})
+		f, err := s.agent.FileRead(ctx, fileTransfer(ctx, u, in.Path))
 		if err != nil {
 			return nil, transferRefused(err)
 		}
@@ -88,13 +88,23 @@ func (s *Server) registerFileTransfers() {
 		if err != nil {
 			return nil, err
 		}
-		n, err := s.receiveFile(ctx, in.req, u.Login, in.Path)
+		n, err := s.receiveFile(ctx, in.req, fileTransfer(ctx, u, in.Path))
 		if err != nil {
 			return nil, err
 		}
 		s.db.Audit(ctx, store.AuditEntry{Actor: principalFrom(ctx).Login, Action: "files.upload", Target: u.Login + ":" + in.Path, IP: requestInfo(ctx).IP, Details: map[string]any{"bytes": n}})
 		return &filesOpOutput{Body: apitypes.FileOpResult{OK: true, Value: &n}}, nil
 	})
+}
+
+// fileTransfer names a file of the account u for the agent, and who moves it
+// when that is an administrator: their transfers are counted apart.
+func fileTransfer(ctx context.Context, u *store.User, name string) *agent.FileTransferRequest {
+	req := &agent.FileTransferRequest{Login: u.Login, Path: name}
+	if p := principalFrom(ctx); p.Login != u.Login {
+		req.By = p.Login
+	}
+	return req
 }
 
 // sendFile answers with a file of the account's. Its length goes first, and
@@ -106,6 +116,11 @@ func (s *Server) sendFile(hctx huma.Context, login, name string, f *agent.FileCo
 	hctx.SetHeader("Content-Type", "application/octet-stream")
 	hctx.SetHeader("Content-Disposition", fmt.Sprintf("attachment; filename=%q", path.Base(name)))
 	hctx.SetHeader("Content-Length", strconv.FormatInt(f.Size, 10))
+	// An nginx in front of the panel reads ahead of its client into a
+	// temporary file, and once that is full (1 GB) it reads nothing until the
+	// client had all of it: for longer than the patience, unless told to pass
+	// the file on as it comes.
+	hctx.SetHeader("X-Accel-Buffering", "no")
 	hctx.SetStatus(http.StatusOK)
 	out := &pacedWriter{w: hctx.BodyWriter(), pace: s.newPace(http.NewResponseController(w).SetWriteDeadline)}
 	n, err := io.Copy(out, f)
@@ -120,9 +135,10 @@ func (s *Server) sendFile(hctx huma.Context, login, name string, f *agent.FileCo
 	panic(http.ErrAbortHandler)
 }
 
-// receiveFile saves the body of a request as a file of the account's and
-// tells its size. Nothing changes on the disk unless all of it came.
-func (s *Server) receiveFile(ctx context.Context, hctx huma.Context, login, name string) (int64, error) {
+// receiveFile saves the body of a request as the file of the account's that
+// to names, and tells its size. Nothing changes on the disk unless all of it
+// came.
+func (s *Server) receiveFile(ctx context.Context, hctx huma.Context, to *agent.FileTransferRequest) (int64, error) {
 	r, w := humachi.Unwrap(hctx)
 	switch {
 	case r.ContentLength > uploadMax:
@@ -133,7 +149,8 @@ func (s *Server) receiveFile(ctx context.Context, hctx huma.Context, login, name
 		return 0, huma.Error400BadRequest("request body is required")
 	}
 	body := &uploadBody{r: r.Body, max: uploadMax, pace: s.newPace(http.NewResponseController(w).SetReadDeadline)}
-	res, err := s.agent.FileWrite(ctx, &agent.FileTransferRequest{Login: login, Path: name, Size: max(r.ContentLength, 0)}, body)
+	to.Size = max(r.ContentLength, 0)
+	res, err := s.agent.FileWrite(ctx, to, body)
 	// The transport may still wait in a read of it, and the body is the
 	// server's again once this handler returns.
 	body.stop()
@@ -244,7 +261,14 @@ func (b *uploadBody) Read(p []byte) (int, error) {
 	if b.end != nil {
 		return 0, b.end
 	}
-	n, err := b.pace.wait(func() (int, error) { return b.r.Read(p) })
+	n, err := b.pace.wait(func() (int, error) {
+		// Asked once the deadline of this read is set: it takes the place of
+		// the one stop sets to wake a read, and stop says so before.
+		if b.stopped.Load() {
+			return 0, http.ErrBodyReadAfterClose
+		}
+		return b.r.Read(p)
+	})
 	if b.n += int64(n); b.n > b.max {
 		err = errUploadTooLarge
 	}

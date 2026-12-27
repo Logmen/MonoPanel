@@ -17,12 +17,16 @@ import (
 	"time"
 )
 
-// transfers are file transfers whose helper is a shell script.
-func transfers(t *testing.T, wait time.Duration, script string) *httptest.Server {
+// transfers are file transfers whose helper is a shell script. Those that stall
+// for longer than stall end; the real limit without one.
+func transfers(t *testing.T, wait time.Duration, script string, stall ...time.Duration) *httptest.Server {
 	t.Helper()
-	tr := &Transfers{wait: wait, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Helper: func(ctx context.Context, login string, args ...string) (*exec.Cmd, error) {
+	tr := &Transfers{wait: wait, stall: append(stall, 0)[0], Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Helper: func(ctx context.Context, login string, args ...string) (*exec.Cmd, error) {
 		if login == "root" {
 			return nil, &Error{Status: http.StatusBadRequest, Message: "unknown user root"}
+		}
+		if at, limited := ctx.Deadline(); limited {
+			t.Errorf("a transfer of %q ends at %v, however large the file and slow the line", args, at)
 		}
 		return exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", script, "fsop"}, args...)...), nil
 	}}
@@ -34,9 +38,9 @@ func transfers(t *testing.T, wait time.Duration, script string) *httptest.Server
 	return srv
 }
 
-func readOf(t *testing.T, srv *httptest.Server, ctx context.Context, login string) (*http.Response, string) {
+func readOf(t *testing.T, srv *httptest.Server, ctx context.Context, login string, by ...string) (*http.Response, string) {
 	t.Helper()
-	body, _ := json.Marshal(FileTransferRequest{Login: login, Path: "a b"})
+	body, _ := json.Marshal(FileTransferRequest{Login: login, Path: "a b", By: strings.Join(by, "")})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/files/read", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -63,11 +67,11 @@ func TestTransfersAreLimited(t *testing.T) {
 	srv := transfers(t, 100*time.Millisecond, `echo 100000; head -c 50000 /dev/zero; exec sleep 60`)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	start := func(login string) (end func()) {
+	start := func(login string, by ...string) (end func()) {
 		t.Helper()
 		ctx, cancel := context.WithCancel(ctx)
-		if res, why := readOf(t, srv, ctx, login); res.StatusCode != http.StatusOK {
-			t.Fatalf("%s: %s %s", login, res.Status, why)
+		if res, why := readOf(t, srv, ctx, login, by...); res.StatusCode != http.StatusOK {
+			t.Fatalf("%s %s: %s %s", login, by, res.Status, why)
 		}
 		return cancel
 	}
@@ -78,8 +82,16 @@ func TestTransfersAreLimited(t *testing.T) {
 	if res, why := readOf(t, srv, ctx, "alex"); res.StatusCode != http.StatusTooManyRequests || !strings.Contains(why, "4 file transfers of alex are running") {
 		t.Errorf("one more for the account: %s %s", res.Status, why)
 	}
-	for i := maxAccountTransfers; i < maxTransfers; i++ {
-		start(fmt.Sprintf("user%d", i))
+	// An administrator gets at the account's files all the same, with as many
+	// places, whosever files they are; and leaves the accounts theirs.
+	for _, login := range []string{"alex", "alex", "bob", "carol"} {
+		start(login, "boss")
+	}
+	if res, why := readOf(t, srv, ctx, "dave", "boss"); res.StatusCode != http.StatusTooManyRequests || !strings.Contains(why, "4 file transfers of boss are running") {
+		t.Errorf("one more for the administrator: %s %s", res.Status, why)
+	}
+	for i := 2 * maxAccountTransfers; i < maxTransfers; i++ {
+		start([]string{"bob", "carol"}[i%2])
 	}
 	if res, why := readOf(t, srv, ctx, "zoe"); res.StatusCode != http.StatusServiceUnavailable || !strings.Contains(why, "16 file transfers are running on this server") {
 		t.Errorf("one more for the server: %s %s", res.Status, why)
@@ -180,6 +192,72 @@ func TestTransfersTrustNoHelper(t *testing.T) {
 	if code, body := write(`exit 0`); code != http.StatusInternalServerError || !strings.Contains(body, "ended before its time") {
 		t.Errorf("a helper that did nothing: %d %s", code, body)
 	}
+}
+
+// A helper can wait for good: for a file system its account mounted and does
+// not answer for, for a file server that is gone. A transfer in which nothing
+// moves any more ends, saying so, and gives its place back; one that moves,
+// however slowly, goes on to its end.
+func TestStuckTransfersEnd(t *testing.T) {
+	const stall = 300 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	write := func(srv *httptest.Server, content io.Reader) (int, string) {
+		t.Helper()
+		spec, _ := json.Marshal(FileTransferRequest{Login: "alex", Path: "a"})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/files/write", content)
+		req.Header.Set("X-Stream-Spec", base64.StdEncoding.EncodeToString(spec))
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(b)
+	}
+	const why = "nothing has moved for 300ms: the file system it is on does not answer"
+	stuck := transfers(t, 0, `exec sleep 60`, stall)
+	for range maxAccountTransfers + 1 { // more than there are places
+		if res, said := readOf(t, stuck, ctx, "alex"); res.StatusCode != http.StatusInternalServerError || !strings.Contains(said, why) {
+			t.Fatalf("before its first word: %s %s", res.Status, said)
+		}
+	}
+	res, _ := readOf(t, transfers(t, 0, `echo 200000; head -c 100000 /dev/zero; exec sleep 60`, stall), ctx, "alex")
+	if n, err := io.Copy(io.Discard, res.Body); !errors.Is(err, io.ErrUnexpectedEOF) || n > 100000 {
+		t.Errorf("a download half-way: %d %v", n, err)
+	}
+	for script, what := range map[string]string{
+		`exec sleep 60`:                              "before its first word",
+		`echo ready; exec sleep 60`:                  "half-way",
+		`echo ready; cat > /dev/null; exec sleep 60`: "on the disk",
+	} {
+		if code, said := write(transfers(t, 0, script, stall), io.LimitReader(ones{}, 1<<20)); code != http.StatusInternalServerError || !strings.Contains(said, why) {
+			t.Errorf("an upload %s: %d %s", what, code, said)
+		}
+	}
+	res, _ = readOf(t, transfers(t, 0, `echo 6; for i in 1 2 3 4 5 6; do sleep 0.1; printf x; done`, stall), ctx, "alex")
+	if b, err := io.ReadAll(res.Body); err != nil || string(b) != "xxxxxx" {
+		t.Errorf("a slow download: %q %v", b, err)
+	}
+	if code, said := write(transfers(t, 0, `echo ready; exec cat > /dev/null`, stall), &slowReader{n: 6, every: stall / 3}); code != http.StatusOK || strings.TrimSpace(said) != `{"bytes":6}` {
+		t.Errorf("a slow upload: %d %s", code, said)
+	}
+}
+
+// slowReader gives n bytes, one at a time.
+type slowReader struct {
+	n     int
+	every time.Duration
+}
+
+func (r *slowReader) Read(p []byte) (int, error) {
+	if r.n == 0 {
+		return 0, io.EOF
+	}
+	time.Sleep(r.every)
+	r.n--
+	p[0] = 'x'
+	return 1, nil
 }
 
 // The JSON of a request is held in memory, so it has a limit; the content of

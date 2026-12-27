@@ -10,13 +10,17 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"monopanel/internal/agent"
+	"monopanel/internal/auth"
 	"monopanel/internal/store"
 )
 
@@ -82,13 +86,13 @@ func TestFileTransfersStream(t *testing.T) {
 	io.Copy(want, noise(size)) //nolint:errcheck // a hash takes all
 	got := sha256.New()
 	f.agent.FileReadHook = func(req agent.FileTransferRequest) (io.Reader, int64, *agent.Error) {
-		if req.Login != "alex" || req.Path != "data/big one.bin" {
+		if req.Login != "alex" || req.Path != "data/big one.bin" || req.By != "admin" {
 			t.Errorf("asked for %+v", req)
 		}
 		return noise(size), size, nil
 	}
 	f.agent.FileWriteHook = func(req agent.FileTransferRequest, content io.Reader) (int64, *agent.Error) {
-		if req.Login != "alex" || req.Path != "data/big one.bin" || req.Size != size {
+		if req.Login != "alex" || req.Path != "data/big one.bin" || req.By != "admin" || req.Size != size {
 			t.Errorf("sent %+v", req)
 		}
 		n, err := io.Copy(got, content)
@@ -116,6 +120,9 @@ func TestFileTransfersStream(t *testing.T) {
 			if res.StatusCode != http.StatusOK || res.ContentLength != size || res.Header.Get("Content-Disposition") != `attachment; filename="big one.bin"` {
 				t.Errorf("%s, %d bytes, %q", res.Status, res.ContentLength, res.Header.Get("Content-Disposition"))
 			}
+			if res.Header.Get("X-Accel-Buffering") != "no" {
+				t.Error("an nginx in front keeps the file in one of its own, and the panel waiting")
+			}
 			if _, err := io.Copy(got, res.Body); err != nil {
 				t.Error(err)
 			}
@@ -141,6 +148,26 @@ func TestFileTransfersStream(t *testing.T) {
 	log, err := f.db.ListAudit(f.ctx, store.AuditFilter{Action: "files.upload"})
 	if err != nil || len(log) != 2 || log[0].Target != "alex:data/big one.bin" || log[0].Details["bytes"] != float64(size) {
 		t.Errorf("the audit log: %+v %v", log, err)
+	}
+	// The administrator's transfers above had places of their own; those of
+	// the account take the account's.
+	h, _ := auth.HashPassword("alex-password-1")
+	alex, err := f.db.GetUserByLogin(f.ctx, "alex")
+	if err == nil {
+		err = f.db.SetUserPassword(f.ctx, alex.ID, h)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.loginAs("alex", "alex-password-1")
+	f.agent.FileReadHook = func(req agent.FileTransferRequest) (io.Reader, int64, *agent.Error) {
+		if req.Login != "alex" || req.By != "" {
+			t.Errorf("the account asked for %+v", req)
+		}
+		return noise(1), 1, nil
+	}
+	if code, body, err := f.send(http.MethodGet, "/files/content?path=a", nil); err != nil || code != http.StatusOK || len(body) != 1 {
+		t.Errorf("the account's own download: %d %q %v", code, body, err)
 	}
 }
 
@@ -381,6 +408,58 @@ func TestStalledFileTransfersEnd(t *testing.T) {
 			t.Errorf("a download nobody took: %d bytes, %v", n, err)
 		}
 	})
+}
+
+// An upload nobody wants any more is taken back at once, also from a read
+// that begins at that very moment and sets a deadline of its own.
+func TestUploadIsTakenBackAtOnce(t *testing.T) {
+	b := &uploadBody{max: 1 << 20, pace: pace{patience: 5 * time.Second}}
+	var mu sync.Mutex
+	var until time.Time
+	deadline := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return until
+	}
+	stopped := make(chan struct{})
+	var begun atomic.Bool
+	b.pace.deadline = func(at time.Time) error {
+		if begun.CompareAndSwap(false, true) {
+			// The read's own deadline comes first, and stop sets one just
+			// before it.
+			go func() {
+				b.stop()
+				close(stopped)
+			}()
+			for deadline().IsZero() {
+				time.Sleep(time.Millisecond)
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		until = at
+		return nil
+	}
+	// A client that sends nothing: the read lasts until its deadline.
+	b.r = readerFunc(func([]byte) (int, error) {
+		for {
+			if at := deadline(); !at.IsZero() && !time.Now().Before(at) {
+				return 0, os.ErrDeadlineExceeded
+			}
+			time.Sleep(time.Millisecond)
+		}
+	})
+	start := time.Now()
+	if _, err := b.Read(make([]byte, 10)); err == nil {
+		t.Error("a read of a body that was taken back succeeded")
+	}
+	<-stopped
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("it took %v", took)
+	}
+	if b.err != nil {
+		t.Errorf("the client is said to have failed: %v", b.err)
+	}
 }
 
 func first16() []byte {

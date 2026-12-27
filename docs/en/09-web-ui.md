@@ -261,8 +261,9 @@ in a shell: without a leading `/` (`dir/new.php`, `../x.php`) it starts at the o
 folder, with one at the home directory; it never goes above the home. Modification
 times are in the browser's zone, as are the panel's other dates. A file of any size can be
 downloaded and one of up to 10 GB uploaded; the panel's memory does not depend on the size.
-Up to four transfers per account run at a time: one more waits for a moment and then asks
-to try again. An uploaded file, or one saved in the editor, takes the place of the old one
+Up to four transfers per account run at a time, and an administrator at work in an
+account's files has four of their own: one more waits for a moment and then asks to try
+again. A download paused in the browser for more than a minute is broken off. An uploaded file, or one saved in the editor, takes the place of the old one
 only once it has come whole, and keeps its mode; a symlink stays a symlink: the file it
 leads to is written. A download that breaks off shows as failed in the browser. An administrator picks the account, and on
 a site's page the "Files" tab opens straight at its docroot.
