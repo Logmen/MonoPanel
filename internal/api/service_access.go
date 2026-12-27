@@ -86,14 +86,20 @@ func (s *Server) accessInForce(ctx context.Context, service string) (bool, error
 }
 
 // hostingAccounts are the panel's users that have a unix user of their own,
-// or are about to get one: those whose programs run on this server.
+// or are about to get one: those whose programs run on this server. The
+// account the webmail has to itself is none of them: Roundcube uses neither
+// service, and a server with one hosting account has one with a webmail too.
 func (s *Server) hostingAccounts(ctx context.Context) ([]*store.User, error) {
 	users, err := s.db.ListUsers(ctx)
 	if err != nil {
 		return nil, err
 	}
+	own, err := s.webmailOwnAccount(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return slices.DeleteFunc(users, func(u *store.User) bool {
-		return u.Status == store.UserDeleting || (u.UnixUID == nil && u.Status != store.UserPending)
+		return u.Status == store.UserDeleting || (u.UnixUID == nil && u.Status != store.UserPending) || own != nil && u.ID == own.ID
 	}), nil
 }
 
@@ -223,7 +229,7 @@ func (s *Server) guardFollowsAccount(ctx context.Context, login string, created 
 			logf("%s (%s): %s is the server's only account and connects to it; accounts made later do not until mp stack %s --allow <login>", title, address, login, name)
 			continue
 		}
-		if created {
+		if created && slices.ContainsFunc(accounts, func(u *store.User) bool { return u.Login == login }) {
 			own := ""
 			if name == localguard.Memcached {
 				own = "; mp valkey add cache --user " + login + " makes a cache of its own"

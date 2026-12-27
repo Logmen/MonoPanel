@@ -106,6 +106,32 @@ func TestSharedServicesKeepTheAccountsOfAnUpgrade(t *testing.T) {
 	}
 }
 
+// The account the webmail has to itself takes no part: beside it the only
+// hosting account is still the only one, and nobody is told how to let the
+// webmail connect.
+func TestSharedServiceBesideTheWebmailsAccount(t *testing.T) {
+	f, _, home := newWebmailAccounts(t)
+	f.hostWithout("memcached", "sphinxsearch")
+	f.s.startupRefresh(f.ctx)
+	webmailDone(t, f, home, map[string]any{"domain": "webmail.example.com"})
+	made(t, f, "webmail")
+	if job := f.stackJob(t, http.MethodPost, "/stack/install", map[string]any{"component": "memcached"}); job.Status != store.JobDone {
+		t.Fatalf("install: %s %s", job.Status, job.Error)
+	}
+	if got := f.guarded(); !slices.Equal(got["memcached"], []string{"alex"}) {
+		t.Errorf("after the install: %v", got)
+	}
+	if a := f.access("memcached"); len(a.Others) != 0 {
+		t.Errorf("the lists: %+v", a)
+	}
+	// Made while the service is there.
+	f.deleteUser("webmail")
+	_, job := webmailDone(t, f, home, map[string]any{"domain": "webmail.example.com"})
+	if strings.Contains(job.Log, "memcached") {
+		t.Errorf("the webmail's job:\n%s", job.Log)
+	}
+}
+
 // Installed by the panel, the service is for the only account of the server,
 // and the guard is there before the package, whose daemon starts at once.
 func TestSharedServiceForTheOnlyAccount(t *testing.T) {
