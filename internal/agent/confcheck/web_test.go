@@ -82,6 +82,9 @@ func TestNginxRefusals(t *testing.T) {
 		{"proxy engine key", nginxCust, "proxy_ssl_certificate_key \"engine:dynamic:x\";\n", []string{"engine:"}},
 		{"xslt of shadow", nginxCust, "xslt_stylesheet /etc/shadow;\n", []string{"/etc/shadow"}},
 		{"xml entities", nginxCust, "xml_entities /root/.ssh/id_rsa;\n", []string{"/root/.ssh/id_rsa"}},
+		{"saved upstream of shadow", nginxHTTP, "upstream x { zone x 64k; state /etc/shadow; }\n", []string{"/etc/shadow"}},
+		{"key log over nginx.conf", nginxCust, "ssl_key_log nginx.conf;\n", []string{"ssl_key_log"}},
+		{"key log of a proxy", nginxCust, "proxy_ssl_key_log mime.types;\n", []string{"proxy_ssl_key_log"}},
 		{"unterminated", nginxCust, "location / {\n", nil},
 		{"stray brace", nginxCust, "}\n", nil},
 		// ngx_create_paths chowns the path to the worker user, following
@@ -180,6 +183,7 @@ func TestNginxRefusals(t *testing.T) {
 	pass(t, nginxSite, "server { location / { proxy_pass http://unix:/var/www/Alex/data/app_1@x+y-z.sock:; } location /a/ { proxy_pass http://127.0.0.1:3000; } location /b/ { proxy_pass http://app; } }\n")
 	// What the master binds right in /run is root's alone.
 	pass(t, nginxSite, "server { listen unix:/run/nginx-example.sock; }\n")
+	pass(t, nginxHTTP, "rewrite_log on;\nssl_key_log /var/log/nginx/keys.log;\nupstream x { zone x 64k; state /var/lib/nginx/state/x.conf; }\nmap $a $b { state /etc/x; }\n")
 	// A wildcard in the file name of an include, the distribution's
 	// parameter files and http-level configuration stay; so do a method of
 	// letters and uwsgi's own modifier.

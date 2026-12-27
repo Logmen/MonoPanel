@@ -275,9 +275,15 @@ func (c *checker) nginxDirective(p string, s ngxStmt) error {
 			return nil
 		}
 		return c.nginxLogPath(what, s.args[0])
+	case strings.HasSuffix(name, "ssl_key_log"):
+		// The file it names, below /etc/nginx when it is not absolute.
+		if len(s.args) > 0 {
+			return c.nginxLogPath(what, s.args[0])
+		}
+		return nil
 	case strings.HasSuffix(name, "_log"):
-		// rewrite_log on, ssl_key_log <file> and the like: a file a
-		// *_log directive names is opened as root.
+		// rewrite_log on and the like: a file a *_log directive names is
+		// opened as root.
 		for _, a := range s.args {
 			if strings.HasPrefix(a, "/") || strings.Contains(a, "/") {
 				if err := c.nginxLogPath(what, a); err != nil {
@@ -321,12 +327,13 @@ func (c *checker) nginxDirective(p string, s ngxStmt) error {
 			}
 		}
 		return nil
-	case name == "xslt_stylesheet" || name == "xml_entities":
+	case name == "xslt_stylesheet" || name == "xml_entities" || name == "state":
 		// libxml2 quotes the lines it cannot parse into the error nginx -t
-		// prints, and the agent hands that output back to the API.
+		// prints, and so does nginx itself with the saved servers of an
+		// upstream (state); the agent hands that output back to the API.
 		if len(s.args) > 0 {
-			if v, ok := absPath(s.args[0]); !ok || !under(v, nginxDir) {
-				return notAllowed(fmt.Sprintf("%s %s", what, s.args[0]), "the root master parses the file and quotes what it cannot parse; stylesheets live in %s", nginxDir)
+			if v, ok := absPath(s.args[0]); !ok || !(under(v, nginxDir) || name == "state" && under(v, "/var/lib/nginx")) {
+				return notAllowed(fmt.Sprintf("%s %s", what, s.args[0]), "the root master parses the file and quotes what it cannot parse; it lives in %s", nginxDir)
 			}
 		}
 		return nil
