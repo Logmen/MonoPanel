@@ -22,9 +22,10 @@ func (f *siteFixture) installFail2ban(t *testing.T) {
 	}
 }
 
-// The sites write their own nginx logs, so the nginx jails list them — each by
-// name, in the account's directory of the log tree, never the PHP error logs —
-// and follow the sites as they come and go.
+// The sites write their own access logs, so the jail for scanners lists them —
+// each by name, in the account's directory of the log tree — and follows the
+// sites as they come and go. No jail reads an error log: what a script or a
+// visitor sent stands there with its line breaks.
 func TestFail2banReadsSiteLogs(t *testing.T) {
 	f := newSiteFixture(t)
 	f.s.SetHostIPs(func() []string { return nil })
@@ -38,8 +39,8 @@ func TestFail2banReadsSiteLogs(t *testing.T) {
 	}
 	logs := "/var/log/monopanel/sites/alex/"
 	for _, want := range []string{
-		"logpath = /var/log/nginx/access.log\n          " + logs + "shop.example.com.access.log\n",
-		"logpath = /var/log/nginx/error.log\n          " + logs + "shop.example.com.error.log\n",
+		"[nginx-http-auth]\nenabled = true\nbackend = auto\nfilter = monopanel-nginx-auth\nlogpath = /var/log/nginx/access.log\n\n",
+		"[nginx-botsearch]\nenabled = true\nbackend = auto\nlogpath = /var/log/nginx/access.log\n          " + logs + "shop.example.com.access.log\n",
 		"ignoreip = 127.0.0.1/8 ::1\n",
 		"/etc/fail2ban/jail.d/zz-local.local",
 	} {
@@ -48,14 +49,17 @@ func TestFail2banReadsSiteLogs(t *testing.T) {
 		}
 	}
 	for _, line := range strings.Split(jail, "\n") {
-		if !strings.HasPrefix(line, "#") && (strings.Contains(line, "php.error.log") || strings.Contains(line, "*")) {
-			t.Errorf("jail reads PHP logs or uses a mask: %q", line)
+		if !strings.HasPrefix(line, "#") && (strings.Contains(line, "error.log") || strings.Contains(line, "*")) {
+			t.Errorf("a jail reads an error log or uses a mask: %q", line)
 		}
+	}
+	if filter, _ := f.agent.File("/etc/fail2ban/filter.d/monopanel-nginx-auth.conf"); filter == "" || filter != builtin(t, f.s.render, "fail2ban/filter-monopanel-nginx-auth.conf") {
+		t.Errorf("the jail's filter:\n%s", filter)
 	}
 
 	// A new site joins, a deleted one leaves.
 	f.createSite(map[string]any{"domain": "blog.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
-	if jail, _ = f.agent.File(fail2banJailPath); !strings.Contains(jail, logs+"blog.example.com.access.log") || !strings.Contains(jail, logs+"blog.example.com.error.log") {
+	if jail, _ = f.agent.File(fail2banJailPath); !strings.Contains(jail, logs+"blog.example.com.access.log") {
 		t.Errorf("the new site is not in the jails:\n%s", jail)
 	}
 	var del struct {
@@ -216,7 +220,7 @@ func TestFail2banReadsLogsMadeAfterItStarted(t *testing.T) {
 	f.settle()
 	const logs = "/var/log/monopanel/sites/alex/"
 	prev, _ := f.agent.File(fail2banJailPath)
-	if !strings.Contains(prev, logs+"old.example.com.access.log") || !strings.Contains(prev, logs+"old.example.com.error.log") {
+	if !strings.Contains(prev, logs+"old.example.com.access.log") {
 		t.Fatalf("the jails do not list the suspended site:\n%s", prev)
 	}
 	if slices.Contains(f.agent.SiteLogs("alex"), "old.example.com.access.log") {

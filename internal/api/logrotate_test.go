@@ -208,6 +208,61 @@ func TestSiteConfigsLogOutsideTheHome(t *testing.T) {
 	}
 }
 
+// A site may be called as the kinds of logs are: shop.example.php next to
+// shop.example. Its logs have names of their own: nginx's error log of the
+// one is not PHP's of the other, which the account writes. Whoever writes or
+// reads them knows them by these names.
+func TestLogsOfASiteNamedLikeAKind(t *testing.T) {
+	f := newApacheFixture(t)
+	f.installFail2ban(t)
+	f.createSite(map[string]any{"domain": "shop.example", "user": "alex", "php_version": "8.4", "ssl": "none", "mode": "apache"})
+	f.createSite(map[string]any{"domain": "shop.example.php", "user": "alex", "php_version": "8.4", "ssl": "none", "mode": "apache"})
+	f.createSite(map[string]any{"domain": "shop.example.apache", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	dir := "/var/log/monopanel/sites/alex/"
+	if got := f.agent.SiteLogs("alex"); !slices.Equal(got, []string{
+		"apache.error.log",
+		"shop.example.access.log", "shop.example.apache.access.log", "shop.example.apache.error.log",
+		"shop.example.apache_.access.log", "shop.example.apache_.error.log", "shop.example.apache_.php.error.log", "shop.example.apache_.php.slow.log",
+		"shop.example.error.log", "shop.example.php.error.log", "shop.example.php.slow.log",
+		"shop.example.php_.access.log", "shop.example.php_.apache.access.log", "shop.example.php_.apache.error.log", "shop.example.php_.error.log",
+		"shop.example.php_.php.error.log", "shop.example.php_.php.slow.log",
+	}) {
+		t.Fatalf("logs prepared: %v", got)
+	}
+	for file, wants := range map[string][]string{
+		siteBlockPath("shop.example.php"):                                  {"access_log " + dir + "shop.example.php_.access.log main;", "error_log  " + dir + "shop.example.php_.error.log;"},
+		"/etc/php/8.4/fpm/monopanel/alex/pool.d/shop.example.php.conf":     {"slowlog = " + dir + "shop.example.php_.php.slow.log", " = " + dir + "shop.example.php_.php.error.log"},
+		"/etc/apache2/monopanel/accounts/alex/sites/shop.example.php.conf": {"ErrorLog  " + dir + "shop.example.php_.apache.error.log", "CustomLog " + dir + "shop.example.php_.apache.access.log combined"},
+		siteBlockPath("shop.example"):                                      {"error_log  " + dir + "shop.example.error.log;"},
+		"/etc/php/8.4/fpm/monopanel/alex/pool.d/shop.example.conf":         {" = " + dir + "shop.example.php.error.log"},
+		fail2banJailPath: {"/var/log/nginx/access.log\n          " + dir + "shop.example.access.log\n          " + dir + "shop.example.apache_.access.log\n          " + dir + "shop.example.php_.access.log\n"},
+	} {
+		conf, _ := f.agent.File(file)
+		for _, want := range wants {
+			if !strings.Contains(conf, want) {
+				t.Errorf("%s lacks %q:\n%s", file, want, conf)
+			}
+		}
+	}
+
+	f.agent.ReadFile[dir+"shop.example.php_.error.log"] = "nginx's\n"
+	f.agent.ReadFile[dir+"shop.example.php.error.log"] = "PHP's of shop.example\n"
+	var tail apitypes.LogTail
+	f.call(http.MethodGet, "/sites/shop.example.php/logs/error", nil, http.StatusOK, &tail)
+	if tail.Path != dir+"shop.example.php_.error.log" || !slices.Equal(tail.Lines, []string{"nginx's"}) {
+		t.Errorf("tail: %+v", tail)
+	}
+	f.agent.Reset()
+	if _, err := f.s.siteLogsBytes(f.ctx, "alex", "shop.example.php"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(f.agent.Calls(), func(c agenttest.Call) bool {
+		return strings.Contains(string(c.Body), dir+"shop.example.php_.php.error.log.2.gz") && !strings.Contains(string(c.Body), dir+"shop.example.php.error.log")
+	}) {
+		t.Errorf("the size is of other logs: %+v", f.agent.Calls())
+	}
+}
+
 // The site's Logs tab reads the tree, through the agent.
 func TestSiteLogsEndpointReadsTheTree(t *testing.T) {
 	f := newSiteFixture(t)
@@ -482,7 +537,7 @@ func TestMoveSiteLogsRetriesWhatFailed(t *testing.T) {
 	if wait := time.Until(mv.Next); wait < 9*time.Minute || wait > 11*time.Minute {
 		t.Fatalf("next try in %s, want 10m", wait)
 	}
-	access, _ := f.s.fail2banSiteLogs(f.ctx)
+	access := f.s.fail2banSiteLogs(f.ctx)
 	if !slices.Equal(access, []string{"/var/log/monopanel/sites/alex/a.example.com.access.log", "/var/log/monopanel/sites/alex/b.example.com.access.log"}) {
 		t.Fatalf("jails: %v", access)
 	}
@@ -494,7 +549,7 @@ func TestMoveSiteLogsRetriesWhatFailed(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if access, _ := f.s.fail2banSiteLogs(f.ctx); !slices.Equal(access, []string{"/var/log/monopanel/sites/alex/a.example.com.access.log"}) {
+	if access := f.s.fail2banSiteLogs(f.ctx); !slices.Equal(access, []string{"/var/log/monopanel/sites/alex/a.example.com.access.log"}) {
 		t.Fatalf("jails without b's logs made: %v", access)
 	}
 	if err := f.s.changeSiteMoves(f.ctx, func(m *siteMoves) bool {
@@ -544,7 +599,7 @@ func TestMoveSiteLogsRetriesWhatFailed(t *testing.T) {
 	if c := f.s.siteLogsCheck(f.ctx); c == nil || c.Status != "ok" {
 		t.Fatalf("doctor after the fix: %+v", c)
 	}
-	if access, _ := f.s.fail2banSiteLogs(f.ctx); len(access) != 2 {
+	if access := f.s.fail2banSiteLogs(f.ctx); len(access) != 2 {
 		t.Fatalf("jails after the fix: %v", access)
 	}
 }
@@ -601,7 +656,7 @@ func TestMoveSiteLogsWaitsForTheSELinuxRule(t *testing.T) {
 		t.Fatalf("pending: %v", p)
 	}
 	// Its logs in the tree are not made yet: the jails leave it out.
-	if access, _ := f.s.fail2banSiteLogs(f.ctx); len(access) != 0 {
+	if access := f.s.fail2banSiteLogs(f.ctx); len(access) != 0 {
 		t.Fatalf("jails before the move made the logs: %v", access)
 	}
 	if c := f.s.siteLogsCheck(f.ctx); c == nil || !strings.Contains(c.Detail, "example.com (waits for the SELinux label rule of /var/log/monopanel/sites)") {

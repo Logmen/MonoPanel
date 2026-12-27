@@ -29,7 +29,7 @@
         SetHandler "proxy:unix:{{ .FPMSocket }}|fcgi://localhost"
     </FilesMatch>
     ProxyTimeout {{ .ProxyTimeout }}
-    ErrorLog  {{ .LogDir }}/{{ .Domain }}.apache.error.log
-    CustomLog {{ .LogDir }}/{{ .Domain }}.apache.access.log combined
+    ErrorLog  {{ .LogDir }}/{{ .LogName }}.apache.error.log
+    CustomLog {{ .LogDir }}/{{ .LogName }}.apache.access.log combined
     IncludeOptional {{ .IncludeDir }}/*.conf
 </VirtualHost>

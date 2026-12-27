@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,9 +24,9 @@ const (
 	fail2banService        = "fail2ban.service"
 )
 
-// fail2banFilters are the filters the panel ships; the ones for mail include
-// the distribution's.
-var fail2banFilters = []string{"monopanel", "monopanel-dovecot", "monopanel-postfix"}
+// fail2banFilters are the filters the panel ships; all but its own sign-ins'
+// include the distribution's.
+var fail2banFilters = []string{"monopanel", "monopanel-dovecot", "monopanel-nginx-auth", "monopanel-postfix"}
 
 // fail2banPackages is what to install and the package whose version says
 // fail2ban is there. On EL the fail2ban meta package also brings
@@ -75,20 +76,24 @@ func normalizeSource(src string) (string, bool) {
 	return "", false
 }
 
-// fail2banSiteLogs lists the nginx logs of every site, and of the webmail
-// published on a port, in their accounts' directories of the log tree. The
-// files exist: a site's logs are made before its configuration is applied.
+// fail2banSiteLogs lists the nginx access logs of every site, and of the
+// webmail published on a port, in their accounts' directories of the log
+// tree: nginx alone writes them, and escapes what the visitors send. The
+// jails read no other log of a site: nginx's error log has what a visitor
+// or a script sent with its line breaks, PHP's is the account's to write.
+// The files exist: a site's logs are made before its configuration is applied.
 // A site an older panel set up writes into data/logs until it has moved
 // (siteMoves), which fail2ban, as root, is not to read — the agent allows
 // log paths in /var/log and the tree only. Its files in the tree are listed
 // once the move made them, empty until the site moves (siteMove.Made): the
 // move then leaves the jails as they are, and fail2ban is not restarted
 // once a site. Before that they may not be there, and are left out.
-func (s *Server) fail2banSiteLogs(ctx context.Context) (access, errs []string) {
+func (s *Server) fail2banSiteLogs(ctx context.Context) []string {
 	sites, err := s.db.ListSites(ctx, 0)
 	if err != nil {
-		return nil, nil
+		return nil
 	}
+	var access []string
 	moves := s.siteMovesState(ctx)
 	for _, site := range sites {
 		if mv, unmoved := moves.Sites[site.ID]; unmoved && !mv.Made {
@@ -99,16 +104,13 @@ func (s *Server) fail2banSiteLogs(ctx context.Context) (access, errs []string) {
 			continue
 		}
 		logs := s.siteLogDir(owner.Login)
-		access = append(access, path.Join(logs, site.Domain+".access.log"))
-		errs = append(errs, path.Join(logs, site.Domain+".error.log"))
+		access = append(access, path.Join(logs, render.SiteLogName(site.Domain)+".access.log"))
 		if c := s.loadMailConfig(ctx); c.Webmail == site.Domain && c.WebmailPort > 0 && moves.Webmail == nil {
 			access = append(access, path.Join(logs, webmailLogNames[0]))
-			errs = append(errs, path.Join(logs, webmailLogNames[1]))
 		}
 	}
 	sort.Strings(access)
-	sort.Strings(errs)
-	return access, errs
+	return access
 }
 
 // refreshFail2banAfter is refreshFail2ban once ensureSiteLogs has made the
@@ -137,17 +139,8 @@ func (s *Server) fail2banLists(ctx context.Context, files []string) bool {
 	if len(files) == 0 {
 		return false
 	}
-	access, errs := s.fail2banSiteLogs(ctx)
-	listed := map[string]bool{}
-	for _, f := range append(access, errs...) {
-		listed[f] = true
-	}
-	for _, f := range files {
-		if listed[f] {
-			return true
-		}
-	}
-	return false
+	listed := s.fail2banSiteLogs(ctx)
+	return slices.ContainsFunc(files, func(f string) bool { return slices.Contains(listed, f) })
 }
 
 // applyFail2ban writes the jails from the panel's state: the sites' logs, the
@@ -161,10 +154,9 @@ func (s *Server) applyFail2ban(ctx context.Context, restart bool) error {
 	}
 	mail, postfixUID := s.fail2banMail(ctx)
 	own := s.ownAddresses()
-	access, errs := s.fail2banSiteLogs(ctx)
 	jail, err := s.render.Render("fail2ban/jail.local.tmpl", render.Fail2ban{
 		BanTime: "1h", FindTime: "10m", MaxRetry: 5, PanelPort: strconv.Itoa(s.panelPort()), Nginx: nginx,
-		IgnoreIPs: s.fail2banTrusted(ctx), OwnAddresses: own, AccessLogs: access, ErrorLogs: errs, Mail: mail, PostfixUID: postfixUID,
+		IgnoreIPs: s.fail2banTrusted(ctx), OwnAddresses: own, AccessLogs: s.fail2banSiteLogs(ctx), Mail: mail, PostfixUID: postfixUID,
 	})
 	if err != nil {
 		return err

@@ -24,14 +24,19 @@ filter = monopanel
 journalmatch = _SYSTEMD_UNIT=monopanel-api.service
 maxretry = 5
 
-# The sites write their own logs, so each of them is listed: the shared nginx
-# log sees only requests that matched no site. The list is explicit rather than
-# a mask — *.error.log would also catch the sites' PHP error logs.
+# Wrong passwords to what nginx closes with a name and a password. The jail
+# reads one log: the shared access log has the refused sign-ins of every site
+# as well (snippets/deny-dotfiles.conf). No error log is read: what a visitor
+# and the code of a site send stands there as it came, and a line of somebody's
+# own would have any address banned.
 [nginx-http-auth]
 enabled = false
 backend = auto
-logpath = /var/log/nginx/error.log
+filter = monopanel-nginx-auth
+logpath = /var/log/nginx/access.log
 
+# The sites write their own access logs, so each of them is listed: the shared
+# one sees only the requests that matched no site, and the refused sign-ins.
 [nginx-botsearch]
 enabled = false
 backend = auto

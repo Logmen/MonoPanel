@@ -83,12 +83,13 @@ func (s *Server) applySiteLogrotate(ctx context.Context) error {
 // the log of the account's Apache itself), and PHP's error log and
 // php-fpm's slow log unless the site is a proxy.
 func siteLogNames(site *store.Site) []string {
-	names := []string{site.Domain + ".access.log", site.Domain + ".error.log"}
+	name := render.SiteLogName(site.Domain)
+	names := []string{name + ".access.log", name + ".error.log"}
 	if site.Mode == store.ModeApache {
-		names = append(names, site.Domain+".apache.access.log", site.Domain+".apache.error.log", apacheInstanceLog)
+		names = append(names, name+".apache.access.log", name+".apache.error.log", apacheInstanceLog)
 	}
 	if site.Mode != store.ModeProxy {
-		names = append(names, site.Domain+".php.error.log", site.Domain+".php.slow.log")
+		names = append(names, name+".php.error.log", name+".php.slow.log")
 	}
 	return names
 }

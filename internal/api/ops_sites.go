@@ -1973,6 +1973,8 @@ func (s *Server) renderSiteConfig(ctx context.Context, site *store.Site, l *site
 		if out.pool, err = s.render.Render("php-fpm/pool.conf.tmpl", pool); err != nil {
 			return nil, err
 		}
+		// An override's copy of an older template lacks the line.
+		out.pool = render.QuietPool(out.pool)
 	}
 	folders, err := s.siteSharedFolders(ctx, l)
 	if err != nil {

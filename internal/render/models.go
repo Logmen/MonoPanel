@@ -62,6 +62,22 @@ type Site struct {
 	NoPHPPaths        []string // docroot-relative folders where PHP is never executed (shared folders of other accounts)
 }
 
+// SiteLogName is what the names of a site's log files begin with: its
+// domain, and an underscore behind one that ends as the names of the logs'
+// kinds begin (<domain>.php.error.log, <domain>.apache.access.log). The
+// error log nginx has for x.php would otherwise bear the name of PHP's log
+// of the site x, which is the account's to write, and be handled as one. No
+// domain has an underscore, so what follows it tells the kind of every log.
+func SiteLogName(domain string) string {
+	if strings.HasSuffix(domain, ".php") || strings.HasSuffix(domain, ".apache") {
+		return domain + "_"
+	}
+	return domain
+}
+
+// LogName begins the names of the site's logs in LogDir.
+func (s Site) LogName() string { return SiteLogName(s.Domain) }
+
 // UpstreamTimeout is RequestTimeout, or the 300 s every site waited before
 // 0.9.14 when a caller leaves it unset: never 0, which nginx would take for
 // no time at all.
@@ -187,6 +203,9 @@ type Pool struct {
 	OpenBasedir bool
 }
 
+// LogName begins the names of the pool's logs in LogDir.
+func (p Pool) LogName() string { return SiteLogName(p.Name) }
+
 // DefaultDisableFunctions is the per-site default; "allow exec" clears it.
 const DefaultDisableFunctions = "passthru,shell_exec,system,proc_open,popen,pcntl_exec,pcntl_fork"
 
@@ -255,10 +274,12 @@ type Fail2ban struct {
 	// when the host has none.
 	Mail       bool
 	PostfixUID int
-	// AccessLogs and ErrorLogs are the sites' own nginx logs, which the nginx
-	// jails read besides the shared ones.
+	// AccessLogs are the sites' own nginx access logs, which the jail for
+	// scanners reads besides the shared one.
 	AccessLogs []string
-	ErrorLogs  []string
+	// ErrorLogs is always empty since 0.9.18, when the panel's jails stopped
+	// reading error logs; an override of the template may name it.
+	ErrorLogs []string
 }
 
 // Crontab feeds cron/crontab.tmpl.

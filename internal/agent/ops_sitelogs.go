@@ -45,7 +45,9 @@ const (
 )
 
 // siteLogNameRe is a file of an account's log directory: a domain (or
-// webmail) and a suffix, ending in .log.
+// webmail) and a suffix, ending in .log. A domain that ends as the suffixes
+// begin has an underscore behind it (render.SiteLogName), so that the suffix
+// says whose log it is whatever the domain.
 var siteLogNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,250}\.log$`)
 
 var (
@@ -422,10 +424,25 @@ func removeSiteLogTree(logDir, login string, rootUID int) (bool, error) {
 	return removeAt(sites, login, filepath.Join(sitesPath, login))
 }
 
-// siteLogFileRe is what follows "<domain>." in the name of a site's log:
-// nginx's, Apache's, PHP's error log and php-fpm's slow log
+// siteLogFileRe is what follows "<domain>." or "<domain>_." in the name of a
+// site's log: nginx's, Apache's, PHP's error log and php-fpm's slow log
 // (internal/api/logrotate.go siteLogNames), rotated (.1, .2.gz) or not.
 var siteLogFileRe = regexp.MustCompile(`^(access|error|apache\.access|apache\.error|php\.error|php\.slow)\.log(\.[0-9]{1,4})?(\.gz)?$`)
+
+// siteLogOf tells whether the file is a log of the site. Up to 0.9.17 the
+// logs of x.php had no underscore, and nginx's error log of x.php was one
+// file with PHP's of the site x: that one stays x's.
+func siteLogOf(name, domain string) bool {
+	if rest, ok := strings.CutPrefix(name, domain+"_."); ok {
+		return siteLogFileRe.MatchString(rest)
+	}
+	rest, ok := strings.CutPrefix(name, domain+".")
+	if !ok || !siteLogFileRe.MatchString(rest) {
+		return false
+	}
+	other := strings.TrimPrefix(name, domain[:strings.LastIndex(domain, ".")+1])
+	return !siteLogFileRe.MatchString(other)
+}
 
 // removeSiteLogFiles removes the logs of one site from <logDir>/sites/<login>
 // — the names alone, each unlinked in the directory opened without following
@@ -456,7 +473,7 @@ func removeSiteLogFiles(logDir, login, domain string, rootUID int) ([]string, er
 	sort.Strings(names)
 	var gone []string
 	for _, n := range names {
-		if rest, ok := strings.CutPrefix(n, domain+"."); !ok || !siteLogFileRe.MatchString(rest) {
+		if !siteLogOf(n, domain) {
 			continue
 		}
 		switch err := unix.Unlinkat(int(f.Fd()), n, 0); {

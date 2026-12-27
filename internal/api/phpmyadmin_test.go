@@ -24,6 +24,7 @@ import (
 	"monopanel/internal/agent/agenttest"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/phpmyadmin"
+	"monopanel/internal/render"
 	"monopanel/internal/store"
 )
 
@@ -392,6 +393,40 @@ func TestPMAUpgradeAtStart(t *testing.T) {
 	}
 	if !pruned || !strings.Contains(job.Log, "phpMyAdmin 5.2.2 → "+phpmyadmin.Version) {
 		t.Fatalf("pruned %v, log:\n%s", pruned, job.Log)
+	}
+}
+
+// The pool keeps PHP's messages from nginx's error log. One an older panel
+// wrote gets the line at the start, once, and stays as it is otherwise.
+func TestPMAPoolKeepsPHPMessages(t *testing.T) {
+	f, _ := newPMAFixture(t)
+	f.pmaInstalled(map[string]any{})
+	const pool = "/etc/php/8.4/fpm/pool.d/" + phpmyadmin.Pool + ".conf"
+	const line = "\nphp_admin_flag[fastcgi.logging]"
+	now, _ := f.agent.File(pool)
+	if strings.Count(now, line) != 1 || render.QuietPool(now) != now {
+		t.Fatalf("the pool of a new install:\n%s", now)
+	}
+	f.agent.Reset() // what is written wins over ReadFile
+	from := len(f.agent.ConfigSets())
+	for name, conf := range map[string]string{"a pool that has the line": now, "a pool that is not there": ""} {
+		f.agent.ReadFile = map[string]string{pool: conf}
+		f.s.refreshPHPMyAdmin(f.ctx)
+		if n := len(f.agent.ConfigSets()) - from; n != 0 {
+			t.Fatalf("%s is written", name)
+		}
+	}
+
+	old := regexp.MustCompile(`(?m)^php_admin_flag\[fastcgi\.logging\].*\n`).ReplaceAllString(now, "")
+	f.agent.ReadFile = map[string]string{pool: old}
+	f.s.refreshPHPMyAdmin(f.ctx)
+	f.s.refreshPHPMyAdmin(f.ctx)
+	sets := f.agent.ConfigSets()[from:]
+	if len(sets) != 1 || len(sets[0].Files) != 1 || !slices.Contains(sets[0].Reload, "php8.4-fpm.service") {
+		t.Fatalf("the pool of an older panel, %d times: %+v", len(sets), sets)
+	}
+	if got := sets[0].Files[0]; got.Path != pool || got.Mode != 0o640 || got.Content != render.QuietPool(old) || got.Content == old {
+		t.Fatalf("written: %+v", got)
 	}
 }
 

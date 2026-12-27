@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -314,5 +315,36 @@ func TestDefaultTLSStaysWithItsAddress(t *testing.T) {
 	f.siteJob(http.MethodPost, "/sites/move-ip", map[string]any{"from": "203.0.113.20", "to": "203.0.113.30"})
 	if flagged("a.example.com", "203.0.113.30") || !flagged("b.example.com", "203.0.113.30") {
 		t.Error("move-ip to an address without such a site lost the choice")
+	}
+}
+
+// The snippets write wrong passwords into the shared access log, where the
+// jail reads them, by a variable that http.d/00-monopanel.conf makes. nginx
+// refuses its whole configuration when it lacks that one, so a server that
+// updates gets both in one set.
+func TestSnippetsComeWithTheirVariables(t *testing.T) {
+	f := newSiteFixture(t)
+	f.s.SetHostIPs(func() []string { return []string{"10.0.0.1"} })
+	f.s.refreshDefaultServers(f.ctx)
+	const refused = "access_log /var/log/nginx/access.log main if=$monopanel_refused;\n"
+	using := map[string]bool{}
+	for _, set := range f.agent.ConfigSets() {
+		var made bool
+		var users []string
+		for _, file := range set.Files {
+			made = made || strings.HasSuffix(file.Path, "/monopanel/http.d/00-monopanel.conf") && strings.Contains(file.Content, " $monopanel_refused {")
+			if strings.Contains(file.Path, "/monopanel/snippets/") && strings.Contains(file.Content, "if=$monopanel_refused") {
+				users = append(users, filepath.Base(file.Path))
+				using[filepath.Base(file.Path)] = strings.Contains(file.Content, refused) && !strings.Contains(file.Content, "access_log off")
+			}
+		}
+		if len(users) > 0 && !made {
+			t.Errorf("%v came without the variable they use", users)
+		}
+	}
+	// One for the whole server block, one for the assets, which log nothing
+	// else.
+	if !using["deny-dotfiles.conf"] || !using["static-cache.conf"] {
+		t.Errorf("snippets that write wrong passwords into the shared log: %v", using)
 	}
 }

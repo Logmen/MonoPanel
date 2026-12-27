@@ -53,8 +53,8 @@ server {
 {{- end }}
     root  {{ .Docroot }};
     index index.php index.html index.htm;
-    access_log {{ .LogDir }}/{{ .Domain }}.access.log main;
-    error_log  {{ .LogDir }}/{{ .Domain }}.error.log;
+    access_log {{ .LogDir }}/{{ .LogName }}.access.log main;
+    error_log  {{ .LogDir }}/{{ .LogName }}.error.log;
     client_max_body_size {{ .ClientMaxBodySize }};
 {{- /* Every part of a path below the account's home is looked at, the way to the
         root included: the account may put a symlink in place of any of them, and

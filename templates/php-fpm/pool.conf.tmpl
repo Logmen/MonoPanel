@@ -20,7 +20,7 @@ pm.max_spare_servers = {{ .MaxSpare }}
 pm.process_idle_timeout = 10s
 pm.max_requests = 500
 request_terminate_timeout = {{ .TerminateTimeout }}s
-slowlog = {{ .LogDir }}/{{ .Name }}.php.slow.log
+slowlog = {{ .LogDir }}/{{ .LogName }}.php.slow.log
 request_slowlog_timeout = 10s
 ;; What a worker prints goes nowhere, not into the master's log: the master
 ;; runs as root, and its log lies in a directory the web server's account may
@@ -44,8 +44,12 @@ php_value[session.save_path] = "unix://{{ .SessionSocket }}"
 php_value[session.save_path] = {{ .TmpDir }}/sess
 {{- end }}
 php_admin_value[sys_temp_dir]      = {{ .TmpDir }}
-php_admin_value[error_log]         = {{ .LogDir }}/{{ .Name }}.php.error.log
+php_admin_value[error_log]         = {{ .LogDir }}/{{ .LogName }}.php.error.log
 php_admin_flag[log_errors]         = on
+;; PHP's messages go to that file and nowhere else. By default the web server
+;; gets them as well, and nginx writes them into the site's error log as they
+;; are, line breaks included: a script would write lines of its own there.
+php_admin_flag[fastcgi.logging]    = off
 php_admin_value[sendmail_path]     = /usr/sbin/sendmail -t -i -f {{ .SendmailFrom }}
 php_admin_value[disable_functions] = {{ .DisableFunctions }}
 {{- range .Values }}

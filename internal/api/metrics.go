@@ -21,6 +21,7 @@ import (
 	"monopanel/internal/agent/confcheck"
 	"monopanel/internal/apitypes"
 	"monopanel/internal/buildinfo"
+	"monopanel/internal/render"
 	"monopanel/internal/store"
 	"monopanel/internal/systemd"
 	"monopanel/internal/updater"
@@ -239,7 +240,7 @@ func (s *Server) registerMetrics() {
 		}
 		suffix := siteLogSuffix[in.Type]
 		limit := int64(in.Lines) * 400
-		p := path.Join(s.siteLogDir(user.Login), site.Domain+suffix)
+		p := path.Join(s.siteLogDir(user.Login), render.SiteLogName(site.Domain)+suffix)
 		if s.siteLogsPending(ctx, site.ID) {
 			// The site has not moved yet: its servers still write into the
 			// account's data/logs, while the tree has an empty file. Root
