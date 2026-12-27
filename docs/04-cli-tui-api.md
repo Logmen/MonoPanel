@@ -205,7 +205,9 @@ mp backup target add <имя> --type local|sftp|s3|b2|rest --repo … [--passwor
                                      # --env — по переменной на флаг (значение может содержать запятые); RESTIC_REPOSITORY, RESTIC_PASSWORD
                                      # и RESTIC_CACHE_DIR панель задаёт сама — в --env отказ (422): репозиторий — --repo, пароль — --password-stdin;
                                      # хранение 0/0/0 — отказ, как у set
-mp backup target set <имя> [--schedule "daily ЧЧ:ММ"|"weekly <mon…sun> ЧЧ:ММ"|none] [--scope …] [--keep-daily N] [--keep-weekly N] [--keep-monthly N]
+mp backup target set <имя> [--schedule "daily ЧЧ:ММ"|"weekly <mon…sun> ЧЧ:ММ"|none] [--scope …] [--keep-daily N] [--keep-weekly N] [--keep-monthly N] [--env KEY=…|--env-stdin]
+                                     # --env — новое значение переменной (ключ хранилища сменился, сертификат лежит в другом месте); KEY= удаляет её,
+                                     # неназванные остаются, пароль репозитория тоже
                                      # --scope — что бэкапить по расписанию, как у mp backup run: весь сервер (по умолчанию), аккаунт, сайт или база
                                      # расписание — по времени сервера; daily без времени — 03:00; запуск вручную плановый не сдвигает,
                                      # пропущенный, пока сервер был выключен, выполняется, когда он поднялся; list показывает следующий запуск

@@ -211,7 +211,9 @@ mp backup target add <name> --type local|sftp|s3|b2|rest --repo … [--password 
                                      # RESTIC_REPOSITORY, RESTIC_PASSWORD and RESTIC_CACHE_DIR the panel sets itself, and --env with one is
                                      # refused (422): the repository is --repo, the password --password-stdin;
                                      # a retention of 0/0/0 is refused, as by set
-mp backup target set <name> [--schedule "daily HH:MM"|"weekly <mon…sun> HH:MM"|none] [--scope …] [--keep-daily N] [--keep-weekly N] [--keep-monthly N]
+mp backup target set <name> [--schedule "daily HH:MM"|"weekly <mon…sun> HH:MM"|none] [--scope …] [--keep-daily N] [--keep-weekly N] [--keep-monthly N] [--env KEY=…|--env-stdin]
+                                     # --env — a variable's new value (the storage has a new key, the certificate lies elsewhere); KEY= removes
+                                     # it, the ones not named stay, and so does the repository's password
                                      # --scope — what the schedule backs up, as mp backup run takes it: the whole server (the default), an account, a site or a database
                                      # the schedule is in the server's time; daily alone is 03:00; a run by hand does not move the planned one,
                                      # one missed while the server was down runs once it is up; list shows the next run

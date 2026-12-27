@@ -372,7 +372,7 @@ func flagField(path string, fl *pflag.Flag) *field {
 	if fd.kind == kindText || fd.kind == kindList {
 		// The variables of a backup repository are cloud credentials
 		// (AWS_SECRET_ACCESS_KEY=…): the panel keeps them encrypted.
-		fd.secret = secretFlag(fl.Name, fl.Usage) || (path == "backup target add" && fl.Name == "env")
+		fd.secret = secretFlag(fl.Name, fl.Usage) || (strings.HasPrefix(path, "backup target ") && fl.Name == "env")
 	}
 	if ann := fl.Annotations[cobra.BashCompOneRequiredFlag]; len(ann) > 0 && ann[0] == "true" {
 		fd.required = true

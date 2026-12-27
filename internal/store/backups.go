@@ -91,15 +91,15 @@ func (d *DB) CreateBackupTarget(ctx context.Context, t *BackupTarget) error {
 	return nil
 }
 
-// UpdateBackupTargetSettings writes a target's schedule and retention; a
-// schedule that changes gets a new schedule_at.
+// UpdateBackupTargetSettings writes a target's schedule, retention and
+// variables; a schedule that changes gets a new schedule_at.
 func (d *DB) UpdateBackupTargetSettings(ctx context.Context, t *BackupTarget, scheduleChanged bool) error {
 	ts := now()
-	q := `UPDATE backup_targets SET schedule=?, schedule_scope=?, keep_daily=?, keep_weekly=?, keep_monthly=?, updated_at=? WHERE id=?`
-	args := []any{t.Schedule, t.scope(), t.KeepDaily, t.KeepWeekly, t.KeepMonthly, ts, t.ID}
+	q := `UPDATE backup_targets SET schedule=?, schedule_scope=?, keep_daily=?, keep_weekly=?, keep_monthly=?, env_enc=?, updated_at=? WHERE id=?`
+	args := []any{t.Schedule, t.scope(), t.KeepDaily, t.KeepWeekly, t.KeepMonthly, t.EnvEnc, ts, t.ID}
 	if scheduleChanged {
-		q = `UPDATE backup_targets SET schedule=?, schedule_scope=?, keep_daily=?, keep_weekly=?, keep_monthly=?, updated_at=?, schedule_at=? WHERE id=?`
-		args = []any{t.Schedule, t.scope(), t.KeepDaily, t.KeepWeekly, t.KeepMonthly, ts, ts, t.ID}
+		q = `UPDATE backup_targets SET schedule=?, schedule_scope=?, keep_daily=?, keep_weekly=?, keep_monthly=?, env_enc=?, updated_at=?, schedule_at=? WHERE id=?`
+		args = []any{t.Schedule, t.scope(), t.KeepDaily, t.KeepWeekly, t.KeepMonthly, t.EnvEnc, ts, ts, t.ID}
 	}
 	res, err := d.sql.ExecContext(ctx, q, args...)
 	if err != nil {

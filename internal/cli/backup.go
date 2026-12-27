@@ -34,18 +34,8 @@ func backupCmd() *cobra.Command {
 		// Always sent, the defaults too: an explicit 0 is a value of its
 		// own, and 0/0/0 the API refuses as an update refuses it.
 		req.KeepDaily, req.KeepWeekly, req.KeepMonthly = &addKeep[0], &addKeep[1], &addKeep[2]
-		req.Env = map[string]string{}
-		for _, e := range env {
-			k, v, ok := strings.Cut(e, "=")
-			if !ok {
-				return &exitError{code: 2, msg: T("--env ожидает KEY=VALUE", "--env expects KEY=VALUE")}
-			}
-			req.Env[k] = v
-		}
-		if envStdin {
-			if err := readKeyValues(cmd.Context(), "env-stdin", req.Env); err != nil {
-				return err
-			}
+		if req.Env, err = targetEnv(cmd, env, envStdin); err != nil {
+			return err
 		}
 		res, err := cl.BackupTargetCreate(cmd.Context(), req)
 		if err != nil {
@@ -120,7 +110,9 @@ func backupCmd() *cobra.Command {
 	var upd apitypes.BackupTargetUpdate
 	var updSchedule, updScope string
 	var updKeep [3]int
-	set := &cobra.Command{Use: "set <name>", Short: T("изменить расписание и сколько снимков хранить", "change the schedule and how many snapshots to keep"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	var updEnv []string
+	var updEnvStdin bool
+	set := &cobra.Command{Use: "set <name>", Short: T("изменить расписание, сколько снимков хранить и переменные хранилища", "change the schedule, how many snapshots to keep and the storage's variables"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if cmd.Flags().Changed("schedule") {
 			upd.Schedule = &updSchedule
 		}
@@ -135,8 +127,12 @@ func backupCmd() *cobra.Command {
 				*f.dst = &updKeep[i]
 			}
 		}
-		if upd.Schedule == nil && upd.ScheduleScope == nil && upd.KeepDaily == nil && upd.KeepWeekly == nil && upd.KeepMonthly == nil {
-			return &exitError{code: 2, msg: T("нечего менять: укажите --schedule, --scope, --keep-daily, --keep-weekly или --keep-monthly", "nothing to change: pass --schedule, --scope, --keep-daily, --keep-weekly or --keep-monthly")}
+		var err error
+		if upd.Env, err = targetEnv(cmd, updEnv, updEnvStdin); err != nil {
+			return err
+		}
+		if upd.Schedule == nil && upd.ScheduleScope == nil && upd.KeepDaily == nil && upd.KeepWeekly == nil && upd.KeepMonthly == nil && len(upd.Env) == 0 {
+			return &exitError{code: 2, msg: T("нечего менять: укажите --schedule, --scope, --keep-daily, --keep-weekly, --keep-monthly, --env или --env-stdin", "nothing to change: pass --schedule, --scope, --keep-daily, --keep-weekly, --keep-monthly, --env or --env-stdin")}
 		}
 		cl, err := newClient()
 		if err != nil {
@@ -168,6 +164,8 @@ func backupCmd() *cobra.Command {
 	set.Flags().IntVar(&updKeep[0], "keep-daily", 0, T("хранить дневных снимков", "daily snapshots to keep"))
 	set.Flags().IntVar(&updKeep[1], "keep-weekly", 0, T("хранить недельных снимков", "weekly snapshots to keep"))
 	set.Flags().IntVar(&updKeep[2], "keep-monthly", 0, T("хранить месячных снимков", "monthly snapshots to keep"))
+	set.Flags().StringArrayVar(&updEnv, "env", nil, T("задать переменную, например RESTIC_CACERT=/путь (флаг повторяется; KEY= удаляет её, остальные остаются)", "set a variable, for example RESTIC_CACERT=/path (repeat the flag; KEY= removes it, the others stay)"))
+	set.Flags().BoolVar(&updEnvStdin, "env-stdin", false, T("прочитать переменные KEY=VALUE из stdin, по одной в строке, до пустой строки или конца (не видны в ps)", "read the KEY=VALUE variables from stdin, one per line, up to an empty line or the end (kept out of ps)"))
 	target.AddCommand(add, list, set, rm)
 
 	var tref, scope string
@@ -315,6 +313,24 @@ func backupCmd() *cobra.Command {
 func backupScheduleHelp() string {
 	return T("«daily ЧЧ:ММ» — каждый день, «weekly sun ЧЧ:ММ» — раз в неделю (mon…sun), по времени сервера; none — только вручную; daily без времени — 03:00",
 		"\"daily HH:MM\" — every day, \"weekly sun HH:MM\" — once a week (mon…sun), in the server's time; none — by hand only; daily alone is 03:00")
+}
+
+// targetEnv are the variables of a target given with --env and --env-stdin.
+func targetEnv(cmd *cobra.Command, pairs []string, fromStdin bool) (map[string]string, error) {
+	env := map[string]string{}
+	for _, e := range pairs {
+		k, v, ok := strings.Cut(e, "=")
+		if !ok {
+			return nil, &exitError{code: 2, msg: T("--env ожидает KEY=VALUE", "--env expects KEY=VALUE")}
+		}
+		env[k] = v
+	}
+	if fromStdin {
+		if err := readKeyValues(cmd.Context(), "env-stdin", env); err != nil {
+			return nil, err
+		}
+	}
+	return env, nil
 }
 
 // backupScheduleScopeHelp is what --scope of a target takes.

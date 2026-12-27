@@ -324,6 +324,7 @@ func TestConsolePassesSecretsOnStdin(t *testing.T) {
 		{[]string{"cms", "install", "example.com", "wordpress", "--admin-password", "Made-Up-Pass-1"}, "cms install example.com wordpress --password-stdin", "Made-Up-Pass-1|"},
 		{[]string{"backup", "target", "add", "s3", "--type", "s3", "--env", "AWS_ACCESS_KEY_ID=K", "--password", "Made-Up-Pass-1", "--env=AWS_SECRET_ACCESS_KEY=S"},
 			"backup target add s3 --type s3 --password-stdin --env-stdin", "Made-Up-Pass-1|AWS_ACCESS_KEY_ID=K|AWS_SECRET_ACCESS_KEY=S|"},
+		{[]string{"backup", "target", "set", "s3", "--env", "AWS_SECRET_ACCESS_KEY=Made-Up", "--env=AWS_SESSION_TOKEN=", "--keep-daily", "3"}, "backup target set s3 --keep-daily 3 --env-stdin", "AWS_SECRET_ACCESS_KEY=Made-Up|AWS_SESSION_TOKEN=|"},
 		{[]string{"dns-provider", "add", "cf", "--type", "cloudflare", "--cred", "CLOUDFLARE_DNS_API_TOKEN=Made-Up"}, "dns-provider add cf --type cloudflare --cred-stdin", "CLOUDFLARE_DNS_API_TOKEN=Made-Up|"},
 		{[]string{"app", "set", "web", "--user", "alex", "--env", "API_KEY=Made-Up"}, "app set web --user alex --env-stdin", "API_KEY=Made-Up|"},
 		{[]string{"webhook", "add", "--url", "https://hooks.example.com/x", "--secret", "Made-Up"}, "webhook add --url https://hooks.example.com/x --secret-stdin", "Made-Up|"},

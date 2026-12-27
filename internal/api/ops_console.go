@@ -113,6 +113,7 @@ var consoleStdinTwins = map[string]map[string]string{
 	"app add":           {"--env": "--env-stdin"},
 	"app set":           {"--env": "--env-stdin"},
 	"backup target add": {"--password": "--password-stdin", "--env": "--env-stdin"},
+	"backup target set": {"--env": "--env-stdin"},
 	"cms install":       {"--admin-password": "--password-stdin"},
 	"db create":         {"--password": "--password-stdin"},
 	"db passwd":         {"--password": "--password-stdin"},
