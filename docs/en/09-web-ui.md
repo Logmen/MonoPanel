@@ -259,7 +259,12 @@ as well — going to a path or to a site's directory, and a folder's size on req
 symlink to a directory opens as a directory. A path for renaming and extraction works as
 in a shell: without a leading `/` (`dir/new.php`, `../x.php`) it starts at the open
 folder, with one at the home directory; it never goes above the home. Modification
-times are in the browser's zone, as are the panel's other dates. An administrator picks the account, and on
+times are in the browser's zone, as are the panel's other dates. A file of any size can be
+downloaded and one of up to 10 GB uploaded; the panel's memory does not depend on the size.
+Up to four transfers per account run at a time: one more waits for a moment and then asks
+to try again. An uploaded file, or one saved in the editor, takes the place of the old one
+only once it has come whole, and keeps its mode; a symlink stays a symlink: the file it
+leads to is written. A download that breaks off shows as failed in the browser. An administrator picks the account, and on
 a site's page the "Files" tab opens straight at its docroot.
 
 ![File editor on Monaco](img/editor.webp)
@@ -470,8 +475,10 @@ are how many paths it lacks and which. For SFTP, root's key and the server's ent
 (`ssh-keyscan -H <host> >> /root/.ssh/known_hosts`): the agent has `/root` read-only, and
 ssh refuses an unknown host key. S3/B2/REST credentials go in the target's variables, and
 a private CA for a REST server goes into the system store (`update-ca-certificates` /
-`update-ca-trust`): root's own files such as `~/.aws/credentials`, or a `RESTIC_CACERT`
-outside the system directories, are out of the sandbox's reach. A local repository is a
+`update-ca-trust`): root's own files such as `~/.aws/credentials` are out of the
+sandbox's reach, and the file `RESTIC_CACERT` or `RESTIC_TLS_CLIENT_CERT` names has to lie
+where only root writes and to hold certificates (`/usr/local/share/ca-certificates`,
+`/etc/ssl/certs`, `/etc/pki/ca-trust`); a run with another one is refused. A local repository is a
 directory of restic's own (such as `/var/backups/monopanel`): the agent refuses one that
 holds other files too, and the panel registers none with a space in its path, in the
 system's directories (`/run`, `/etc`, `/root` …), in the web root or the web root itself. When `mp doctor` says a backup follows the symlinks in the trees
