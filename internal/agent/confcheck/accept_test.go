@@ -354,6 +354,7 @@ func TestPHPContentPasses(t *testing.T) {
 	add("remi imagick", "/etc/opt/remi/php84/php.d/40-imagick.ini", "; Enable imagick extension module\nextension = \"imagick.so\"\n\n; Documentation: http://php.net/imagick\n;imagick.locale_fix = 0\nimagick.skip_version_check = 1\n")
 	add("remi apcu", "/etc/opt/remi/php84/php.d/40-apcu.ini", "extension = apcu.so\napc.enabled=1\napc.shm_size=64M\napc.mmap_file_mask=/tmp/apc.XXXXXX\napc.serializer='php'\n")
 	add("debian mods-available", "/etc/php/8.4/mods-available/redis.ini", "; configuration for php redis module\n; priority=20\nextension=redis.so\n")
+	add("a program's own lists", "/etc/php/8.4/cli/conf.d/99-monopanel.ini", "shop.db[host] = localhost\nshop.db[] = reserve\nshop.access_log[path] = /srv/shop\n")
 	// php-fpm.conf of each family: Debian's as the distribution ships it,
 	// Remi's with the master's log in syslog (php_pools.go fpmSyslog).
 	add("debian php-fpm.conf", "/etc/php/8.4/fpm/php-fpm.conf", "[global]\npid = /run/php/php8.4-fpm.pid\nerror_log = /var/log/php8.4-fpm.log\n;syslog.facility = daemon\n;log_level = notice\n;emergency_restart_threshold = 0\ninclude=/etc/php/8.4/fpm/pool.d/*.conf\n")

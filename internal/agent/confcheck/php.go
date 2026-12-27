@@ -506,8 +506,12 @@ func phpSettingsInPlace(p string, entries []iniEntry) bool {
 func phpIniEntry(e iniEntry) error {
 	what := fmt.Sprintf("PHP setting %q", e.key)
 	if e.offset != "" {
-		// key[offset] = value lands in the configuration hash, extensions
-		// and the settings above are read by their plain name.
+		// key[offset] = value makes a list of the key: programs keep
+		// settings of their own that way (get_cfg_var). None of PHP's is a
+		// list, and PHP does not start with one of them written like that.
+		if phpReadFiles[e.base] || phpRootKeys[e.base] != "" || strings.HasPrefix(e.base, "xdebug.") {
+			return notAllowed(what, "the setting is no list, and PHP does not start when it is written as one")
+		}
 		return nil
 	}
 	switch e.base {
