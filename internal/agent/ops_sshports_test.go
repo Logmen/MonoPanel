@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"monopanel/internal/systemd"
 )
 
 // fakeSSHD gives the agent an sshd whose -T prints out and exits with code,
@@ -21,6 +24,8 @@ type fakeSSHD struct {
 	sockets string // lines of /proc/net/tcp; the process holds the inodes 100-199
 	socket  []string
 	err     error // systemd does not answer
+	// vanished is that the main process is gone by the time it is looked at.
+	vanished bool
 }
 
 func sshPortsOf(t *testing.T, f fakeSSHD) *SSHPortsResponse {
@@ -49,6 +54,8 @@ func sshPortsOf(t *testing.T, f fakeSSHD) *SSHPortsResponse {
 	var pids []int
 	if f.pid > 0 {
 		pids = []int{f.pid}
+	}
+	if f.pid > 0 && !f.vanished {
 		fds := filepath.Join(proc, strconv.Itoa(f.pid), "fd")
 		if err := os.MkdirAll(fds, 0o755); err != nil {
 			t.Fatal(err)
@@ -103,7 +110,6 @@ func TestSSHPorts(t *testing.T) {
 		{"no sshd", fakeSSHD{gone: true, sockets: tcpListen(anywhere, 443, 900)}, "[]"},
 		{"another SSH server on 22", fakeSSHD{gone: true, sockets: tcpListen(anywhere, 22, 900)}, "[22]"},
 		{"something on the loopback's 22 alone", fakeSSHD{gone: true, sockets: tcpListen("0100007F", 22, 900)}, "[]"},
-		{"systemd does not answer", fakeSSHD{out: "port 2200\nlistenaddress 0.0.0.0:2200", err: errors.New("no bus")}, "[2200]"},
 	} {
 		res := sshPortsOf(t, c.sshd)
 		if got := fmt.Sprint(res.Ports); got != c.want || res.Error != "" {
@@ -113,9 +119,76 @@ func TestSSHPorts(t *testing.T) {
 			t.Errorf("%s: config error %q", c.name, res.ConfigError)
 		}
 	}
-	// Nothing to go by is no port, and says so: never 22.
-	res := sshPortsOf(t, fakeSSHD{out: "Bad configuration option", code: 255})
-	if len(res.Ports) != 0 || !strings.Contains(res.Error, "exit code 255") {
-		t.Errorf("nothing known: %+v", res)
+	// Nothing to go by is no port, and says so: never 22. Nor is the
+	// configuration alone an answer while what listens cannot be seen: the
+	// port of ssh.socket, or of an sshd not restarted yet, would be closed
+	// for the one the file names.
+	for _, c := range []struct {
+		name string
+		sshd fakeSSHD
+		says string
+	}{
+		{"nothing known", fakeSSHD{out: "Bad configuration option", code: 255}, "exit code 255"},
+		{"systemd does not answer", fakeSSHD{out: stock, err: errors.New("no bus")}, "no bus"},
+		{"systemd does not answer, a broken configuration", fakeSSHD{out: "Bad configuration option", code: 255, err: errors.New("no bus")}, "exit code 255"},
+		{"systemd does not answer, no sshd", fakeSSHD{gone: true, sockets: tcpListen(anywhere, 22, 900), err: errors.New("no bus")}, "no bus"},
+		{"the process is gone when it is looked at", fakeSSHD{out: stock, pid: 7, vanished: true}, "the sockets of sshd"},
+	} {
+		if res := sshPortsOf(t, c.sshd); len(res.Ports) != 0 || !strings.Contains(res.Error, c.says) {
+			t.Errorf("%s: %+v", c.name, res)
+		}
+	}
+}
+
+// fakeSSHUnits is what systemd says of sshd's units: a main process, the
+// addresses of an active socket, or that it does not answer for one.
+type fakeSSHUnits struct {
+	pids   map[string]uint32
+	listen map[string][]string
+	fail   string // "MainPID", "Status" or "SocketListen"
+}
+
+func (f fakeSSHUnits) MainPID(_ context.Context, unit string) (uint32, error) {
+	if f.fail == "MainPID" && unit == "sshd.service" {
+		return 0, errors.New("MainPID: connection reset")
+	}
+	return f.pids[unit], nil
+}
+
+func (f fakeSSHUnits) Status(_ context.Context, unit string) (systemd.Status, error) {
+	if f.fail == "Status" {
+		return systemd.Status{}, errors.New("Status: connection reset")
+	}
+	if _, ok := f.listen[unit]; ok {
+		return systemd.Status{LoadState: "loaded", ActiveState: "active"}, nil
+	}
+	return systemd.Status{LoadState: "not-found", ActiveState: "inactive"}, nil
+}
+
+func (f fakeSSHUnits) SocketListen(_ context.Context, unit string) ([]string, error) {
+	if f.fail == "SocketListen" {
+		return nil, errors.New("SocketListen: connection reset")
+	}
+	return f.listen[unit], nil
+}
+
+// A unit the host does not have is no error of systemd's, which says that it
+// has no process and is not active; any error leaves the ports unknown.
+func TestSSHDUnits(t *testing.T) {
+	ctx := context.Background()
+	both := fakeSSHUnits{pids: map[string]uint32{"ssh.service": 7, "sshd.service": 7}, listen: map[string][]string{"ssh.socket": {"[::]:2222"}}}
+	pids, listen, err := sshdUnitsOf(ctx, both)
+	if err != nil || !slices.Equal(pids, []int{7}) || !slices.Equal(listen, []string{"[::]:2222"}) {
+		t.Errorf("a service and its socket: %v %v %v", pids, listen, err)
+	}
+	if pids, listen, err := sshdUnitsOf(ctx, fakeSSHUnits{}); err != nil || len(pids)+len(listen) != 0 {
+		t.Errorf("no such units: %v %v %v", pids, listen, err)
+	}
+	for _, call := range []string{"MainPID", "Status", "SocketListen"} {
+		broken := both
+		broken.fail = call
+		if pids, listen, err := sshdUnitsOf(ctx, broken); err == nil || !strings.Contains(err.Error(), call) || len(pids)+len(listen) != 0 {
+			t.Errorf("%s fails: %v %v %v", call, pids, listen, err)
+		}
 	}
 }

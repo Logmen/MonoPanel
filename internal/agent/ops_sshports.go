@@ -36,7 +36,9 @@ var (
 // changed by hand is in the configuration before sshd restarts, and in the
 // listeners until then. So both count: a port too many costs nothing, nobody
 // listens on it. An answer with Error set is no answer: the caller keeps the
-// ports it knew, and never takes 22 for granted.
+// ports it knew, and never takes 22 for granted. So it is while what listens
+// cannot be seen — systemd does not answer, the process went meanwhile —:
+// the configuration alone may name a port nobody is on.
 func (s *Server) sshPorts(ctx context.Context, _ *struct{}) (*SSHPortsResponse, error) {
 	resp := &SSHPortsResponse{Ports: []int{}}
 	_, missing := resolveTool("sshd")
@@ -49,7 +51,7 @@ func (s *Server) sshPorts(ctx context.Context, _ *struct{}) (*SSHPortsResponse, 
 	}
 	listening, seen, lerr := s.sshdListenPorts(ctx)
 	switch {
-	case seen || cerr == nil:
+	case lerr == nil && (seen || cerr == nil):
 		resp.Ports = append(append(resp.Ports, listening...), configured...)
 	case missing != nil && lerr == nil:
 		// No OpenSSH on this host, and nothing that runs as its service.
@@ -67,14 +69,22 @@ func (s *Server) sshPorts(ctx context.Context, _ *struct{}) (*SSHPortsResponse, 
 			}
 		}
 	default:
-		resp.Error = cerr.Error()
-		if lerr != nil {
-			resp.Error += "; " + lerr.Error()
-		}
+		resp.Error = joinedErrors(cerr, lerr)
 	}
 	slices.Sort(resp.Ports)
 	resp.Ports = slices.Compact(resp.Ports)
 	return resp, nil
+}
+
+// joinedErrors are the errors that are there, on one line.
+func joinedErrors(errs ...error) string {
+	var out []string
+	for _, err := range errs {
+		if err != nil {
+			out = append(out, err.Error())
+		}
+	}
+	return strings.Join(out, "; ")
 }
 
 // sshdConfigPorts are the ports of sshd's configuration, read by sshd -T: the
@@ -180,15 +190,34 @@ func systemdSSHD(ctx context.Context) (pids []int, listen []string, err error) {
 		return nil, nil, err
 	}
 	defer conn.Close()
+	return sshdUnitsOf(ctx, conn)
+}
+
+// sshdUnitManager is what sshdUnitsOf asks of systemd.
+type sshdUnitManager interface {
+	MainPID(ctx context.Context, unit string) (uint32, error)
+	Status(ctx context.Context, unit string) (systemd.Status, error)
+	SocketListen(ctx context.Context, unit string) ([]string, error)
+}
+
+func sshdUnitsOf(ctx context.Context, conn sshdUnitManager) (pids []int, listen []string, err error) {
+	// A unit the host does not have is no error: it has no main process and
+	// is not active.
 	for _, u := range sshServices {
-		// A unit the host does not have has no main process.
-		if pid, err := conn.MainPID(ctx, u); err == nil && pid > 0 && !slices.Contains(pids, int(pid)) {
+		pid, err := conn.MainPID(ctx, u)
+		if err != nil {
+			return nil, nil, err
+		}
+		if pid > 0 && !slices.Contains(pids, int(pid)) {
 			pids = append(pids, int(pid))
 		}
 	}
 	for _, u := range sshSockets {
 		st, err := conn.Status(ctx, u)
-		if err != nil || st.ActiveState != "active" {
+		if err != nil {
+			return nil, nil, err
+		}
+		if st.ActiveState != "active" {
 			continue
 		}
 		l, err := conn.SocketListen(ctx, u)
