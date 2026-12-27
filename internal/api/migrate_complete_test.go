@@ -270,9 +270,9 @@ func TestMigrationFromAnOldSourceNeedsTheEndMarks(t *testing.T) {
 		errs, log  []string
 		never      string
 	}{
-		{"whole streams", &whole, "CREATE TABLE t (id int);\n", false, store.JobDone, nil, []string{"home: files unpacked", "database evil_db moved together with its accounts"}, "INCOMPLETE"},
+		{"whole streams", &whole, "CREATE TABLE t (id int);\n", false, store.JobDone, nil, []string{"home: files unpacked", "database evil_db moved together with its accounts", "the source did not take its token back", "mp token revoke <id> on the source"}, "INCOMPLETE"},
 		{"a dump without its last line", &whole, "CREATE TABLE a_first (id int);\n", true, store.JobFailed,
-			[]string{"moved incompletely", "INCOMPLETE here", "database evil_db"}, []string{"database evil_db: INCOMPLETE here", "breaks off before its last line (-- Dump completed)"}, "database evil_db moved"},
+			[]string{"moved incompletely", "INCOMPLETE here", "database evil_db"}, []string{"database evil_db: INCOMPLETE here", "breaks off before its last line (-- Dump completed)"}, "its token"}, // the next try needs it
 		{"an empty dump", &whole, "", true, store.JobFailed, []string{"INCOMPLETE here", "database evil_db"}, nil, "database evil_db moved"},
 		{"the last line only as data", &whole, "INSERT INTO `t` VALUES ('\\n-- Dump completed on 2026-12-22');\n", true, store.JobFailed, []string{"INCOMPLETE here"}, nil, "database evil_db moved"},
 		{"an archive cut between two members", &cut, "", false, store.JobFailed, []string{"the home of evil did not arrive whole", "breaks off before its end"}, nil, "home: files unpacked"},

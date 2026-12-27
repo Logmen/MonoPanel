@@ -216,7 +216,8 @@ func (s *Server) socketRefusal(ctx context.Context) string {
 
 // scopeAllowsOperation decides what a scoped token may reach. Only migration
 // scopes are enforced: "migrate:user:alex" opens the read-only endpoints under
-// /migrate and closes everything else. The match against the requested account
+// /migrate and closes everything else but its own end (migrateFinishID). The
+// match against the requested account
 // happens in the handler, which sees the query. Scopes the panel does not know
 // stay what they always were — a label on the token.
 func hasMigrationScope(scopes []string) bool {
@@ -234,5 +235,5 @@ func scopeAllowsOperation(scopes []string, op *huma.Operation) bool {
 	if !hasMigrationScope(scopes) {
 		return true
 	}
-	return strings.HasPrefix(op.Path, "/migrate") && op.Method == http.MethodGet
+	return strings.HasPrefix(op.Path, "/migrate") && op.Method == http.MethodGet || op.OperationID == migrateFinishID
 }

@@ -30,9 +30,9 @@ var (
 	// itself; the clients' own version probe; the server-to-server half of
 	// a migration.
 	allowedNoCLI = []string{"auth-login", "auth-logout", "system-console", "health",
-		"migrate-plan-source", "migrate-state", "migrate-files", "migrate-dump"}
+		"migrate-plan-source", "migrate-finish", "migrate-state", "migrate-files", "migrate-dump"}
 	// Only the server-to-server half of a migration: a person never calls it.
-	allowedNoWeb = []string{"migrate-plan-source", "migrate-state", "migrate-files", "migrate-dump"}
+	allowedNoWeb = []string{"migrate-plan-source", "migrate-finish", "migrate-state", "migrate-files", "migrate-dump"}
 	// Installation, daemon roles and shell conveniences (exempt.go).
 	allowedCLIOnly = []string{"setup", "version", "completion", "help", "api", "agent", "helper", "fsop", "update-run", "demo"}
 	// The release trust anchor, and the template overrides in templates_dir

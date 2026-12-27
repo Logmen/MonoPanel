@@ -109,6 +109,8 @@ type fpSite struct {
 	certID    int64
 	status    string
 	manual    bool // configs edited by hand in the panel
+	password  bool // closed with an HTTP password (http_auth)
+	asks      bool // its nginx config asks for a password somewhere
 	allowFrom []string
 	siteDir   string // /var/www/<login>/data/www/<domain> on the old server
 	docroot   string // absolute, on the old server
@@ -428,7 +430,13 @@ func (f *fastpanelSource) inventory(ctx context.Context) error {
 		if site.php == "" && site.mode != store.ModeProxy {
 			site.php = cliPHP
 		}
-		site.allowFrom = allowFromNginx(f.renderedNginx(ctx, site))
+		var password int
+		if err := f.row(ctx, []any{&password}, `SELECT COALESCE(http_auth,0) FROM site WHERE id=?`, site.id); err != nil && f.broken != nil {
+			return f.broken // a panel without the column closes no site so
+		}
+		frontend := f.renderedNginx(ctx, site)
+		site.password, site.asks = password != 0, closesSite(frontend, true)
+		site.allowFrom = allowFromNginx(frontend)
 	}
 	if login != f.login {
 		f.rewrites = [][2]string{{acc.home + "/", f.home + "/data/"}, {acc.dataRoot + "/", f.home + "/"}}
@@ -503,6 +511,16 @@ func (f *fastpanelSource) bundle(ctx context.Context, _ string, withSecrets bool
 		}
 		if site.manual {
 			out.Notes = append(out.Notes, fmt.Sprintf("site %s: its nginx configs were edited by hand in FASTPANEL; compare them after the move", shown(site.domain)))
+		}
+		switch {
+		case site.password:
+			// FASTPANEL keeps the logins in the docroot, so they come with
+			// the files; the directives wait for a person like any other
+			// (vetCustomNginx).
+			out.SiteNginx[site.domain] = "# FASTPANEL closed the site with a password; its logins came with the site's files.\n" +
+				"auth_basic \"closed site\";\nauth_basic_user_file " + path.Join(f.home, "data", "www", site.domain, site.indexDir, fastpanelLogins) + ";\n"
+		case site.asks:
+			out.Notes = append(out.Notes, fmt.Sprintf("site %s: its nginx config in FASTPANEL asks for a password (auth_basic), which does not come along: here everybody can open what it closes", shown(site.domain)))
 		}
 		if len(site.allowFrom) > 0 {
 			out.Notes = append(out.Notes, fmt.Sprintf("site %s: the nginx allow-list becomes allow_from (%s)", shown(site.domain), strings.Join(site.allowFrom, ", ")))
@@ -645,6 +663,10 @@ func (f *fastpanelSource) renderedNginx(ctx context.Context, site *fpSite) strin
 	}
 	return frontend.String
 }
+
+// fastpanelLogins is the file in a site's docroot with the logins of its HTTP
+// password.
+const fastpanelLogins = ".httpauth"
 
 var nginxAllowRe = regexp.MustCompile(`(?m)^\s*allow\s+([0-9a-fA-F.:/]+)\s*;`)
 

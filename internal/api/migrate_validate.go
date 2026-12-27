@@ -830,12 +830,36 @@ func (s *Server) vetCustomNginx(v *migrateVet, b *apitypes.MigrationBundle) {
 			continue
 		}
 		file := path.Join(s.profile.Web().NginxConfDir, "monopanel", "sites", site.Domain+".d", migratedNginxName)
+		closes := ""
+		if closesSite(custom, false) {
+			closes = ". They close the site or a part of it on the source (a password, deny): until they are applied, everybody can open it here"
+		}
 		if len(custom) > maxMigratedNginx {
-			v.warn("site", site.Domain, fmt.Sprintf("custom nginx directives of %d bytes are not moved: more than the panel keeps for review", len(custom)), "")
+			v.warn("site", site.Domain, fmt.Sprintf("custom nginx directives of %d bytes are not moved: more than the panel keeps for review%s", len(custom), closes), "")
 			continue
 		}
-		v.warn("site", site.Domain, "custom nginx directives are not applied: they run with the web server's privileges, so they are saved as "+file+" for review", "after checking them: mp site nginx "+site.Domain+" --set "+file)
+		text := "custom nginx directives are not applied: they run with the web server's privileges, so they are saved as " + file + " for review" + closes
+		v.warn("site", site.Domain, text, "after checking them: mp site nginx "+site.Domain+" --set "+file)
 	}
+}
+
+var (
+	nginxCommentRe = regexp.MustCompile(`(?m)(^|\s)#.*$`)
+	nginxAsksRe    = regexp.MustCompile(`(?:^|[\s;{}])auth_basic\s+([^;]+);`)
+	nginxDenyRe    = regexp.MustCompile(`(?:^|[\s;{}])deny\s+[^;]+;`)
+)
+
+// closesSite tells whether nginx directives ask for a password, or with
+// askOnly unset keep addresses out as well: what they close is open where
+// they are not applied.
+func closesSite(directives string, askOnly bool) bool {
+	directives = nginxCommentRe.ReplaceAllString(directives, "$1")
+	for _, m := range nginxAsksRe.FindAllStringSubmatch(directives, -1) {
+		if strings.Trim(strings.TrimSpace(m[1]), `"'`) != "off" {
+			return true
+		}
+	}
+	return !askOnly && nginxDenyRe.MatchString(directives)
 }
 
 // ----------------------------------------------------------- databases ----

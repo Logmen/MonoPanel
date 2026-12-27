@@ -58,8 +58,9 @@ type bxSite struct {
 	// hardcoded lists files (old absolute paths) that name /home/bitrix.
 	hardcoded []string
 	// htaccess lists the Apache rules of the site's .htaccess files that
-	// nothing reads here ("file:line: rule").
-	htaccess []string
+	// nothing reads here ("file:line: rule"); closing are those among them
+	// that keep visitors out.
+	htaccess, closing []string
 }
 
 type bxDB struct {
@@ -157,7 +158,7 @@ func (b *bitrixVMSource) inventory(ctx context.Context) error {
 			site.cache = b.cacheEngine(ctx, root)
 		}
 		site.hardcoded = b.hardcodedPaths(ctx, site)
-		site.htaccess = b.htaccessRules(ctx, site)
+		site.htaccess, site.closing = b.htaccessRules(ctx, site)
 		b.sites = append(b.sites, site)
 	}
 	// Main site first: link sites point into it.
@@ -220,6 +221,13 @@ const maxHardcoded = 200
 // redirects, error pages and PHP settings.
 const htaccessGrep = `^[[:space:]]*(RewriteRule|RewriteCond|Redirect|RedirectMatch|RedirectPermanent|RedirectTemp|ErrorDocument|php_value|php_flag|php_admin_value|php_admin_flag)[[:space:]]`
 
+// htaccessClosing picks the .htaccess lines that keep visitors out: a
+// password, an address list, nobody at all. What they close on the source is
+// open to everybody here.
+const htaccessClosing = `^[[:space:]]*(AuthType|AuthUserFile|AuthGroupFile|Require|Deny)[[:space:]]`
+
+var htaccessClosingRe = regexp.MustCompile(`(?i)^(?:(?:AuthType|AuthUserFile|AuthGroupFile|Deny)\s|Require\s+(?:not\s+)?(\S+)(?:\s+(\S+))?)`)
+
 // maxHtaccessRead caps the rule lines read per site, maxHtaccessShown what
 // the plan lists of them.
 const (
@@ -229,12 +237,17 @@ const (
 
 // htaccessRules finds the Apache rules in the site's .htaccess files:
 // BitrixVM runs Apache behind nginx, and here nginx and php-fpm read none of
-// them, so a redirect or a rewrite of the site would be lost without a word.
-// The kernel (bitrix/) and upload/ hold Bitrix's own deny files, which the
-// bitrix preset covers; they are left out.
-func (b *bitrixVMSource) htaccessRules(ctx context.Context, site *bxSite) []string {
+// them, so a redirect or a rewrite of the site would be lost, and a closed
+// folder opened, without a word. The kernel (bitrix/) and upload/ hold
+// Bitrix's own deny files, which the bitrix preset covers; they are left out.
+// The closing lines come first and have a limit of their own: a site can have
+// thousands of redirects.
+func (b *bitrixVMSource) htaccessRules(ctx context.Context, site *bxSite) (rules, closing []string) {
+	grep := func(pattern string) string {
+		return "grep -HnIiE -e " + shq(pattern) + ` -- "$@" 2>/dev/null | head -n ` + fmt.Sprint(maxHtaccessRead)
+	}
 	cmd := "cd " + shq(site.root) + " && find . \\( -path ./bitrix -o -path ./upload -o -name .git \\) -prune -o -type f -name .htaccess -size -1024k -print0 2>/dev/null" +
-		" | xargs -0 -r grep -HnIiE -e " + shq(htaccessGrep) + " -- 2>/dev/null | head -n " + fmt.Sprint(maxHtaccessRead)
+		" | xargs -0 -r sh -c " + shq(grep(htaccessClosing)+"; "+grep(htaccessGrep)) + " sh | head -n " + fmt.Sprint(2*maxHtaccessRead)
 	out, _, _ := b.conn.exec(ctx, cmd)
 	return htaccessLines(out)
 }
@@ -257,10 +270,10 @@ var bxStockHtaccess = map[string]bool{
 }
 
 // htaccessLines turns the output of grep -Hn into "file:line: rule"
-// entries, Bitrix's stock lines left out. The text is the source's: control
-// characters go and a long line is cut.
-func htaccessLines(out string) []string {
-	var rules []string
+// entries, Bitrix's stock lines left out, the lines that keep visitors out
+// apart from the rest. The text is the source's: control characters go and a
+// long line is cut.
+func htaccessLines(out string) (rules, closing []string) {
 	for _, l := range strings.Split(out, "\n") {
 		parts := strings.SplitN(l, ":", 3)
 		if len(parts) != 3 {
@@ -276,9 +289,14 @@ func htaccessLines(out string) []string {
 		if r := []rune(text); len(r) > 200 {
 			text = string(r[:199]) + "…"
 		}
-		rules = append(rules, shown(strings.TrimPrefix(parts[0], "./"))+":"+parts[1]+": "+text)
+		entry := shown(strings.TrimPrefix(parts[0], "./")) + ":" + parts[1] + ": " + text
+		if m := htaccessClosingRe.FindStringSubmatch(text); m == nil {
+			rules = append(rules, entry)
+		} else if !strings.EqualFold(m[1], "all") || !strings.EqualFold(m[2], "granted") { // "Require all granted" closes nothing
+			closing = append(closing, entry)
+		}
 	}
-	return rules
+	return rules, closing
 }
 
 var (
@@ -528,14 +546,20 @@ func (b *bitrixVMSource) bundle(ctx context.Context, _ string, withSecrets bool)
 			// One path per line: a run of five paths in a sentence is unreadable.
 			out.Notes = append(out.Notes, fmt.Sprintf("site %s: %s is hard-coded in the site's files (%d), it will be rewritten to the new path:\n    %s%s", site.domain, bitrixHome, n, strings.Join(list, "\n    "), more))
 		}
-		if n := len(site.htaccess); n > 0 {
-			list, more := site.htaccess, ""
-			if n > maxHtaccessShown {
+		few := func(list []string) string {
+			more := ""
+			if n := len(list); n > maxHtaccessShown {
 				list, more = list[:maxHtaccessShown], fmt.Sprintf("\n    … and %d more", n-maxHtaccessShown)
 			}
+			return strings.Join(list, "\n    ") + more
+		}
+		d := site.domain
+		if len(site.closing) > 0 {
+			out.Notes = append(out.Notes, fmt.Sprintf("site %s: Apache on the source keeps visitors out with these .htaccess lines (a password, Require, Deny); nginx and php-fpm here do not read them, so everybody can open what they close:\n    %s\n  close it here before the domain points to this server: with nginx directives (mp site nginx %s --set <file>, a location with auth_basic or deny), or keep Apache for the site (mp site set %s --mode apache)", d, few(site.closing), d, d))
+		}
+		if len(site.htaccess) > 0 {
 			// The rules first, one per line, then what to do with them.
-			d := site.domain
-			out.Notes = append(out.Notes, fmt.Sprintf("site %s: Apache on the source ran these .htaccess rules, nginx and php-fpm here do not read them (Bitrix's own rewrite to urlrewrite.php is left out, the bitrix preset does it):\n    %s%s\n  recreate them as nginx directives (mp site nginx %s --set <file>), PHP settings with mp site set %s --ini key=value, or keep Apache for the site (mp site set %s --mode apache)", d, strings.Join(list, "\n    "), more, d, d, d))
+			out.Notes = append(out.Notes, fmt.Sprintf("site %s: Apache on the source ran these .htaccess rules, nginx and php-fpm here do not read them (Bitrix's own rewrite to urlrewrite.php is left out, the bitrix preset does it):\n    %s\n  recreate them as nginx directives (mp site nginx %s --set <file>), PHP settings with mp site set %s --ini key=value, or keep Apache for the site (mp site set %s --mode apache)", d, few(site.htaccess), d, d, d))
 		}
 	}
 	out.Notes = append(out.Notes, b.msmtpNotes(ctx, home)...)

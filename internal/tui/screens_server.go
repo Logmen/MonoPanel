@@ -1071,7 +1071,7 @@ func backupRunsScreen(m *model, target string) screen {
 func openMigrate(m *model, a *area) screen {
 	h := &hubScreen{screenBase: screenBase{title: a.title}}
 	h.info = []string{
-		T("Передать: выдать другой панели одноразовый токен на чтение аккаунта (он читает и секреты аккаунта).", "Hand over: issue a one-off token for another panel to read an account (it reads the account's secrets too)."),
+		T("Передать: выдать другой панели токен на один переезд (он читает и секреты аккаунта).", "Hand over: issue a token for one move to another panel (it reads the account's secrets too)."),
 		T("Принять: разобрать источник (MonoPanel, FASTPANEL или BitrixVM) — план ничего не меняет — и перенести аккаунт сюда.", "Take: read the source (MonoPanel, FASTPANEL or BitrixVM) — the plan changes nothing — and move the account here."),
 	}
 	grant := &act{path: "migrate grant", args: []string{"scope"}}

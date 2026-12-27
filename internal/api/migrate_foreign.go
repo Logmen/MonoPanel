@@ -44,6 +44,9 @@ type foreignSource struct {
 
 func (f *foreignSource) close() { f.conn.close() }
 
+// finish has nothing to give back: root's key or password is the person's.
+func (f *foreignSource) finish(context.Context, *jobs.Context) {}
+
 // note on the fingerprint: the plan shows it so the administrator can
 // compare it with what the old server prints.
 func (f *foreignSource) fingerprintNote() string {

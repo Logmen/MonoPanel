@@ -10,7 +10,7 @@ export const migrate = frag({
     'migrate.tabTake': 'Move an account here',
     'migrate.tabGrant': 'Hand an account over',
     'migrate.takeIntro': 'Run this on the new server. The panel reads the old one — another MonoPanel through its API with a migration token, FASTPANEL or BitrixVM over ssh as root — shows what will arrive and what stands in the way, then copies the account here. Nothing changes on the old server: it is only read.',
-    'migrate.grantIntro': 'Run this on the old server. A one-off token lets the new MonoPanel read one account and copy it over — that account only, read only, for a limited time. FASTPANEL and BitrixVM need no token: the new panel reads them over ssh.',
+    'migrate.grantIntro': 'Run this on the old server. A token for one move lets the new MonoPanel read one account and copy it over — that account only, read only, for a limited time; a finished move revokes it. FASTPANEL and BitrixVM need no token: the new panel reads them over ssh.',
     'migrate.runningEarlier': 'A move started earlier is not finished yet: {login} from {source}',
 
     'migrate.from': 'Move from',
@@ -207,7 +207,7 @@ export const migrate = frag({
     'migrate.tabTake': 'Принять аккаунт',
     'migrate.tabGrant': 'Отдать аккаунт',
     'migrate.takeIntro': 'Это делается на новом сервере. Панель читает старый — другую MonoPanel через её API по токену переноса, FASTPANEL или BitrixVM по ssh от root, — показывает, что приедет и что мешает, и затем копирует аккаунт сюда. На старом сервере ничего не меняется: его только читают.',
-    'migrate.grantIntro': 'Это делается на старом сервере. Одноразовый токен позволяет новой MonoPanel прочитать один аккаунт и перенести его к себе — только этот аккаунт, только чтение и на ограниченное время. Для FASTPANEL и BitrixVM токен не нужен: новая панель читает их по ssh.',
+    'migrate.grantIntro': 'Это делается на старом сервере. Токен на один переезд позволяет новой MonoPanel прочитать один аккаунт и перенести его к себе — только этот аккаунт, только чтение и на ограниченное время; удавшийся перенос его отзывает. Для FASTPANEL и BitrixVM токен не нужен: новая панель читает их по ssh.',
     'migrate.runningEarlier': 'Начатый раньше перенос ещё не закончен: {login} с {source}',
 
     'migrate.from': 'Откуда',

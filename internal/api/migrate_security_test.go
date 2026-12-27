@@ -1501,3 +1501,35 @@ func TestMigrationMeetsASwitchToLocalhost(t *testing.T) {
 		t.Errorf("the job does not say why:\n%s", job.Log)
 	}
 }
+
+// Directives of the source that keep visitors out are told apart from the
+// others: until a person applies them, the site is open here.
+func TestDirectivesThatCloseASiteAreNamed(t *testing.T) {
+	for directives, want := range map[string]struct{ any, password bool }{
+		"auth_basic \"members\";\nauth_basic_user_file /x;":    {true, true},
+		"location /adm/ { auth_basic $realm; }":                {true, true},
+		"location / {\n    allow 192.0.2.1;\n    deny all;\n}": {true, false},
+		"deny 192.0.2.0/24;":                                   {true, false},
+		"auth_basic off;":                                      {false, false},
+		"location /open/ { auth_basic \"off\"; allow all; }":   {false, false},
+		"# deny all;\n  # auth_basic \"members\";\n":           {false, false},
+		"add_header X-Rule deny;":                              {false, false},
+		"access_log /var/log/nginx/x.log main;":                {false, false},
+	} {
+		if got := closesSite(directives, false); got != want.any {
+			t.Errorf("%q closes: %v, want %v", directives, got, want.any)
+		}
+		if got := closesSite(directives, true); got != want.password {
+			t.Errorf("%q asks for a password: %v, want %v", directives, got, want.password)
+		}
+	}
+	f := newSiteFixture(t)
+	for custom, closed := range map[string]bool{"deny all;\n": true, "deny all;\n#" + strings.Repeat("x", maxMigratedNginx): true, "gzip off;\n": false} {
+		site := &store.Site{Domain: "good.example.org"}
+		v := &migrateVet{refused: map[any]string{}, skipped: map[any]string{}}
+		f.s.vetCustomNginx(v, &apitypes.MigrationBundle{Sites: []*store.Site{site}, SiteNginx: map[string]string{site.Domain: custom}})
+		if w := v.warnings; len(w) != 1 || strings.Contains(w[0].Text, "everybody can open it here") != closed {
+			t.Errorf("%.20q: %+v", custom, w)
+		}
+	}
+}

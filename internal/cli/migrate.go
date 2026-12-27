@@ -20,7 +20,7 @@ func migrateCmd() *cobra.Command {
 	c := &cobra.Command{Use: "migrate", Short: T("перенос аккаунтов между панелями", "move accounts between panels")}
 
 	var grant apitypes.MigrationGrantRequest
-	grantCmd := &cobra.Command{Use: T("grant <user:логин>", "grant <user:login>"), Short: T("разрешить другой панели забрать аккаунт (выдаёт одноразовый токен)", "allow another panel to take an account (issues a one-off token)"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	grantCmd := &cobra.Command{Use: T("grant <user:логин>", "grant <user:login>"), Short: T("разрешить другой панели забрать аккаунт (выдаёт токен на один переезд)", "allow another panel to take an account (issues a token for one move)"), Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		cl, err := newClient()
 		if err != nil {
 			return err
@@ -39,7 +39,7 @@ func migrateCmd() *cobra.Command {
 		fmt.Printf(T("токен на %s действует до %s (показывается один раз):\n\n%s\n\n", "token for %s, valid until %s (shown only once):\n\n%s\n\n"), res.Scope, res.ExpiresAt.Format("2006-01-02 15:04"), res.Token)
 		fmt.Println(T("на принимающей панели (токен она спросит сама):", "on the target panel (it asks for the token itself):"))
 		fmt.Println(" ", res.Command)
-		fmt.Println(T("\nТокен пускает только на чтение этого аккаунта и никуда больше.", "\nThe token grants read-only access to this account and nothing else."))
+		fmt.Println(T("\nТокен пускает только на чтение этого аккаунта и никуда больше; удавшийся переезд его отзывает.", "\nThe token grants read-only access to this account and nothing else; a finished move revokes it."))
 		return nil
 	}}
 	grantCmd.Flags().IntVar(&grant.Hours, "hours", 24, T("срок жизни токена в часах", "token lifetime in hours"))

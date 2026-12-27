@@ -303,6 +303,10 @@ func envNames(env []string) []string {
 	return out
 }
 
+// migrateFinishID is the one operation besides reading that a grant token
+// opens: it ends itself.
+const migrateFinishID = "migrate-finish"
+
 func (s *Server) registerMigrateSource() {
 	huma.Register(s.api, huma.Operation{
 		OperationID: "migrate-grant", Method: http.MethodPost, Path: "/migrate/grant", Summary: "Allow another panel to take an account", Tags: []string{"migrate"}, Security: secured, Metadata: adminOnly, DefaultStatus: http.StatusCreated,
@@ -362,6 +366,22 @@ func (s *Server) registerMigrateSource() {
 			// of the machine to read, and stays in the shell's history.
 			Command: fmt.Sprintf("mp migrate plan --source https://%s --scope user:%s --token-stdin", s.panelAddress(ctx), u.Login),
 		}}, nil
+	})
+
+	// The token opens the account's password hashes, keys, files and
+	// databases: once they are on the other panel, nobody needs it any more.
+	huma.Register(s.api, huma.Operation{
+		OperationID: migrateFinishID, Method: http.MethodDelete, Path: "/migrate/grant", Summary: "The account has moved: revoke the grant token the request came with", Tags: []string{"migrate"}, Security: secured, DefaultStatus: http.StatusNoContent,
+	}, func(ctx context.Context, _ *struct{}) (*struct{}, error) {
+		p := principalFrom(ctx)
+		if p.TokenID == 0 || len(p.Scopes) != 1 || !isMigrationScope(p.Scopes[0]) {
+			return nil, huma.Error422UnprocessableEntity("only a token that hands over one account (mp migrate grant) ends this way; mp token revoke <id> ends any other")
+		}
+		if _, err := s.db.DeleteAPIToken(ctx, p.TokenID, p.UserID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "token.revoke", Target: p.TokenName, IP: requestInfo(ctx).IP, Details: map[string]any{"id": p.TokenID, "reason": "the account has moved"}})
+		return nil, nil
 	})
 
 	huma.Register(s.api, huma.Operation{

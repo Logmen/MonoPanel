@@ -48,6 +48,9 @@ type migrateSource interface {
 	// settle runs once the files are here and the sites exist: чужие панели
 	// правят в конфигах сайтов пути старого сервера.
 	settle(ctx context.Context, jc *jobs.Context, u *store.User) error
+	// finish runs once the whole account is here: a MonoPanel takes back the
+	// token it was read with.
+	finish(ctx context.Context, jc *jobs.Context)
 	close()
 }
 
@@ -116,7 +119,7 @@ func newMigrateHTTP(req apitypes.MigrationSourceRequest) (*migrateHTTP, error) {
 	return &migrateHTTP{base: u.String() + "/api/v1", token: strings.TrimSpace(req.Token), http: &http.Client{Transport: tr, CheckRedirect: refuseRedirect}}, nil
 }
 
-// refuseRedirect hands the redirect itself back to get, which refuses it: the
+// refuseRedirect hands the redirect itself back to do, which refuses it: the
 // source's API never redirects, and what would answer elsewhere is not the
 // panel the token was issued by.
 func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -131,8 +134,26 @@ func (m *migrateHTTP) close() {}
 
 func (m *migrateHTTP) settle(context.Context, *jobs.Context, *store.User) error { return nil }
 
+func (m *migrateHTTP) finish(ctx context.Context, jc *jobs.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	res, err := m.do(ctx, http.MethodDelete, "/migrate/grant", nil)
+	if err != nil {
+		// A panel up to 0.9.17 cannot, and one that is gone by now took the
+		// token along.
+		jc.Logf("the source did not take its token back (%v): it opens the account there until its term ends; mp token list and mp token revoke <id> on the source end it now", cleanErr(err))
+		return
+	}
+	res.Body.Close()
+	jc.Logf("the source has revoked its token: another move of the account needs a new one (mp migrate grant)")
+}
+
 func (m *migrateHTTP) get(ctx context.Context, path string, query url.Values) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.base+path+"?"+query.Encode(), nil)
+	return m.do(ctx, http.MethodGet, path, query)
+}
+
+func (m *migrateHTTP) do(ctx context.Context, method, path string, query url.Values) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, m.base+path+"?"+query.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +187,10 @@ func (m *migrateHTTP) get(ctx context.Context, path string, query url.Values) (*
 		if res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden {
 			return nil, fmt.Errorf("the source rejected the token (%s): issue a new one with mp migrate grant", shown(res.Status))
 		}
-		return nil, fmt.Errorf("the source answered %s: %s", shown(res.Status), said(msg))
+		if msg = said(msg); msg != "" {
+			msg = ": " + msg
+		}
+		return nil, fmt.Errorf("the source answered %s%s", shown(res.Status), msg)
 	}
 	return res, nil
 }
@@ -830,6 +854,7 @@ func (s *Server) migrateAccount(ctx context.Context, jc *jobs.Context) error {
 		}
 		return errors.New(msg)
 	}
+	src.finish(ctx, jc)
 	return nil
 }
 

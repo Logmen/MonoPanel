@@ -15,6 +15,7 @@ func init() {
 			field("panel", flag("from")),
 			field("password", flag("password-stdin"))),
 		op("migrate-plan-source", noCLI(s2s), noWeb(s2s)),
+		op("migrate-finish", noCLI(s2s), noWeb(s2s)),
 		op("migrate-state", noCLI(s2s), noWeb(s2s)),
 		op("migrate-files", noCLI(s2s), noWeb(s2s)),
 		op("migrate-dump", noCLI(s2s), noWeb(s2s)),

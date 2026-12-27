@@ -38,6 +38,31 @@ func TestMigrationMovesAccountBetweenPanels(t *testing.T) {
 		t.Fatalf("токен не выдан: %+v", grant)
 	}
 
+	// Only a token of one account's move ends itself: not a session, not a
+	// token that others still count on.
+	source.call(http.MethodDelete, "/migrate/grant", nil, http.StatusUnprocessableEntity, nil)
+	with := func(token, method, path string) int {
+		t.Helper()
+		req, _ := http.NewRequest(method, source.ts.URL+"/api/v1"+path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	two := &store.APIToken{UserID: owner.ID, Name: "two accounts", Hash: auth.HashToken("two-scopes"), Scopes: []string{store.MigrationScope("alex"), store.MigrationScope("admin")}}
+	if err := source.db.CreateAPIToken(source.ctx, two); err != nil {
+		t.Fatal(err)
+	}
+	if got := with("two-scopes", http.MethodDelete, "/migrate/grant"); got == http.StatusNoContent {
+		t.Error("a token of two accounts ended with the first one's move")
+	}
+	if got := with(grant.Token, http.MethodPost, "/migrate/grant"); got != http.StatusForbidden {
+		t.Errorf("a grant token makes tokens: %d", got)
+	}
+
 	// Этим токеном можно забрать только переезд и только этот аккаунт.
 	for _, c := range []struct {
 		path string
@@ -47,15 +72,8 @@ func TestMigrationMovesAccountBetweenPanels(t *testing.T) {
 		{"/migrate/plan?scope=user:admin", http.StatusForbidden},
 		{"/users", http.StatusForbidden},
 	} {
-		req, _ := http.NewRequest(http.MethodGet, source.ts.URL+"/api/v1"+c.path, nil)
-		req.Header.Set("Authorization", "Bearer "+grant.Token)
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		res.Body.Close()
-		if res.StatusCode != c.want {
-			t.Errorf("токеном переезда %s → %d, ожидалось %d", c.path, res.StatusCode, c.want)
+		if got := with(grant.Token, http.MethodGet, c.path); got != c.want {
+			t.Errorf("токеном переезда %s → %d, ожидалось %d", c.path, got, c.want)
 		}
 	}
 
@@ -107,8 +125,16 @@ func TestMigrationMovesAccountBetweenPanels(t *testing.T) {
 		JobID int64 `json:"job_id"`
 	}
 	target.call(http.MethodPost, "/migrate/run", body, http.StatusAccepted, &ref)
-	if job := target.waitJob(ref.JobID); job.Status != store.JobDone {
+	job := target.waitJob(ref.JobID)
+	if job.Status != store.JobDone {
 		t.Fatalf("перенос: %s %s", job.Status, job.Error)
+	}
+	// The token was for this move: it opens the account's hashes and keys.
+	if got := with(grant.Token, http.MethodGet, "/migrate/state?scope=user:alex"); got != http.StatusUnauthorized || !strings.Contains(job.Log, "the source has revoked its token") {
+		t.Errorf("the grant token after the move: %d\n%s", got, job.Log)
+	}
+	if _, err := source.db.GetAPIToken(source.ctx, two.ID); err != nil {
+		t.Errorf("another token went with it: %v", err)
 	}
 
 	u, err := target.db.GetUserByLogin(target.ctx, "alex2")
@@ -153,7 +179,10 @@ func TestMigrationMovesAccountBetweenPanels(t *testing.T) {
 		t.Errorf("потоков tar не было: источник=%v приёмник=%v", tarOut, tarIn)
 	}
 
-	// Повторный перенос под тем же логином должен упереться в конфликты.
+	// Повторный перенос под тем же логином должен упереться в конфликты; для
+	// него нужен новый токен.
+	source.call(http.MethodPost, "/migrate/grant", map[string]any{"scope": "user:alex", "hours": 1, "current_password": "secret-password"}, http.StatusCreated, &grant)
+	body["token"] = grant.Token
 	var second struct {
 		OK        bool `json:"ok"`
 		Conflicts []struct {

@@ -301,6 +301,10 @@ func TestOverrideAndList(t *testing.T) {
 	if err != nil || sn["acme.conf"] == "" || sn["fastcgi.conf"] == "" {
 		t.Fatalf("snippets: %v %v", sn, err)
 	}
+	// A site closed for addresses or with a password renews its certificate.
+	if !strings.Contains(sn["acme.conf"], "\n    allow all;\n    auth_basic off;\n") {
+		t.Errorf("the ACME path is not open to everybody:\n%s", sn["acme.conf"])
+	}
 	if _, err := r.Render("nginx/site.conf.tmpl", map[string]any{"Domain": "x"}); err == nil {
 		t.Fatal("missing keys must error")
 	}
