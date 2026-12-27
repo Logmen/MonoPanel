@@ -79,7 +79,7 @@ func (s *Server) planTarCreate(c *toolCall) (*toolPlan, error) {
 
 // planTarExtract: the extractions of the panel —
 //
-//	-xzf <data_dir>/downloads/<roundcube>.tar.gz -C <site> --strip-components=1 --no-same-owner   (/v1/tool, ops_mail_webmail.go)
+//	-xzf <data_dir>/downloads/<roundcube>.tar.gz -C <site> --strip-components=1 --no-same-owner <member>…   (/v1/tool, ops_mail_webmail.go)
 //	-xzf - -C <sphinx install dir> --strip-components=1 --no-same-owner                         (ops_tools.go)
 //	-xzf <data_dir>/downloads/<phpMyAdmin>.tar.gz -C <phpmyadmin root>/<version> --strip-components=1 --no-same-owner (ops_phpmyadmin.go)
 //	-xzf - | -xf - -C <docroot> --no-same-owner --warning=no-timestamp [--strip-components=N] [member…]  (cms.go)

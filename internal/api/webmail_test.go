@@ -213,6 +213,9 @@ func (f *siteFixture) roundcubeRelease(t *testing.T) {
 	top := "roundcubemail-" + roundcubeVersion + "/"
 	for _, file := range [][2]string{
 		{"index.php", "<?php // Roundcube Webmail\n"},
+		{"installer/index.php", "<?php // Roundcube Webmail Installer\n"},
+		{"public_html/index.php", "<?php // Roundcube Webmail\n"},
+		{"public_html/installer.php", "<?php require '../installer/index.php';\n"},
 		{"bin/updatedb.sh", "#!/usr/bin/env php\n<?php\n"},
 		{"SQL/mysql.initial.sql", "SET FOREIGN_KEY_CHECKS=0;\nCREATE TABLE `session` (`sess_id` varchar(128) NOT NULL);\nCREATE TABLE `users` (`user_id` int NOT NULL);\n" +
 			"CREATE TABLE `system` (`name` varchar(64) NOT NULL, `value` mediumtext);\nSET FOREIGN_KEY_CHECKS=1;\nINSERT INTO `system` (`name`, `value`) VALUES ('roundcube-version', '2025010100');\n"},

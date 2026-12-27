@@ -228,7 +228,7 @@ func TestToolPolicyAcceptsThePanelsCallsDebian(t *testing.T) {
 		{"cms tar.gz", tc(modeStreamIn, "tar", "-xzf", "-", "-C", site, "--no-same-owner", "--warning=no-timestamp", "--strip-components=1")},
 		{"cms zip", tc(modeStreamIn, "tar", "-xf", "-", "-C", site, "--no-same-owner", "--warning=no-timestamp", "--strip-components=1", "upload")},
 		{"cms bitrix", tc(modeStreamIn, "tar", "-xzf", "-", "-C", site, "--no-same-owner", "--warning=no-timestamp")},
-		{"webmail", tc(modeTool, "tar", "-xzf", archive, "-C", site, "--strip-components=1", "--no-same-owner")},
+		{"webmail", tc(modeTool, "tar", "-xzf", archive, "-C", site, "--strip-components=1", "--no-same-owner", "roundcubemail-1.7.7/index.php", "roundcubemail-1.7.7/public_html/.htaccess", "roundcubemail-1.7.7/program")},
 		// ops_cron.go, ops_users_delete.go
 		{"crontab install", tc(modeTool, "crontab", "-u", "alex", "-")},
 		{"crontab remove", tc(modeTool, "crontab", "-r", "-u", "bob")},

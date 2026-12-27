@@ -39,6 +39,14 @@ const roundcubeVersion = "1.7.7"
 // tests can hand the job a small archive of their own.
 var roundcubeSHA256 = "cc9358a27cda7b3e62c4b6758897bc0f132fe58420d02b2e842be7e10a1dd3fb"
 
+// roundcubeMinPHP is the oldest PHP the release runs on (its composer.json):
+// under an older one it answers every request with an error.
+const roundcubeMinPHP = "8.1"
+
+// roundcubeInstaller is what of the release never lands in a site: the
+// installer, and the page of the web root that opens it.
+var roundcubeInstaller = []string{"installer", "public_html/installer.php"}
+
 // roundcubePlugins are the plugins the panel switches on. A reinstall keeps
 // the ones an administrator added to config.inc.php by hand after them.
 var roundcubePlugins = []string{"archive", "zipdownload", "managesieve", "newmail_notifier"}
@@ -116,6 +124,10 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	if err != nil {
 		return err
 	}
+	members, err := roundcubeMembers(archive)
+	if err != nil {
+		return err
+	}
 	// The database is looked at before the files: tables that are not
 	// Roundcube's, or a newer Roundcube's schema, stop the run while the
 	// webmail still runs as it is — an older release unpacked over a newer
@@ -164,9 +176,9 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	}}); err != nil {
 		return err
 	}
-	res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "tar", Args: []string{
+	res, err := s.agent.Tool(ctx, &agent.ToolRequest{Name: "tar", Args: append([]string{
 		"-xzf", archive, "-C", l.siteRoot, "--strip-components=1", "--no-same-owner",
-	}, TimeoutSeconds: 300})
+	}, members...), TimeoutSeconds: 300})
 	if err != nil {
 		return err
 	}
@@ -183,8 +195,15 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 	}}); err != nil {
 		return err
 	}
-	if _, err := s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: []string{path.Join(l.siteRoot, "installer")}, Recursive: true}); err != nil {
-		jc.Logf("warning: the installer directory was not removed: %v", err)
+	// The installer is not among what was unpacked. One that is there all the
+	// same — an earlier version unpacked it and took it away afterwards — does
+	// not stay beside a webmail that is served.
+	var installer []string
+	for _, rel := range roundcubeInstaller {
+		installer = append(installer, path.Join(l.siteRoot, rel))
+	}
+	if _, err := s.agent.RemovePaths(ctx, &agent.RemovePathsRequest{Paths: installer, Recursive: true}); err != nil {
+		return fmt.Errorf("Roundcube's installer stays in %s: %w", l.siteRoot, err)
 	}
 
 	jc.Progress(60, "database")
@@ -253,6 +272,9 @@ func (s *Server) jobWebmailInstall(ctx context.Context, jc *jobs.Context) error 
 		} else {
 			conf = with
 		}
+	}
+	if err := s.webmailUsersFollow(ctx, jc.Logf, db.name, kept.imapHost, host); err != nil {
+		return err
 	}
 	// The account changes only now, right before the file that names its
 	// password: nothing that can fail sits between the two any more. Should
@@ -387,6 +409,9 @@ func (s *Server) webmailSite(ctx context.Context, jc *jobs.Context, c mailConfig
 		if err := s.checkPHPInstalled(ctx, phpVersion); err != nil {
 			return nil, nil, err
 		}
+		if versionLess(phpVersion, roundcubeMinPHP) {
+			return nil, nil, fmt.Errorf("Roundcube %s needs PHP %s or newer, and the site would run %s: install a newer branch (mp php install 8.4) and name it (mp mail webmail %s --php 8.4)", roundcubeVersion, roundcubeMinPHP, phpVersion, p.Domain)
+		}
 		site = &store.Site{
 			UserID: requested.ID, Domain: p.Domain, Aliases: []string{}, Mode: store.ModeFPM, PHPVersion: phpVersion,
 			Docroot: "public_html", SSL: "auto", HTTP2: true, RedirectHTTPS: true, StaticByNginx: true,
@@ -419,6 +444,9 @@ func (s *Server) webmailSite(ctx context.Context, jc *jobs.Context, c mailConfig
 	}
 	if site.Mode == store.ModeProxy || site.PHPVersion == "" {
 		return nil, nil, fmt.Errorf("site %s does not run PHP, and the webmail needs it", site.Domain)
+	}
+	if versionLess(site.PHPVersion, roundcubeMinPHP) {
+		return nil, nil, fmt.Errorf("site %s runs PHP %s, and Roundcube %s needs %s or newer: give the site a newer branch first (mp site set %s --php 8.4), then run the install again; nothing was changed", site.Domain, site.PHPVersion, roundcubeVersion, roundcubeMinPHP, site.Domain)
 	}
 	if err := s.webmailDBFree(ctx, owner); err != nil {
 		return nil, nil, err
@@ -542,12 +570,14 @@ type roundcubeKept struct {
 	from                       string // the file ("" — no install to take over)
 	dbUser, dbPassword, dbName string
 	desKey                     string
+	imapHost                   string // the mail server it names, without scheme and port
 	plugins                    []string
 }
 
 var (
 	rcDSNRe     = regexp.MustCompile(`\$config\[\s*'db_dsnw'\s*\]\s*=\s*'([^'\\]*)'\s*;`)
 	rcDESKeyRe  = regexp.MustCompile(`\$config\[\s*'des_key'\s*\]\s*=\s*'([^'\\]*)'\s*;`)
+	rcIMAPRe    = regexp.MustCompile(`\$config\[\s*'imap_host'\s*\]\s*=\s*'(?:[a-z]+://)?([A-Za-z0-9.-]{1,128})(?::[0-9]+)?'\s*;`)
 	rcPluginsRe = regexp.MustCompile(`(?s)\$config\[\s*'plugins'\s*\]\s*=\s*(?:\[|array\s*\()(.*?)(?:\]|\))\s*;`)
 	rcPluginRe  = regexp.MustCompile(`'([A-Za-z0-9_]{1,64})'`)
 	rcCommentRe = regexp.MustCompile(`(?s)/\*.*?\*/`)
@@ -576,6 +606,9 @@ func parseRoundcubeConfig(php string) roundcubeKept {
 	// holds no quote or backslash, so the value goes back into the file as is.
 	if key, ok := last(rcDESKeyRe); ok && len(key) == 24 && printableASCII(key) {
 		k.desKey = key
+	}
+	if host, ok := last(rcIMAPRe); ok {
+		k.imapHost = host
 	}
 	if block, ok := last(rcPluginsRe); ok {
 		block = rcCommentRe.ReplaceAllString(block, "")
@@ -787,43 +820,88 @@ var (
 	rcInitialVersionRe = regexp.MustCompile(`'roundcube-version'\s*,\s*'([0-9]{1,12})'`)
 )
 
-// readRoundcubeSchema pulls the schema out of the archive: the API process can
+// readRoundcube goes through the members of the archive: the API process can
 // read the file it downloaded, and nothing has to read the unpacked tree.
-func readRoundcubeSchema(archive string) (roundcubeSchema, error) {
-	var out roundcubeSchema
+func readRoundcube(archive string, member func(h *tar.Header, r io.Reader) error) error {
 	f, err := os.Open(archive)
 	if err != nil {
-		return out, err
+		return err
 	}
 	defer f.Close()
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return out, err
+		return err
 	}
 	defer gz.Close() //nolint:errcheck // чтение архива
 	tr := tar.NewReader(gz)
-	found := false
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			break
+			return nil
 		}
 		if err != nil {
-			return out, err
+			return err
 		}
+		if err := member(h, tr); err != nil {
+			return err
+		}
+	}
+}
+
+// roundcubeMembers names what of the archive goes into the site, for tar to
+// unpack nothing else: every part of the release but the installer
+// (roundcubeInstaller). It takes whoever opens it for the administrator while
+// there is no config.inc.php, and on a site that is served already that is so
+// from the unpacking to the configuration.
+func roundcubeMembers(archive string) ([]string, error) {
+	var out []string
+	err := readRoundcube(archive, func(h *tar.Header, _ io.Reader) error {
+		top, rel, _ := strings.Cut(path.Clean(h.Name), "/")
+		part, below, _ := strings.Cut(rel, "/")
+		if part == "public_html" {
+			// Its files one by one: naming the directory brings all of them.
+			if below == "" {
+				return nil
+			}
+			below, _, _ = strings.Cut(below, "/")
+			part = path.Join(part, below)
+		}
+		if name := path.Join(top, part); part != "" && !slices.Contains(roundcubeInstaller, part) && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, errors.New("the archive holds no release")
+	}
+	return out, nil
+}
+
+// readRoundcubeSchema pulls the schema out of the archive.
+func readRoundcubeSchema(archive string) (roundcubeSchema, error) {
+	var out roundcubeSchema
+	found := false
+	err := readRoundcube(archive, func(h *tar.Header, r io.Reader) error {
 		if m := rcUpdateRe.FindStringSubmatch(h.Name); m != nil {
 			if v, err := strconv.ParseInt(m[1], 10, 64); err == nil && v > out.latest {
 				out.latest = v
 			}
-			continue
+			return nil
 		}
 		if strings.HasSuffix(h.Name, "SQL/mysql.initial.sql") {
 			var buf bytes.Buffer
-			if _, err := io.Copy(&buf, io.LimitReader(tr, 4<<20)); err != nil {
-				return out, err
+			if _, err := io.Copy(&buf, io.LimitReader(r, 4<<20)); err != nil {
+				return err
 			}
 			out.initial, found = buf.String(), true
 		}
+		return nil
+	})
+	if err != nil {
+		return out, err
 	}
 	if !found {
 		return out, errors.New("the archive has no SQL/mysql.initial.sql")
@@ -1014,6 +1092,26 @@ func (s *Server) webmailAccount(ctx context.Context, owner *store.User, db *webm
 	}
 	if len(db.rec.Users) == 0 {
 		s.db.CreateDBUser(ctx, &store.DBUser{UserID: owner.ID, DatabaseID: &db.rec.ID, Name: db.name, Host: "localhost", AuthPlugin: "caching_sha2_password"}) //nolint:errcheck // строка учётки — украшение списка баз
+	}
+	return nil
+}
+
+// webmailUsersFollow keeps the webmail's users who they are when its
+// configuration comes to name the mail server otherwise: localhost, or the
+// server's name once that has a certificate. Roundcube knows a user by the
+// login and that name together, so under another name everybody signed in as
+// somebody new, without their contacts, identities and settings. Whoever has
+// signed in under the new name before keeps what they have there.
+func (s *Server) webmailUsersFollow(ctx context.Context, logf func(string, ...any), db, from, to string) error {
+	if from == "" || strings.EqualFold(from, to) {
+		return nil
+	}
+	out, err := s.mysqlExec(ctx, fmt.Sprintf("UPDATE IGNORE `%s`.`users` SET `mail_host` = %s WHERE `mail_host` = %s;\nSELECT ROW_COUNT();\n", db, sqlString(to), sqlString(from)))
+	if err != nil {
+		return fmt.Errorf("the webmail's users, on %s until now: %w", from, err)
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(out)); err == nil && n > 0 {
+		logf("the mail server is %s for the webmail now, not %s: %d users keep their contacts, identities and settings", to, from, n)
 	}
 	return nil
 }
