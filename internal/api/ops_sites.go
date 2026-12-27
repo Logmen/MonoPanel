@@ -1606,7 +1606,7 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 	switch {
 	case own:
 		// The pool first: the account's Apache is sent there next.
-		if err := s.applyAccountPool(ctx, jc.Logf, l, conf.pool); err != nil {
+		if err := s.applyAccountPool(ctx, jc.Logf, l, conf.pool, p.reloads); err != nil {
 			return s.siteFail(ctx, site, err)
 		}
 	case live && p.reloads == nil && (poolGone || !s.poolListens(l.socket)) && s.ownPoolListens(ctx, site.Domain, "") != "":
@@ -1750,6 +1750,11 @@ func (s *Server) applySiteLocked(ctx context.Context, jc *jobs.Context, p sitePa
 		if live && !own && (taken || len(staleReload) > 0 || !appeared) {
 			if st, err := s.agent.Service(ctx, l.php.FPMService, "status"); err == nil && st.Status.ActiveState != "active" {
 				return fmt.Errorf("%s is %s after its reload, so the pool of %s is not served (journalctl -u %s; another php-fpm master may still hold %s)", l.php.FPMService, st.Status.ActiveState, site.Domain, l.php.FPMService, l.socket)
+			}
+		}
+		if own && p.reloads != nil {
+			if err := s.ownPoolRefreshed(ctx, p.reloads, l, conf.pool); err != nil {
+				return err
 			}
 		}
 		if leaveLater {

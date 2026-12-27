@@ -992,6 +992,117 @@ func TestUnreadableWebmailBlockHoldsOnlyAPoolThatGoes(t *testing.T) {
 	}
 }
 
+// The first start of a version whose pools are others reloads the php-fpm of
+// an account's own once, as it does the branches: all sites of the account
+// wait through a reload. Where its branch reloads, it does so with it (its
+// unit), and not once more.
+func TestRefreshReloadsAnAccountsOwnPHPOnce(t *testing.T) {
+	f := newApacheFixture(t)
+	f.followSockets()
+	own := alexFPM("8.4")
+	domains := []string{"a.example.com", "b.example.com", "c.example.com"}
+	for _, d := range domains {
+		f.createSite(apacheSite(d))
+	}
+	older := func(files ...string) {
+		t.Helper()
+		for _, file := range files {
+			pool, ok := f.agent.File(file)
+			if !ok {
+				t.Fatalf("no pool %s", file)
+			}
+			f.writeAsAgent(file, strings.Replace(pool, "pm.max_requests = 500\n", "pm.max_requests = 400\n", 1))
+		}
+	}
+	refresh := func(what, status string, ownReloads, branchReloads int) *store.Job {
+		t.Helper()
+		from := len(f.agent.Calls())
+		job := f.firstStart()
+		if job == nil || job.Status != status {
+			t.Fatalf("%s: %+v", what, job)
+		}
+		count := func(unit string) (n int) {
+			for i := from; ; i++ {
+				if i = f.callAt(i, reloads(unit)); i < 0 {
+					return n
+				}
+				n++
+			}
+		}
+		if a, b := count(own.FPMService), count("php8.4-fpm.service"); a != ownReloads || b != branchReloads {
+			t.Errorf("%s: the account's own php-fpm reloaded %d times, the branch %d; want %d, %d\n%s", what, a, b, ownReloads, branchReloads, job.Log)
+		}
+		return job
+	}
+	pools := []string{ownPool("8.4", "a.example.com"), ownPool("8.4", "b.example.com"), ownPool("8.4", "c.example.com")}
+	older(pools...)
+	refresh("three sites of its own", store.JobDone, 1, 0)
+	for _, file := range pools {
+		if pool, _ := f.agent.File(file); !strings.Contains(pool, "pm.max_requests = 500\n") {
+			t.Errorf("%s is not this version's:\n%s", file, pool)
+		}
+	}
+
+	f.createSite(map[string]any{"domain": "d.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	older(append(pools, sharedPool("8.4", "d.example.com"))...)
+	refresh("and one in the branch's", store.JobDone, 0, 1)
+}
+
+// A php-fpm of an account's own that does not take the pools of a
+// sites.refresh fails the sites of its account and nobody else's; a site
+// whose pool is another by then has had a job of its own.
+func TestRefreshWithAnAccountsPHPThatDoesNotReload(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		f := newApacheFixture(t)
+		f.followSockets()
+		f.secondAccount("bob")
+		site := apacheSite("a.example.com")
+		site["user"] = "bob"
+		f.createSite(site)
+		f.createSite(apacheSite("b.example.com"))
+		bob := osprofile.PHP(debianProfile, "8.4").OfAccount("bob")
+		pools := []string{bob.PoolDir + "/a.example.com.conf", ownPool("8.4", "b.example.com")}
+		for _, file := range pools {
+			pool, ok := f.agent.File(file)
+			if !ok {
+				t.Fatalf("no pool %s", file)
+			}
+			f.writeAsAgent(file, strings.Replace(pool, "pm.max_requests = 500\n", "pm.max_requests = 400\n", 1))
+		}
+		f.agent.SetRestartFails(bob.FPMService, "Job for "+bob.FPMService+" failed.")
+		if changed {
+			f.agent.SetBefore(func(p string, body []byte) {
+				if req, ok := applyOf(agenttest.Call{Path: p, Body: body}); ok && slices.Contains(req.Reload, bob.FPMService) {
+					f.agent.SetBefore(nil)
+					f.writeAsAgent(pools[0], "; the site was given another pool\n")
+				}
+			})
+		}
+		from := len(f.agent.Calls())
+		job := f.firstStart()
+		if job == nil {
+			t.Fatal("no job")
+		}
+		if f.callAt(from, reloads(alexFPM("8.4").FPMService)) < 0 {
+			t.Errorf("alex's php-fpm did not reload\n%s", job.Log)
+		}
+		if pool, _ := f.agent.File(pools[1]); !strings.Contains(pool, "pm.max_requests = 500\n") {
+			t.Errorf("the pool of b.example.com is not this version's:\n%s", pool)
+		}
+		want := map[string]string{"a.example.com": store.SiteError, "b.example.com": store.SiteActive}
+		if changed {
+			want["a.example.com"] = store.SiteActive
+		} else if job.Status != store.JobFailed || !strings.Contains(job.Error, "failed: a.example.com (") {
+			t.Errorf("the job: %s %q", job.Status, job.Error)
+		}
+		for domain, status := range want {
+			if got := mustSite(t, f, domain); got.Status != status || (status == store.SiteError) != strings.Contains(got.LastError, "the php-fpm of bob: ") {
+				t.Errorf("changed meanwhile %v: %s is %s %q, want %s", changed, domain, got.Status, got.LastError, status)
+			}
+		}
+	}
+}
+
 // A site switched to Apache mode while a sites.refresh takes away what served
 // it before keeps the php-fpm and the Apache its own job starts.
 func TestRefreshLeavesASiteUnderItsLock(t *testing.T) {

@@ -422,13 +422,17 @@ type sitesRefreshPayload struct {
 // siteReloads gathers the checks and reloads of the sites a sites.refresh
 // applies: each site's set is written and checked as its own apply does
 // (nginx -t, php-fpm -t), and the servers reload once at the end — nginx,
-// and each php-fpm branch whose pools changed. A reload of php-fpm stops
-// every worker of the branch, after the requests they run (the branch's
-// process_control_timeout, php_pools.go): one per site would do that as
-// many times in a row for every site of the branch.
+// each php-fpm branch whose pools changed, and each php-fpm of an account's
+// own whose pools did. A reload of php-fpm stops every worker of the branch,
+// after the requests they run (the branch's process_control_timeout,
+// php_pools.go): one per site would do that as many times in a row for every
+// site of the branch.
 type siteReloads struct {
 	validate [][]string
 	reload   []string
+	// own are the php-fpm of accounts' own that wait for their reload
+	// (reloadOwnFPMs).
+	own []*ownFPMReload
 	// blocks are the server blocks the applies wrote over others: what goes
 	// back when nginx does not take the reload (blocksNotTaken).
 	blocks []refreshedBlock
@@ -457,6 +461,30 @@ func (r *siteReloads) add(validate [][]string, reload []string) {
 			r.reload = append(r.reload, u)
 		}
 	}
+}
+
+// ownFPMReload is a php-fpm of an account's own whose pools a sites.refresh
+// wrote; err is why it did not take them.
+type ownFPMReload struct {
+	fpm *osprofile.PHPLayout
+	err error
+}
+
+// addOwn takes the php-fpm of an account's own, once for all of its sites.
+func (r *siteReloads) addOwn(fpm *osprofile.PHPLayout) {
+	if r.ownOf(fpm) == nil {
+		r.own = append(r.own, &ownFPMReload{fpm: fpm})
+	}
+}
+
+// ownOf is the reload a php-fpm of an account's own waits for, nil for one
+// that waits for none.
+func (r *siteReloads) ownOf(fpm *osprofile.PHPLayout) *ownFPMReload {
+	i := slices.IndexFunc(r.own, func(o *ownFPMReload) bool { return o.fpm.FPMService == fpm.FPMService })
+	if i < 0 {
+		return nil
+	}
+	return r.own[i]
 }
 
 // refreshedBlock is a site's server block as a sites.refresh wrote it, and
@@ -570,6 +598,7 @@ func (s *Server) jobSitesRefresh(ctx context.Context, jc *jobs.Context) error {
 			return nil
 		}})
 	}
+	s.reloadOwnFPMs(ctx, jc.Logf, reloads)
 	if len(reloads.reload) > 0 {
 		jc.Progress(90, "reloading "+strings.Join(reloads.reload, ", "))
 		// The first start of an upgrade: a branch whose master runs without
