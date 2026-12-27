@@ -89,6 +89,12 @@
 #                 upgrade) — and the cleanup after it takes the run's /tmp
 #                 for its own; none left; the daily upgrade on at 04:00 with
 #                 a next run; one version of each PHP branch everywhere
+#   webmail       with a mail server: dovecot's own sockets are 0600; Roundcube
+#                 in an account of its own signs a mailbox in on its port and at
+#                 its address, its PHP sees Roundcube's cookies alone, another
+#                 account cannot read its configuration, no installer. After an
+#                 upgrade the webmail of the previous release is updated in
+#                 place and moved, with its contact and signature
 #   mail policy   with a mail server: monopanel-mailpolicy runs as its own
 #                 user without capabilities; postfix asks it first (main.cf);
 #                 the policy file is root's, of its group, 0640, and names the
@@ -1068,6 +1074,40 @@ firstrun_checks() {
 	carried_certs
 	carried_mysql
 }
+# carried_webmail: the webmail the previous release installed among an
+# account's sites keeps working after the package, is updated in place and then
+# moved into an account of its own; the contact and the signature stay.
+carried_webmail() {
+	local wm=$1 box=$2 olddb=$3 pw db owner sql what conf
+	sql=$(command -v mysql || command -v mariadb)
+	pw=$(cat /root/tbup-webmail)
+	# rc_kept <when>: the mailbox signs in, its contact and signature are there
+	rc_kept() {
+		db=$(mp db list --json </dev/null 2>/dev/null | pj '[(x.get("database") or x).get("name", "") for x in d if (x.get("database") or x).get("name", "").endswith("_roundcube")][0]')
+		if rc_sign_in "http://$wm" "$box" "$pw" --resolve "$wm:80:$ip"; then pass "webmail, $1: $box signs in"; else fail "webmail, $1: $box does not sign in: $(cut -c1-120 "$tmp/rc.answer" 2>/dev/null)"; fi
+		what=$("$sql" -N "$db" -e "SELECT CONCAT((SELECT COUNT(*) FROM users), ' ', (SELECT COUNT(*) FROM contacts c JOIN users u USING (user_id) WHERE c.email = 'contact@tbup.example'), ' ', (SELECT COUNT(*) FROM identities i JOIN users u USING (user_id) WHERE i.signature = 'tbup-signature'))" 2>&1 | head -1)
+		if [ "$what" = "1 1 1" ]; then pass "webmail, $1: one user, with its contact and signature ($db)"; else fail "webmail, $1: users, contacts and signatures are '$what', not '1 1 1' ($db)"; fi
+	}
+	rc_kept "after the package"
+	info "webmail: $(doctor_line webmail | cut -c1-160)"
+	if timeout 1200 mp mail webmail "$wm" </dev/null >"$tmp/out" 2>&1 && settle; then
+		pass "mp mail webmail $wm updates it in place: $(doctor_line webmail | cut -c1-100)"
+	else
+		fail "mp mail webmail $wm: $(last "$tmp/out" 3)"
+		return
+	fi
+	rc_kept "updated"
+	if ! { timeout 1200 mp mail webmail "$wm" --own-account </dev/null >"$tmp/out" 2>&1 && settle; }; then
+		fail "mp mail webmail $wm --own-account: $(last "$tmp/out" 3)"
+		return
+	fi
+	owner=$(rc_status 'd.get("webmail_user", "")')
+	if [ -n "$owner" ] && [ "$owner" != tbupown ]; then pass "the webmail moved into an account of its own, $owner"; else fail "the webmail's account after --own-account is '$owner'"; fi
+	rc_kept "moved"
+	conf=$(find "/var/www/$owner" -maxdepth 6 -path '*/config/config.inc.php' 2>/dev/null | head -1)
+	if [ -n "$conf" ] && ! as_user tbupown cat "$conf" >/dev/null 2>&1; then pass "its old account cannot read the configuration"; else fail "the configuration '$conf': $(stat -c '%U:%G %a' "$conf" 2>&1)"; fi
+	if ! "$sql" -N -e 'SHOW DATABASES' 2>/dev/null | grep -qxF "$olddb"; then pass "the old database $olddb is gone"; else fail "the old database $olddb is still there: $("$sql" -N "$olddb" -e 'SHOW TABLES' 2>&1 | tr '\n' ' ' | cut -c1-160)"; fi
+}
 carried_section() {
 	section "carried over from the previous release (upgrade-seed.sh)"
 	if [ ! -r /root/tbup.env ]; then
@@ -1075,7 +1115,7 @@ carried_section() {
 		return
 	fi
 	local from mark snap units shares_by shared_mode attack attack_dir attack_state attack_how attack_share
-	local php_branches php_sites ini_site app app_was app_want app_h fw_kept fw_gone tok_keep tok_gone cert_id cert_serial cert_names
+	local php_branches php_sites ini_site app app_was app_want app_h fw_kept fw_gone tok_keep tok_gone cert_id cert_serial cert_names wm wm_box wm_db
 	local cli own=tbupown dom apa doc c st d got runs carried_t0
 	# shellcheck disable=SC1091
 	. /root/tbup.env
@@ -1155,6 +1195,7 @@ carried_section() {
 	else
 		fail "/root/tbup.env names no snapshot"
 	fi
+	[ -z "${wm:-}" ] || carried_webmail "$wm" "$wm_box" "$wm_db"
 }
 
 # ------------------------------------------------------------ api socket ----
@@ -2975,6 +3016,116 @@ PY
 	mp mail domain rm "$mb" </dev/null >/dev/null 2>&1 || info "cleanup: mp mail domain rm $mb failed"
 }
 
+# --------------------------------------------------------------- webmail ----
+# The webmail as a visitor and as another account see it. rc_sign_in signs a
+# mailbox in through Roundcube's own form: it takes nginx, PHP, the session
+# cookies the server block lets through, the database and dovecot to work.
+rc_fetch() { curl -sk -m 30 -b "$tmp/rc.jar" -c "$tmp/rc.jar" "$@"; }
+# rc_sign_in <base url> <mailbox> <password> [curl args]
+rc_sign_in() {
+	local base=$1 box=$2 pw=$3 token
+	shift 3
+	rm -f "$tmp/rc.jar"
+	rc_fetch "$@" -o "$tmp/body" "$base/?_task=login" || return 1
+	token=$(sed -n 's/.*name="_token" value="\([^"]*\)".*/\1/p' "$tmp/body" | head -1)
+	[ -n "$token" ] || return 1
+	# the password goes on stdin, not on a command line
+	printf '%s' "$pw" | rc_fetch "$@" -o "$tmp/body" -w '%{http_code} %{redirect_url}' "$base/?_task=login" \
+		--data-urlencode "_token=$token" --data-urlencode "_task=login" --data-urlencode "_action=login" \
+		--data-urlencode "_user=$box" --data-urlencode "_pass@-" >"$tmp/rc.answer" || return 1
+	grep -q '^302 .*_task=mail' "$tmp/rc.answer"
+}
+# rc_status <python expression on d, mp mail status>
+rc_status() { mp mail status --json </dev/null 2>/dev/null | pj "$1"; }
+webmail_sockets() {
+	local s want got bad=
+	for s in lmtp auth-userdb dns-client imap-urlauth indexer; do
+		[ -S "/run/dovecot/$s" ] || continue
+		want=vmail
+		[ "$s" != lmtp ] || want=root
+		got=$(stat -c '%U %a' "/run/dovecot/$s")
+		[ "$got" = "$want 600" ] || bad="$bad $s=$got"
+	done
+	if [ -z "$bad" ]; then pass "dovecot's own sockets are closed to the accounts (0600)"; else fail "dovecot's sockets:$bad"; fi
+}
+webmail_section() {
+	section "webmail"
+	if [ "$(rc_status 'd.get("installed", False)')" != true ]; then
+		skip "webmail: no mail server on this host (mp mail install)"
+		return
+	fi
+	webmail_sockets
+	if [ "$objects" != 1 ]; then
+		skip "webmail: the accounts of the checks are missing"
+		return
+	fi
+	if ! installed mysql && ! installed mariadb && ! installed percona; then
+		skip "webmail: no database server on this host"
+		return
+	fi
+	if [ -n "$(rc_status 'd.get("webmail", "")')" ]; then
+		skip "webmail: this host has one of its own: $(rc_status 'd.get("webmail", "")')"
+		return
+	fi
+	local md=$A.$vm-wm.test site=tbck-webmail.$vm.test port=2096 box pw owner root conf seen v
+	box=tbck@$md
+	pw=$(secret)
+	if ! timeout 300 mp mail domain add "$md" --user "$A" </dev/null >"$tmp/out" 2>&1 ||
+		! printf '%s\n' "$pw" | timeout 300 mp mail box add "$box" --password-stdin >>"$tmp/out" 2>&1; then
+		fail "webmail: the checks' mailbox: $(last "$tmp/out" 2)"
+		mp mail domain rm "$md" </dev/null >/dev/null 2>&1
+		return
+	fi
+	# two more jobs follow: the site's apply, then the port's
+	if timeout 1200 mp mail webmail "$site" --port "$port" </dev/null >"$tmp/out" 2>&1 && settle; then
+		pass "mp mail webmail $site installs Roundcube: $(doctor_line webmail | cut -c1-120)"
+	else
+		fail "mp mail webmail $site: $(last "$tmp/out" 3)"
+		mp mail domain rm "$md" </dev/null >/dev/null 2>&1
+		return
+	fi
+	owner=$(rc_status 'd.get("webmail_user", "")')
+	case "$(getent passwd "$owner" | cut -d: -f7)" in
+	*/nologin) pass "the webmail has an account of its own, $owner, without a shell" ;;
+	*) fail "the webmail's account '$owner': $(getent passwd "$owner" | cut -d: -f6,7)" ;;
+	esac
+	root=$(find "/var/www/$owner" -maxdepth 6 -path '*/config/config.inc.php' 2>/dev/null | head -1)
+	root=${root%/config/config.inc.php}
+	conf=$root/config/config.inc.php
+	if [ -n "$root" ] && ! as_user "$A" cat "$conf" >/dev/null 2>&1; then
+		pass "another account cannot read the webmail's configuration ($(stat -c '%U:%G %a' "$conf"))"
+	else
+		fail "the webmail's configuration '$conf': $(stat -c '%U:%G %a' "$conf" 2>&1)"
+	fi
+	v=$(find "$root" \( -name installer -o -name installer.php \) -print 2>/dev/null | head -3 | tr '\n' ' ')
+	if [ -z "$v" ]; then pass "Roundcube's installer is not on the server"; else fail "Roundcube's installer: $v"; fi
+	# What PHP gets of the cookies a browser sends to this host name: those of
+	# the panel and of phpMyAdmin are not the webmail's.
+	# shellcheck disable=SC2016 # PHP's variables
+	as_user "$owner" sh -c 'umask 027 && cat >"$1"' sh "$root/public_html/tbck-cookies.php" <<<'<?php header("Content-Type: text/plain"); $n = array_keys($_COOKIE); sort($n); echo "seen:", implode(",", $n), "\n";'
+	for v in "https://127.0.0.1:$port" "http://$site"; do
+		seen=$(curl -sk -m 20 --resolve "$site:80:$ip" -H 'Cookie: mp_session=A1; __Host-mp_session=A2; MonoPanelSignon=A3; phpMyAdmin_https=A4; pmaAuth-1_https=A5; roundcube_sessid=A6' "$v/tbck-cookies.php" 2>/dev/null | head -1)
+		case "$seen" in
+		seen:roundcube_sessid) pass "$v: PHP sees Roundcube's cookie alone" ;;
+		*) fail "$v: PHP sees '$(cut -c1-160 <<<"$seen")', not roundcube_sessid alone" ;;
+		esac
+	done
+	rm -f "$root/public_html/tbck-cookies.php"
+	if rc_sign_in "https://127.0.0.1:$port" "$box" "$pw"; then
+		pass "$box signs in to the webmail on port $port"
+	else
+		fail "$box does not sign in on port $port: $(cut -c1-120 "$tmp/rc.answer" 2>/dev/null) $(tail -2 "$root/logs/errors.log" 2>/dev/null | cut -c1-200)"
+	fi
+	if rc_sign_in "http://$site" "$box" "$pw" --resolve "$site:80:$ip"; then
+		pass "$box signs in at the webmail's own address"
+	else
+		fail "$box does not sign in at http://$site: $(cut -c1-120 "$tmp/rc.answer" 2>/dev/null)"
+	fi
+	timeout 300 mp mail settings --webmail-port 0 </dev/null >"$tmp/out" 2>&1 || info "webmail: the port stays: $(last "$tmp/out")"
+	timeout 600 mp site rm "$site" </dev/null >"$tmp/out" 2>&1 || info "webmail: mp site rm $site: $(last "$tmp/out")"
+	[ "$owner" = "$A" ] || timeout 600 mp user rm "$owner" --purge --yes </dev/null >"$tmp/out" 2>&1 || info "webmail: mp user rm $owner: $(last "$tmp/out")"
+	timeout 300 mp mail domain rm "$md" </dev/null >"$tmp/out" 2>&1 || info "webmail: mp mail domain rm $md: $(last "$tmp/out")"
+}
 # ----------------------------------------------------------------- http3 ----
 # nginx_udp443: nginx holds a socket on udp/443
 nginx_udp443() { ss -Hulpn 'sport = :443' 2>/dev/null | grep -q '"nginx"'; }
@@ -3280,6 +3431,7 @@ restic_section
 nodes_section
 pkgfiles_section
 mailpolicy_section
+webmail_section
 http3_section
 ca_section
 section "cleanup"

@@ -47,6 +47,10 @@
 #             fix, and the upgrade has to keep refusing it. Which one it was
 #             is found out, not assumed from the version.
 #
+#   webmail   with a mail server (TB_EXTRA=mail): Roundcube as that release
+#             installs it, in tbupown, with a mailbox that signed in and has a
+#             contact and a signature
+#
 # and leaves /root/tbup.env (the release, the marker, the snapshot, the
 # share units, the swapped share, its symlink as the audit log names it and
 # when its unit was restarted, what became of the swap, where PHP comes from,
@@ -394,6 +398,37 @@ if [ "$deb" = 1 ]; then
 fi
 log "PHP: $([ "$php_ppa" = 1 ] && echo "ppa:ondrej/php" || echo "not from the panel's ppa:ondrej/php")${php_fpm:+, $php_fpm}"
 
+# --------------------------------------------------------------- webmail ----
+# With a mail server (TB_EXTRA=mail): the webmail as this release installs it,
+# in tbupown beside its sites, and a mailbox that has signed in there and has a
+# contact and a signature. The next build updates it in place (mp mail webmail
+# <domain>) and moves it into an account of its own (--own-account), and both
+# must be there afterwards. The mailbox's password goes into a root 0600 file,
+# as the tokens do.
+wm="" wm_box="" wm_db=""
+if [ "$(mp mail status --json </dev/null 2>/dev/null | pj 'int(bool(d.get("installed")))')" = 1 ]; then
+	wm=webmail.$own.$vm.test wm_box=tbup@tbupmail.$vm.test
+	step "mail domain ${wm_box#*@} of $own" mp mail domain add "${wm_box#*@}" --user "$own"
+	(umask 077 && secret >/root/tbup-webmail)
+	mp mail box add "$wm_box" --password-stdin </root/tbup-webmail >/dev/null
+	step "webmail $wm in $own" mp mail webmail "$wm" --user "$own"
+	wm_db=$(mp db list --json </dev/null 2>/dev/null | pj '[(x.get("database") or x).get("name", "") for x in d if (x.get("database") or x).get("name", "").endswith("_roundcube")][0]')
+	jar=$(mktemp) page=$(mktemp)
+	rc() { curl -s -m 60 --resolve "$wm:80:127.0.0.1" -b "$jar" -c "$jar" "$@"; }
+	rc -o "$page" "http://$wm/?_task=login"
+	token=$(sed -n 's/.*name="_token" value="\([^"]*\)".*/\1/p' "$page" | head -1)
+	head -c -1 /root/tbup-webmail | rc -o "$page" -w '%{http_code} %{redirect_url}\n' "http://$wm/?_task=login" --data-urlencode "_token=$token" \
+		--data-urlencode "_task=login" --data-urlencode "_action=login" --data-urlencode "_user=$wm_box" --data-urlencode "_pass@-" >"$out"
+	if ! grep -q '^302 .*_task=mail' "$out"; then
+		echo "$wm_box does not sign in to the webmail of $from: $(cat "$out")" >&2
+		exit 1
+	fi
+	rm -f "$jar" "$page"
+	sql=$(command -v mysql || command -v mariadb)
+	"$sql" "$wm_db" -e "INSERT INTO contacts (changed, name, email, user_id) SELECT NOW(), 'Tbup Contact', 'contact@tbup.example', user_id FROM users; UPDATE identities SET signature = 'tbup-signature'"
+	log "webmail $wm ($wm_db) in $own, $wm_box signed in, a contact and a signature"
+fi
+
 # The values with blanks, quotes or % are written as bash reads them back
 # (printf %q): checks.sh sources the file.
 umask 077
@@ -431,5 +466,8 @@ umask 077
 	echo "cert_id=$cert_id"
 	echo "cert_serial=$cert_serial"
 	echo "cert_names=$cert_names"
+	echo "wm=$wm"
+	echo "wm_box=$wm_box"
+	echo "wm_db=$wm_db"
 } >/root/tbup.env
 log "seeded with mp $from: $own, $sh, $sf$([ "$deb" = 1 ] && echo ", $apa"), tbupbak, composer, PHP $php_branches, $app, firewall rules $fw_kept (#$fw_gone removed), tokens #$tok_keep (#$tok_gone revoked), certificate #$cert_id, the swapped share $attack ($attack_state; shares by $shares_by${units:+: $units})"
