@@ -881,8 +881,21 @@ func TestSetupTakesNoNameOfAnAccount(t *testing.T) {
 	if err := take(Options{Hostname: "cp2.example.com"}); err != nil || cfg.Web.Hostname != "cp2.example.com" || len(said) != 0 {
 		t.Errorf("a name nobody has: %v %q %q", err, cfg.Web.Hostname, said)
 	}
-	if err := take(Options{Hostname: "cp.example.com", SharedName: true}); err != nil || cfg.Web.Hostname != "cp.example.com" {
+	meant := Options{Hostname: "cp.example.com", SharedName: true}
+	if err := take(meant); err != nil || cfg.Web.Hostname != "cp.example.com" {
 		t.Errorf("a name that is meant: %v %q", err, cfg.Web.Hostname)
+	}
+	// The panel hears of it only where it was said.
+	for _, c := range []struct {
+		opts Options
+		want string
+	}{{Options{Hostname: "cp.example.com"}, "[]"}, {Options{SharedName: true}, "[]"}, {meant, "[bob]"}} {
+		if err := shareHostname(t.Context(), cfg, c.opts, db); err != nil {
+			t.Fatal(err)
+		}
+		if known, err := db.NameSharedWith(t.Context(), "cp.example.com", false); err != nil || fmt.Sprint(known) != c.want {
+			t.Errorf("%+v: shared with %v %v, want %s", c.opts, known, err, c.want)
+		}
 	}
 	// Setup run again: with the name the panel has, and without one.
 	for _, opts := range []Options{{Hostname: "cp.example.com"}, {}} {

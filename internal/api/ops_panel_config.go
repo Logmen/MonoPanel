@@ -227,7 +227,11 @@ func (s *Server) setPanelConfig(ctx context.Context, in *panelConfigSetInput) (*
 		}
 		set[key] = nv
 	}
-	if err := s.panelNameFree(ctx, set[config.KeyHostname], b.SharedName); err != nil {
+	name := set[config.KeyHostname]
+	if b.SharedName && b.Hostname != nil {
+		name = *b.Hostname // the one it has already, too: the doctor names that
+	}
+	if err := s.panelNameFree(ctx, name, b.SharedName); err != nil {
 		return nil, err
 	}
 	listen := cur.Web.Listen
@@ -273,6 +277,9 @@ func (s *Server) setPanelConfig(ctx context.Context, in *panelConfigSetInput) (*
 
 	changes := map[string]any{}
 	details := map[string]any{"changes": changes, "restart": b.Restart}
+	if b.SharedName {
+		details["shared_name"] = true
+	}
 	if len(set) > 0 {
 		res, err := s.agent.SetPanelConfig(ctx, &agent.PanelConfigRequest{Path: s.cfg.Path(), Set: set})
 		if err != nil {
@@ -291,7 +298,7 @@ func (s *Server) setPanelConfig(ctx context.Context, in *panelConfigSetInput) (*
 		}
 	}
 	// Recorded before the file is read back: the change is made either way.
-	if len(changes) > 0 || b.Restart {
+	if len(changes) > 0 || b.Restart || b.SharedName {
 		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "config.set", Target: cur.Path(), IP: requestInfo(ctx).IP, Details: details})
 	}
 	// A file this process cannot load any more would keep the restarted one

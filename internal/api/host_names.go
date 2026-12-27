@@ -23,26 +23,30 @@ import (
 // has.
 
 // panelNameFree refuses a new web.hostname that an ordinary account has,
-// unless the request says that it is meant (shared). The name the panel runs
-// with stays as it is: the doctor names it (hostNamesCheck).
+// unless the request says that it is meant (shared): then the doctor knows it
+// from there on, for the accounts that have the name now. The name the panel
+// runs with stays as it is: the doctor names it (hostNamesCheck).
 func (s *Server) panelNameFree(ctx context.Context, name string, shared bool) error {
-	return s.hostNameFree(ctx, name, s.cfg.Web.Hostname, shared, "")
+	return s.hostNameFree(ctx, name, s.cfg.Web.Hostname, shared, false, "")
 }
 
 // mailNameFree is panelNameFree for the mail server's name.
 func (s *Server) mailNameFree(ctx context.Context, name string, shared bool) error {
 	c := s.loadMailConfig(ctx)
-	return s.hostNameFree(ctx, name, c.Hostname, shared, c.Webmail)
+	return s.hostNameFree(ctx, name, c.Hostname, shared, true, c.Webmail)
 }
 
-func (s *Server) hostNameFree(ctx context.Context, name, inUse string, shared bool, webmail string) error {
+func (s *Server) hostNameFree(ctx context.Context, name, inUse string, shared, mail bool, webmail string) error {
 	name = acme.NormalizeName(name)
-	if name == "" || shared || name == acme.NormalizeName(inUse) {
+	if name == "" || !shared && name == acme.NormalizeName(inUse) {
 		return nil
 	}
 	held, err := s.nameHolders(ctx, name, webmail)
 	if err != nil || len(held) == 0 {
 		return err
+	}
+	if shared {
+		return s.db.ShareName(ctx, name, mail, held)
 	}
 	return huma.Error422UnprocessableEntity(
 		fmt.Sprintf("%s is %s: browsers send the cookies of a name to all of its ports, those of the panel and the webmail too, so the account's site would receive them. Choose another name, or say that this one is meant (shared_name; mp: --shared-name)", name, holdersText(held)),
@@ -80,15 +84,29 @@ func holderLogins(held []store.NameHolder) string {
 // hostNamesCheck is the doctor's "host names" line, nil when no ordinary
 // account has a name of the panel: an administrator may have given it one
 // (validateNames asks the accounts only), or the panel a name an account had
-// before 0.9.18.
+// before 0.9.18. A name an administrator took knowing the accounts that have
+// it (--shared-name) is no news: on a server with a single site the panel
+// often answers by the site's name, for good.
 func (s *Server) hostNamesCheck(ctx context.Context) *apitypes.Check {
-	type own struct{ name, what, fix, webmail string }
-	names := []own{{acme.NormalizeName(s.cfg.Web.Hostname), "the panel's name", "mp config set web.hostname <name> --restart", ""}}
+	type own struct {
+		name, what string
+		// another gives another name, keep this one (its beginning, "" for
+		// none: the panel is about to have another).
+		another, keep string
+		mail          bool
+		webmail       string
+	}
+	const set = "mp config set web.hostname "
+	running := own{name: acme.NormalizeName(s.cfg.Web.Hostname), what: "the panel's name", another: set + "<name> --restart", keep: set}
+	names := []own{running}
 	if file, err := s.panelConfigFile(); err == nil {
-		names = append(names, own{acme.NormalizeName(file.Web.Hostname), "the panel's name after its restart", "mp config set web.hostname <name>", ""})
+		if next := acme.NormalizeName(file.Web.Hostname); next != running.name {
+			names[0].keep = ""
+			names = append(names, own{name: next, what: "the panel's name after its restart", another: set + "<name>", keep: set})
+		}
 	}
 	if c := s.loadMailConfig(ctx); c.Installed {
-		names = append(names, own{acme.NormalizeName(c.Hostname), "the mail server's name", "mp mail settings --hostname <name>", c.Webmail})
+		names = append(names, own{name: acme.NormalizeName(c.Hostname), what: "the mail server's name", another: "mp mail settings --hostname <name>", keep: "mp mail settings --hostname ", mail: true, webmail: c.Webmail})
 	}
 	seen := map[string]bool{}
 	var out []string
@@ -97,9 +115,21 @@ func (s *Server) hostNamesCheck(ctx context.Context) *apitypes.Check {
 			continue
 		}
 		seen[n.name] = true
-		if held, err := s.nameHolders(ctx, n.name, n.webmail); err == nil && len(held) > 0 {
-			out = append(out, fmt.Sprintf("%s, %s, is also %s (%s gives another one)", n.name, n.what, holdersText(held), n.fix))
+		held, err := s.nameHolders(ctx, n.name, n.webmail)
+		if err != nil || len(held) == 0 {
+			continue
 		}
+		if known, err := s.db.NameSharedWith(ctx, n.name, n.mail); err == nil {
+			held = slices.DeleteFunc(held, func(h store.NameHolder) bool { return slices.Contains(known, h.Login) })
+		}
+		if len(held) == 0 {
+			continue
+		}
+		ways := n.another + " gives another one"
+		if n.keep != "" {
+			ways += "; " + n.keep + n.name + " --shared-name says that it is meant"
+		}
+		out = append(out, fmt.Sprintf("%s, %s, is also %s (%s)", n.name, n.what, holdersText(held), ways))
 	}
 	if len(out) == 0 {
 		return nil

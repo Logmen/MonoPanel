@@ -39,7 +39,7 @@ func (f *siteFixture) refusedName(method, path string, body map[string]any, want
 // administrator who means it says so, and the names of the administrators'
 // own sites are theirs.
 func TestPanelTakesNoNameOfAnAccount(t *testing.T) {
-	f, _ := newConfigFixture(t, func(c *config.Config) { c.Web.Hostname = "panel.example.com" })
+	f, file := newConfigFixture(t, func(c *config.Config) { c.Web.Hostname = "panel.example.com" })
 	f.createSite(map[string]any{"domain": "shop.example.com", "user": "alex", "aliases": []string{"cp.shop.example.com"}, "php_version": "8.4", "ssl": "none"})
 	if err := f.db.CreateMailDomain(f.ctx, &store.MailDomain{UserID: mustUser(t, f, "alex").ID, Name: "post.example.com"}); err != nil {
 		t.Fatal(err)
@@ -67,9 +67,23 @@ func TestPanelTakesNoNameOfAnAccount(t *testing.T) {
 	if len(calls) != 2 || calls[1].Set["web.hostname"] != "shop.example.com" || len(calls[1].Set) != 1 {
 		t.Fatalf("a name that is meant: %+v", calls)
 	}
-	// The doctor says what is open, before the restart as well.
-	if c := f.checks("host names"); len(c) != 1 || c[0].Status != "warn" || !strings.Contains(c[0].Detail, "shop.example.com, the panel's name after its restart, is also a site of alex (mp config set web.hostname <name> gives another one)") {
+	// The administrator knows of it, so the doctor has nothing to say; of a
+	// name that came another way — root wrote the file — it says what is
+	// open, before the restart as well.
+	if c := f.checks("host names"); len(c) != 0 {
+		t.Errorf("doctor, of a name that is meant: %+v", c)
+	}
+	byHand := f.s.cfg
+	byHand.Web.Hostname = "cp.shop.example.com"
+	if err := byHand.Save(file); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.checks("host names"); len(c) != 1 || c[0].Status != "warn" || !strings.Contains(c[0].Detail, "cp.shop.example.com, the panel's name after its restart, is also an alias of the site shop.example.com of alex (mp config set web.hostname <name> gives another one; mp config set web.hostname cp.shop.example.com --shared-name says that it is meant)") {
 		t.Errorf("doctor: %+v", c)
+	}
+	byHand.Web.Hostname = "shop.example.com"
+	if err := byHand.Save(file); err != nil {
+		t.Fatal(err)
 	}
 	// Other settings are changed as ever with such a name in the file.
 	f.call(http.MethodPut, "/system/config", map[string]any{"hostname": "shop.example.com", "jobs_workers": 3}, http.StatusOK, nil)
@@ -91,11 +105,44 @@ func TestPanelTakesNoNameOfAnAccount(t *testing.T) {
 func TestPanelKeepsTheNameItRunsWith(t *testing.T) {
 	f, _ := newConfigFixture(t, func(c *config.Config) { c.Web.Hostname = "shop.example.com" })
 	f.createSite(map[string]any{"domain": "shop.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
-	if c := f.checks("host names"); len(c) != 1 || c[0].Status != "warn" || !strings.Contains(c[0].Detail, "shop.example.com, the panel's name, is also a site of alex (mp config set web.hostname <name> --restart gives another one)") {
+	const running = "shop.example.com, the panel's name, is also "
+	if c := f.checks("host names"); len(c) != 1 || c[0].Status != "warn" || !strings.Contains(c[0].Detail, running+"a site of alex (mp config set web.hostname <name> --restart gives another one; mp config set web.hostname shop.example.com --shared-name says that it is meant)") {
 		t.Fatalf("doctor: %+v", c)
 	}
 	f.call(http.MethodPut, "/system/config", map[string]any{"hostname": "panel.example.com"}, http.StatusOK, nil)
+	// With another one waiting for the restart there is nothing to keep.
+	if c := f.checks("host names"); len(c) != 1 || !strings.Contains(c[0].Detail, running+"a site of alex (mp config set web.hostname <name> --restart gives another one)") {
+		t.Errorf("doctor, before the restart: %+v", c)
+	}
 	f.call(http.MethodPut, "/system/config", map[string]any{"hostname": "shop.example.com"}, http.StatusOK, nil)
+	if c := f.checks("host names"); len(c) != 1 {
+		t.Errorf("doctor, with the name saved again: %+v", c)
+	}
+
+	// Said of the name it has: no change, but on record, and the doctor is
+	// silent — about the accounts that have the name now.
+	written := len(f.agent.PanelConfigs())
+	f.call(http.MethodPut, "/system/config", map[string]any{"hostname": "Shop.example.com.", "shared_name": true}, http.StatusOK, nil)
+	if got := len(f.agent.PanelConfigs()); got != written {
+		t.Errorf("the file was written again: %d calls, had %d", got, written)
+	}
+	log, err := f.db.ListAudit(f.ctx, store.AuditFilter{Limit: 1})
+	if err != nil || len(log) != 1 || log[0].Action != "config.set" || log[0].Details["shared_name"] != true {
+		t.Errorf("the audit log: %+v %v", log, err)
+	}
+	if c := f.checks("host names"); len(c) != 0 {
+		t.Errorf("doctor, of a name that is meant: %+v", c)
+	}
+	bob := &store.User{Login: "bob"}
+	if err := f.db.CreateUser(f.ctx, bob); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.CreateMailDomain(f.ctx, &store.MailDomain{UserID: bob.ID, Name: "shop.example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.checks("host names"); len(c) != 1 || !strings.Contains(c[0].Detail, running+"a mail domain of bob (") {
+		t.Errorf("doctor, once another account has it: %+v", c)
+	}
 }
 
 // The mail server's name goes by the same rule, whoever gives it: the
@@ -117,7 +164,19 @@ func TestMailServerTakesNoNameOfAnAccount(t *testing.T) {
 	if got := name(); got != "shop.example.com" {
 		t.Fatalf("a name that is meant: %s", got)
 	}
-	if c := f.checks("host names"); len(c) != 1 || !strings.Contains(c[0].Detail, "shop.example.com, the mail server's name, is also a site of alex (mp mail settings --hostname <name> gives another one)") {
+	if c := f.checks("host names"); len(c) != 0 {
+		t.Errorf("doctor, of a name that is meant: %+v", c)
+	}
+	// It was not said of the panel's name, which is worth more.
+	f.s.cfg.Web.Hostname = "shop.example.com"
+	if c := f.checks("host names"); len(c) != 1 || !strings.Contains(c[0].Detail, "shop.example.com, the panel's name, is also a site of alex (") {
+		t.Errorf("doctor, once the panel has the name: %+v", c)
+	}
+	f.s.cfg.Web.Hostname = "panel.example.com"
+	if err := f.db.DeleteSetting(f.ctx, "shared_names"); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.checks("host names"); len(c) != 1 || !strings.Contains(c[0].Detail, "shop.example.com, the mail server's name, is also a site of alex (mp mail settings --hostname <name> gives another one; mp mail settings --hostname shop.example.com --shared-name says that it is meant)") {
 		t.Errorf("doctor: %+v", c)
 	}
 	// Other settings, and an install again under the name it has.

@@ -332,7 +332,11 @@ func (s *Server) registerMail() {
 				}
 			}
 		}
-		s.db.Audit(ctx, store.AuditEntry{Actor: p.Login, Action: "mail.settings", Target: c.Hostname, IP: requestInfo(ctx).IP})
+		entry := store.AuditEntry{Actor: p.Login, Action: "mail.settings", Target: c.Hostname, IP: requestInfo(ctx).IP}
+		if b.SharedName {
+			entry.Details = map[string]any{"shared_name": true}
+		}
+		s.db.Audit(ctx, entry)
 		if guardErr != nil {
 			return nil, huma.Error502BadGateway("the setting is kept, but the table that decides who connects to port 25 of other hosts did not follow it (the panel tries again within the hour): " + guardErr.Error())
 		}

@@ -458,6 +458,19 @@ func takeHostname(ctx context.Context, cfg *config.Config, opts Options, step fu
 	return nil
 }
 
+// shareHostname tells the panel that --shared-name was meant for the accounts
+// that have the name now, so mp doctor does not name them for good.
+func shareHostname(ctx context.Context, cfg *config.Config, opts Options, db *store.DB) error {
+	if !opts.SharedName || opts.Hostname == "" {
+		return nil
+	}
+	held, err := db.NameHolders(ctx, cfg.Web.Hostname)
+	if err != nil || len(held) == 0 {
+		return err
+	}
+	return db.ShareName(ctx, cfg.Web.Hostname, false, held)
+}
+
 func hostnameFree(ctx context.Context, dbPath, name string, step func(string, ...any)) error {
 	held, err := store.NameHoldersIn(ctx, dbPath, name)
 	if err != nil {
@@ -665,6 +678,9 @@ func Run(ctx context.Context, opts Options, out io.Writer) (*Result, error) {
 	db, err := store.Open(ctx, cfg.DBPath())
 	if err != nil {
 		return nil, err
+	}
+	if err := shareHostname(ctx, &cfg, opts, db); err != nil {
+		step(T("предупреждение: %v", "warning: %v"), err)
 	}
 	// Whether the remade fallback is what the panel serves is known only
 	// with the database: a wildcard that covers the hostname is there.

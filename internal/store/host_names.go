@@ -3,10 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -79,4 +81,71 @@ func nameHolders(ctx context.Context, db *sql.DB, name string) ([]NameHolder, er
 		out = append(out, h)
 	}
 	return out, rows.Err()
+}
+
+// settingSharedNames holds the names of the panel and its mail server that
+// an administrator took although ordinary accounts have them (sharedName).
+const settingSharedNames = "shared_names"
+
+// sharedNamesKept bounds the list: the panel and the mail server have a name
+// each, and one more while a change waits for its restart.
+const sharedNamesKept = 8
+
+type sharedName struct {
+	Name string `json:"name"`
+	// Mail: said of the mail server's name, not of the panel's.
+	Mail     bool     `json:"mail,omitempty"`
+	Accounts []string `json:"accounts"`
+}
+
+// ShareName records that an administrator gives the panel — with mail, its
+// mail server — a name these accounts have. An account that gets the name
+// later is not among them.
+func (d *DB) ShareName(ctx context.Context, name string, mail bool, held []NameHolder) error {
+	said := sharedName{Name: strings.ToLower(strings.TrimSuffix(name, ".")), Mail: mail}
+	for _, h := range held {
+		if !slices.Contains(said.Accounts, h.Login) {
+			said.Accounts = append(said.Accounts, h.Login)
+		}
+	}
+	names, err := d.sharedNames(ctx)
+	if err != nil {
+		return err
+	}
+	names = append(slices.DeleteFunc(names, func(n sharedName) bool { return n.Name == said.Name && n.Mail == mail }), said)
+	b, err := json.Marshal(names[max(0, len(names)-sharedNamesKept):])
+	if err != nil {
+		return err
+	}
+	return d.SetSetting(ctx, settingSharedNames, string(b))
+}
+
+// NameSharedWith are the accounts ShareName was told of for the name. What was
+// said of the panel's name holds for the mail server's too, not the other way
+// round: a session of the panel is worth more than one of the webmail.
+func (d *DB) NameSharedWith(ctx context.Context, name string, mail bool) ([]string, error) {
+	names, err := d.sharedNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	var out []string
+	for _, n := range names {
+		if n.Name == name && (mail || !n.Mail) {
+			out = append(out, n.Accounts...)
+		}
+	}
+	return out, nil
+}
+
+func (d *DB) sharedNames(ctx context.Context) ([]sharedName, error) {
+	v, err := d.GetSetting(ctx, settingSharedNames)
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var names []sharedName
+	_ = json.Unmarshal([]byte(v), &names) // what cannot be read says nothing
+	return names, nil
 }

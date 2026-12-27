@@ -87,3 +87,53 @@ func TestNameHolders(t *testing.T) {
 		t.Error("a look made a database")
 	}
 }
+
+// The names an administrator took although accounts have them: for the
+// accounts named then, the panel's word for the mail server too and not the
+// other way round, the last word of a name alone, and no more than a few.
+func TestSharedNames(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	with := func(name string, mail bool, want string) {
+		t.Helper()
+		if got, err := db.NameSharedWith(ctx, name, mail); err != nil || fmt.Sprint(got) != want {
+			t.Errorf("%s (mail %v): %v %v, want %s", name, mail, got, err, want)
+		}
+	}
+	share := func(name string, mail bool, logins ...string) {
+		t.Helper()
+		var held []NameHolder
+		for _, l := range logins {
+			held = append(held, NameHolder{Login: l})
+		}
+		if err := db.ShareName(ctx, name, mail, held); err != nil {
+			t.Fatal(err)
+		}
+	}
+	with("a.example.com", false, "[]")
+	share("A.example.com.", false, "bob", "bob", "ann")
+	share("m.example.com", true, "bob")
+	with("a.example.com", false, "[bob ann]")
+	with("a.example.com", true, "[bob ann]")
+	with("m.example.com", true, "[bob]")
+	with("m.example.com", false, "[]")
+	with("example.com", true, "[]")
+	share("a.example.com", false, "eve")
+	with("a.example.com", false, "[eve]")
+	for i := range sharedNamesKept - 1 {
+		share(fmt.Sprintf("n%d.example.com", i), false, "bob")
+	}
+	with("a.example.com", false, "[eve]")
+	with("m.example.com", true, "[]")
+	// A value nothing can be read from says nothing, and is replaced.
+	if err := db.SetSetting(ctx, settingSharedNames, "{"); err != nil {
+		t.Fatal(err)
+	}
+	with("a.example.com", false, "[]")
+	share("a.example.com", false, "bob")
+	with("a.example.com", false, "[bob]")
+}
