@@ -27,9 +27,8 @@ import (
 // installing the package does) cannot kill the update halfway through.
 const updateUnit = "monopanel-update.service"
 
-// maxPackageSize bounds the copy of a staged package: a panel package is a
-// few tens of megabytes.
-const maxPackageSize = 512 << 20
+// maxPackageSize bounds the copy of a staged package, as the download was.
+const maxPackageSize = updater.MaxPackageSize
 
 var (
 	versionRe = regexp.MustCompile(`^[0-9][0-9A-Za-z.+~-]{0,63}$`)

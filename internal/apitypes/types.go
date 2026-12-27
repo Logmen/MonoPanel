@@ -1008,7 +1008,7 @@ type UpdateSettings struct {
 // UpdateSettingsRequest changes them. Omitted fields keep their value.
 type UpdateSettingsRequest struct {
 	Repo       string `json:"repo,omitempty" maxLength:"140" doc:"owner/name; \"-\" turns update checks off"`
-	API        string `json:"api,omitempty" maxLength:"200" doc:"Repository API URL; \"-\" restores api.github.com"`
+	API        string `json:"api,omitempty" maxLength:"200" doc:"Repository API URL; \"-\" restores api.github.com. A token stored for another address or repository is removed; a token needs https"`
 	Channel    string `json:"channel,omitempty" enum:"stable,beta"`
 	Token      string `json:"token,omitempty" maxLength:"512" doc:"Repository access token; stored encrypted"`
 	ClearToken bool   `json:"clear_token,omitempty" doc:"Remove the stored token"`

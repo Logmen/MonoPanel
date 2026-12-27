@@ -102,6 +102,10 @@ configures fails to apply until the override is ported. The automatic update nev
 			return printJSON(st)
 		}
 		printUpdate(st)
+		if (req.Repo != "" && req.Repo != "-" || req.API != "") && !st.Settings.HasToken && !req.ClearToken {
+			fmt.Println(T("Токен:       не задан: при смене репозитория или адреса API сохранённый удаляется. Для приватного репозитория: mp update settings --token-stdin",
+				"Token:      none: a change of the repository or of the API address removes the saved one. For a private repository: mp update settings --token-stdin"))
+		}
 		return nil
 	}}
 	settings.Flags().StringVar(&req.Repo, "repo", "", T("репозиторий с релизами (owner/name; \"-\" отключить обновления)", "repository with the releases (owner/name; \"-\" turns updates off)"))

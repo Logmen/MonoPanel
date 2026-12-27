@@ -354,6 +354,77 @@ func TestUpdateSettingsValidatedAndAdminOnly(t *testing.T) {
 	f.call(http.MethodPost, "/system/update/apply", map[string]any{}, http.StatusForbidden, nil)
 }
 
+// A repository is a name at a server: the token stored for it does not go to
+// another server, and what was found there is forgotten with it. It is not
+// taken for an address it would travel to in the clear.
+func TestUpdateTokenStaysWithItsServer(t *testing.T) {
+	rel := newRelease(t, "9.9.9")
+	f := newSiteFixture(t)
+	put := func(body map[string]any) apitypes.UpdateStatus {
+		t.Helper()
+		var st apitypes.UpdateStatus
+		f.call(http.MethodPut, "/system/update", body, http.StatusOK, &st)
+		return st
+	}
+	f.configureUpdates(rel)
+	var st apitypes.UpdateStatus
+	f.call(http.MethodPost, "/system/update/check", nil, http.StatusOK, &st)
+	if st.Latest != "9.9.9" {
+		t.Fatalf("the check: %+v", st)
+	}
+	if st = put(map[string]any{"api": rel.URL + "/", "channel": "beta"}); !st.Settings.HasToken || st.Latest != "9.9.9" {
+		t.Fatalf("the same address again: %+v", st)
+	}
+	if st = put(map[string]any{"api": "https://ghe.example.com/api/v3"}); st.Settings.HasToken || st.Latest != "" || st.CheckedAt != nil {
+		t.Fatalf("another server gets the token, or its releases: %+v", st)
+	}
+	if st = put(map[string]any{"token": "for-ghe"}); !st.Settings.HasToken {
+		t.Fatal("not stored")
+	}
+	if st = put(map[string]any{"api": "-"}); st.Settings.HasToken || st.Settings.API != "" {
+		t.Fatalf("api.github.com gets the token of another server: %+v", st.Settings)
+	}
+	if st = put(map[string]any{"token": "for-github"}); !st.Settings.HasToken {
+		t.Fatal("not stored")
+	}
+	if st = put(map[string]any{"api": "https://API.github.com"}); !st.Settings.HasToken {
+		t.Fatalf("the default address written out is no other server: %+v", st.Settings)
+	}
+	if st = put(map[string]any{"api": "https://ghe.example.com/api/v3", "token": "both"}); !st.Settings.HasToken {
+		t.Fatal("the token that came with the address is not stored")
+	}
+
+	// Plain http will do for a public repository.
+	for what, body := range map[string]map[string]any{
+		"address and token": {"api": "http://ghe.example.com/api/v3", "token": "in-the-clear"},
+		"an IP address":     {"api": "http://192.0.2.7/api/v3", "token": "in-the-clear"},
+	} {
+		if code, detail := fwCall(f, http.MethodPut, "/system/update", body); code != http.StatusUnprocessableEntity || !strings.Contains(detail, "in the clear") {
+			t.Errorf("%s: %d %s", what, code, detail)
+		}
+	}
+	if st = put(map[string]any{"api": "http://ghe.example.com/api/v3"}); st.Settings.HasToken || st.Settings.API != "http://ghe.example.com/api/v3" {
+		t.Fatalf("plain http without a token: %+v", st.Settings)
+	}
+	if code, detail := fwCall(f, http.MethodPut, "/system/update", map[string]any{"token": "in-the-clear"}); code != http.StatusUnprocessableEntity || !strings.Contains(detail, "in the clear") {
+		t.Errorf("a token for it: %d %s", code, detail)
+	}
+	// One stored so by an older version does not stand in the way of the
+	// other settings.
+	enc, err := f.s.secrets.Encrypt("older")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := f.s.loadUpdateConfig(f.ctx)
+	c.TokenEnc = enc
+	if err := f.s.saveUpdateConfig(f.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if st = put(map[string]any{"check_hours": 12}); !st.Settings.HasToken || st.Settings.CheckHours != 12 {
+		t.Fatalf("another setting: %+v", st.Settings)
+	}
+}
+
 // A package built from a repository knows where its releases live: without
 // a configured repository the panel checks there, until told otherwise.
 func TestUpdateRepositoryFromBuild(t *testing.T) {
