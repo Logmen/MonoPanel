@@ -427,11 +427,25 @@ func TestAccountChangeKeepsAStatusSetMeanwhile(t *testing.T) {
 		t.Fatalf("carol's provision: %s %s", j.Status, j.Error)
 	}
 	proceed()
-	if r := answerOf(t, patched); r.err != nil || r.status != http.StatusOK {
+	// Her unix user was made meanwhile, with the first password: one more
+	// provision gives it the new one.
+	r := answerOf(t, patched)
+	var changed apitypes.UserWithJob
+	if err := json.Unmarshal([]byte(r.body), &changed); r.err != nil || r.status != http.StatusAccepted || err != nil {
 		t.Fatalf("the password change of carol: %d %v %s", r.status, r.err, r.body)
 	}
-	if carol, _ := f.db.GetUserByLogin(f.ctx, "carol"); carol.Status != store.UserActive {
-		t.Errorf("carol after a password change that read her pending: %s", carol.Status)
+	if j := f.waitJob(changed.JobID); j.Status != store.JobDone {
+		t.Fatalf("the provision with carol's new password: %s %s", j.Status, j.Error)
+	}
+	last := ""
+	for _, c := range f.agent.Calls() {
+		var req agent.SetUnixPasswordRequest
+		if c.Path == "/v1/user/password" && json.Unmarshal(c.Body, &req) == nil && req.Login == "carol" {
+			last = req.Password
+		}
+	}
+	if carol, _ := f.db.GetUserByLogin(f.ctx, "carol"); carol.Status != store.UserActive || last != "carol-password-2" {
+		t.Errorf("carol after a password change that read her pending: %s, her unix password %q", carol.Status, last)
 	}
 }
 
