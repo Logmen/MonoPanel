@@ -66,14 +66,15 @@ func FormerLogin(login string, id int64) string {
 	return login + "#" + strconv.FormatInt(id, 10)
 }
 
-// renameTraces moves the jobs and the audit entries that go by a login.
+// renameTraces moves the jobs and the audit entries that go by a login, and
+// takes it out of the names the panel shares with accounts.
 func renameTraces(ctx context.Context, tx *sql.Tx, login, to string) error {
 	for _, q := range []string{`UPDATE jobs SET requested_by=? WHERE requested_by=?`, `UPDATE audit_log SET actor=? WHERE actor=?`} {
 		if _, err := tx.ExecContext(ctx, q, to, login); err != nil {
 			return err
 		}
 	}
-	return nil
+	return unshareNames(ctx, tx, login)
 }
 
 // CreateUser inserts a user and fills ID and timestamps. What goes by its

@@ -120,6 +120,31 @@ func (d *DB) ShareName(ctx context.Context, name string, mail bool, held []NameH
 	return d.SetSetting(ctx, settingSharedNames, string(b))
 }
 
+// unshareNames takes an account out of what ShareName recorded: whoever has
+// its login next is somebody else, of whom nobody has said it. A name that no
+// account is left of goes as well.
+func unshareNames(ctx context.Context, tx *sql.Tx, login string) error {
+	var v string
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=?`, settingSharedNames).Scan(&v); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	names := parseSharedNames(v)
+	if !slices.ContainsFunc(names, func(n sharedName) bool { return slices.Contains(n.Accounts, login) }) {
+		return nil
+	}
+	for i := range names {
+		names[i].Accounts = slices.DeleteFunc(names[i].Accounts, func(l string) bool { return l == login })
+	}
+	b, err := json.Marshal(slices.DeleteFunc(names, func(n sharedName) bool { return len(n.Accounts) == 0 }))
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE settings SET value=? WHERE key=?`, string(b), settingSharedNames)
+	return err
+}
+
 // NameSharedWith are the accounts ShareName was told of for the name. What was
 // said of the panel's name holds for the mail server's too, not the other way
 // round: a session of the panel is worth more than one of the webmail.
@@ -145,7 +170,11 @@ func (d *DB) sharedNames(ctx context.Context) ([]sharedName, error) {
 	} else if err != nil {
 		return nil, err
 	}
+	return parseSharedNames(v), nil
+}
+
+func parseSharedNames(v string) []sharedName {
 	var names []sharedName
 	_ = json.Unmarshal([]byte(v), &names) // what cannot be read says nothing
-	return names, nil
+	return names
 }

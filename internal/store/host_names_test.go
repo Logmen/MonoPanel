@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -136,4 +137,53 @@ func TestSharedNames(t *testing.T) {
 	with("a.example.com", false, "[]")
 	share("a.example.com", false, "bob")
 	with("a.example.com", false, "[bob]")
+}
+
+// An account that is removed takes its place in the list along: the next one
+// of its login is somebody else, whom no administrator has said it of.
+func TestSharedNameOfARemovedAccount(t *testing.T) {
+	ctx := context.Background()
+	db := openTest(t)
+	bob := &User{Login: "bob", Role: RoleUser}
+	if err := db.CreateUser(ctx, bob); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ShareName(ctx, "bob.example.com", false, []NameHolder{{Login: "bob"}, {Login: "bobby"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DeleteUser(ctx, bob.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateUser(ctx, &User{Login: "bob", Role: RoleUser}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.NameSharedWith(ctx, "bob.example.com", false)
+	if err != nil || slices.Contains(got, "bob") || !slices.Contains(got, "bobby") {
+		t.Fatalf("%v %v", got, err)
+	}
+}
+
+// The list is not a text to replace a login in: an account may be called what
+// the list calls its fields, or what a name in it is called.
+func TestSharedNamesOfAnAccountCalledLikeAField(t *testing.T) {
+	ctx := context.Background()
+	db := openTest(t)
+	if err := db.ShareName(ctx, "bob.example.com", true, []NameHolder{{Login: "bob"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, login := range []string{"name", "mail", "accounts"} {
+		u := &User{Login: login, Role: RoleUser}
+		if err := db.CreateUser(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := db.NameSharedWith(ctx, "bob.example.com", true); err != nil || !slices.Equal(got, []string{"bob"}) {
+			t.Errorf("after the account %s was made: %v %v", login, got, err)
+		}
+		if _, err := db.DeleteUser(ctx, u.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := db.NameSharedWith(ctx, "bob.example.com", true); err != nil || !slices.Equal(got, []string{"bob"}) {
+			t.Errorf("after the account %s was removed: %v %v", login, got, err)
+		}
+	}
 }
