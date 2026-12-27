@@ -621,7 +621,7 @@ func TestMigrationFromBitrixVM(t *testing.T) {
 				return &agent.ToolResponse{ExitCode: 1, Output: "ERROR 1819 (HY000) at line 1: Your password does not satisfy the current policy requirements\n"}
 			}
 			// The sites of a multisite Bitrix, their roots on the old server.
-			if strings.Contains(req.Stdin, "SELECT LID, DOC_ROOT FROM `sitemanager`.b_lang") {
+			if strings.Contains(req.Stdin, "SELECT LID, DOC_ROOT FROM `sitemanager`.b_lang FORCE INDEX (PRIMARY) WHERE ") {
 				return &agent.ToolResponse{Output: "s1\t/home/bitrix/www\ns2\t/home/bitrix/ext_www/shop.example.com\n"}
 			}
 		}
@@ -797,8 +797,8 @@ func TestMigrationFromBitrixVM(t *testing.T) {
 	// names the new home.
 	home := target.s.cfg.WWWRoot + "/bitrix/data/www/"
 	for _, want := range []string{
-		"UPDATE `sitemanager`.b_lang SET DOC_ROOT='" + home + "main.example.com' WHERE LID='s1' AND DOC_ROOT='/home/bitrix/www';",
-		"UPDATE `sitemanager`.b_lang SET DOC_ROOT='" + home + "shop.example.com' WHERE LID='s2' AND DOC_ROOT='/home/bitrix/ext_www/shop.example.com';",
+		"UPDATE `sitemanager`.b_lang FORCE INDEX (PRIMARY) SET DOC_ROOT='" + home + "main.example.com' WHERE LID='s1' AND DOC_ROOT='/home/bitrix/www';",
+		"UPDATE `sitemanager`.b_lang FORCE INDEX (PRIMARY) SET DOC_ROOT='" + home + "shop.example.com' WHERE LID='s2' AND DOC_ROOT='/home/bitrix/ext_www/shop.example.com';",
 	} {
 		if !slices.Contains(mysqlSQL, want) {
 			t.Errorf("no %s in %q", want, mysqlSQL)

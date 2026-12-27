@@ -338,7 +338,8 @@ func (f *foreignSource) settleDocRoots(ctx context.Context, jc *jobs.Context, u 
 		return
 	}
 	for _, d := range dbs {
-		table := "`" + strings.ReplaceAll(d.Name, "`", "``") + "`.b_lang"
+		// The table, not a view the old server's database has in its place.
+		table := "`" + strings.ReplaceAll(d.Name, "`", "``") + "`.b_lang " + tableOnly
 		out, err := f.s.mysqlExec(ctx, "SELECT LID, DOC_ROOT FROM "+table+" WHERE DOC_ROOT LIKE "+sqlString(bitrixHome+"%")+";")
 		if err != nil {
 			continue
