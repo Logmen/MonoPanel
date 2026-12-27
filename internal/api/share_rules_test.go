@@ -197,6 +197,27 @@ func TestWaitingFolderFailsWithItsSite(t *testing.T) {
 	}
 }
 
+// So does one whose site's apply was cancelled in the queue: nothing else
+// would mount it, or say why it is not there.
+func TestWaitingFolderFailsWithACancelledApply(t *testing.T) {
+	f := newSiteFixture(t)
+	f.createSite(map[string]any{"domain": "shop.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	f.newGuest("guest")
+	f.s.shareWait = 50 * time.Millisecond
+	release := f.keepQueued("site:shop.example.com")
+	var st apitypes.ShareStatus
+	f.call(http.MethodPost, "/users/guest/shares", map[string]any{"site": "shop.example.com", "path": "kaspy", "no_php": true}, http.StatusAccepted, &st)
+	f.cancel(st.JobID, http.StatusOK)
+	if st := f.sharesOf("guest")["kaspy"]; st.Mounted || st.Share.Status != store.ShareFailed || !strings.Contains(st.Share.LastError, "cancelled by admin") {
+		t.Fatalf("the share: %+v %+v", st, st.Share)
+	}
+	release()
+	f.siteAction("shop.example.com", "apply")
+	if st := f.sharesOf("guest")["kaspy"]; !st.Mounted || st.Share.Status != store.ShareActive || st.Share.LastError != "" {
+		t.Fatalf("after the site was applied: %+v %+v", st, st.Share)
+	}
+}
+
 // What the agent refuses about the folder itself takes the new share away,
 // with the agent's own status, and the rule goes from the site again. sshd
 // refusing the entry point takes nothing away: the folder is mounted, its

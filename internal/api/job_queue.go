@@ -174,7 +174,8 @@ func (s *Server) statusBefore(ctx context.Context, found, typ, lockKey string) s
 // far as leaving it would mislead: a site or an account would stay "being
 // removed" for good, a certificate "pending". A setting stays as it was
 // saved, and a site whose apply was cancelled says that it is not applied —
-// a suspended one too, which may still be served.
+// a suspended one too, which may still be served —, as do its shared folders
+// that waited for it.
 // Another job that waits for the same work does it, and nothing changes then.
 func (s *Server) undoCancelled(ctx context.Context, j *store.Job) error {
 	open, err := s.db.OpenJobs(ctx, j.LockKey)
@@ -228,6 +229,8 @@ func (s *Server) undoCancelled(ctx context.Context, j *store.Job) error {
 		default: // being removed
 			return nil
 		}
+		// The shared folders that waited for this apply (giveShare).
+		s.sharesNotApplied(ctx, site.ID, fmt.Errorf("job #%d was %s", j.ID, j.Error))
 		return s.db.SetSiteStatusFrom(ctx, site.ID, site.Status, status, fmt.Sprintf("its settings are saved and not applied: job #%d was %s (mp site apply %s)", j.ID, j.Error, site.Domain))
 	case "site.cms":
 		var p cmsPayload
