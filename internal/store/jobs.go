@@ -332,6 +332,31 @@ func (d *DB) OpenJobs(ctx context.Context, lockKey string) ([]*Job, error) {
 	return out, rows.Err()
 }
 
+// JobEndedSince tells whether a job of one of the types ended under a lock key
+// at or after the given time.
+func (d *DB) JobEndedSince(ctx context.Context, lockKey string, since time.Time, types ...string) (bool, error) {
+	args := []any{lockKey, JobDone, JobFailed, since.UTC().Format(timeFormat)}
+	for _, t := range types {
+		args = append(args, t)
+	}
+	var ended bool
+	err := d.sql.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE lock_key=? AND status IN (?,?) AND finished_at>=? AND type IN (`+strings.TrimSuffix(strings.Repeat("?,", len(types)), ",")+`))`, args...).Scan(&ended)
+	return ended, err
+}
+
+// FirstCancelled is when the first of the cancelled jobs of a type and a lock
+// key was queued, ErrNotFound without one.
+func (d *DB) FirstCancelled(ctx context.Context, typ, lockKey string) (time.Time, error) {
+	var at sql.NullString
+	if err := d.sql.QueryRowContext(ctx, `SELECT MIN(created_at) FROM jobs WHERE lock_key=? AND status=? AND type=?`, lockKey, JobCancelled, typ).Scan(&at); err != nil {
+		return time.Time{}, err
+	}
+	if !at.Valid {
+		return time.Time{}, ErrNotFound
+	}
+	return parseTime(at.String), nil
+}
+
 // ErrJobNotQueued is returned for the cancel of a job that no longer waits
 // in the queue: it runs, or is over.
 var ErrJobNotQueued = errors.New("the job is not queued")

@@ -75,7 +75,8 @@
     box?.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   }
   // Отменить можно только ждущую в очереди (mp job cancel): идущую задачу API
-  // не прерывает и отвечает, что она уже началась.
+  // не прерывает и отвечает, что она уже началась. Не отменяется и та, что
+  // заводит unix-пользователя аккаунта или меняет ему shell (user.provision).
   let cancelling = $state(false);
   let cancelError = $state('');
   $effect(() => { openId; cancelError = ''; });
@@ -160,7 +161,7 @@
           {#if detail.worker}<dt class="text-muted">{t('jobs.worker')}</dt><dd class="font-mono break-all">{detail.worker}</dd>{/if}
           {#if detail.idempotency_key}<dt class="text-muted">{t('jobs.idempotency')}</dt><dd class="font-mono break-all">{detail.idempotency_key}</dd>{/if}
         </dl>
-        {#if detail.status === 'queued'}
+        {#if detail.status === 'queued' && detail.type !== 'user.provision'}
           <button class="btn btn-sm mt-3" disabled={cancelling} onclick={cancel}>{t('jobs.cancel')}</button>
           <p class="text-[11px] text-muted mt-1">{t('jobs.cancelHint')}</p>
         {/if}

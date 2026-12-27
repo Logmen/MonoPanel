@@ -857,6 +857,9 @@ func (s *Server) registerSites() {
 			if err != nil {
 				return err
 			}
+			if job, err = s.queuedRemoval(ctx, key, p.Login, in.Purge); job != nil || err != nil {
+				return err
+			}
 			job, err = s.jobs.Enqueue(ctx, "site.delete", sitePayload{SiteID: site.ID, Domain: site.Domain, Purge: in.Purge, Was: s.statusBefore(ctx, was, "site.delete", key)}, jobs.WithLockKey(key), jobs.WithRequestedBy(p.Login))
 			return err
 		}); err != nil {

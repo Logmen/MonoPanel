@@ -359,6 +359,34 @@ func TestCancelledRemovalOfASite(t *testing.T) {
 	}
 }
 
+// A removal asked for again and again, with the files and without them in
+// turn, stays two jobs at most: nothing else holds an account's removals.
+func TestRemovalsAskedForInTurns(t *testing.T) {
+	f := newSiteFixture(t)
+	f.alexWithPassword()
+	for domain, c := range map[string]struct {
+		asks []string
+		want int
+	}{
+		"example.com":       {[]string{"", "?purge=true"}, 2},
+		"other.example.com": {[]string{"?purge=true", ""}, 1},
+	} {
+		f.login()
+		f.createSite(map[string]any{"domain": domain, "user": "alex", "php_version": "8.4", "ssl": "none"})
+		f.keepQueued("site:" + domain)
+		f.loginAs("alex", "alex-password")
+		ids := map[int64]bool{}
+		for range 5 {
+			for _, q := range c.asks {
+				ids[f.jobID(http.MethodDelete, "/sites/"+domain+q, nil)] = true
+			}
+		}
+		if len(ids) != c.want {
+			t.Errorf("%s, asked for as %q: %d jobs, want %d", domain, c.asks, len(ids), c.want)
+		}
+	}
+}
+
 func TestCancelledRemovalOfAnAccount(t *testing.T) {
 	f := newSiteFixture(t)
 	for _, was := range []string{store.UserActive, store.UserSuspended} {
@@ -415,8 +443,135 @@ func TestCancelledApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.cancel(f.jobID(http.MethodPost, "/sites/example.com/apply", nil), http.StatusOK)
-	if site, _ = f.db.GetSiteByDomain(f.ctx, "example.com"); site.Status != store.SiteSuspended {
-		t.Fatalf("a suspended site: %s", site.Status)
+	if site, _ = f.db.GetSiteByDomain(f.ctx, "example.com"); site.Status != store.SiteSuspended || !strings.Contains(site.LastError, "not applied") {
+		t.Fatalf("a suspended site, which may still be served: %s %q", site.Status, site.LastError)
+	}
+}
+
+// The unix user of an account is brought to what is saved by its provision
+// alone: that one is not cancelled.
+func TestProvisionIsNotCancelled(t *testing.T) {
+	f := newSiteFixture(t)
+	release := f.keepQueued("user:alex")
+	id := f.jobID(http.MethodPatch, "/users/alex", map[string]any{"shell": false})
+	if why := f.cancel(id, http.StatusConflict); !strings.Contains(why, "cannot be cancelled") {
+		t.Errorf("%s", why)
+	}
+	release()
+	if j := f.waitJob(id); j.Status != store.JobDone {
+		t.Fatalf("%s: %s", j.Status, j.Error)
+	}
+}
+
+// block holds up the jobs of a lock key that are queued after it, until the
+// function it returns is called.
+func (f *siteFixture) block(key string) (release func()) {
+	f.t.Helper()
+	free := make(chan struct{})
+	f.s.jobs.Register("test.block:"+key, func(ctx context.Context, _ *jobs.Context) error {
+		select {
+		case <-free:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	if _, err := f.s.jobs.Enqueue(f.ctx, "test.block:"+key, nil, jobs.WithLockKey(key), jobs.WithRequestedBy("system")); err != nil {
+		f.t.Fatal(err)
+	}
+	return sync.OnceFunc(func() { close(free) })
+}
+
+// ageJobs puts what the jobs did so far an hour back.
+func (f *siteFixture) ageJobs() {
+	f.t.Helper()
+	at := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
+	if _, err := f.db.SQL().Exec(`UPDATE jobs SET created_at=?, finished_at=? WHERE finished_at IS NOT NULL`, at, at); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// What came to its turn while a site was marked for its removal left the site
+// alone; once the removal is cancelled, it is done after all. A removal that
+// nothing met leaves nothing to do.
+func TestCancelledRemovalOfASiteCatchesUp(t *testing.T) {
+	f := newSiteFixture(t)
+	f.createSite(map[string]any{"domain": "example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	const key = "site:example.com"
+	f.ageJobs()
+	before := f.jobsIn("site.apply", store.JobDone)
+	release := f.keepQueued(key)
+	f.cancel(f.jobID(http.MethodDelete, "/sites/example.com", nil), http.StatusOK)
+	release()
+	if n := f.jobsIn("site.apply", store.JobQueued) + f.jobsIn("site.apply", store.JobRunning) + f.jobsIn("site.apply", store.JobDone); n != before {
+		t.Fatalf("%d applies more, for nothing", n-before)
+	}
+
+	for _, twice := range []bool{false, true} {
+		f.ageJobs()
+		release = f.keepQueued(key)
+		change := f.jobID(http.MethodPatch, "/sites/example.com", map[string]any{"preset": map[bool]string{false: "wordpress", true: "joomla"}[twice]})
+		unblock := f.block(key)
+		removals := []int64{f.jobID(http.MethodDelete, "/sites/example.com", nil)}
+		release()
+		if j := f.waitJob(change); j.Status != store.JobDone || !strings.Contains(j.Log, "is being removed") {
+			t.Fatalf("the change while the site is marked: %s %s", j.Status, j.Log)
+		}
+		if twice { // asked for once more, long after the change came to its turn
+			for id, ago := range map[int64]time.Duration{removals[0]: 10 * time.Minute, change: 9 * time.Minute} {
+				at := time.Now().UTC().Add(-ago).Format(time.RFC3339Nano)
+				if _, err := f.db.SQL().Exec(`UPDATE jobs SET created_at=?, finished_at=CASE WHEN finished_at IS NULL THEN NULL ELSE ? END WHERE id=?`, at, at, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			removals = append(removals, f.jobID(http.MethodDelete, "/sites/example.com?purge=true", nil))
+		}
+		for _, id := range removals {
+			f.cancel(id, http.StatusOK)
+		}
+		unblock()
+		var id int64
+		if err := f.db.SQL().QueryRow(`SELECT coalesce(max(id),0) FROM jobs WHERE type='site.apply' AND id>?`, change).Scan(&id); err != nil || id == 0 {
+			t.Fatalf("the change stays unapplied (asked twice: %v): %v", twice, err)
+		}
+		if j := f.waitJob(id); j.Status != store.JobDone || strings.Contains(j.Log, "is being removed") {
+			t.Fatalf("the apply after the cancel: %s %s %s", j.Status, j.Error, j.Log)
+		}
+	}
+}
+
+// So it is with an account: its provision and its sites' applies.
+func TestCancelledRemovalOfAnAccountCatchesUp(t *testing.T) {
+	f := newSiteFixture(t)
+	for _, d := range []string{"example.com", "other.example.com"} {
+		f.createSite(map[string]any{"domain": d, "user": "alex", "php_version": "8.4", "ssl": "none"})
+	}
+	f.ageJobs()
+	releaseUser, releaseSite := f.keepQueued("user:alex"), f.keepQueued("site:example.com")
+	shell := f.jobID(http.MethodPatch, "/users/alex", map[string]any{"shell": false})
+	change := f.jobID(http.MethodPatch, "/sites/example.com", map[string]any{"preset": "wordpress"})
+	unblock := f.block("user:alex")
+	removal := f.jobID(http.MethodDelete, "/users/alex", nil)
+	releaseUser()
+	releaseSite()
+	for _, id := range []int64{shell, change} {
+		if j := f.waitJob(id); j.Status != store.JobDone || !strings.Contains(j.Log+j.Message, "is being removed") {
+			t.Fatalf("#%d while the account is marked: %s %s %s", id, j.Status, j.Message, j.Log)
+		}
+	}
+	f.cancel(removal, http.StatusOK)
+	unblock()
+	for typ, key := range map[string]string{"user.provision": "user:alex", "site.apply": "site:example.com"} {
+		var id int64
+		if err := f.db.SQL().QueryRow(`SELECT coalesce(max(id),0) FROM jobs WHERE type=? AND lock_key=? AND id>?`, typ, key, removal).Scan(&id); err != nil || id == 0 {
+			t.Fatalf("no %s after the cancel: %v", typ, err)
+		}
+		if j := f.waitJob(id); j.Status != store.JobDone || strings.Contains(j.Log+j.Message, "is being removed") {
+			t.Fatalf("the %s after the cancel: %s %s %s", typ, j.Status, j.Error, j.Log)
+		}
+	}
+	if n := f.jobsOfKey("site:other.example.com"); n != 1 {
+		t.Fatalf("%d jobs of a site nothing was skipped for", n)
 	}
 }
 
@@ -462,7 +617,7 @@ func TestCancelledWorkOnCertificatesAndPHP(t *testing.T) {
 		if err != nil {
 			return "none"
 		}
-		return v.Status
+		return v.Status + v.LastError
 	}
 	f.cancel(f.jobID(http.MethodPost, "/php/versions", map[string]any{"version": "8.3"}), http.StatusOK)
 	if s := status("8.3"); s != "none" {

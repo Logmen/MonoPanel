@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"monopanel/internal/jobs"
 	"monopanel/internal/store"
 )
 
@@ -22,7 +24,8 @@ const accountQueueLimit = 100
 // neverLimited are the operations that queue a job and are not refused for
 // a full queue, though accounts may call them.
 var neverLimited = map[string]bool{
-	// A removal leaves less to do, and asked for again it is the same job.
+	// A removal leaves less to do, and asked for again it is a job that
+	// waits already (queuedRemoval).
 	"sites-delete": true,
 	// Of what this one changes only the shell queues a job, and only an
 	// administrator changes that.
@@ -68,6 +71,25 @@ func (s *Server) queueLimit(ctx huma.Context, next func(huma.Context)) {
 	next(ctx)
 }
 
+// queuedRemoval is the removal of a site that by has in the queue already and
+// that takes at least what is asked for now, nil without one. The queue takes
+// a request for the same job only when it is the last of its lock key: asked
+// for with the files and without them in turn, every request would be one job
+// more, and accountQueueLimit does not hold removals.
+func (s *Server) queuedRemoval(ctx context.Context, lockKey, by string, purge bool) (*store.Job, error) {
+	open, err := s.db.OpenJobs(ctx, lockKey)
+	if err != nil {
+		return nil, err
+	}
+	for _, j := range open {
+		var p sitePayload
+		if j.Type == "site.delete" && j.Status == store.JobQueued && j.RequestedBy == by && json.Unmarshal(j.Payload, &p) == nil && (p.Purge || !purge) {
+			return j, nil
+		}
+	}
+	return nil, nil
+}
+
 // cancelJob takes a job out of the queue for the caller, who asked for it or
 // is an administrator, and puts back what its request had saved where that
 // would mislead without the job (undoCancelled).
@@ -90,6 +112,13 @@ func (s *Server) cancelJob(ctx context.Context, id int64) (*store.Job, error) {
 		// about: a guess might give back to an account what an
 		// administrator had suspended.
 		return nil, huma.Error409Conflict(fmt.Sprintf("job #%d cannot be cancelled: it does not say which status to give back to what it removes", id))
+	}
+	if j.Status == store.JobQueued && j.Type == "user.provision" {
+		// The account is saved, with its shell or without one, and this job
+		// alone brings the host to it: without it the panel would show a
+		// shell taken away that still lets in, and a new account would wait
+		// for its unix user for good — asked for again, neither is a change.
+		return nil, huma.Error409Conflict(fmt.Sprintf("job #%d cannot be cancelled: it brings the unix user to what the panel has saved for the account; change the account again (mp user set), or remove it (mp user rm)", id))
 	}
 	j, err = s.jobs.Cancel(ctx, id, "cancelled by "+p.Login)
 	if errors.Is(err, store.ErrJobNotQueued) {
@@ -139,7 +168,8 @@ func (s *Server) statusBefore(ctx context.Context, found, typ, lockKey string) s
 // undoCancelled puts back what the request of a cancelled job had saved, as
 // far as leaving it would mislead: a site or an account would stay "being
 // removed" for good, a certificate "pending". A setting stays as it was
-// saved, and a site whose apply was cancelled says that it is not applied.
+// saved, and a site whose apply was cancelled says that it is not applied —
+// a suspended one too, which may still be served.
 // Another job that waits for the same work does it, and nothing changes then.
 func (s *Server) undoCancelled(ctx context.Context, j *store.Job) error {
 	open, err := s.db.OpenJobs(ctx, j.LockKey)
@@ -159,13 +189,23 @@ func (s *Server) undoCancelled(ctx context.Context, j *store.Job) error {
 		if err := json.Unmarshal(j.Payload, &p); err != nil || left(true, nil) {
 			return err
 		}
-		return s.db.UndoSiteRemoval(ctx, p.SiteID, p.Was)
+		if err := s.db.UndoSiteRemoval(ctx, p.SiteID, p.Was); err != nil {
+			return err
+		}
+		site, err := s.db.GetSite(ctx, p.SiteID)
+		if err != nil {
+			return ignoreGone(err)
+		}
+		return s.applySkipped(ctx, j, site)
 	case "user.delete":
 		var p userDeletePayload
 		if err := json.Unmarshal(j.Payload, &p); err != nil || left(true, nil) {
 			return err
 		}
-		return s.db.UndoUserRemoval(ctx, p.UserID, p.Was)
+		if err := s.db.UndoUserRemoval(ctx, p.UserID, p.Was); err != nil {
+			return err
+		}
+		return s.provisionSkipped(ctx, j, p.UserID)
 	case "site.apply":
 		var p sitePayload
 		if err := json.Unmarshal(j.Payload, &p); err != nil || left(false, nil) {
@@ -175,11 +215,15 @@ func (s *Server) undoCancelled(ctx context.Context, j *store.Job) error {
 		if err != nil || "site:"+site.Domain != j.LockKey {
 			return ignoreGone(err)
 		}
-		// A suspended site stays so, and one being removed as well.
-		if site.Status != store.SitePending && site.Status != store.SiteActive && site.Status != store.SiteError {
+		status := store.SiteError
+		switch site.Status {
+		case store.SitePending, store.SiteActive, store.SiteError:
+		case store.SiteSuspended:
+			status = site.Status
+		default: // being removed
 			return nil
 		}
-		return s.db.SetSiteStatusFrom(ctx, site.ID, site.Status, store.SiteError, fmt.Sprintf("its settings are saved and not applied: job #%d was %s (mp site apply %s)", j.ID, j.Error, site.Domain))
+		return s.db.SetSiteStatusFrom(ctx, site.ID, site.Status, status, fmt.Sprintf("its settings are saved and not applied: job #%d was %s (mp site apply %s)", j.ID, j.Error, site.Domain))
 	case "site.cms":
 		var p cmsPayload
 		if err := json.Unmarshal(j.Payload, &p); err != nil || left(true, nil) {
@@ -221,7 +265,7 @@ func (s *Server) undoCancelled(ctx context.Context, j *store.Job) error {
 			return nil
 		}
 		switch {
-		case p.Was != "":
+		case p.Was != "" && p.Was != store.PHPInstalled:
 			return s.db.SetPHPStatus(ctx, p.Version, p.Was, fmt.Sprintf("job #%d was %s", j.ID, j.Error))
 		case j.Type == "php.install":
 			return s.db.DeletePHPVersion(ctx, p.Version)
@@ -230,6 +274,69 @@ func (s *Server) undoCancelled(ctx context.Context, j *store.Job) error {
 		}
 	}
 	return nil
+}
+
+// applySkipped queues an apply for each of the sites whose own came to its
+// turn while the site or its account was marked for the removal that is
+// cancelled now: it left the site alone (applySiteLocked), and what it was
+// queued for — a change, the first apply of a new site — is saved and would
+// stay so.
+func (s *Server) applySkipped(ctx context.Context, removal *store.Job, sites ...*store.Site) error {
+	since, err := s.markedSince(ctx, removal)
+	if err != nil {
+		return err
+	}
+	for _, site := range sites {
+		skipped, err := s.db.JobEndedSince(ctx, "site:"+site.Domain, since, "site.apply", "site.cms")
+		if err != nil {
+			return err
+		}
+		if !skipped {
+			continue
+		}
+		if _, err := s.enqueueSiteApply(ctx, site, principalFrom(ctx).Login); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// provisionSkipped is applySkipped for an account: its provision — a new
+// account's, or a change of the shell — left it alone as well
+// (jobUserProvision). The password of a new account went with that job: SFTP
+// takes one once it is set again.
+func (s *Server) provisionSkipped(ctx context.Context, removal *store.Job, id int64) error {
+	u, err := s.db.GetUserByID(ctx, id)
+	if err != nil {
+		return ignoreGone(err)
+	}
+	since, err := s.markedSince(ctx, removal)
+	if err != nil {
+		return err
+	}
+	skipped, err := s.db.JobEndedSince(ctx, removal.LockKey, since, "user.provision")
+	if err != nil {
+		return err
+	}
+	if skipped {
+		if _, err := s.jobs.Enqueue(ctx, "user.provision", userProvisionPayload{UserID: u.ID, Login: u.Login, Shell: u.Shell}, jobs.WithLockKey(removal.LockKey), jobs.WithRequestedBy(principalFrom(ctx).Login)); err != nil {
+			return err
+		}
+	}
+	sites, err := s.db.ListSites(ctx, u.ID)
+	if err != nil {
+		return err
+	}
+	return s.applySkipped(ctx, removal, sites...)
+}
+
+// markedSince is from when on what a cancelled removal removes may have been
+// marked: the mark comes a moment before its job, and a removal asked for
+// twice — with the files and without them — is two jobs, cancelled one by
+// one. Too early costs an apply more, no more than that.
+func (s *Server) markedSince(ctx context.Context, removal *store.Job) (time.Time, error) {
+	first, err := s.db.FirstCancelled(ctx, removal.Type, removal.LockKey)
+	return first.Add(-time.Second), err
 }
 
 // ignoreGone is err unless it says that the row is gone.
