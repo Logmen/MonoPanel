@@ -431,15 +431,7 @@ func (s *Server) loadRestoredDump(ctx context.Context, name, p string) error {
 	if !strings.HasPrefix(p, filepath.Join(s.cfg.DataDir, "backups", "tmp")+"/") {
 		return errors.New("a dump outside the backup runs' directory")
 	}
-	account := ""
-	if users, err := s.db.ListDBUsers(ctx, d.ID); err == nil {
-		for _, u := range users {
-			if u.Host == "localhost" && mysqlAccountRe.MatchString(u.Name) {
-				account = u.Name
-				break
-			}
-		}
-	}
+	account := s.restoreAccount(ctx, d)
 	if account == "" {
 		return errors.New("the database has no account of its own on localhost to load it as: restore its dump aside and load it with mysql by hand")
 	}

@@ -497,6 +497,7 @@ func (b *bitrixVMSource) bundle(ctx context.Context, _ string, withSecrets bool)
 			}
 		}
 	}
+	out.DatabaseGrants = databaseGrants(out.Databases, func(name, host string) ([]string, error) { return b.showGrants(ctx, name, host) })
 	out.Cron = b.crontab(ctx, "bitrix")
 	rootJobs, rootNotes := b.rootCron(ctx, out.Cron)
 	out.Cron = append(out.Cron, rootJobs...)

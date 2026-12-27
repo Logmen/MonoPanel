@@ -945,7 +945,9 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 	// and gets its own authentication back right after.
 	var loader *store.DBUser
 	for _, acc := range accounts {
-		if acc.Host == "localhost" {
+		// One that may do less could not make the tables, and the views and
+		// triggers that name it as their definer would not work.
+		if acc.Host == "localhost" && v.rightsOf(acc) == allDBPrivs {
 			loader = acc
 			break
 		}
@@ -971,12 +973,18 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 			// No IF NOT EXISTS: an account that is not ours is never changed.
 			sql = fmt.Sprintf("CREATE USER %s %s;\n", account, a.clause(legacy))
 		}
-		grant := fmt.Sprintf("GRANT ALL PRIVILEGES ON %s.* TO %s;\n", grantDB(d.Name), account)
+		grant := ""
+		if rights := v.rightsOf(acc); rights != 0 {
+			grant = fmt.Sprintf("GRANT %s ON %s.* TO %s;\n", strings.Join(rights.names(), ", "), grantDB(d.Name), account)
+		}
 		// The plan refused accounts MySQL had; one made since — by hand,
 		// between the plan and this run — fails the CREATE below, and is
 		// not the move's to record.
 		there := !created[key] && s.mysqlAccountExists(ctx, acc.Name, acc.Host)
-		_, err := s.mysqlExec(ctx, sql+grant)
+		var err error
+		if sql+grant != "" {
+			_, err = s.mysqlExec(ctx, sql+grant)
+		}
 		if passwordPolicyRefused(err) && acc != loader && !created[key] {
 			if hashed, ok, herr := a.hashedClause(legacy); herr != nil {
 				err = herr
@@ -1041,7 +1049,7 @@ func (s *Server) migrateDatabase(ctx context.Context, jc *jobs.Context, src migr
 			accErr = fmt.Errorf("account %s@localhost did not get its password back after the load, it still signs in only for root on this server (auth_socket): set its password with mp db passwd %s and put it into the site's settings: %w", loader.Name, d.Name, err)
 		}
 	} else {
-		accErr = s.keepImportAccount(ctx, jc, row, name, legacy)
+		accErr = s.keepImportAccount(ctx, jc, row, name, legacy, len(accounts) > 0)
 	}
 	if loadErr != nil {
 		if accErr != nil {
@@ -1072,7 +1080,7 @@ const loaderAuth = "IDENTIFIED WITH auth_socket AS 'root'"
 // plugin as soon as the account is made: mp db passwd sets its password, and
 // mp db rm drops it along with the database — which an auth_socket record
 // would break, as passwd renders IDENTIFIED WITH <plugin> BY for each one.
-func (s *Server) keepImportAccount(ctx context.Context, jc *jobs.Context, row *store.Database, name string, legacy bool) error {
+func (s *Server) keepImportAccount(ctx context.Context, jc *jobs.Context, row *store.Database, name string, legacy, others bool) error {
 	pw, err := auth.NewPassword(24)
 	if err != nil {
 		return err
@@ -1093,6 +1101,10 @@ func (s *Server) keepImportAccount(ctx context.Context, jc *jobs.Context, row *s
 	// stays on auth_socket for root, and mp db passwd gives it a password.
 	if _, err := s.mysqlExec(ctx, fmt.Sprintf("ALTER USER %s %s;", sqlAccount(name, "localhost"), a.clause(legacy))); err != nil {
 		return fmt.Errorf("account %s@localhost that loaded the dump: it still signs in only for root on this server (auth_socket), mp db passwd %s sets its password: %w", name, row.Name, err)
+	}
+	if others {
+		jc.Logf("database %s came without an account that has all rights on it here: the account %s@localhost it was loaded as stays beside its own, with a password nobody knows: its views, routines and triggers belong to it", row.Name, name)
+		return nil
 	}
 	jc.Logf("database %s came without an account of its own here: the account %s@localhost it was loaded as stays its account, with a password nobody knows; set one: mp db passwd %s", row.Name, name, row.Name)
 	return nil

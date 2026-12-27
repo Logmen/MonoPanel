@@ -491,6 +491,7 @@ func (f *fastpanelSource) bundle(ctx context.Context, _ string, withSecrets bool
 		return nil, err
 	}
 	out.Databases = dbs
+	out.DatabaseGrants = databaseGrants(dbs, func(name, host string) ([]string, error) { return f.showGrants(ctx, name, host) })
 	for _, d := range dbs {
 		out.Sizes.Databases[d.Name] = d.SizeBytes
 	}

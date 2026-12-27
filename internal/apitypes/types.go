@@ -1293,6 +1293,11 @@ type MigrationBundle struct {
 	// (cms_database), as the upgrade to 0.9.16 links them on a server.
 	DatabaseSites bool `json:"database_sites,omitempty" doc:"Each database names its site (databases[].site, by domain; none when empty): a MonoPanel of 0.9.16 or later. In a plan, databases[].site is the site here the database will be linked with"`
 
+	// DatabaseGrants is what each account of the databases may do in its
+	// database: the receiving panel gives it that and no more. A source that
+	// does not say it, an older MonoPanel, gets its accounts all rights.
+	DatabaseGrants []MigrationDBGrant `json:"database_grants,omitempty" doc:"The rights of the database accounts, one entry per database and account. Absent: the source does not say, and each account arrives with all rights on its database"`
+
 	// Secrets travel only over an authenticated channel and only when the
 	// receiving side asks for the full state: без них пришлось бы менять всем
 	// пароли, а с ними переезд остаётся незаметным для пользователей.
@@ -1300,6 +1305,14 @@ type MigrationBundle struct {
 
 	Sizes MigrationSizes `json:"sizes"`
 	Notes []string       `json:"notes,omitempty" doc:"What is not moved and why"`
+}
+
+// MigrationDBGrant is what one database account may do in one database.
+type MigrationDBGrant struct {
+	Database   string   `json:"database"`
+	Account    string   `json:"account" doc:"name@host"`
+	Privileges []string `json:"privileges" doc:"Its rights on the database, as GRANT names them: ALL PRIVILEGES for all of them, none when empty"`
+	Left       []string `json:"left,omitempty" doc:"Rights it has besides those on the whole database, which are not moved: server | tables | routines | roles | grant_option | proxy | other"`
 }
 
 // MigrationSecrets carries hashes, never plaintext: панель и сама не знает

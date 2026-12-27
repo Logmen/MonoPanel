@@ -134,6 +134,7 @@ func (s *Server) buildMigrationBundle(ctx context.Context, u *store.User, withSe
 		d.SiteID = nil
 	}
 	b.DatabaseSites = true
+	b.DatabaseGrants = databaseGrants(b.Databases, func(name, host string) ([]string, error) { return s.showGrants(ctx, name, host) })
 	if b.Cron, err = s.db.ListCronJobs(ctx, u.ID); err != nil {
 		return nil, err
 	}

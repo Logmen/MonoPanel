@@ -370,6 +370,8 @@ func mysqlAnswers(f *fakeSSH, size string) {
 			return "localhost\tmysql_native_password\n", 0
 		case strings.Contains(cmd, "SHOW CREATE USER"):
 			return "CREATE USER 'shop_u'@'localhost' IDENTIFIED WITH 'mysql_native_password' AS '*94BDCEBE19083CE2A1F959FD02F964C7AF4CFC29' REQUIRE NONE PASSWORD EXPIRE DEFAULT ACCOUNT UNLOCK\n", 0
+		case strings.Contains(cmd, "SHOW GRANTS FOR "):
+			return "GRANT USAGE ON *.* TO `u`@`localhost`\nGRANT ALL PRIVILEGES ON `%`.* TO `u`@`localhost`\n", 0
 		case strings.HasPrefix(cmd, "mysqldump "):
 			return "-- dump\nCREATE DATABASE IF NOT EXISTS `sitemanager`;\nUSE `sitemanager`;\nCREATE TABLE t (id int);\n" + agenttest.DumpEnd, 0
 		case strings.HasPrefix(cmd, "du -sb -- "):

@@ -57,6 +57,11 @@ type migrateVet struct {
 	// auth is the authentication of each database account (name@host),
 	// parsed when the bundle carries the secrets.
 	auth map[string]dbAuth
+	// rights is what an account of a database (its entry in the bundle) may
+	// do there, where the source says it (rightsOf); rightsUnsaid is a source
+	// that says it of none.
+	rights       map[*store.DBUser]dbPrivs
+	rightsUnsaid bool
 	// rebase moves the old home of an account from a MonoPanel source to its
 	// home here, in app paths and cron commands.
 	rebase [][2]string
@@ -135,7 +140,7 @@ func issueLine(i apitypes.MigrationIssue) string {
 // imports exactly that. The secrets are checked when the bundle carries them:
 // the plan has none, the run has them.
 func (s *Server) vetBundle(ctx context.Context, req apitypes.MigrationSourceRequest, b *apitypes.MigrationBundle, login string) *migrateVet {
-	v := &migrateVet{refused: map[any]string{}, skipped: map[any]string{}, auth: map[string]dbAuth{}}
+	v := &migrateVet{refused: map[any]string{}, skipped: map[any]string{}, auth: map[string]dbAuth{}, rights: map[*store.DBUser]dbPrivs{}}
 	if b.User == nil {
 		v.account = true
 		// Kind "user" is what another login (--as) fixes; this is not.
@@ -874,6 +879,11 @@ func (s *Server) vetDatabases(ctx context.Context, v *migrateVet, b *apitypes.Mi
 	seen := map[string]bool{}
 	accounts := map[string]bool{} // name@host the bundle creates
 	var native []string           // accounts the source says use mysql_native_password
+	given := map[dbAccountKey]*apitypes.MigrationDBGrant{}
+	for i := range b.DatabaseGrants {
+		g := &b.DatabaseGrants[i]
+		given[dbAccountKey{g.Database, g.Account}] = g
+	}
 	for _, d := range b.Databases {
 		target := shown(d.Name)
 		_, lookupErr := s.db.GetDatabaseByName(ctx, d.Name)
@@ -940,6 +950,10 @@ func (s *Server) vetDatabases(ctx context.Context, v *migrateVet, b *apitypes.Mi
 			}
 			v.auth[key] = a
 		}
+		v.vetDBRights(b, d, given)
+	}
+	if v.rightsUnsaid {
+		b.Notes = append(b.Notes, "the source does not say which rights its database accounts have, as an older MonoPanel does not: each arrives with all rights on its database; if one should only read, take the rest back here by hand: REVOKE, in mysql as root")
 	}
 	// Such a hash needs the plugin, which MySQL 8.4 keeps off: switching it on
 	// restarts the server for every account on it.
