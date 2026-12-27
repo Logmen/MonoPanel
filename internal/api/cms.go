@@ -262,8 +262,7 @@ func (s *Server) registerCMS() {
 			// above stays (UpdateSiteChanges).
 			was := site.Clone()
 			site.Preset = def.Preset
-			// Twice: an install that fails gives the site its preset back.
-			if err := s.poolChange(ctx, p, owner, was, site, 2); err != nil {
+			if err := s.poolChange(ctx, p, owner, was, site); err != nil {
 				return nil, err
 			}
 			if err := s.writeSiteChange(ctx, was, site); err != nil {

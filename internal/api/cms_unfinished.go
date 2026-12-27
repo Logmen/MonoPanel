@@ -233,6 +233,9 @@ func (s *Server) cmsUndo(ctx context.Context, jc *jobs.Context, p cmsPayload) {
 	}
 	if s.cmsPresetBack(ctx, jc, p, site) {
 		apply = true
+		if err := s.poolPutBack(ctx, jc.RequestedBy, owner, site); err != nil {
+			s.log.Warn("the preset a failed install gave back is not counted with its account's PHP changes", "site", site.Domain, "err", err)
+		}
 	}
 	if !apply {
 		return

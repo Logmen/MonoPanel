@@ -525,7 +525,7 @@ func (s *Server) registerSites() {
 				site.IP = ips[0]
 			}
 		}
-		if err := s.poolChange(ctx, p, owner, nil, site, 1); err != nil {
+		if err := s.poolChange(ctx, p, owner, nil, site); err != nil {
 			return nil, err
 		}
 		if err := s.db.CreateSite(ctx, site); err != nil {
@@ -775,7 +775,7 @@ func (s *Server) registerSites() {
 		if site.Status == store.SiteError {
 			site.Status = store.SitePending
 		}
-		if err := s.poolChange(ctx, p, owner, was, site, 1); err != nil {
+		if err := s.poolChange(ctx, p, owner, was, site); err != nil {
 			return nil, err
 		}
 		if err := s.writeSiteChange(ctx, was, site); err != nil {

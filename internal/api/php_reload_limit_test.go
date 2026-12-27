@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"monopanel/internal/auth"
 	"monopanel/internal/store"
 )
 
@@ -120,14 +121,14 @@ func TestPoolChangesOfNewAndRemovedSites(t *testing.T) {
 		return map[string]any{"domain": fmt.Sprintf("n%d.example.com", i), "php_version": "8.4", "ssl": "none"}
 	}
 	made := 0
-	for made < 40 {
+	for made < 2*poolChangesInRow {
 		if code, _ := f.raw(http.MethodPost, "/sites", site(made)); code == http.StatusTooManyRequests {
 			break
 		}
 		made++
 	}
 	f.settle()
-	if made < 15 || made > poolChangesInRow {
+	if made < 20 || made > poolChangesInRow {
 		t.Fatalf("%d sites in a row", made)
 	}
 	if _, err := f.db.GetSiteByDomain(f.ctx, fmt.Sprintf("n%d.example.com", made)); err == nil {
@@ -188,7 +189,7 @@ func TestPoolChangesOfACMSInstall(t *testing.T) {
 	f.installDB()
 	f.userWithPassword("bob", "bob-password", 1501)
 	f.createSite(map[string]any{"domain": "blog.example.com", "user": "bob", "php_version": "8.4", "ssl": "none"})
-	f.s.poolChanges.count(mustUser(t, f, "bob").ID, poolChangesInRow, poolChangesInRow+1, true)
+	f.s.poolChanges.count(mustUser(t, f, "bob").ID, poolChangesInRow+1, poolChangesInRow+1, true)
 	f.loginAs("bob", "bob-password")
 	if d := f.detail(http.MethodPost, "/sites/blog.example.com/cms", map[string]any{"cms": "wordpress"}, http.StatusTooManyRequests); !strings.Contains(d, "nothing changed") {
 		t.Fatalf("install above the allowance: %q", d)
@@ -196,4 +197,59 @@ func TestPoolChangesOfACMSInstall(t *testing.T) {
 	if got := mustSite(t, f, "blog.example.com"); got.Preset != "" || f.lastJobLog("site.cms") != "" {
 		t.Fatalf("preset %q after a refused install", got.Preset)
 	}
+}
+
+// What an account sets up in one go gets through: twenty new sites in a row,
+// a CMS in each.
+func TestPoolChangesOfTwentyNewSitesWithACMS(t *testing.T) {
+	f := cmsFixture(t, cmsSources(t))
+	now := time.Now()
+	f.s.poolChanges.now = func() time.Time { return now }
+	f.userWithPassword("bob", "bob-password", 1501)
+	f.loginAs("bob", "bob-password")
+	for i := range 20 {
+		d := fmt.Sprintf("n%d.example.com", i)
+		if code, b := f.raw(http.MethodPost, "/sites", map[string]any{"domain": d, "php_version": "8.4", "ssl": "none"}); code != http.StatusAccepted {
+			t.Fatalf("site %d: %d %s", i+1, code, b)
+		}
+		if code, b := f.raw(http.MethodPost, "/sites/"+d+"/cms", map[string]any{"cms": "wordpress"}); code != http.StatusAccepted {
+			t.Fatalf("the CMS of site %d: %d %s", i+1, code, b)
+		}
+	}
+	f.settle()
+}
+
+// An install that goes well changes the pool once; one that fails changes it
+// back, and its account pays for that as well. An administrator's costs the
+// account nothing.
+func TestPoolChangesOfAFailedCMSInstall(t *testing.T) {
+	f := cmsFixture(t, cmsSources(t))
+	f.followSockets()
+	now := time.Now()
+	f.s.poolChanges.now = func() time.Time { return now }
+	alex := mustUser(t, f, "alex")
+	h, _ := auth.HashPassword("alex-password")
+	if err := f.db.SetUserPassword(f.ctx, alex.ID, h); err != nil {
+		t.Fatal(err)
+	}
+	f.createSite(map[string]any{"domain": "x.example.com", "user": "alex", "php_version": "8.4", "ssl": "none"})
+	d := newFakeDocroot(t, f.agent, "data/www/x.example.com")
+	f.siteAction("x.example.com", "apply")
+	install := func(status string, reloads int, used float64) {
+		t.Helper()
+		was, base := f.s.poolChanges.used[alex.ID].n, f.fpmReloads("8.4")
+		if _, job := f.installCMS(t, "x.example.com", map[string]any{"cms": "wordpress"}); job.Status != status {
+			t.Fatalf("install: %s %s, want %s", job.Status, job.Error, status)
+		}
+		f.settle()
+		if n, u := f.fpmReloads("8.4")-base, f.s.poolChanges.used[alex.ID].n-was; n != reloads || u != used {
+			t.Errorf("an install that ends %s: %d reloads, %g of the allowance; want %d, %g", status, n, u, reloads, used)
+		}
+	}
+	d.set(func() { d.installer = refused })
+	install(store.JobFailed, 2, 0)
+	f.loginAs("alex", "alex-password")
+	install(store.JobFailed, 2, 2)
+	d.set(func() { d.installer = nil })
+	install(store.JobDone, 1, 1)
 }

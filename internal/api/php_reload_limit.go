@@ -22,17 +22,18 @@ import (
 //
 // So an account has an allowance: poolChangesInRow changes in a row and one
 // for each of its sites, which leaves room for a script that goes through all
-// of them, and a change it made comes back every poolChangeBack, however many
-// sites it has. A change above it is refused before anything is stored, with
-// the time to wait. What counts is a change of the pool in the php-fpm the
-// accounts share (sharedPoolOf), whatever setting made it: another upload size
-// of nginx's, an apply of an unchanged site and the pools of an account's own
-// php-fpm (Apache mode) reload nobody else's PHP. An administrator is not held
-// to it, and neither are the panel's own jobs, which change what an
-// administrator or an update asked for. It is kept in memory: a restart of
-// the panel, which no account can cause, starts it over.
+// of them, and for twenty new sites at once with a CMS in each; a change it
+// made comes back every poolChangeBack, however many sites it has. A change
+// above it is refused before anything is stored, with the time to wait. What
+// counts is a change of the pool in the php-fpm the accounts share
+// (sharedPoolOf), whatever setting made it: another upload size of nginx's,
+// an apply of an unchanged site and the pools of an account's own php-fpm
+// (Apache mode) reload nobody else's PHP. An administrator is not held to it,
+// and neither are the panel's own jobs, which change what an administrator or
+// an update asked for. It is kept in memory: a restart of the panel, which no
+// account can cause, starts it over.
 const (
-	poolChangesInRow = 20
+	poolChangesInRow = 40
 	poolChangeBack   = 3 * time.Minute
 	// poolChangesOver is how far a removal, which is never refused, goes
 	// above the allowance: an account that clears out its sites makes a new
@@ -78,9 +79,9 @@ func (l *poolChangeLimit) count(account int64, changes, allowance int, refuse bo
 
 // poolChange counts what a request of an account does to the php-fpm the
 // accounts share by turning the site was into site (was is nil for a new
-// one), changes times, and refuses it above the account's allowance (429).
-// Called before anything is stored.
-func (s *Server) poolChange(ctx context.Context, p *principal, owner *store.User, was, site *store.Site, changes int) error {
+// one), and refuses it above the account's allowance (429). Called before
+// anything is stored.
+func (s *Server) poolChange(ctx context.Context, p *principal, owner *store.User, was, site *store.Site) error {
 	if p.Role == store.RoleAdmin {
 		return nil
 	}
@@ -88,6 +89,7 @@ func (s *Server) poolChange(ctx context.Context, p *principal, owner *store.User
 	if before == after {
 		return nil
 	}
+	changes := 1
 	if before == "" {
 		// A site that comes to the shared php-fpm adds one to the allowance,
 		// and pays for it.
@@ -105,6 +107,17 @@ func (s *Server) poolChange(ctx context.Context, p *principal, owner *store.User
 // poolRemoved counts the removal of an account's site, which nothing refuses.
 func (s *Server) poolRemoved(ctx context.Context, p *principal, owner *store.User, site *store.Site) error {
 	if p.Role == store.RoleAdmin || s.sharedPoolOf(ctx, site, owner) == "" {
+		return nil
+	}
+	_, err := s.countPoolChanges(ctx, owner, 1, false)
+	return err
+}
+
+// poolPutBack counts the change that gives a site the pool it had before a
+// request of its account, by the job that the request asked for: an install
+// of a CMS that failed changes the pool a second time. Nothing refuses it.
+func (s *Server) poolPutBack(ctx context.Context, actor string, owner *store.User, site *store.Site) error {
+	if actor != owner.Login || s.sharedPoolOf(ctx, site, owner) == "" {
 		return nil
 	}
 	_, err := s.countPoolChanges(ctx, owner, 1, false)
