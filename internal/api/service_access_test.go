@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -439,5 +440,27 @@ func TestBlockDirectSMTP(t *testing.T) {
 	f.s.keepLocalGuard(f.ctx)
 	if smtp() {
 		t.Error("the panel did not try again")
+	}
+}
+
+// A guard that does not load — a container that may not touch nft's rules —
+// keeps no other setting from the mail server: the web page sends the whole
+// form, this setting in it. Who asks for the guard hears that it did not load,
+// and the rest is in place all the same.
+func TestMailSettingsWithoutTheGuard(t *testing.T) {
+	f := newMailFixtureOn(t, nil, func(f *siteFixture) { f.hostWithout("memcached", "sphinxsearch") })
+	f.agent.SetFail("/v1/guard/apply", "nft: broken")
+	size := func(mb int) string { return fmt.Sprintf("message_size_limit = %d", mb*1024*1024) }
+	if status, out := f.do(http.MethodPut, "/mail/settings", map[string]any{"max_size_mb": 64, "block_direct_smtp": false}); status != http.StatusOK {
+		t.Errorf("a form that leaves port 25 open: %d %s", status, out)
+	}
+	if got := f.messageSizeLine(); got != size(64) {
+		t.Errorf("main.cf: %q, want %q", got, size(64))
+	}
+	if status, out := f.do(http.MethodPut, "/mail/settings", map[string]any{"max_size_mb": 70, "block_direct_smtp": true}); status != http.StatusBadGateway || !strings.Contains(string(out), "the setting is kept") {
+		t.Errorf("a form that closes it: %d %s", status, out)
+	}
+	if got := f.messageSizeLine(); got != size(70) {
+		t.Errorf("main.cf: %q, want %q", got, size(70))
 	}
 }
