@@ -94,7 +94,9 @@ func TestCheckUnitAcceptsThePanelsUnits(t *testing.T) {
 	// An app without the panel's environment file, and one whose overridden
 	// template still lists the variables in Environment= lines (the account's
 	// own process gets them either way).
-	plain := renderUnit(t, "systemd/app.service.tmpl", render.AppUnit{Login: "bob", Name: "bot", Command: "/usr/bin/python3 -m http.server", WorkDir: "/var/www/bob/data", Restart: "no", Binary: "/usr/bin/monopanel"})
+	// As an older panel wrote it, without the template's limits.
+	plain := strings.NewReplacer("OOMScoreAdjust=500\n", "", "TasksMax=15%\n", "").Replace(
+		renderUnit(t, "systemd/app.service.tmpl", render.AppUnit{Login: "bob", Name: "bot", Command: "/usr/bin/python3 -m http.server", WorkDir: "/var/www/bob/data", Restart: "no", Binary: "/usr/bin/monopanel"}))
 	if err := CheckUnit("monopanel-app-bob-bot.service", []byte(plain), h); err != nil {
 		t.Errorf("app without variables: %v\n%s", err, plain)
 	}
