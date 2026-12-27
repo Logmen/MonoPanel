@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -99,6 +100,13 @@ func newFixture(t *testing.T, tweak func(*config.Config)) *siteFixture {
 	s.SetUnprivilegedPortStart(func() int { return 1024 })
 	// Nor do its name servers reach nginx's resolver: no resolv.conf here.
 	s.resolvConf = filepath.Join(cfg.RunDir, "resolv.conf")
+	// Nor is public DNS asked, whose lost answers held a site's job for longer
+	// than waitJob waits: no name is there until a test says otherwise.
+	s.SetLookup(func(context.Context, string) ([]string, error) { return nil, errNXDOMAIN })
+	s.SetRecordLookup(func(context.Context, string, uint16) ([]string, error) { return nil, nil })
+	s.localLookup = func(_ context.Context, name string) ([]string, error) {
+		return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+	}
 	// Nor its vendor sources and keyrings (repokeys.go): an empty host root,
 	// which a test fills with hostFiles.
 	s.hostRoot = t.TempDir()

@@ -352,6 +352,7 @@ func TestMigrationKeepsDatabaseRights(t *testing.T) {
 // PHP among the sites that come is no reason to give it the plugin MySQL keeps
 // off, which takes a restart every site of this server feels.
 func TestMigrationImportAccountRestartsNothing(t *testing.T) {
+	stubSury(t, true)
 	f := newMigrationTarget(t)
 	installPHP(t, f, "7.2")
 	src := newFakeMonoPanel(t)

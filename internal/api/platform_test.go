@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -536,7 +538,16 @@ func TestNginxInstallOpensFirewalld(t *testing.T) {
 // http://<panel hostname>/ must lead to the panel: the default server
 // redirects that one name to the panel port and keeps 444 for the rest.
 func TestNginxDefaultServerRedirectsPanelHostname(t *testing.T) {
+	prev := fetchClient
+	fetchClient = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != nginxKeyURL {
+			return nil, errors.New("no network in tests: " + r.URL.String())
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(keyFixture(t, "nginx_signing.key"))), Header: http.Header{}, Request: r}, nil
+	})}
+	t.Cleanup(func() { fetchClient = prev })
 	f := newFixture(t, func(c *config.Config) { c.Web.Hostname = "panel.example.com"; c.Web.Listen = ":8443" })
+	f.s.SetHostIPs(func() []string { return []string{"203.0.113.10"} })
 	var ref struct {
 		JobID int64 `json:"job_id"`
 	}

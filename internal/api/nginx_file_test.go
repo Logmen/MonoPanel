@@ -408,7 +408,8 @@ func TestWebmailPortClientGone(t *testing.T) {
 
 	// A write the agent gives no answer to is the agent's (502), not a
 	// refusal whose outcome is known (422), and nothing goes back blindly.
-	shortenNginxRequest(t, 300*time.Millisecond)
+	// Long enough for the calls before that write on a busy machine.
+	shortenNginxRequest(t, 2*time.Second)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
 	f.agent.SetBefore(func(p string, body []byte) {

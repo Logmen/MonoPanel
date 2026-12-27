@@ -2,6 +2,8 @@ package acme
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -26,6 +28,17 @@ func dnsCreds(typ string, all bool) map[string]string {
 	return creds
 }
 
+// noWorld stands in for the network. Namecheap's provider asks a server of
+// theirs for this host's address as it is made; nobody else may ask anything.
+type noWorld struct{}
+
+func (noWorld) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host != "dynamicdns.park-your-domain.com" {
+		return nil, fmt.Errorf("a test asks %s", r.URL.Host)
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("203.0.113.10")), Request: r}, nil
+}
+
 // Every type works with the keys the panel asks for and with every optional
 // one, none of which steers lego itself or reads a file of the server.
 func TestDNSProviderKeys(t *testing.T) {
@@ -33,6 +46,9 @@ func TestDNSProviderKeys(t *testing.T) {
 	if !slices.Contains(DNSProviderKeys("cloudflare"), "LEGO_DISABLE_CNAME_SUPPORT") {
 		t.Error("LEGO_DISABLE_CNAME_SUPPORT is not taken")
 	}
+	world := http.DefaultTransport
+	http.DefaultTransport = noWorld{}
+	t.Cleanup(func() { http.DefaultTransport = world })
 	quiet := func(format string, args ...any) { t.Errorf(format, args...) }
 	for typ := range DNSProviderTypes {
 		if len(dnsOptionalKeys[typ]) == 0 {
