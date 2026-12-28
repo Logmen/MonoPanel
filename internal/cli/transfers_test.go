@@ -285,7 +285,9 @@ func TestDemoAgentRunsTheHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	self := filepath.Join(dir, "monopanel")
-	if err := os.WriteFile(self, []byte("#!/bin/sh\n"+asHelperEnv+"=1 exec '"+me+"' \"$@\"\n"), 0o755); err != nil {
+	// Built with coverage, as in CI, the binary says so on stderr when it has
+	// no directory for what it counted.
+	if err := os.WriteFile(self, []byte("#!/bin/sh\nGOCOVERDIR='"+t.TempDir()+"' "+asHelperEnv+"=1 exec '"+me+"' \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.Default()
