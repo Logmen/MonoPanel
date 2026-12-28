@@ -24,9 +24,9 @@ jobs:
       # The live demo's build (demo/README.md) must keep compiling.
       - run: go vet -tags demo ./internal/cli/ && make demo
       # internal/api alone takes about ten times as long under the race
-      # detector: some 34 minutes on these runners with 0.9.15's tests, an
-      # estimated 55 or more with 0.9.16's (its tests take 1.7 times as long
-      # without the detector), far more than go test's default limit of 10
+      # detector: some 34 minutes on these runners with 0.9.15's tests, 43 to
+      # 64 with 0.9.17's thousand, an estimated 60 to 100 with the thirteen
+      # hundred of 0.9.18, far more than go test's default limit of 10
       # minutes for a package; the limit leaves room to grow.
       # The sandbox tests (restic's, the shares') run sandbox-exec, which needs
       # unprivileged user namespaces; Ubuntu 24.04's AppArmor restricts them
@@ -34,7 +34,7 @@ jobs:
       - name: allow unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: test (race detector, coverage)
-        run: go test -race -timeout 120m -covermode=atomic -coverprofile=coverage.out ./...
+        run: go test -race -timeout 180m -covermode=atomic -coverprofile=coverage.out ./...
       - name: coverage summary
         run: |
           go tool cover -func=coverage.out | tail -1 >> "$GITHUB_STEP_SUMMARY"
