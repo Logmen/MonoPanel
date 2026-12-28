@@ -24,7 +24,7 @@ all speak the same REST API — anything you can do with a mouse you can script.
 > same rule (`MP_LANG=ru` or `MP_LANG=en` overrides it). The code and the security
 > policy are in English.
 
-Status: **0.9.17**, in daily use on a production server hosting several sites and
+Status: **0.9.18**, in daily use on a production server hosting several sites and
 mail. The 0.9.x line polishes what is already there; no breaking changes are planned
 before 1.0.
 
@@ -371,15 +371,15 @@ The principles, briefly:
 
 ## Releases and updates
 
-A version is cut by tagging; CI does the rest. The tag `v0.9.17` builds `.deb` and
+A version is cut by tagging; CI does the rest. The tag `v0.9.18` builds `.deb` and
 `.rpm` for amd64 and arm64, signs the checksum list with an ed25519 key held as a
 repository secret and publishes the release; the annotated tag's message becomes the
 release notes.
 
 ```bash
 make keygen                  # once: a signing key pair (the private half becomes the secret)
-make release VERSION=0.9.17   # tag and push; CI builds and publishes
-make packages VERSION=0.9.17  # the same artefacts locally, without publishing
+make release VERSION=0.9.18   # tag and push; CI builds and publishes
+make packages VERSION=0.9.18  # the same artefacts locally, without publishing
 ```
 
 On a server:
@@ -427,6 +427,24 @@ updates on retries at every check). Install the package by hand:
 one 0.8.19 downloaded is in `/var/lib/monopanel/downloads/`, but that directory is the API
 process's — check its sum against the release's `SHA256SUMS`. From 0.9.0 on,
 `mp update apply` reinstalls such a version itself.
+
+### Upgrading to 0.9.18
+
+Two steps belong before the upgrade, if they concern your server:
+
+- The first start removes finished jobs older than 180 days and audit entries older than
+  365. To keep everything, put `keep_days: 0` into the `jobs` section and
+  `audit_keep_days: 0` into the `log` section of `/etc/monopanel/config.yaml`. Later
+  `mp config set jobs.keep_days` and `mp config set log.audit_keep_days` change the time.
+- Rules written by hand straight into the panel's nftables table (`inet monopanel`) go at
+  the first start: move them to `mp firewall allow` and `mp firewall deny`. The panel does
+  not touch tables you made yourself.
+
+After the upgrade look into `mp doctor`: it names webmail that shares its account with
+other sites, with the command that moves it, and templates of your own that still have
+settings the agent no longer takes. The other changes are in the
+[release notes](https://github.com/Logmen/MonoPanel/releases/tag/v0.9.18), the way back to
+0.9.17 is in ["Going back to an older version"](#going-back-to-an-older-version).
 
 ### Upgrading to 0.9.0
 

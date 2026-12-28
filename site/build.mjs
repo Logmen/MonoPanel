@@ -699,12 +699,12 @@ const APP = {
   ru: {
     kind: 'Панель управления веб-хостингом',
     os: 'Linux: Debian 12/13, Ubuntu 22.04/24.04/26.04, AlmaLinux, Rocky Linux и Oracle Linux 9/10',
-    features: ['Сайты: nginx + php-fpm, nginx + Apache (на Debian и Ubuntu) или прокси на своё приложение', 'PHP 5.6–8.5 параллельно, пул php-fpm на сайт', 'MySQL и Percona Server 8.4', "Let's Encrypt по HTTP-01 и DNS-01", 'Почта: postfix, dovecot, DKIM, Roundcube', 'Бэкапы restic: local, SFTP, S3, B2, REST', 'Firewall nftables и fail2ban', 'Переезд с другой MonoPanel, FASTPANEL и BitrixVM', 'Web UI, CLI, TUI и REST API']
+    features: ['Сайты: nginx + php-fpm, nginx + Apache (на Debian и Ubuntu) или прокси на своё приложение', 'PHP 5.6–8.5 параллельно, пул php-fpm на сайт', 'MySQL и Percona Server 8.4', "Let's Encrypt по HTTP-01 и DNS-01, Sectigo и другие центры с ключами EAB", 'Почта: postfix, dovecot, DKIM, Roundcube', 'Бэкапы restic: local, SFTP, S3, B2, REST', 'Firewall nftables и fail2ban', 'Переезд с другой MonoPanel, FASTPANEL и BitrixVM', 'Web UI, CLI, TUI и REST API']
   },
   en: {
     kind: 'Web hosting control panel',
     os: 'Linux: Debian 12/13, Ubuntu 22.04/24.04/26.04, AlmaLinux, Rocky Linux and Oracle Linux 9/10',
-    features: ['Sites: nginx + php-fpm, nginx + Apache (on Debian and Ubuntu) or a proxy to your own application', 'PHP 5.6–8.5 side by side, a php-fpm pool per site', 'MySQL and Percona Server 8.4', "Let's Encrypt over HTTP-01 and DNS-01", 'Mail: postfix, dovecot, DKIM, Roundcube', 'restic backups: local, SFTP, S3, B2, REST', 'nftables firewall and fail2ban', 'Migration from another MonoPanel, FASTPANEL and BitrixVM', 'Web UI, CLI, TUI and REST API']
+    features: ['Sites: nginx + php-fpm, nginx + Apache (on Debian and Ubuntu) or a proxy to your own application', 'PHP 5.6–8.5 side by side, a php-fpm pool per site', 'MySQL and Percona Server 8.4', "Let's Encrypt over HTTP-01 and DNS-01, Sectigo and other authorities with EAB keys", 'Mail: postfix, dovecot, DKIM, Roundcube', 'restic backups: local, SFTP, S3, B2, REST', 'nftables firewall and fail2ban', 'Migration from another MonoPanel, FASTPANEL and BitrixVM', 'Web UI, CLI, TUI and REST API']
   }
 };
 

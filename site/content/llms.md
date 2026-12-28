@@ -11,7 +11,7 @@ Key facts:
 - Supported OSes: Debian 12 and 13, Ubuntu 22.04, 24.04 and 26.04, AlmaLinux 9 and 10, Rocky Linux 9 and 10, Oracle Linux 9 and 10. Packages: .deb and .rpm for amd64 and arm64 (the test matrix runs on amd64). Requires root and systemd; the minimum is 1 vCPU, 1 GB RAM and 10 GB of disk. Debian 11, EL8 and CentOS Stream are not supported.
 - Web stack: nginx + php-fpm, nginx + Apache + php-fpm (Debian and Ubuntu only; EL has no Apache mode), or nginx as a proxy to your own backend. PHP 5.6 to 8.5 side by side from the Sury (Debian, Ubuntu) and Remi (EL) repositories, one php-fpm pool per site, never `mod_php`. Installers for WordPress, Joomla, OpenCart and 1C-Bitrix.
 - Databases: Percona Server or MySQL 8.4 LTS; separate Valkey instances per account for cache and PHP sessions.
-- TLS: Let's Encrypt over HTTP-01 and DNS-01 (wildcards), renewal 30 days before expiry; certificates issued elsewhere can be imported.
+- TLS: Let's Encrypt over HTTP-01 and DNS-01 (wildcards), Sectigo and other certificate authorities with ACME and the keys of a subscription (EAB), renewal 30 days before expiry; certificates issued elsewhere can be imported.
 - Mail: postfix, dovecot and opendkim, mailboxes with quotas, aliases, DKIM, sieve filters, Roundcube, DNS record checks. No spam content filter (rspamd) and no SRS yet.
 - Firewall: nftables with a drop policy and fail2ban; a rule that would lock you out is refused. On EL, SELinux stays enforcing.
 - Backups: restic to local storage, SFTP, S3, B2 or REST.
