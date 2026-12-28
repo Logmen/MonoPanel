@@ -109,6 +109,8 @@ const SHOTS = [
   { name: 'files', path: '/files?user=alex&path=/data/www/example.com' },
   { name: 'editor', path: '/files?user=alex&path=/data/www/example.com', step: async ({ click }) => click('button', 'wp-cron.php'), settle: 4000 },
   { name: 'ssl', path: '/ssl' },
+  // Форма центра сертификации с ключами подписки: пустая, ключей в ней нет.
+  { name: 'ssl-ca', path: '/ssl', step: async ({ t, click }) => click('button', t('ssl.ca')) },
   { name: 'jobs', path: '/jobs', step: async ({ until, text }) => (await until(() => [...document.querySelectorAll('tbody tr')].find((r) => text(r.children[1] ?? r) === 'site.cms'))).click() },
   // Журнал — с фильтром «входы»: так снимок не зависит от того, что успели записать в
   // журнал прошлые съёмки (их токены, консоль, phpMyAdmin).

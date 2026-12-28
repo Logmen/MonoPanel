@@ -331,6 +331,8 @@ and an ACME one the panel reissues ahead of time also "early renewal pending"; o
 than 30 days left "renews within 30 days with ECDSA P-384" (or RSA-3072): the ordinary
 renewal takes it, with a key at the minimum.
 
+![The "Certificate authority" form: the authority's address and the keys of the subscription](img/ssl-ca.webp)
+
 ## Jobs
 
 ![Jobs and the log of an OpenCart installation](img/jobs.webp)
